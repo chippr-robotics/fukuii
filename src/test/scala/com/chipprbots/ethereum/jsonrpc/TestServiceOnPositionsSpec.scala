@@ -19,6 +19,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
+import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
@@ -28,7 +29,6 @@ import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
@@ -55,17 +55,17 @@ import com.chipprbots.ethereum.utils.*
 /** Spec 018 Track C, C3c (T108, T116): test mode (retesteth's `test_*` methods) on the unified state layout, in its
   * linear subset.
   *
-  * Two test-mode nodes, one on each layout, are given the same calls. A chain is set, blocks are mined from the same
-  * transactions, and what the unified layout holds is held to the hash store: the same block at each height (its state
-  * root is in its hash), rows that are exactly the head's state, nothing in the hash store, and the same answers from
-  * the two methods that read a state. The blocks cross what a store of rows has to get right: a contract created with
-  * storage, a slot first written by a later transaction of a block, a storage trie that loses a leaf, a contract
-  * created onto an account that has storage and no code, a contract destroyed and paid again in one block.
+  * Two test-mode nodes, one on the unified layout and a reference that keeps the state of every block, are given the
+  * same calls. A chain is set, blocks are mined from the same transactions, and what the unified layout holds is held
+  * to the reference: the same block at each height (its state root is in its hash), rows that are exactly the head's
+  * state, nothing kept by its hash, and the same answers from the two methods that read a state. The blocks cross what
+  * a store of rows has to get right: a contract created with storage, a slot first written by a later transaction of a
+  * block, a storage trie that loses a leaf, a contract created onto an account that has storage and no code, a contract
+  * destroyed and paid again in one block.
   *
   * What the unified layout cannot do before its overlay is held too, as a refusal that leaves the datadir as it was: a
   * branch that outweighs the head, and a rewind to a block between the genesis and the head. And what it does in place
-  * of the hash store's overwrite: a second chain, or the first again, is set on a datadir that holds nothing of the
-  * chain before it.
+  * of an overwrite: a second chain, or the first again, is set on a datadir that holds nothing of the chain before it.
   */
 class TestServiceOnPositionsSpec
     extends ScalaTestWithActorTestKit
@@ -149,8 +149,9 @@ class TestServiceOnPositionsSpec
     accounts = accounts
   )
 
-  /** A test-mode node in memory, on the layout `guard` says: its storages, its position store when it has one, the
-    * services of test mode over them, and a pending-transactions manager that hands out what a test gave it.
+  /** A test-mode node in memory, on the unified layout or, without `guard`, the reference: its storages, its position
+    * store when it has one, the services of test mode over them, and a pending-transactions manager that hands out what
+    * a test gave it.
     */
   final private class Rig(
       guard: Boolean,
@@ -161,6 +162,9 @@ class TestServiceOnPositionsSpec
       // how many bytes of executed blocks a branch may keep pinned: the configured count when none
       pinnedCap: Option[Long] = None
   ) extends EphemBlockchainTestSetup:
+
+    // on the unified layout, or the reference, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
 
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = ForkBlockNumbers.Empty,
@@ -271,6 +275,11 @@ class TestServiceOnPositionsSpec
       txPoolHead = txPoolHead
     )(using IORuntime.global):
       override protected def headSettleWait: FiniteDuration = settleWait.get().getOrElse(super.headSettleWait)
+      override protected def setGenesis(genesisData: GenesisData): Either[JsonRpcError, Unit] =
+        if guard then super.setGenesis(genesisData)
+        else
+          loadGenesisWith(_.loadGenesisData(genesisData)(using node.blockchainConfig).get)
+          Right(())
     val service: TestService = newService()
 
     def run[A](response: ServiceResponse[A]): Either[JsonRpcError, A] = response.unsafeRunSync()(using IORuntime.global)
@@ -345,9 +354,9 @@ class TestServiceOnPositionsSpec
       if left == 0 then throw new java.io.IOException("the disk is full")
       super.update(dataSourceUpdates)
 
-  /** The state of `header` as the hash store of `reference` holds it, position by position. */
+  /** The state of `header` as `reference` holds it, position by position. */
   private def stateOf(reference: Rig, header: BlockHeader): Disk =
-    val nodes = new NodeStorage(reference.source)
+    val nodes = reference.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
@@ -364,7 +373,7 @@ class TestServiceOnPositionsSpec
     Seq(onHashes, onPositions).foreach(_.setChain(accounts) shouldBe Right(SetChainParamsResponse()))
     held()
 
-    /** The unified layout holds the head the hash store has, with its state as rows and nothing in the hash store. */
+    /** The unified layout holds the head the reference has, with its state as rows and no node by its hash. */
     def held(): Unit =
       val head = onPositions.head.header
       withClue(s"block ${head.number}: ") {
@@ -392,7 +401,7 @@ class TestServiceOnPositionsSpec
   private def keysOf(storage: StorageRangeResponse): Set[String] = storage.storage.values.map(_.key).toSet
   private def slot(key: Int): String = UInt256(key).toHexString
 
-  "Test mode on the unified layout" should "mine the chain the hash store mines, and hold each head as its rows" taggedAs
+  "Test mode on the unified layout" should "mine the chain the reference mines, and hold each head as its rows" taggedAs
     (UnitTest, ConsensusTest) in {
       val pair = new Pair(chainA)
       import pair.*
@@ -430,7 +439,7 @@ class TestServiceOnPositionsSpec
       accounts shouldBe onHashes.accountsAtHead
       accounts.addressMap.values.toSet should contain.allOf(sender.bytes, keeper.bytes, squatted.bytes)
 
-      // The state of a block below the head: the hash store holds it, and answers; the unified layout reads it from
+      // The state of a block below the head: the reference holds it, and answers; the unified layout reads it from
       // the changeset records, and answers the same (B-220), at every height
       onHashes.storageAt(contract, 2).map(keysOf) shouldBe Right(Set(slot(1), slot(2)))
       onHashes.accountsAt(2).map(_.addressMap.values.toSet.contains(contract.bytes)) shouldBe Right(false)
@@ -453,23 +462,25 @@ class TestServiceOnPositionsSpec
       val pair = new Pair(chainA)
       import pair.*
       step(Seq(transfer(0, Address(42), 9000), create(1), call(2, keeper, word(0xaa) ++ word(0xbb))))
-      val number = onHashes.head.header.number.value
-      val accounts = onHashes.accountsAt(number)
-      val storage = onHashes.storageAt(contract, number)
-      keysOf(storage.toOption.get) shouldBe Set(slot(0), slot(1), slot(2))
-      // Int.MaxValue + 1 once wrapped to a negative take, and the answer was empty
-      onHashes.accountsAt(number, Int.MaxValue) shouldBe accounts
-      onHashes.storageAt(contract, number, Int.MaxValue) shouldBe storage
-      // as geth: 0 or less is the most one call returns for accounts, and no entry for storage
-      onHashes.accountsAt(number, 0) shouldBe accounts
-      onHashes.accountsAt(number, -1) shouldBe accounts
-      val none = onHashes.storageAt(contract, number, 0).toOption.get
-      none.storage shouldBe empty
-      none.nextKey should not be empty
-      // a page of one has the next key
-      val one = onHashes.storageAt(contract, number, 1).toOption.get
-      one.storage should have size 1
-      one.nextKey should not be empty
+      Seq(onHashes, onPositions).foreach { node =>
+        val number = node.head.header.number.value
+        val accounts = node.accountsAt(number)
+        val storage = node.storageAt(contract, number)
+        keysOf(storage.toOption.get) shouldBe Set(slot(0), slot(1), slot(2))
+        // Int.MaxValue + 1 once wrapped to a negative take, and the answer was empty
+        node.accountsAt(number, Int.MaxValue) shouldBe accounts
+        node.storageAt(contract, number, Int.MaxValue) shouldBe storage
+        // as geth: 0 or less is the most one call returns for accounts, and no entry for storage
+        node.accountsAt(number, 0) shouldBe accounts
+        node.accountsAt(number, -1) shouldBe accounts
+        val none = node.storageAt(contract, number, 0).toOption.get
+        none.storage shouldBe empty
+        none.nextKey should not be empty
+        // a page of one has the next key
+        val one = node.storageAt(contract, number, 1).toOption.get
+        one.storage should have size 1
+        one.nextKey should not be empty
+      }
       TestService.MaxRangeResults shouldBe 256
       TestJsonMethodsImplicits.asCount(BigInt(2).pow(32) + 5) shouldBe Int.MaxValue
       TestJsonMethodsImplicits.asCount(BigInt(7)) shouldBe 7
@@ -496,7 +507,7 @@ class TestServiceOnPositionsSpec
     onPositions.pathState.clock.atRest should not be empty
     onPositions.cleared shouldBe cleared
 
-    // and the chain goes on from it, as it does on the hash store
+    // and the chain goes on from it, as the reference does
     step(Seq(transfer(0, Address(42), 1), call(1, Address(0xb2), word(4) ++ word(5))))
     keysOf(storageAt(Address(0xb2))) shouldBe Set(slot(2), slot(4))
   }
@@ -604,20 +615,14 @@ class TestServiceOnPositionsSpec
       twin.setChain(chainA) shouldBe Right(SetChainParamsResponse())
       twin.mine(Seq(transfer(0, Address(42), 9000))) shouldBe Right(MineBlocksResponse())
 
-      Seq(false, true).foreach { guard =>
-        withClue(s"guard = $guard: ") {
-          val rig = new Rig(guard)
-          rig.setChain(chainA) shouldBe Right(SetChainParamsResponse())
-          rig.node.blockQueue.enqueueBlock(twin.head, 0) should not be empty
-          val before = rig.everything
-          val mined = rig.mine(Seq(transfer(0, Address(42), 9000)))
-          // the hash store's answer is the one it always gave
-          if guard then mined.left.map(_.message).left.getOrElse("") should include("was not imported as the head")
-          else mined shouldBe Right(MineBlocksResponse())
-          rig.head.header.number.value shouldBe 0
-          rig.everything shouldBe before
-        }
-      }
+      val queued = new Rig(guard = true)
+      queued.setChain(chainA) shouldBe Right(SetChainParamsResponse())
+      queued.node.blockQueue.enqueueBlock(twin.head, 0) should not be empty
+      val unmined = queued.everything
+      val refusal = queued.mine(Seq(transfer(0, Address(42), 9000)))
+      refusal.left.map(_.message).left.getOrElse("") should include("was not imported as the head")
+      queued.head.header.number.value shouldBe 0
+      queued.everything shouldBe unmined
 
       // a head whose state is not the one the disk holds
       val rig = new Rig(guard = true)
@@ -642,7 +647,7 @@ class TestServiceOnPositionsSpec
     }
 
   // spec 018 C4e: a heavier branch is executed first, apart, and the head then moves to it with the state.
-  it should "keep a side block beside the head, and reorganise to the branch that outweighs it as the hash store does" taggedAs
+  it should "keep a side block beside the head, and reorganise to the branch that outweighs it as the reference does" taggedAs
     (UnitTest, ConsensusTest) in {
       // a branch of three blocks beside the chain, mined by a node that pays another miner
       val other = new Rig(guard = false)
@@ -1081,7 +1086,7 @@ class TestServiceOnPositionsSpec
       val before = onPositions.everything
       val cleared = onPositions.cleared
 
-      // the head, and a block above it: no block to take away; the pending transactions go, as on the hash store
+      // the head, and a block above it: no block to take away; the pending transactions go, as on the reference
       Seq(2L, 7L).foreach(to => onPositions.rewind(to) shouldBe Right(RewindToBlockResponse()))
       onPositions.everything shouldBe before
       onPositions.cleared shouldBe cleared + 2
@@ -1097,7 +1102,7 @@ class TestServiceOnPositionsSpec
       onPositions.putRecordBack(secondBlock, record)
       onPositions.everything shouldBe before
 
-      // with it: the head and the state move back to the block, as the hash store's head does by removing the block above
+      // with it: the head and the state move back to the block, as the reference's head does by removing the block above
       Seq(onHashes, onPositions).foreach(_.rewind(1) shouldBe Right(RewindToBlockResponse()))
       held()
       onPositions.head.header.hash shouldBe firstBlock.header.hash
@@ -1142,7 +1147,7 @@ class TestServiceOnPositionsSpec
       onPositions.head.header.hash shouldBe firstBlock.header.hash
       onPositions.rows shouldBe stateOf(onHashes, firstBlock.header)
 
-      // the hash store holds the state of every block: it rewinds to any
+      // the reference holds the state of every block: it rewinds to any
       onHashes.rewind(1) shouldBe Right(RewindToBlockResponse())
       onHashes.head.header.hash shouldBe firstBlock.header.hash
     }
@@ -1243,7 +1248,7 @@ class TestServiceOnPositionsSpec
       refused.result shouldBe None
       rig.everything shouldBe before
 
-      // and what it does is answered as it is on the hash store
+      // and what it does is answered
       val taken = rewind(2)
       taken.error shouldBe None
       taken.result shouldBe Some(JBool(true))

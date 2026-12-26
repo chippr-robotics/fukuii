@@ -10,7 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
@@ -235,7 +235,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
     // The control for the refusals above, on a node that holds its state in the hash layout: with 32 bytes the block
     // is stored and is the head.
     "commit a block with an extraData of exactly 32 bytes on the hash layout" taggedAs UnitTest in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
         onTheHashLayout
           .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
@@ -285,7 +285,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
     // an eth_subscribe newHeads listener saw the block twice (B-1224). On the unified layout the fork choice finds the
     // head already there and tells nothing, so the service's publish is the one.
     "publish the committed block once on the hash layout, where the fork choice has told the topic" taggedAs UnitTest in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         val asOnANode = new ForkChoiceManager(
           blockchainReader,
           blockchainWriter,
@@ -315,7 +315,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       )
 
     "answer -32603 on the hash layout when the fork choice refuses: the head, the pool and the events stay" taggedAs UnitTest in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         val refused: Either[JsonRpcError, CommitBlockResponse] =
           withForkChoice(inPlace = false)(Left(ForkChoiceManager.Refusal.NotHeld("refused by the test")))
             .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))

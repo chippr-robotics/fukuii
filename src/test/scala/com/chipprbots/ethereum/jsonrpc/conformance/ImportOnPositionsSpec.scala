@@ -38,17 +38,16 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * layout, through the node's own import path.
   *
   * The chain is the execution-apis test chain ([[RpcCompatNode]]): proof-of-work blocks, the merge, and every fork up
-  * to Amsterdam with its block access lists. It is imported three times, each through
+  * to Amsterdam with its block access lists. It is imported twice, each time through
   * `BlockExecution.executeAndValidateBlocks`, the path a synced block and a chain file take:
   *
   *   - on [[EveryStateReadable]], which keeps every block's state by its root: the reference;
-  *   - on the hash store, through the import path: what the guard being off must leave as it is;
   *   - on a datadir whose position store holds the genesis state, with the guard on.
   *
   * Every block validates against its header in each (state root, receipts root, gas used, logs bloom, requests hash,
-  * access-list hash), so the three agree on those by construction. What is held here beyond that is the disk: after
-  * each block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and
-  * the best block are that block, and its changeset record takes the rows back to the parent's.
+  * access-list hash), so the two agree on those by construction. What is held here beyond that is the disk: after each
+  * block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and the
+  * best block are that block, and its changeset record takes the rows back to the parent's.
   */
 class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
@@ -60,15 +59,15 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private trait Shared(source: EphemDataSource) extends EphemDataSourceComponent:
     override val dataSource: EphemDataSource = source
 
-  /** A node over `source`, on the hash store or, with `guard`, on the unified layout. */
-  private def nodeOver(source: EphemDataSource, guard: Boolean): RpcCompatNode =
+  /** A node over `source`, on the unified layout. */
+  private def nodeOver(source: EphemDataSource): RpcCompatNode =
     new RpcCompatNode:
       override lazy val storagesInstance
           : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
         new Shared(source) with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
-          override protected def statePathLive: Boolean = guard
+          override protected def statePathLive: Boolean = true
 
-  /** The genesis, loaded as the node loads it: onto the hash store, or committed to the unified layout. */
+  /** The genesis, loaded as the node loads it: committed to the unified layout. */
   private def loadGenesis(node: RpcCompatNode): BlockHeader =
     given BlockchainConfig = node.blockchainConfig
     GenesisDataLoader
@@ -120,7 +119,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private lazy val source = EphemDataSource()
   private lazy val onPositions: RpcCompatNode =
     referenceHead // the reference first: it says what each state is
-    nodeOver(source, guard = true)
+    nodeOver(source)
   private lazy val genesis: BlockHeader = loadGenesis(onPositions)
   private lazy val execution = importPath(onPositions)
   private def pathState = onPositions.storagesInstance.storages.pathStateStorage.get
@@ -395,25 +394,4 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       supplied should be > 0
       readersAsked shouldBe supplied
       readersGiven shouldBe supplied
-    }
-
-  // ─── The same path with the guard off ─────────────────────────────────────────────────────────────────────────────
-  "The import path on the hash store" should "import the same chain to the same head, as it did before" taggedAs
-    UnitTest in {
-      val node = nodeOver(EphemDataSource(), guard = false)
-      loadGenesis(node).hash shouldBe genesis.hash
-      val hashPath = importPath(node)
-      blocks.foreach { block =>
-        val (imported, error) = importOne(node, hashPath, block)
-        withClue(s"block ${block.header.number}: ") {
-          error shouldBe None
-          imported should have size 1
-        }
-      }
-      node.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(referenceHead.header.hash)
-      node.storagesInstance.storages.pathStateStorage shouldBe None
-      // nothing of the unified layout was written
-      PathStateTestKit.allRows(new PathNodeStorage(node.storagesInstance.dataSource)) shouldBe (Map.empty, Map.empty)
-      node.storagesInstance.storages.appStateStorage.getStateAnchor() shouldBe None
-      node.storagesInstance.storages.appStateStorage.getChangesetPrunedTo() shouldBe None
     }

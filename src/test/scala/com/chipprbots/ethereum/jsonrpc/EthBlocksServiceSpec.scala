@@ -15,7 +15,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
@@ -810,7 +810,7 @@ class EthBlocksServiceSpec
   it should "report nothing held on the hash layout while the head's state is not in the store" taggedAs (
     UnitTest,
     RPCTest
-  ) in (new TestSetup with EphemOnTheHashLayout:
+  ) in (new TestSetup with EveryStateReadable:
     def floor: StateFloor = StateFloor.of(storagesInstance.storages.pathStateStorage, blockchainReader)
     storagesInstance.storages.pathStateStorage shouldBe None
     // the genesis of the fixture: its state is held

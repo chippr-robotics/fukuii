@@ -1,9 +1,12 @@
 package com.chipprbots.ethereum.domain
 
+import org.apache.pekko.util.ByteString
+
 import com.chipprbots.ethereum.db.cache.AppCaches
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.*
+import com.chipprbots.ethereum.mpt.MptNode
 
 /** States a test makes by hand, their nodes by hash and in memory, every root readable: for a reader that belongs to no
   * node. No node keeps its state so.
@@ -17,6 +20,9 @@ final class StatesByHash(val nodes: NodeStorage = new NodeStorage(EphemDataSourc
 trait ReadsStatesByHash(states: StatesByHash) extends BlockchainReader:
   override def stateAt(header: BlockHeader): MptStorage = states.storage
   override def scratchStateAt(header: BlockHeader): MptStorage = states.storage
+  override def stateForRoot(root: ByteString): Option[MptStorage] = Some(states.storage)
+  override def getMptNodeByHash(hash: ByteString): Option[MptNode] =
+    states.nodes.get(hash).map(_ => states.storage.get(hash.toArray))
 
 /** The same with no storage behind it: a test overrides what else is read. */
 class ReaderOfStates(states: StatesByHash)

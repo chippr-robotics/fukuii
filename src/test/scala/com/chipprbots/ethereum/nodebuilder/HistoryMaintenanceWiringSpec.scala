@@ -8,7 +8,7 @@ import org.scalatest.time.Millis
 import org.scalatest.time.Seconds
 import org.scalatest.time.Span
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.db.storage.history.HistoryChain
@@ -34,28 +34,26 @@ class HistoryMaintenanceWiringSpec extends AnyFlatSpec with Matchers with Eventu
       .withValue("history.prune.compaction-pause", ConfigValueFactory.fromAnyRef("1ms"))
       .withValue("sync.do-snap-sync", ConfigValueFactory.fromAnyRef(false))
 
-  final private class WiredNode(layout: Boolean) extends StdNode(new InstanceConfig(wiredConfig)) with EphemOnLayout:
-    def pathLive: Boolean = layout
+  final private class WiredNode extends StdNode(new InstanceConfig(wiredConfig)) with EphemBlockchainTestSetup:
     override lazy val instanceConfig: InstanceConfig = new InstanceConfig(wiredConfig)
     override lazy val ioRuntime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
     implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
 
-  for pathLive <- EphemOnLayout.Both do
-    "The node builder" should s"give the SyncController the history settings of the configuration ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
-      val node = new WiredNode(pathLive)
-      val appState = node.storagesInstance.storages.appStateStorage
-      val chain = HistoryChain.seed(node.blockchainWriter, node.blockchainConfig.chainId.value, 12)
-      appState.recordHistoryCutoff(HistoryCutoff(6, chain(6).hash)).commitSync()
-      appState.putBestBlockInfo(BlockInfo(chain(12).hash, BigInt(6) + 90000)).commit()
-      appState.fastSyncDone().commit()
-      try
-        node.syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
-        eventually {
-          chain.slice(1, 6).foreach(b => node.storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe None)
-          appState.getHistoryPruneCursor() shouldBe None
-          appState.getHistoryCompactionPending() shouldBe None
-        }
-        chain.drop(6).foreach(b => node.storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
-      finally
-        val _ = node.classicSystem.terminate()
-    }
+  "The node builder" should "give the SyncController the history settings of the configuration" taggedAs UnitTest in {
+    val node = new WiredNode
+    val appState = node.storagesInstance.storages.appStateStorage
+    val chain = HistoryChain.seed(node.blockchainWriter, node.blockchainConfig.chainId.value, 12)
+    appState.recordHistoryCutoff(HistoryCutoff(6, chain(6).hash)).commitSync()
+    appState.putBestBlockInfo(BlockInfo(chain(12).hash, BigInt(6) + 90000)).commit()
+    appState.fastSyncDone().commit()
+    try
+      node.syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+      eventually {
+        chain.slice(1, 6).foreach(b => node.storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe None)
+        appState.getHistoryPruneCursor() shouldBe None
+        appState.getHistoryCompactionPending() shouldBe None
+      }
+      chain.drop(6).foreach(b => node.storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    finally
+      val _ = node.classicSystem.terminate()
+  }

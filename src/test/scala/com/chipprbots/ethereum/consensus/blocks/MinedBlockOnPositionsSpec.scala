@@ -8,7 +8,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
@@ -23,7 +22,6 @@ import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
@@ -45,7 +43,7 @@ import com.chipprbots.ethereum.utils.*
 import com.chipprbots.ethereum.vm.EvmConfig
 
 /** Spec 018 Track C, C3c (T103, T105, T111, T112): a proof-of-work block is PREPARED on the unified state layout from
-  * its parent's state under a layer of the build's own, to the block the hash store prepares, and import then computes
+  * its parent's state under a layer of the build's own, to the block the reference prepares, and import then computes
   * the state root the block carries.
   *
   * Two nodes, one on each layout, are given the same parent, transactions, ommers and clock, block after block. What
@@ -107,6 +105,8 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
       ethCompatibleStorage: Boolean = true,
       etcForks: Boolean = false
   ) extends EphemBlockchainTestSetup:
+    // the node on the unified layout, or the reference it is held to, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       etcForkSchedule = zeroAt.fold(EtcForkSchedule())(at => EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(at)))),
       forkBlockNumbers =
@@ -164,7 +164,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
       override def blockHeaderValidator: BlockHeaderValidator = powValidators.blockHeaderValidator
       override def signedTransactionValidator: SignedTransactionValidator = powValidators.signedTransactionValidator
 
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    loadGenesisWith(_.loadGenesisData())
 
     val clock = new Clock
     lazy val generator: TestBlockGenerator = mining.blockGenerator.withBlockTimestampProvider(clock)
@@ -214,13 +214,13 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
   private def ommerOf(of: BlockHeader, salt: Int): BlockHeader =
     of.copy(beneficiary = ByteString(Array.fill[Byte](20)(salt.toByte)), extraData = ByteString(s"ommer $salt"))
 
-  "A block prepared on the unified layout" should "be the block the hash store prepares, write nothing, and import to the root it carries" taggedAs
+  "A block prepared on the unified layout" should "be the block the reference prepares, write nothing, and import to the root it carries" taggedAs
     (UnitTest, ConsensusTest) in {
       init.size shouldBe 0x1b + runtime.length
       val onHashes = new Node(EphemDataSource(), guard = false)
       val onPositions = new Node(EphemDataSource(), guard = true)
       onPositions.head.header.hash shouldBe onHashes.head.header.hash
-      val nodes = new NodeStorage(onHashes.source)
+      val nodes = onHashes.scratchNodes
       val pathState = onPositions.storagesInstance.storages.pathStateStorage.get
       def stateOf(header: BlockHeader): Disk =
         val positions = RawTrieWalk.statePositions(
@@ -307,7 +307,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
   // Treasury is paid nothing (ECIP-1111's credit of a non-zero base fee is TreasuryBaseFeeSpec's) and the miner is paid
   // the whole price: a write to an account the block's transactions do not name, which the prepared block and its import
   // must make alike on both layouts. (Olympia's case, with a 1 gwei base fee to the Treasury, until spec 032 T060.)
-  "An Olympia Zero block prepared on the unified layout" should "be the block the hash store prepares, and pay the Treasury nothing" taggedAs
+  "An Olympia Zero block prepared on the unified layout" should "be the block the reference prepares, and pay the Treasury nothing" taggedAs
     (UnitTest, ConsensusTest) in {
       val onHashes = new Node(EphemDataSource(), guard = false, zeroAt = Some(1))
       val onPositions = new Node(EphemDataSource(), guard = true, zeroAt = Some(1))
@@ -343,14 +343,14 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
   // Spec 018 C6, T240 (forge): a private ETC-config net with Bastion and Olympia Zero at a low block, on the unified
   // layout (Olympia's until spec 032 T060). From genesis (the genesis then carries a base fee: `HefPostOlympia(0)`,
   // GenesisDataLoader) and from block 1; the base fee pinned at 0 whatever ECIP-1111's 1 gwei floor says; the Treasury
-  // paid nothing; with both settings of `ethCompatibleStorage`, which only a private net sets false. On each, the block the unified layout prepares is the hash store's, its import computes the
+  // paid nothing; with both settings of `ethCompatibleStorage`, which only a private net sets false. On each, the block the unified layout prepares is the reference's, its import computes the
   // root it carries, the disk is that root's state row for row, and no record of the chain is a tombstone.
   for
     zeroAt <- Seq(BigInt(0), BigInt(1))
     ethCompatible <- Seq(true, false)
   do
     s"A Bastion + Olympia Zero private net (both at block $zeroAt, eth-compatible storage $ethCompatible)" should
-      "prepare, on the unified layout, the blocks the hash store prepares, at the pinned base fee, paying the Treasury nothing" taggedAs
+      "prepare, on the unified layout, the blocks the reference prepares, at the pinned base fee, paying the Treasury nothing" taggedAs
       (UnitTest, ConsensusTest) in {
         val floor = BigInt(1000000000)
         val onHashes = new Node(EphemDataSource(), false, Some(zeroAt), floor, ethCompatible, etcForks = true)
@@ -367,7 +367,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
           genesis.extraFields shouldBe BlockHeader.HeaderExtraFields.HefEmpty
           genesis.baseFee shouldBe None
 
-        val nodes = new NodeStorage(onHashes.source)
+        val nodes = onHashes.scratchNodes
         val records = new ChangesetStorage(onPositions.source)
         def stateOf(header: BlockHeader): Disk =
           val positions = RawTrieWalk.statePositions(
@@ -419,7 +419,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
             tombstones += (if record.incomplete then 1 else 0)
           }
           info(
-            s"block ${prepared.header.number}: root ${prepared.header.stateRoot.toHexString} on both layouts, base fee " +
+            s"block ${prepared.header.number}: root ${prepared.header.stateRoot.toHexString}, base fee " +
               s"${prepared.header.baseFee.getOrElse(BigInt(0))}, gas used ${prepared.header.gasUsed.value}"
           )
           prepared
@@ -442,31 +442,27 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
 
   // The generator keeps the last blocks it prepared (the blocks, and no world: B-661), and that cache is no
   // longer where "pending" is read from (B-624): it is the node's PendingSource, which keeps one block built on the
-  // head, and only while the head and its generation are those it was built on. That holds on either layout, so the
-  // pending block is the source's on both, with its world; and with none it is no block, never the head.
-  "The pending block" should "be the source's block on both layouts, and no block, not the head, when there is none" taggedAs
+  // head, and only while the head and its generation are those it was built on. So the pending block is the source's,
+  // with its world; and with none it is no block, never the head.
+  "The pending block" should "be the source's block, and no block, not the head, when there is none" taggedAs
     UnitTest in {
-      Seq(false, true).foreach { guard =>
-        withClue(s"guard = $guard: ") {
-          val node = new Node(EphemDataSource(), guard)
-          def resolver(source: PendingSource): ResolveBlock = new ResolveBlock:
-            override def blockchain: Blockchain = node.blockchain
-            override def blockchainReader: BlockchainReader = node.blockchainReader
-            override def mining = node.mining
-            override def pendingSource: PendingSource = source
-          // with no pending block, "pending" is no block on both: not the head
-          resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
-            Left(ResolveBlock.PendingNotAvailable)
-          given BlockchainConfig = node.blockchainConfig
-          val mined = node.mining.blockGenerator
-          val built = mined.generateBlock(node.head, Nil, miner, mined.emptyX, None)
-          // what the generator holds is not what "pending" is
-          resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
-            Left(ResolveBlock.PendingNotAvailable)
-          val resolved = resolver(FixedPendingSource(built)).resolveBlock(BlockParam.Pending).toOption.get
-          resolved.block.header.hash shouldBe built.pendingBlock.block.header.hash
-          resolved.block.header.hash should not be node.head.header.hash
-          resolved.pendingState should not be empty
-        }
-      }
+      val node = new Node(EphemDataSource(), guard = true)
+      def resolver(source: PendingSource): ResolveBlock = new ResolveBlock:
+        override def blockchain: Blockchain = node.blockchain
+        override def blockchainReader: BlockchainReader = node.blockchainReader
+        override def mining = node.mining
+        override def pendingSource: PendingSource = source
+      // with no pending block, "pending" is no block: not the head
+      resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
+        Left(ResolveBlock.PendingNotAvailable)
+      given BlockchainConfig = node.blockchainConfig
+      val mined = node.mining.blockGenerator
+      val built = mined.generateBlock(node.head, Nil, miner, mined.emptyX, None)
+      // what the generator holds is not what "pending" is
+      resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
+        Left(ResolveBlock.PendingNotAvailable)
+      val resolved = resolver(FixedPendingSource(built)).resolveBlock(BlockParam.Pending).toOption.get
+      resolved.block.header.hash shouldBe built.pendingBlock.block.header.hash
+      resolved.block.header.hash should not be node.head.header.hash
+      resolved.pendingState should not be empty
     }

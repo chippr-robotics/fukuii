@@ -997,9 +997,11 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    (`inspect-plflip/*-failed-suites.txt` on dev-node); that list is the worklist. Migrate them, then drop the pins, then
    the key.
    **Done (2026-12-25):** the shared fixture, `EphemBlockchainTestSetup`, and the suites on it run on the unified layout,
-   and neither `application.conf` pins the key. What still runs on the hash store says so itself: `grep -rlE
-   "EphemOnTheHashLayout|HashLayoutStorages|statePathLive: Boolean = false" src/test src/it` is the list: sync
-   suites whose code still reads the hash store, comparisons of the two layouts, and cases of the hash layout's own. In
+   and neither `application.conf` pins the key. The suites that compared the layouts hold the unified
+   one to a reference, `EveryStateReadable`, in which every root stays readable (part 4b-1): the cases of the hash arms
+   of `ConsensusImpl`, the fork choice, the Engine API and the chain import run on it, and go with the arms (T283):
+   `grep -rlE "[eE]veryStateReadable|guard = false" src/test src/it`. What still builds the hash store itself:
+   `grep -rlE "HashLayoutStorages|ReferenceCount|getBackingStorage" src/test`. In
    `ledger/`: `ImportBatchAtomicitySpec`, `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`,
    `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
    that stops leaves no part of a block; a stored block has its state) needs a case on the unified layout.

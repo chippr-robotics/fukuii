@@ -60,7 +60,7 @@ object EestBuilderReplay:
   /** The fixture's genesis loaded on a fresh node, or why it could not be. */
   private def setUp(t: JValue): Either[Seq[String], Chain] =
     val env: EphemBlockchainTestSetup =
-      new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
+      new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     EestBlockchainReplay

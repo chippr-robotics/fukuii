@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
@@ -93,7 +93,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   // it, so that a branch the p2p import settles is never between the move and the counts: it would re-adopt or abandon
   // against an index the counts do not match yet. The move's own lock (promoteToCanonicalHead) covers the move alone.
   it should "take the reference counts that follow a move of the head under the head's lock" taggedAs UnitTest in (
-    new Fixture with EphemOnTheHashLayout:
+    new Fixture with EveryStateReadable:
       @volatile var countedUnderTheLock: List[Boolean] = Nil
       val recording: ReorgStateHandler = new com.chipprbots.ethereum.consensus.ReorgStateHandler:
         override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit =
@@ -111,7 +111,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   // A stop between the two then leaves a block counted that is not indexed, which only keeps nodes longer; never one
   // indexed that is not counted, whose nodes the prune would delete under the head.
   it should "put back the counts of what a move adopts before its write, and take out what it drops after" taggedAs UnitTest in (
-    new Fixture with EphemOnTheHashLayout:
+    new Fixture with EveryStateReadable:
       @volatile var bestAt: List[(String, Option[ByteString])] = Nil
       def best: Option[ByteString] = blockchainReader.getBestBlockHeader.map(_.hash.value)
       val recording: ReorgStateHandler = new com.chipprbots.ethereum.consensus.ReorgStateHandler:

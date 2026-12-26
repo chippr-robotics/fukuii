@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolver
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
@@ -21,7 +21,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class BlockImporterHeadLockSpec extends AnyFlatSpec with Matchers:
 
-  class Fixture extends EphemOnTheHashLayout:
+  class Fixture extends EveryStateReadable:
     private def weightOf(parent: Block, block: Block): ChainWeight =
       blockchainReader.getChainWeightByHash(parent.hash).getOrElse(ChainWeight.zero).increase(block.header)
 
