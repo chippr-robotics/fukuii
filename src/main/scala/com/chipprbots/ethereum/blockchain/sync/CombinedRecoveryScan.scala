@@ -16,7 +16,7 @@ import com.chipprbots.ethereum.mpt.MptVisitors.PathTrackingLeafWalkVisitor
   * (`evmCodeStorage`) and the contract storage-root node (`mptStorage`) per account leaf.
   *
   * Replaces the two independent full-trie walks of [[BytecodeRecoveryActor]] (codeHash present in evmCodeStorage?) and
-  * [[StorageRecoveryActor]] (storageRoot node present in MptStorage?), eliminating the redundant second RLP decode of
+  * the storage recovery's (storageRoot node present in MptStorage?), eliminating the redundant second RLP decode of
   * every node — the dominant CPU cost on a large chain. The per-leaf logic mirrors both legacy scans exactly so the
   * combined result is identical to running them separately.
   *

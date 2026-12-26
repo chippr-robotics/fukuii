@@ -1573,8 +1573,8 @@ object StorageRangeCoordinator:
   private[actors] case class StorageRequestTimedOut(requestId: BigInt) extends Command
   case object StorageCheckIdle extends WorkerMessage
 
-  /** Behavior factory (Group S3). SNAPSyncController (through `ChildFactories`) and StorageRecoveryActor, both Typed,
-    * spawn this as a child with `ctx.spawn` and hold a typed `ActorRef[Command]`. SRC spawns no child workers — it
+  /** Behavior factory (Group S3). SNAPSyncController (through `ChildFactories`), Typed, spawns this as a
+    * child with `ctx.spawn` and holds a typed `ActorRef[Command]`. SRC spawns no child workers — it
     * dispatches GetStorageRanges directly to `networkPeerManager` (the Typed NetworkPeerManagerActor).
     */
   def apply(
