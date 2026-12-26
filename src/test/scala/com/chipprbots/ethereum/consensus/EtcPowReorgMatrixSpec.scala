@@ -54,8 +54,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * execution gives) and stores it. Each block carries a call that writes `BLOCKHASH(parent)` into a storage slot, so
   * every branch has storage of its own, and some carry ommers, paid by the import. Each case then holds:
   *
-  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the same balances
-  *     at the head;
+  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the balances
+  *     that the blocks of that chain pay;
   *   - on the unified layout, the anchor is the head and the disk is the head's state row for row (the oracle's trie at
   *     that root, walked into positions), and no changeset record of any block is a tombstone.
   *
@@ -188,8 +188,12 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     val branch: List[Block] = s9 ++ s10 ++ s11
     importAll(branch) shouldBe BothReorganised
     headIs(s11.last, canonical = h.take(8) ++ branch)
-    // the miners of the abandoned blocks are paid as ommers: h9's and h10's
-    Seq(h(8), h(9)).foreach(o => paidAlike(s11.last, Address(o.header.beneficiary)))
+    // `Miner` sealed h1..h8, and h9 and h10, which are paid as ommers one block below the block that names them;
+    // `OtherMiner` sealed s9, s10 and s11, and has a thirty-second of the reward for each ommer
+    val fees: BigInt = h.take(8).map(_.header.gasUsed.value).sum
+    balanceOf(Miner, s11.last) shouldBe Reward * 8 + Reward * 7 / 8 * 2 + fees
+    balanceOf(OtherMiner, s11.last) shouldBe
+      Reward * 3 + Reward / 32 * 2 + branch.map(_.header.gasUsed.value).sum
 
   it should "leave an archive the state and the history of a node that only ever had that chain (B-1149)" taggedAs (
     UnitTest,
@@ -268,9 +272,11 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     mined.head.body.uncleNodesList shouldBe ommers
     hashes.importOne(mined.head) shouldBe a[BlockImportedToTop]
     unified.importOne(mined(1)) shouldBe a[BlockImportedToTop]
-    headIs(mined.head, canonical = h :+ mined.head, oracleHolds = false)
-    unifiedHoldsItsOwn(mined.head)
-    ommers.foreach(o => paidAlike(mined.head, Address(o.beneficiary)))
+    // the root the block carries is the one its execution on the oracle gives, and the disk is that state
+    oracle.holds(mined.head)
+    headIs(mined.head, canonical = h :+ mined.head)
+    // the ommers, of heights 6 and 5, are `OtherMiner`'s: one and two blocks below the block that names them
+    balanceOf(OtherMiner, mined.head) shouldBe Reward * 7 / 8 + Reward * 6 / 8
 
   // A proposer run on a parent the head leaves during the build (`SettledHeadBuild`, B-293). On the unified layout the
   // build is not kept and is made again on the new head; on the reference the generation never moves and the block
@@ -303,13 +309,14 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     onOldParent.header.parentHash shouldBe h.last.hash
     unifiedParent.hash shouldBe heavier.last.hash
     onNewHead.header.parentHash shouldBe heavier.last.hash
-    // the block the unified layout built again is the one the reference builds on that head
-    hashes.mine(heavier.last, Nil).hash shouldBe onNewHead.hash
+    // the block the unified layout built again carries the root its execution on that head gives
+    oracle.holds(onNewHead)
+    onNewHead.body.transactionList shouldBe Seq(recordParent(heavier.last))
 
     importOne(onNewHead) shouldBe BothImported
     // the stale block, on the old head, is the lighter branch now on both
     both(_.importOne(onOldParent)) shouldBe (BlockEnqueued, BlockEnqueued)
-    headIs(onNewHead, canonical = h.take(7) ++ heavier :+ onNewHead, oracleHolds = false)
+    headIs(onNewHead, canonical = h.take(7) ++ heavier :+ onNewHead)
 
   // T240's MESS case: Olympia re-opens ECBP-1100 (`reactivationBlock`). On real storage the common block's header is
   // there, and the verdict is the rule's, on both layouts: a heavier branch 30 blocks deep that does not meet the
@@ -500,10 +507,10 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
       case (_: ChainReorganised, _: ChainReorganised)     => BothReorganised
       case other                                          => Differ(other)
 
-    /** Both nodes are on `head`, with `canonical` (above genesis) as their index and the same balances at the head; on
+    /** Both nodes are on `head`, with `canonical` (above genesis) as their index and the balances those blocks pay; on
       * the unified layout the anchor is the head, the disk its state, and no record a tombstone.
       */
-    def headIs(head: Block, canonical: List[Block], oracleHolds: Boolean = true): Unit =
+    def headIs(head: Block, canonical: List[Block]): Unit =
       nodes.foreach { node =>
         withClue(s"${node.layout}: ") {
           node.bestHash shouldBe head.hash
@@ -511,28 +518,30 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
           node.indexed(head.number.value + 1) shouldBe None
         }
       }
-      (Seq(Miner, OtherMiner, SenderAddress, BlockhashRecorder) ++ canonical.map(b =>
-        Address(b.header.beneficiary)
-      )).distinct
-        .foreach(paidAlike(head, _))
-      if oracleHolds then unifiedHolds(head) else unifiedHoldsItsOwn(head)
+      canonical.last.hash shouldBe head.hash
+      nodes.foreach { node =>
+        withClue(s"${node.layout}, paid by the chain: ") {
+          Seq(Miner, OtherMiner).foreach(who =>
+            withClue(s"$who: ")(node.balanceAt(head, who) shouldBe paidBy(canonical, who))
+          )
+          // the sender pays the gas of its one call a block, at a price of 1
+          node.balanceAt(head, SenderAddress) shouldBe BigInt(10).pow(20) - canonical.map(_.header.gasUsed.value).sum
+        }
+      }
+      unifiedHolds(head)
       unified.storagesInstance.storages.pathStateStorage.get.anchor shouldBe Some(refOf(head.header))
       tombstones shouldBe 0
       info(s"head ${head.number}: root ${head.header.stateRoot.toHexString} on both layouts, tombstones $tombstones")
 
-    def paidAlike(head: Block, who: Address): Unit =
-      withClue(s"$who at block ${head.number}: ") {
-        unified.blockchainReader
-          .accountAt(head.header, who) shouldBe hashes.blockchainReader.accountAt(head.header, who)
-      }
+    /** What `who` holds at `head` on each node, which is one amount. */
+    def balanceOf(who: Address, head: Block): BigInt =
+      nodes.map(_.balanceAt(head, who)).distinct match
+        case Seq(one) => one
+        case several  => fail(s"$who has $several at block ${head.number}")
 
     /** The unified layout's disk is `head`'s state, as the oracle holds it. */
     def unifiedHolds(head: Block): Unit =
       PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(oracle, head.header)
-
-    /** The same, from the reference's node: for a block the oracle did not seal. */
-    def unifiedHoldsItsOwn(head: Block): Unit =
-      PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(hashes, head.header)
 
     /** The changeset records of the blocks offered to the unified layout that are tombstones. */
     def tombstones: Int =
@@ -559,6 +568,27 @@ object EtcPowReorgMatrixSpec:
   val SenderKeyPair: AsymmetricCipherKeyPair =
     keyPairFromPrvKey(BigInt(1, Hex.decode("f3202185c84325302d43887e90a2e23e7bc058d0450bb58ef2f7585765d7d48b")))
   val SenderAddress: Address = Address(SenderKeyPair)
+  /** The block reward of the first era (ECIP-1017). */
+  val Reward: BigInt = BigInt(5) * BigInt(10).pow(18)
+
+  /** What the blocks of `chain`, from genesis, pay `who`: the reward and the fees (at a gas price of 1) of each it
+    * sealed, a thirty-second of the reward for each ommer it named, and for each ommer of its own an eighth less a block
+    * of distance.
+    */
+  def paidBy(chain: List[Block], who: Address): BigInt =
+    chain.map { block =>
+      val ommers = block.body.uncleNodesList
+      val sealing =
+        if Address(block.header.beneficiary) == who then
+          Reward + Reward / 32 * ommers.size + block.header.gasUsed.value
+        else BigInt(0)
+      val asOmmer = ommers
+        .filter(ommer => Address(ommer.beneficiary) == who)
+        .map(ommer => Reward * (8 - (block.header.number.value - ommer.number.value)) / 8)
+        .sum
+      sealing + asOmmer
+    }.sum
+
   val Miner: Address = Address(0x6d696e)
   val OtherMiner: Address = Address(0x6f746872)
 
@@ -665,6 +695,15 @@ object EtcPowReorgMatrixSpec:
         blockchainWriter.storeBlockByHashOnly(block).commit()
       )
 
+    /** Executes a block a node made: its header carries the root and the gas this gives, and its state is held here. */
+    def holds(block: Block): Unit =
+      blockExecution.executeBlockNoValidation(block) match
+        case Right((_, gasUsed, stateRoot)) =>
+          if stateRoot != block.header.stateRoot.value || gasUsed != block.header.gasUsed.value then
+            throw new IllegalStateException(s"block ${block.number} carries another root or gas than its execution gives")
+          blockchainWriter.storeBlockByHashOnly(block).commit()
+        case Left(error) => throw new IllegalStateException(s"the oracle could not execute ${block.number}: $error")
+
     /** A child of `parent` whose header commits to a state root no execution gives. */
     def invalidChild(parent: Block, difficulty: BigInt): Block =
       val valid = seal(parent, difficulty, 0x7f, OtherMiner, Nil)
@@ -739,6 +778,8 @@ object EtcPowReorgMatrixSpec:
     def head: Block = blockchainReader.getBestBlock.get
     def bestHash: BlockHash = BlockHash(storagesInstance.storages.appStateStorage.getBestBlockInfo().hash)
     def indexed(number: BigInt): Option[BlockHash] = blockchainReader.getBlockHeaderByNumber(number).map(_.hash)
+    def balanceAt(block: Block, who: Address): BigInt =
+      blockchainReader.accountAt(block.header, who).fold(BigInt(0))(_.balance.toBigInt)
 
     /** The block this node's generator prepares on `parent`, with the sender's next call and `ommers`. */
     def mine(parent: Block, ommers: Seq[BlockHeader]): Block =
