@@ -715,9 +715,9 @@ private[vm] object StepDigestEthPrograms:
           calling(STATICCALL, Reader),
           bogota,
           prepare = framed(mode = Frame.ModeProof)
-        )(frameHalts),
+        )(_.error shouldBe Some(FrameHalt("instruction 0xfa in the pure context"))),
         Case("SLOAD in the pure context", on(SLOAD, SetSlot), bogota, prepare = framed(mode = Frame.ModeProof))(
-          frameHalts
+          _.error shouldBe Some(FrameHalt("instruction 0x54 in the pure context"))
         ),
         Case(
           "CALL of a protocol verifier",
@@ -921,29 +921,42 @@ private[vm] object StepDigestEthPrograms:
 
   private val inPureContext: PC => PC = framed(mode = Frame.ModeProof)
 
-  /** The halt is made before the charge, so the gas is as it was; the result then has none. The reason has its prefix
-    * twice ("0x0x30"): `OpCode.execute` writes one before `UInt256.toHexString`, which writes its own.
+  /** The halt is made before the charge, so the gas is as it was; the result then has none. The reason names the
+    * instruction as the other halts do, `0x` and two digits (B-1183: it read "0x0x30", `OpCode.execute` writing one
+    * prefix before `UInt256.toHexString`, which writes its own). `byte` is written out here, not formatted from the
+    * opcode, so that the text is what is pinned.
     */
-  private def forbidden(op: OpCode, gas: BigInt)(s: PS): Assertion =
-    s.error shouldBe Some(FrameHalt(s"instruction 0x${u(op.code & 0xff).toHexString} in the pure context"))
+  private def forbidden(byte: String, gas: BigInt)(s: PS): Assertion =
+    s.error shouldBe Some(FrameHalt(s"instruction $byte in the pure context"))
     s.stack.size shouldBe 0
     s.gas shouldBe gas
     s.toResult.gasRemaining shouldBe BigInt(0)
 
   private val pureHalts: Seq[Case] =
     // 0x44 has the name it had before EIP-4399
-    Seq[OpCode](ADDRESS, ORIGIN, CALLER, GASPRICE, COINBASE, TIMESTAMP, NUMBER, DIFFICULTY, GASLIMIT, CHAINID, SLOTNUM)
-      .map { op =>
-        val name = if op == DIFFICULTY then "PREVRANDAO" else s"$op"
-        Case(s"$name in the pure context", asm(ops(op)), bogota, gas = 1_000, prepare = inPureContext)(
-          forbidden(op, gas = 1_000)
-        )
-      }
+    Seq[(OpCode, String)](
+      ADDRESS -> "0x30",
+      ORIGIN -> "0x32",
+      CALLER -> "0x33",
+      GASPRICE -> "0x3a",
+      COINBASE -> "0x41",
+      TIMESTAMP -> "0x42",
+      NUMBER -> "0x43",
+      DIFFICULTY -> "0x44",
+      GASLIMIT -> "0x45",
+      CHAINID -> "0x46",
+      SLOTNUM -> "0x4b"
+    ).map { (op, byte) =>
+      val name = if op == DIFFICULTY then "PREVRANDAO" else s"$op"
+      Case(s"$name in the pure context", asm(ops(op)), bogota, gas = 1_000, prepare = inPureContext)(
+        forbidden(byte, gas = 1_000)
+      )
+    }
 
   private val pureContext: Seq[Case] = pureHalts ++ Seq(
     // it costs 2; out of gas would leave 0
     Case("ADDRESS in the pure context, one gas short", asm(ops(ADDRESS)), bogota, gas = 1, prepare = inPureContext)(
-      forbidden(ADDRESS, gas = 1)
+      forbidden("0x30", gas = 1)
     ),
     Case(
       "constant-cost instructions that the pure context allows",
