@@ -273,8 +273,7 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       a[LayerInconsistent] should be thrownBy storage.forOwner(made.owner).getAt(made.path, kec256(other.toArray))
 
       // A row that is not there, where the records say nothing: the anchor's disk has a hole, and this state holds
-      // there what the anchor's does. A missing node; and with no position to write a fetched node to, since the row
-      // is the anchor's.
+      // there what the anchor's does. A missing node, at the position the anchor's root names it at too (B-1184).
       val untouched = chain
         .rowsOf(refs(1), owner(carol))
         .collectFirst {
@@ -286,7 +285,7 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       chain.source.update(chain.rows.rowUpdates(Map(untouched._1 -> None)))
       val hole = the[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException] thrownBy
         storage.forOwner(untouched._1.owner).getAt(untouched._1.path, kec256(untouched._2.toArray))
-      hole.location shouldBe None
+      hole.location shouldBe Some(untouched._1.hp)
       // the anchor's own view says where
       val atHead = the[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException] thrownBy
         chain.state
@@ -298,6 +297,11 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       // what the records give is the view's whatever the disk does: a wrong node there is no stale read after a move
       chain.state.clock.inFlight(StateMove(refs.last, Map.empty))(())
       a[LayerInconsistent] should be thrownBy storage.forOwner(held.owner).getAt(held.path, kec256(other.toArray))
+      // and a hole met after a move names no position: the row may be another state's by now
+      val moved = the[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException] thrownBy
+        storage.forOwner(untouched._1.owner).getAt(untouched._1.path, kec256(untouched._2.toArray))
+      moved shouldBe a[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.Unplaced]
+      moved.location shouldBe None
     }
 
   "The blocks behind the anchor" should "be those its records lead back to: none across a tombstone, none the records have left, none too far" taggedAs

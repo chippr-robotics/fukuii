@@ -170,7 +170,7 @@ class StateNodeFetcher(
         ByteStringUtils.hash2string(req.hash),
         req.attempts
       )
-      req.replyTo ! FetchedStateNode(Seq.empty)
+      req.replyTo ! new BlockFetcher.NoStateNode(req.hash)
       requester = None
     else
       requester = Some(req.copy(attempts = nextAttempt))
@@ -355,7 +355,7 @@ class StateNodeFetcher(
             paths.isDefined
           )
           requester.foreach { req =>
-            req.replyTo ! FetchedStateNode(Seq.empty)
+            req.replyTo ! new BlockFetcher.NoStateNode(req.hash)
             requester = None
           }
 

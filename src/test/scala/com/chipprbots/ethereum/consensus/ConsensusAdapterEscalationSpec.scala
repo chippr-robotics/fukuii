@@ -668,8 +668,8 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
     rig.escalated shouldBe empty
   }
 
-  // spec 018 C5b: a hole that names its position (a view of the rows alone says it) is fetched by it and written there
-  // by repairNodeAt, as on the hash layout; a hole of a layered view names none and stays a fault of this node
+  // spec 018 C5b: a hole that names its position (`StateView.placesAHole` says when) is fetched by it and written there
+  // by repairNodeAt, as on the hash layout; one that names none stays a fault of this node
   it should "leave a node missing at a known position to be fetched by it, on the unified layout" taggedAs UnitTest in {
     val onPositions = new com.chipprbots.ethereum.db.storage.pathstate.CanonicalChainOnPositions()
     val hash = ByteString(Array.fill[Byte](32)(9))
@@ -696,8 +696,8 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  // forge, B-291: a hole of a view with layers over the rows names no position, on purpose (`Unplaced`, which the trie's
-  // traversal leaves unlocated), so it stays a fault of this node however it is rewrapped
+  // forge, B-291: a hole of a view whose rows are not the anchor's names no position, on purpose (`Unplaced`, which the
+  // trie's traversal leaves unlocated), so it stays a fault of this node however it is rewrapped
   it should "tell a node missing from a view with layers as a fault of this node, whichever way it is rewrapped" taggedAs UnitTest in {
     import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.*
     val onPositions = new com.chipprbots.ethereum.db.storage.pathstate.CanonicalChainOnPositions()

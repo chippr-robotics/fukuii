@@ -984,7 +984,12 @@ object BlockFetcher:
 
   sealed trait FetchResponse
   final case class PickedBlocks(blocks: NonEmptyList[Block]) extends FetchResponse
-  final case class FetchedStateNode(nodes: Seq[ByteString]) extends FetchResponse
+  sealed case class FetchedStateNode(nodes: Seq[ByteString]) extends FetchResponse
+
+  /** The fetch of the node or code of hash `wanted` ended with nothing. A [[FetchedStateNode]] with no node, equal to
+    * one and matched like one, that says which fetch it ends: by the time it is read another may have taken its place.
+    */
+  final class NoStateNode(val wanted: ByteString) extends FetchedStateNode(Nil)
 
   /** A [[FetchBranch]] of the branch with this tip ended without its blocks being picked. */
   final case class BranchFetchEnded(tip: BlockHash, why: BranchFetchEnded.Why) extends FetchResponse

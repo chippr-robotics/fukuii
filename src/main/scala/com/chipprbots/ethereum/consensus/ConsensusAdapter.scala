@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.DuplicateBlock
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
 import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeAfterAMove
+import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeBesideTheHead
 import com.chipprbots.ethereum.blockchain.sync.regular.StateFaultAfterAMove
 import com.chipprbots.ethereum.blockchain.sync.regular.UnknownParent
 import com.chipprbots.ethereum.consensus.Consensus.BranchExecutionFailure
@@ -35,6 +36,7 @@ import com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranchPartially
 import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
+import com.chipprbots.ethereum.consensus.Consensus.MissingNodeUnderABranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranchPartially
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
@@ -237,9 +239,10 @@ class ConsensusAdapter(
         // On the unified layout a node missing from the held state with no position to say is a fault of this node, not
         // a hole to fetch: the fetch writes the hash-keyed store, which this layout never reads, and the same block
         // would fail again (spec 018 C5a part 10, forge). It is told as any state fault is, and counted towards the
-        // escalation. One that names its position is fetched by it and written there by `repairNodeAt` (C5b): a view of
-        // the rows alone says it. A view with layers over the rows names none, on purpose (`PathMptStorage` throws a
-        // `MerklePatriciaTrie.Unplaced` one, which the trie's traversal leaves unlocated), and that stays a fault.
+        // escalation. One that names its position is fetched by it and written there by `repairNodeAt` (C5b): a view
+        // whose rows are the anchor's says it, through layers or not (`StateView.placesAHole`, B-1184). Any other
+        // names none, on purpose (`PathMptStorage` throws a `MerklePatriciaTrie.Unplaced` one, which the trie's
+        // traversal leaves unlocated), and that stays a fault.
         // One that is fetched and cannot be repaired does not loop through here for ever: the importer tells the feed
         // of it once its exhausts reach their threshold ([[holeNotRepaired]]). Missing contract code is fetched by its
         // hash into the code store, which both layouts share (vault).
@@ -350,6 +353,11 @@ class ConsensusAdapter(
           // A branch hanging from a block this node does not have is an orphan too (see evaluateBranchBlock), whichever
           // way it arrived: right after SNAP hand-off a fetched batch can start above the best block (#1683).
           if Consensus.isUnknownParent(error) then UnknownParent else BlockImportFailed(error)
+        // The node is fetched before this node's state is said to be at fault, so the escalation's feed is not told
+        // here: it is told by the importer, once the fetch has ended with nothing (`holeNotRepaired`)
+        case hole: MissingNodeUnderABranch =>
+          hole.branch.foreach(blockQueue.enqueueBlock(_))
+          new MissingNodeBesideTheHead(hole.reason, newBranch, hole.stateRoot)
         case ConsensusErrorDueToMissingNode(blocksToEnqueue, reason, imported) =>
           blocksToEnqueue.foreach(blockQueue.enqueueBlock(_))
           madeTheHead(imported.map(_.block))

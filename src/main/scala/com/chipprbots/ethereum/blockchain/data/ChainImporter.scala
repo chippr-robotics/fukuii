@@ -10,6 +10,7 @@ import cats.effect.unsafe.IORuntime
 import scala.jdk.CollectionConverters.*
 
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
+import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedDueToMissingNode
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
@@ -281,6 +282,10 @@ class ChainImporter(
           // kept. Never met on the hash layout, where no such fault is thrown.
           log.error(s"Chain import: block $blockNum was not executed on this node's own state: ${fault.getMessage}")
           LenientOutcome.Failed
+        case BlockImportFailedDueToMissingNode(missing, _) =>
+          // no verdict on the block either: this node's own state has a hole, and an import from a file fetches nothing
+          log.error(s"Chain import: block $blockNum was not executed, this node's state misses a node: $missing")
+          LenientOutcome.Failed
         case other =>
           log.error(s"Chain import: block $blockNum rejected by fork choice — $other")
           LenientOutcome.Failed
@@ -434,6 +439,9 @@ class ChainImporter(
         LenientOutcome.Failed
       case Consensus.BranchExecutionFailure(_, _, error) =>
         log.error(s"Chain import: block $number failed — $error")
+        LenientOutcome.Failed
+      case Consensus.ConsensusErrorDueToMissingNode(_, missing, _) =>
+        log.error(s"Chain import: block $number was not executed, this node's state misses a node: $missing")
         LenientOutcome.Failed
       case other =>
         log.error(s"Chain import: block $number was not adopted — $other")
