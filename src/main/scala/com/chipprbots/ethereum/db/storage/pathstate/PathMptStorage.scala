@@ -26,7 +26,8 @@ import com.chipprbots.ethereum.vm.ImportProfile
   * state names no trie and is refused: a path starts at its own trie's root.
   *
   * '''Reads.''' `getAt(path, hash)` asks the layer first, by hash, and then the view, by position:
-  *   - no row there: `MissingNodeException`, with the path as its location;
+  *   - no row there: `MissingNodeException`, with the path as its location where the row that is missing is the
+  *     anchor's ([[StateView.placesAHole]]), and [[MerklePatriciaTrie.Unplaced]] otherwise;
   *   - a row that hashes to `hash`: the node. Bytes that pass the hash and do not decode are a `CorruptNodeException`;
   *   - a row that is another node: `CorruptNodeException` when this is the view of what is on disk and nothing has
   *     moved since it was made, and [[StaleStateViewException]] otherwise. Which of the two is decided '''after''' the
@@ -148,11 +149,12 @@ final class PathMptStorage private (
         )
       case (None, _) =>
         // No row where neither a layer nor the records say anything: this state holds there what the base holds, and
-        // the base's disk has a hole. It is a missing node. It is said with its position only on a view of the rows
-        // alone: what is fetched for a position is written to that row, and the row is the anchor's (beacon).
+        // the base's disk has a hole. It is a missing node. What is fetched for a position is written to that row, and
+        // the row is the anchor's (beacon): it is said with its position only where the base is the anchor, now that
+        // the row was read (B-1184).
         throw (
-          if view.layered then new MissingNodeException(ByteString(hash)) with MerklePatriciaTrie.Unplaced
-          else new MissingNodeException(ByteString(hash)).withLocation(position.hp)
+          if view.placesAHole then new MissingNodeException(ByteString(hash)).withLocation(position.hp)
+          else new MissingNodeException(ByteString(hash)) with MerklePatriciaTrie.Unplaced
         )
       case (Some(encoded), source) =>
         if Arrays.equals(kec256(encoded), hash) then decoded(position, encoded, hash)

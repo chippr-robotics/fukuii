@@ -2211,7 +2211,7 @@ hashes to what is wanted is returned whatever the epoch did, since content is fi
 read is made again (at most 8 times), and then the root is checked again at `H`. Root gone: `StaleStateViewException`, and the caller
 asks anew. Root still there and the epoch at rest: the history has a hole or a damaged row.
 A fault of a history view is **never** a `CorruptNodeException` and never a `MissingNodeException` with a position. Those lead to a
-delete or a repair of the *anchor's* row (7.5), and this one is another state's. It is `Unplaced`, as on any layered view, logged at
+delete or a repair of the *anchor's* row (7.5), and this one is another state's. It is `Unplaced`, as on any view whose rows are not the anchor's (`StateView.placesAHole`, B-1184), logged at
 ERROR as `[STATE-HISTORY]`. One exception: where the live row answered (step 3) and is absent, on a state that began with a sync, it is most likely
 a hole the hand-off left (I), which the audit repairs. That is logged as a hole and not as damage of the history. **One such hole is never repaired** (B3): in a storage
 trie that a later block replaced before anything read the hole. A repair is made only where the *anchor's* root names the node (`underAnchor`, 7.5), and after
