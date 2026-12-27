@@ -1311,8 +1311,12 @@ class ChainDownloader private (
               val seals = headerChainCheck.sealPositions(usable, targetBlock)
               // spec 018 C9 d4: the configured hash at the history cutoff, read in this message
               val cutoff = appStateStorage.getHistoryCutoff()
+              // This thread checks the headers in order and waits for a seal a worker has begun (B-1246): it waits less
+              // than it computed before, and no other message is handled between the check and the commit
               val CheckedRun(accepted, _, failure) =
-                checkRun(peer, usable, tip, tipWeight, cutoff)((i, _) => seals(i))
+                headerChainCheck.withSealsAhead(usable, seals) {
+                  checkRun(peer, usable, tip, tipWeight, cutoff)((i, _) => seals(i))
+                }
               val valid = if failure.isDefined && headerChainCheck.validatesChain then 0 else accepted
               // B-307: asked of the headers that passed, so that a header no chain has is its peer's fault and
               // begins no wait for the branch (forge)

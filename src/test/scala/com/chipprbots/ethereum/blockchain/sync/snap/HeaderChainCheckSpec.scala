@@ -191,6 +191,34 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
       HeaderChainCheck.LinkOnly
   }
 
+  // B-1246: a chain's check computes the sampled seals ahead with the import's prewarm, which holds real Ethash caches
+  it should "give the results of the plain check on real headers across ECIP-1099, their seals computed ahead" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val check = HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator)
+    val boundary = acrossEcip1099.indexWhere(_.number.value == 2_520_000)
+    boundary should be > 1
+    boundary should be < acrossEcip1099.size - 1
+    def resultsOf(headers: IndexedSeq[BlockHeader]) =
+      check.withSealsAhead(headers.tail, IndexedSeq.fill(headers.size - 1)(true))(checkRun(check, headers, seal = true))
+    def withBadSealAt(i: Int): IndexedSeq[BlockHeader] =
+      acrossEcip1099.updated(i, acrossEcip1099(i).copy(nonce = ByteString(Array.fill(8)(1.toByte))))
+
+    // Only the epoch before the boundary has its light cache at first: the seals after it are computed in turn, and
+    // build theirs. The second time both are held.
+    check.check(acrossEcip1099(1), acrossEcip1099(0), checkSeal = true) shouldBe Right(BlockHeaderValid)
+    (1 to 2).foreach(_ => resultsOf(acrossEcip1099).filter(_._2.isLeft) shouldBe empty)
+
+    Seq(boundary - 1, boundary, acrossEcip1099.size - 1).foreach { i =>
+      val headers = withBadSealAt(i)
+      val results = resultsOf(headers)
+      results shouldBe checkRun(validated(), headers, seal = true)
+      results.collectFirst { case (number, Left(error)) => number -> error } shouldBe
+        Some(headers(i).number.value -> HeaderPoWError)
+    }
+  }
+
   "HeaderChainCheck.LinkOnly" should "accept every header and check no seal" taggedAs UnitTest in {
     val altered = fromGenesis(10).copy(difficulty = Difficulty(BigInt(1)))
     HeaderChainCheck.LinkOnly.check(altered, fromGenesis(9), checkSeal = true) shouldBe Right(BlockHeaderValid)
