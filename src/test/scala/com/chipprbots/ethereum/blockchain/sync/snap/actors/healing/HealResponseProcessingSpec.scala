@@ -13,6 +13,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
+import com.chipprbots.ethereum.blockchain.sync.snap.HealedOwners
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
@@ -86,6 +87,7 @@ private class StubHealResponseProcessingState(
   val heldNodes: HeldNodeSet = new HeldNodeSet()
   val activeRequests: mutable.Map[BigInt, ActiveRequest] = mutable.Map.empty
   var totalNodesHealed: Int = 0
+  val healedOwners: HealedOwners = new HealedOwners()
   var crossRootHealCount: Long = 0L
   val healAttempts: mutable.Map[ByteString, Int] = mutable.Map.empty
   var totalBytesReceived: Long = 0L

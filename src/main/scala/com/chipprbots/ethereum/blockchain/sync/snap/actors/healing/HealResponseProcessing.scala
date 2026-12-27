@@ -6,6 +6,7 @@ import scala.collection.mutable
 
 import org.bouncycastle.util.encoders.Hex
 
+import com.chipprbots.ethereum.blockchain.sync.snap.HealedOwners
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.ActiveRequest
@@ -37,6 +38,7 @@ private[actors] trait HealResponseProcessingState:
   def heldNodes: HeldNodeSet
   def activeRequests: mutable.Map[BigInt, ActiveRequest]
   var totalNodesHealed: Int
+  def healedOwners: HealedOwners
   var crossRootHealCount: Long
   def healAttempts: mutable.Map[ByteString, Int]
   var totalBytesReceived: Long
@@ -205,7 +207,11 @@ private[actors] trait HealResponseProcessing extends HealCompletionApi:
             val filled = healRequests.waitingOn(nodeHash)
             val failuresBefore = readFailures.getOrElse(nodeHash, 0)
             val giveUp = failuresBefore + 1 >= TrieNodeHealingCoordinator.MaxConsecutiveReadFailures
-            val readFailed = filled.count(request => !fillRequest(request, nodeData, giveUp))
+            val readFailed = filled.count { request =>
+              val filledHere = fillRequest(request, nodeData, giveUp)
+              if filledHere then healedOwners.healed(request.pathset)
+              !filledHere
+            }
             if readFailed > 0 then readFailures(nodeHash) = failuresBefore + 1 else readFailures.remove(nodeHash): Unit
             // spec 022 review hunter W1-r2, forge W1: every request that waited on the hash was just filled, so one still
             // waiting was put back after a failed read. It needs a fetch of its own: the one that came back is spent, and
