@@ -14,10 +14,10 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
   * in one RocksDB batch (B-1244), as the storage download does (#1533). One write per node took a WAL record and the
   * database's write lock for each, and held the coordinator's thread for most of the account phase.
   *
-  * The batch holds the same keys and values in the same order as the single writes did. [[flushEmitted]] commits it: the
-  * coordinator calls it at the end of every stored chunk, so the buffer never outlives a message and holds one chunk's
-  * nodes at most, and nothing that says "stored" (progress count, cursor snapshot, completion) comes before the write.
-  * `commit`, `suspend` and `reset` commit what is left with their own writes.
+  * The batch holds the same keys and values in the same order as the single writes did. [[flushEmitted]] commits it:
+  * the coordinator calls it at the end of every stored chunk, so the buffer never outlives a message and holds one
+  * chunk's nodes at most, and nothing that says "stored" (progress count, cursor snapshot, completion) comes before the
+  * write. `commit`, `suspend` and `reset` commit what is left with their own writes.
   *
   * A failed write throws and keeps the buffer. A `reset` after it tries the buffered nodes once more, ahead of its
   * deletes: they are complete subtrees, so having them stored past the range's cursor is safe.

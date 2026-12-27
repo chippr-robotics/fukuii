@@ -205,7 +205,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
 
     try
       // Route accounts to this task's per-range StackTrie. Inserts are O(depth) memory + O(1)
-      // amortised compute; the emitted nodes are written per chunk, so we never accumulate a multi-GiB in-memory pivot trie.
+      // amortised compute; the emitted nodes are written per chunk, so no multi-GiB pivot trie accumulates in memory.
       val trie = getOrCreateTaskStackTrie(task)
       chunk.foreach { case (accountHash, account) =>
         trie.update(accountHash.toArray, Account.accountSerializer.toBytes(account))
