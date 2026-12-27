@@ -107,15 +107,10 @@ private[actors] class StubStorageOrderedApplyState(
     def storageDone: SnapStorageDoneStorage = notReached("StateIngest.storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("StateIngest.bfsQueue")
     def writes: OffActorWrites = OffActorWrites.Unwatched
-  val flatBatchEntryThreshold: Int = 1000
 
   // StorageApplyCoreApi (recorded; recordSubtaskCompletion counts as the core does)
-  val stagedFlat: mutable.ArrayBuffer[(ByteString, Seq[(ByteString, ByteString)])] = mutable.ArrayBuffer.empty
   val stagedMarkers: mutable.ArrayBuffer[(ByteString, ByteString)] = mutable.ArrayBuffer.empty
   var completedTasks: Int = 0
-
-  def stageFlatSlotChunk(accountHash: ByteString, slots: Seq[(ByteString, ByteString)]): Unit =
-    stagedFlat += ((accountHash, slots))
 
   def createStorageSubTasks(task: StorageTask, lastSlotReceived: ByteString): Seq[StorageTask] = Seq.empty
 
@@ -181,13 +176,12 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
   ): StubStorageOrderedApplyState & StorageOrderedApply =
     new StubStorageOrderedApplyState(controller.ref, deferredMerkleization, pathNodes) with StorageOrderedApply
 
-  "StorageOrderedApply" should "apply a whole in-order chunk: flat slots, counters, marker" taggedAs UnitTest in {
+  "StorageOrderedApply" should "apply a whole in-order chunk: counters, marker" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
     val m = module(controller)
     val served = slots(0x10, 0x20)
     m.applyOrderedStorageChunk(peer("p1"), StorageTask(Account, Root, m.zeroSlotHash, key(0x7f)), served, Seq.empty)
 
-    m.stagedFlat.toSeq shouldBe Seq(Account -> served)
     m.slotsDownloaded shouldBe 2L
     m.completedAccountCount shouldBe 1L
     m.stagedMarkers.toSeq shouldBe Seq(Account -> Root)
@@ -208,10 +202,10 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
 
     m.applyOrderedStorageChunk(peer("p2"), high, slots(0x20, 0x25), Seq.empty)
     m.pendingOrderedChunks(Account).keySet.toSet shouldBe Set(key(0x20))
-    m.stagedFlat shouldBe empty
+    m.slotsDownloaded shouldBe 0L
 
     m.applyOrderedStorageChunk(peer("p1"), low, slots(0x10, 0x15), Seq.empty)
-    m.stagedFlat.map(_._2.head._1).toSeq shouldBe Seq(key(0x10), key(0x20))
+    m.slotsDownloaded shouldBe 4L
     m.pendingOrderedChunks.contains(Account) shouldBe false
     m.accountSubtaskCounters.contains(Account) shouldBe false
     m.completedAccountCount shouldBe 1L
@@ -229,7 +223,7 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     m.cooldowns.toSeq shouldBe Seq("p3")
     m.budgetShrinks.toSeq shouldBe Seq("p3")
     m.tasks.toSeq shouldBe Seq(task)
-    m.stagedFlat shouldBe empty
+    m.slotsDownloaded shouldBe 0L
     m.completedTasks shouldBe 0
   }
 

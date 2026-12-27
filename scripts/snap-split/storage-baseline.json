@@ -14,21 +14,21 @@
     "storage_members": []
   },
   "counter": 2,
-  "storage_refs_total": 399,
+  "storage_refs_total": 390,
   "storage_refs": {
     "controller/SnapResumePlanner.scala": 80,
     "SNAPSyncController.scala": 58,
     "controller/PivotSelector.scala": 44,
     "controller/SnapFinalization.scala": 26,
     "controller/DownloadSupervisor.scala": 32,
-    "actors/StorageRangeCoordinator.scala": 31,
+    "actors/StorageRangeCoordinator.scala": 24,
     "controller/ChildFactories.scala": 25,
     "controller/HealingOrchestrator.scala": 17,
     "controller/SyncLifecycle.scala": 13,
     "actors/TrieNodeHealingCoordinator.scala": 9,
     "actors/AccountRangeCoordinator.scala": 9,
     "actors/storage/StorageOrderedApply.scala": 6,
-    "actors/storage/StorageDoneMarkers.scala": 9,
+    "actors/storage/StorageDoneMarkers.scala": 7,
     "controller/PivotRefresher.scala": 6,
     "actors/account/AccountRangeEnv.scala": 3,
     "actors/storage/StorageRangeEnv.scala": 3,
@@ -44,7 +44,6 @@
   },
   "raw_imports": {
     "actors/StorageRangeCoordinator.scala": [
-      "com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate",
       "com.chipprbots.ethereum.db.dataSource.DataUpdate"
     ]
   },

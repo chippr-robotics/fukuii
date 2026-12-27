@@ -506,8 +506,8 @@ private[actors] trait StorageResponseProcessing:
       else handleEmptyResponse()
     else processServedTasks(peer, tasks, requestedBytes, response, servedCount, verified, dispatchToPeer)
 
-  /** Handle the non-empty (served) branch of a StorageRanges response: clear stateless marking, verify proofs, stream
-    * slots into per-account tries, and stage flat-slot writes.
+  /** Handle the non-empty (served) branch of a StorageRanges response: clear stateless marking, verify proofs, and
+    * stream slots into per-account tries.
     */
   private[actors] def processServedTasks(
       peer: Peer,

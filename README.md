@@ -134,8 +134,6 @@ The implementation optimizes for throughput at each phase:
 
 | Optimization | Impact |
 |---|---|
-| **Deferred Merkleization** | Zero CPU on trie construction during download — flat storage only |
-| **Flat Slot Storage** | O(1) SLOAD during EVM execution |
 | **StackTrie Shortcut** | Skip MPT entirely for ~95% of contracts |
 | **Two-Phase Storage** | Buffer raw slots, sort by key, build tries on bounded thread pool |
 | **Adaptive Batching** | Request window scales up and down per peer based on response size and latency |

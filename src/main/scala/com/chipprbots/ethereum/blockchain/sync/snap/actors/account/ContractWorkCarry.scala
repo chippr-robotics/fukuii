@@ -102,14 +102,14 @@ private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with Contra
     * accounts. Paced, and held while downstream back-pressure is engaged, so a large carried prefix cannot flood the
     * storage queue.
     *
-    * A storage task with a completion marker (`storageDone`, written by StorageRangeCoordinator in the same RocksDB
-    * batch as the account's last flat slots, after its trie nodes) is skipped — the previous run finished it, so
-    * replaying it would only redo the work (Sepolia 2026-10-07: 9.35M carried entries re-queued ~818k finished tasks).
-    * The resumed state is then exactly what the previous run held, which never retried a finished task either.
+    * A storage task with a completion marker (`storageDone`, written by StorageRangeCoordinator after the account's
+    * trie nodes) is skipped — the previous run finished it, so replaying it would only redo the work (Sepolia
+    * 2026-10-07: 9.35M carried entries re-queued ~818k finished tasks). The resumed state is then exactly what the
+    * previous run held, which never retried a finished task either.
     *
     * A present storage root is no reason to skip: one node per path means a correct root node does not prove its
     * descendants were not overwritten later (and the healing walk stops at a node whose hash matches, so it would not
-    * notice), nor that the account's flat slots — flushed asynchronously — ever landed.
+    * notice).
     */
   def replayCarriedChunk(): Unit =
     if !replayDone then

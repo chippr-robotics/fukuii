@@ -40,11 +40,10 @@ private[actors] trait StorageOrderedApplyState:
   def trieNodeWrites: mutable.ArrayBuffer[TrieNodeWrite]
   var trieWriteNanos: Long
 
-/** What `StorageOrderedApply` calls in the coordinator core: the flat-slot staging and the completion markers (C-S3's
-  * until it moves), and the subtask split and its completion count (C-S4's until it moves).
+/** What `StorageOrderedApply` calls in the coordinator core: the completion markers (C-S3's until it moves), and the
+  * subtask split and its completion count (C-S4's until it moves).
   */
 private[actors] trait StorageApplyCoreApi:
-  def stageFlatSlotChunk(accountHash: ByteString, slots: Seq[(ByteString, ByteString)]): Unit
   def createStorageSubTasks(task: StorageTask, lastSlotReceived: ByteString): Seq[StorageTask]
   def recordSubtaskCompletion(accountHash: ByteString): Boolean
   def stageDoneMarker(accountHash: ByteString, storageRoot: ByteString): Unit
@@ -52,8 +51,7 @@ private[actors] trait StorageApplyCoreApi:
   def recordCompletedTask(task: StorageTask): Unit
 
 /** What the done markers (C-S3) call in the ordered apply: the storage-trie node flush, which writes an account's trie
-  * nodes before a flat batch that may carry its completion marker. A separate trait, so the C-S2 interfaces stay as
-  * recorded.
+  * nodes before its completion marker. A separate trait, so the C-S2 interfaces stay as recorded.
   */
 private[actors] trait StorageTrieFlushApi:
   def flushTrieNodeWrites(): Unit
@@ -75,11 +73,11 @@ private[actors] trait StorageChunkApplyApi:
 
 /** Storage-range ordered apply (spec 016 C-S2, coordinator-characterization.md §3.3): the range-ascending ordering gate
   * (buffer an out-of-order chunk, drain the ones now in line), applying one in-order chunk (the boundary-repeat dedup,
-  * streaming the slots into the account's trie or writing the trie a worker built whole (#1533), staging the flat-slot
-  * mirror, the continuation or subtask split with its persisted storage cursor, and the account's commit and completion
-  * marker once every subtask has landed), the per-account trie lifecycle (create, commit, reset) and the batched
-  * storage-trie node writes (`flushTrieNodeWrites`). The coordinator core keeps the behaviour arms that call it, and
-  * flushes the node buffer after every message.
+  * streaming the slots into the account's trie or writing the trie a worker built whole (#1533), the continuation or
+  * subtask split with its persisted storage cursor, and the account's commit and completion marker once every subtask
+  * has landed), the per-account trie lifecycle (create, commit, reset) and the batched storage-trie node writes
+  * (`flushTrieNodeWrites`). The coordinator core keeps the behaviour arms that call it, and flushes the node buffer
+  * after every message.
   */
 private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with StorageChunkApplyApi:
   this: StorageOrderedApplyState & StorageRangeEnv & StorageApplyCoreApi & StoragePeerFeedbackApi =>
@@ -225,8 +223,8 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
       .setStoragePendingTries(pendingAccountTries.size.toLong)
 
   /** Commit the buffered storage-trie nodes in one RocksDB batch. Called before anything that must not run ahead of
-    * them (a flat batch that may carry completion markers, a persisted storage cursor), after each applied response,
-    * and at the end of every message.
+    * them (a batch of completion markers, a persisted storage cursor), after each applied response, and at the end of
+    * every message.
     */
   def flushTrieNodeWrites(): Unit =
     if trieNodeWrites.nonEmpty then
@@ -328,7 +326,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     * on their own, so that the size of a batch does not follow the number of accounts.
     *
     * With `deferredMerkleization`, which no production configuration sets, there is no trie and no root check, so a
-    * rescued account can still get a done marker for its flat slots. The excluded entry stands there too.
+    * rescued account can still get a done marker with nothing stored. The excluded entry stands there too.
     */
   private[actors] def rescueStrandedChunks(): Unit =
     val stranded = pendingOrderedChunks.iterator.collect {
@@ -362,12 +360,12 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
       // A gap above the lowest chunk leaves others behind, and nothing in flight would bring the next check.
       if pendingOrderedChunks.nonEmpty && tasks.isEmpty then self ! StorageCheckCompletion
 
-  /** Apply one verified, in-order storage chunk: insert its slots into the account's shared streaming trie, stage the
-    * flat-slot mirror, and either enqueue a continuation/subtask split or — once every subtask for the account has
-    * landed — commit the trie. Only ever called (via `applyOrderedStorageChunk`) for a chunk whose `task.next` is
-    * exactly the position the trie is currently expecting, so cross-CHUNK raciness can never violate ascending order
-    * here (see StackTrie.scala) — but a single chunk's response can still legitimately repeat the boundary slot the
-    * trie already has (see `lastAppliedSlot`'s doc), so that case is filtered/validated before any insert happens.
+  /** Apply one verified, in-order storage chunk: insert its slots into the account's shared streaming trie, and either
+    * enqueue a continuation/subtask split or — once every subtask for the account has landed — commit the trie. Only
+    * ever called (via `applyOrderedStorageChunk`) for a chunk whose `task.next` is exactly the position the trie is
+    * currently expecting, so cross-CHUNK raciness can never violate ascending order here (see StackTrie.scala) — but a
+    * single chunk's response can still legitimately repeat the boundary slot the trie already has (see
+    * `lastAppliedSlot`'s doc), so that case is filtered/validated before any insert happens.
     */
   private[actors] def applyReadyStorageChunk(
       peer: Peer,
@@ -432,9 +430,6 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
                 com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
                   .setStoragePendingTries(pendingAccountTries.size.toLong)
 
-          // Flat-slot mirror — accountHash ++ slotHash → slotValue. Sorted in
-          // `stageFlatSlotChunk` and accumulated for an off-actor batched commit.
-          stageFlatSlotChunk(accountHash, dedupedSlots)
           lastAppliedSlot(accountHash) = dedupedSlots.last
 
           slotsDownloaded += dedupedSlots.size
@@ -523,7 +518,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
             val rootVerified =
               if deferredMerkleization then
                 log.debug(
-                  s"Account ${accountHash.take(4).toHex} fully downloaded (deferred merkleization — flat-only)"
+                  s"Account ${accountHash.take(4).toHex} fully downloaded (deferred merkleization — nothing stored)"
                 )
                 true
               else
@@ -536,7 +531,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
                 computedRoot == task.storageRoot
             // Completion marker — ONLY on this path (every subtask applied in order; when not deferring merkleization,
             // also trie committed with a matching root — deferred mode builds no trie, so the marker then vouches for
-            // the flat slots alone, see SnapStorageDoneStorage). The give-up,
+            // nothing stored, see SnapStorageDoneStorage). The give-up,
             // max-empty skip, abandoned and force-complete paths never mark: a resume downloads those again. A root
             // mismatch is not marked either, so a restart retries it rather than leaving it all to healing.
             if rootVerified then stageDoneMarker(accountHash, task.storageRoot)

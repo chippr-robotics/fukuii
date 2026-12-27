@@ -13,6 +13,9 @@ import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 
 /** Flat storage for contract storage slots — O(1) reads by (accountHash, slotHash).
   *
+  * Nothing in production writes or reads it since B-1252, when the SNAP download stopped filling it. The column family
+  * stays, empty on a new datadir: RocksDB opens a database only with every family it has.
+  *
   * Stores raw slot values keyed by `accountHash ++ slotHash` (64 bytes) in a dedicated RocksDB column family. This is
   * the dominant pattern in modern Ethereum clients:
   *   - geth: snapshot layer (PathDB/HashDB flat storage)

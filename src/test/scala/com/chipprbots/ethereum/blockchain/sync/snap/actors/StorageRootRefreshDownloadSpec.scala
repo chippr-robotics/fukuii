@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -159,9 +160,10 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
   /** What survives a process: the stores of a run, for the next one to go on with. */
   final private class Disk:
     val progressSource: ProgressSource = new ProgressSource
-    val positions: PathNodeStorage = new PathNodeStorage(EphemDataSource())
     val progress: SnapSyncProgressStorage = new SnapSyncProgressStorage(progressSource)
+    // One source for the trie nodes and the done markers, as in production.
     val flatSlots: FlatSlotStorage = new FlatSlotStorage(EphemDataSource())
+    val positions: PathNodeStorage = new PathNodeStorage(flatSlots.dataSource)
     val done: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlots.dataSource)
 
   /** A coordinator over the stores of `disk`, two peers, and the requests they have not answered yet. Every message
@@ -177,6 +179,7 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     val controller: TestInbox[SNAPSyncController.Command] = TestInbox[SNAPSyncController.Command]()
     val positions: PathNodeStorage = disk.positions
     val progress: SnapSyncProgressStorage = disk.progress
+    val done: SnapStorageDoneStorage = disk.done
     private val peerManager = TestInbox[NetworkPeerManagerActor.Command]()
     val peers: Seq[Peer] = Seq(30301, 30302).map { port =>
       Peer(PeerId(s"peer-$port"), new InetSocketAddress("127.0.0.1", port), TestInbox[PeerActor.Command]().ref, false)
@@ -211,7 +214,7 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
             maxInFlightRequests = 8,
             requestTimeout = 10.minutes, // a request times out here when the test says so
             snapSyncController = controller.ref,
-            flatBatchEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
+            writerEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
             deferredMerkleization = false,
             stateIngest = ingest,
             recordStorageDone = recordDone,
@@ -532,6 +535,22 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     while !replay.done do replay.step(chunk => entries = entries ++ chunk)
     val tasks = entries.map(e => StorageTask.createStorageTask(ByteString(e.take(32)), ByteString(e.drop(32))))
     disk.done.unfinished(tasks)(t => (t.accountHash, t.storageRoot))
+
+  "A download" should "store a contract's slots in its trie and nowhere else" taggedAs UnitTest in {
+    val contract = new Contract(SlotCount, version = 0)
+    val world = new World("trie-only", Some(contract))
+    val rig = new Rig(world, recordDone = true)
+    rig.start(contract.root)
+    rig.serve(world)
+    rig.phaseEnded shouldBe true
+    rig.missing(contract) shouldBe 0
+    rig.impl.slotsDownloaded shouldBe SlotCount.toLong
+    rig.impl.completedAccountCount shouldBe 1L
+    rig.done.isDone(Subject, contract.root) shouldBe true
+    rig.positions.dataSource
+      .scanRange(Namespaces.FlatSlotNamespace, Array.emptyByteArray, Array.fill(65)(0xff.toByte))
+      .size shouldBe 0
+  }
 
   "A finished contract that is started again at the same root" should "not be skipped by its old marker after a kill part way" taggedAs UnitTest in {
     val contract = new Contract(SlotCount, version = 0)

@@ -251,8 +251,8 @@ class InMemoryWorldStateProxyStorage(
   /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value)
     *
     * A hit is taken without a check against the storage root, so a caller that passes `flatSlotStorage` has to keep it
-    * in step with the state. No caller passes the one the SNAP download fills, and none may as it is: a contract whose
-    * storage root moved during the download has slots of the old root there, and healing does not correct them.
+    * in step with the state. No production caller passes one. The rows an older version's SNAP download left in a
+    * datadir are not in step: a contract whose storage root moved has slots of the old root there.
     */
   private def flatLookup(addr: BigInt): Option[BigInt] =
     (flatSlotStorage, accountHash) match
@@ -286,7 +286,7 @@ class InMemoryWorldStateProxy(
     val touchedAccounts: Set[Address],
     val noEmptyAccountsCond: Boolean,
     val ethCompatibleStorage: Boolean,
-    // Optional flat slot storage for O(1) SLOAD lookups (populated by SNAP sync).
+    // Optional flat slot storage for O(1) SLOAD lookups (nothing in production populates one).
     // When present, storage reads check flat storage before MPT traversal.
     val flatSlotStorage: Option[FlatSlotStorage] = None,
     // Memos of reads of the persisted base tries, shared by every copy of this world (see [[TrieReadMemo]]).

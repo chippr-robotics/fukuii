@@ -39,7 +39,7 @@ object HealInvariant:
   /** Whether "present implies complete" can hold on disk at all. The heal commits, the account phase and the storage
     * phase all write to the two position column families through `PathNodeStorage`, in atomic batches, whatever the
     * pruning mode (V-N2). Not under `deferred-merkleization = true`: no trie is built during the download and a lone
-    * absence still gets a done marker, which vouches for flat slots alone (H1, tasks.md T050a).
+    * absence still gets a done marker, which vouches for nothing stored (H1, tasks.md T050a).
     *
     * Where it cannot hold, the verification walk stays at every start and every completion: that walk is the repair,
     * and there is no second mechanism (V-N2 (3)).

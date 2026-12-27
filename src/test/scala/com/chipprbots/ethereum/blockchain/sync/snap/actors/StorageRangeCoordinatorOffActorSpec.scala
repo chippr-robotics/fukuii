@@ -88,8 +88,9 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
           requestTimeout = 30.seconds,
           snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
           deferredMerkleization = false, // production default: the storage trie is built and written
-          flatBatchEcOverride = Some(ExecutionContext.parasitic),
-          stateIngest = pathNodesIngest(pathNodes, new FlatSlotStorage(EphemDataSource())),
+          writerEcOverride = Some(ExecutionContext.parasitic),
+          stateIngest = pathNodesIngest(pathNodes, new FlatSlotStorage(pathNodes.dataSource)),
+          recordStorageDone = true,
           processing = processing,
           processingEcOverride = if useOwnedPool then None else Some(ec)
         )
@@ -183,7 +184,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
     drainSelf(f.kit)
     f.impl.completedAccountCount shouldBe 2L
     f.impl.pendingResponses shouldBe empty
-    f.impl.pendingFlatBatchAccounts.map(_._1).toSeq shouldBe Seq(accountA, accountB)
+    f.impl.pendingDoneMarkers.map(_._1).toSeq shouldBe Seq(accountA, accountB)
     f.impl.runningProcessingJobs shouldBe 0
     f.impl.pendingResponseBytes shouldBe 0L
   }
@@ -221,7 +222,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
     drainSelf(f.kit)
     f.impl.runningProcessingJobs shouldBe 0
     f.impl.completedAccountCount shouldBe 0L
-    f.impl.pendingFlatBatchAccounts shouldBe empty
+    f.impl.pendingDoneMarkers shouldBe empty
     storedPathNodes(f.pathNodes) shouldBe empty // nothing written for the superseded root
   }
 
