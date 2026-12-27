@@ -515,33 +515,68 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     rig.missing(a) shouldBe 0
   }
 
+  private def taskFileOf(entries: (ByteString, ByteString)*): java.nio.file.Path =
+    val file = java.nio.file.Files.createTempFile("root-refresh-tasks", ".bin")
+    java.nio.file.Files.write(file, entries.flatMap((a, r) => a ++ r).toArray)
+
+  /** As the controller's resume does: the tasks of the file that have no marker. */
+  private def tasksToResume(disk: Disk, file: java.nio.file.Path): Seq[StorageTask] =
+    val replay = new GatedTaskFileReplay(
+      path = file,
+      entrySize = StorageTaskFile.EntrySize,
+      endEntry = java.nio.file.Files.size(file) / StorageTaskFile.EntrySize,
+      chunkEntries = 10,
+      gate = () => None
+    )
+    var entries = Vector.empty[Array[Byte]]
+    while !replay.done do replay.step(chunk => entries = entries ++ chunk)
+    val tasks = entries.map(e => StorageTask.createStorageTask(ByteString(e.take(32)), ByteString(e.drop(32))))
+    disk.done.unfinished(tasks)(t => (t.accountHash, t.storageRoot))
+
+  "A finished contract that is started again at the same root" should "not be skipped by its old marker after a kill part way" taggedAs UnitTest in {
+    val contract = new Contract(SlotCount, version = 0)
+    val world = new World("marked", Some(contract))
+    val file = taskFileOf(Subject -> contract.root)
+    try
+      val disk = new Disk
+      val first = new Rig(world, disk = disk, recordDone = true)
+      first.start(contract.root)
+      first.serve(world)
+      first.phaseEnded shouldBe true
+      disk.done.isDone(Subject, contract.root) shouldBe true
+
+      // The account download had not checkpointed it: it is identified again, and no one asks for its marker.
+      val again = new Rig(world, disk = disk, recordDone = true)
+      again.start(contract.root)
+      again.serve(world, done = again.impl.slotsDownloaded >= SlotCount / 2)
+      withClue("part of it is gone: ")(again.missing(contract) should be > 0)
+      again.holes(contract) shouldBe 0
+
+      val resumed = new Rig(world, disk = disk, recordDone = true)
+      val tasks = tasksToResume(disk, file)
+      tasks.map(_.accountHash) shouldBe Seq(Subject)
+      resumed.start(tasks)
+      resumed.serve(world)
+      resumed.phaseEnded shouldBe true
+      resumed.impl.slotsDownloaded shouldBe SlotCount.toLong
+      resumed.excluded shouldBe None
+      resumed.missing(contract) shouldBe 0
+      disk.done.isDone(Subject, contract.root) shouldBe true
+    finally java.nio.file.Files.delete(file)
+  }
+
   "A root move whose record cannot be written" should "be found again after a crash, from the task file and the markers" taggedAs UnitTest in {
     val (old, moved) = (new Contract(20, version = 0), new Contract(20, version = 1))
     val world = new World("unrecorded", Some(moved))
     val finished = kec256(ByteString("finished")) -> kec256(ByteString("finished-root"))
-    val file = java.nio.file.Files.createTempFile("root-refresh-tasks", ".bin")
+    val file = taskFileOf(Subject -> old.root, finished)
     try
-      java.nio.file.Files.write(file, Seq(Subject -> old.root, finished).flatMap((a, r) => a ++ r).toArray): Unit
       val disk = new Disk
       disk.done.markDone(Seq(finished)).commit()
 
-      /** As the controller's resume does: the file's tasks that have no marker. */
-      def tasksToResume(): Seq[StorageTask] =
-        val replay = new GatedTaskFileReplay(
-          path = file,
-          entrySize = StorageTaskFile.EntrySize,
-          endEntry = 2L,
-          chunkEntries = 10,
-          gate = () => None
-        )
-        var entries = Vector.empty[Array[Byte]]
-        while !replay.done do replay.step(chunk => entries = entries ++ chunk)
-        val tasks = entries.map(e => StorageTask.createStorageTask(ByteString(e.take(32)), ByteString(e.drop(32))))
-        disk.done.unfinished(tasks)(t => (t.accountHash, t.storageRoot))
-
       disk.progressSource.failSync = true
       val rig = new Rig(world, disk = disk, recordDone = true)
-      rig.start(tasksToResume())
+      rig.start(tasksToResume(disk, file))
       rig.serve(world)
       rig.accountRequests shouldBe 1
       rig.impl.completedAccountCount shouldBe 1L
@@ -551,9 +586,9 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
       // The process dies here. The marker, if one was written, is for the new root: the file's task has none.
       disk.progressSource.failSync = false
       disk.done.isDone(Subject, old.root) shouldBe false
-      tasksToResume().map(_.accountHash) shouldBe Seq(Subject)
+      tasksToResume(disk, file).map(_.accountHash) shouldBe Seq(Subject)
       val resumed = new Rig(world, disk = disk, recordDone = true)
-      resumed.start(tasksToResume())
+      resumed.start(tasksToResume(disk, file))
       resumed.serve(world)
 
       resumed.phaseEnded shouldBe true

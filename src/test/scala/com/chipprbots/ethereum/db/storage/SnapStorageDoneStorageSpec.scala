@@ -82,6 +82,18 @@ class SnapStorageDoneStorageSpec extends AnyFlatSpec with Matchers:
         flat.putSlotsBatch(acct(2), Seq(slot)).and(new SnapStorageDoneStorage(EphemDataSource()).markDone(Seq.empty))
     }
 
+  it should "forget every marker of one account and no other's" taggedAs UnitTest in withDataSource { ds =>
+    val done = new SnapStorageDoneStorage(ds)
+    val neighbours = Seq(0x3b, 0x3d).map(b => ByteString(Array.fill[Byte](31)(0x3c) :+ b.toByte))
+    val account = ByteString(Array.fill[Byte](32)(0x3c))
+    val roots = Seq(ByteString(new Array[Byte](32)), root(1), ByteString(Array.fill[Byte](32)(0xff.toByte)))
+    done.forget(account)
+    done.markDone((account +: neighbours).flatMap(a => roots.map(a -> _))).commit()
+    done.forget(account)
+    roots.exists(done.isDone(account, _)) shouldBe false
+    neighbours.forall(n => roots.forall(done.isDone(n, _))) shouldBe true
+  }
+
   it should "clear every marker and leave the other app-state keys and namespaces alone" taggedAs UnitTest in
     withDataSource { ds =>
       val flat = new FlatSlotStorage(ds)

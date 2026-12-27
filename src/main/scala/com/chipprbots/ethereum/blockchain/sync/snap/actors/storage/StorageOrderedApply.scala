@@ -48,6 +48,7 @@ private[actors] trait StorageApplyCoreApi:
   def createStorageSubTasks(task: StorageTask, lastSlotReceived: ByteString): Seq[StorageTask]
   def recordSubtaskCompletion(accountHash: ByteString): Boolean
   def stageDoneMarker(accountHash: ByteString, storageRoot: ByteString): Unit
+  def forgetDoneMarkers(accountHash: ByteString): Boolean
   def recordCompletedTask(task: StorageTask): Unit
 
 /** What the done markers (C-S3) call in the ordered apply: the storage-trie node flush, which writes an account's trie
@@ -128,9 +129,16 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     * path were deleted when the one before it was reset. A trie a worker built whole needs none of this, since its
     * nodes are written in one batch. So the seek is made for the accounts that take several responses, and the range
     * tombstone only when there are rows.
+    *
+    * The rows may be those of a finished account: one the account download had not checkpointed yet when the process
+    * died is identified again, whatever its marker says. Its markers go first, for a resume would skip it by one.
+    * Should a marker still be on its way to disk, the account is recorded as excluded, so that healing looks at it.
     */
   private def dropEarlierRows(accountHash: ByteString): Unit =
     if !pendingAccountTries.contains(accountHash) && positionStore.hasRowsOf(accountHash) then
+      if forgetDoneMarkers(accountHash) then
+        excludedRecorder.stage(Seq(ExcludedAccount(accountHash, ExcludedReason.StorageAbandoned)))
+        excludedRecorder.flush(): Unit
       trieNodeWrites += positionStore.removalOfRowsOf(accountHash)
       log.debug(s"Dropping what an earlier download left of the storage of account ${accountHash.take(4).toHex}")
 

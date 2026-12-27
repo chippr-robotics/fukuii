@@ -261,6 +261,26 @@ class StorageDoneMarkersSpec extends AnyFlatSpec with Matchers:
     m.pendingDoneMarkers shouldBe empty
   }
 
+  it should "take back an account's markers, staged and durable, and say when one may still be written" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self, new FlatSlotStorage(EphemDataSource()))
+    def done(account: ByteString, root: ByteString): Boolean = m.storageDoneStorage.exists(_.isDone(account, root))
+    m.stageDoneMarker(AccountA, RootA)
+    m.stageDoneMarker(AccountB, RootB)
+    m.flushPendingFlatBatch()
+    m.stageDoneMarker(AccountA, RootB)
+    (done(AccountA, RootA), done(AccountB, RootB)) shouldBe ((true, true))
+
+    withClue("batch 1 is not known to have committed: ")(m.forgetDoneMarkers(AccountA) shouldBe true)
+    m.pendingDoneMarkers shouldBe empty
+    (done(AccountA, RootA), done(AccountB, RootB)) shouldBe ((false, true))
+
+    m.recordFlatBatchDone(1L)
+    m.forgetDoneMarkers(AccountA) shouldBe false
+    m.forgetDoneMarkers(AccountB) shouldBe false
+    done(AccountB, RootB) shouldBe false
+  }
+
   it should "stage and write no marker when markers are off or disabled" taggedAs UnitTest in {
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val off = module(self, new FlatSlotStorage(EphemDataSource()), recordStorageDone = false)

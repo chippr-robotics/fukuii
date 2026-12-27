@@ -524,6 +524,27 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     self.receiveAll() shouldBe Seq(StorageCheckCompletion)
   }
 
+  it should "take a proof-of-absence for progress of its range, once" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val task = StorageTask(kec256(ByteString("absent-progress")), kec256(ByteString("root")), Min, Max)
+    def refreshed(): Unit = (1 to StorageRootRefresh.MaxWithoutProgress).foreach(_ => confirmRoot(m, task))
+    def absence(seq: Long): Unit =
+      m.pendingResponses.enqueue(
+        job(seq, peer("p1"), Seq(task), StorageRanges(BigInt(1), Nil, Seq(ByteString("proof"))), ready = true)
+      )
+      m.drainProcessedResponses()
+    // The stub's gate leaves no cursor, which is what a complete account looks like; keep it open.
+    m.storageTrieCursor(task.accountHash) = Max
+    refreshed()
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Exhausted
+    absence(0)
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Confirmed
+    refreshed()
+    absence(1)
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Exhausted
+  }
+
   it should "split the remaining range into 16 subtasks and count an account done once every subtask is" taggedAs UnitTest in {
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)

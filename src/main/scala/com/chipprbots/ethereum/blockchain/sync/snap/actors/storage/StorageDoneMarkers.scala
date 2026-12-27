@@ -52,7 +52,12 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
   /** Every flat batch with a sequence number <= this has committed. Package-private for tests. */
   private[actors] var flatBatchesDoneThrough: Long = 0L
 
+  // The accounts whose marker rides in a batch that has been submitted and not reported as committed, by its number. A
+  // batch that failed stays, which only makes `forgetDoneMarkers` more careful.
+  private lazy val markersInFlight: mutable.Map[Long, Seq[ByteString]] = mutable.Map.empty
+
   def recordFlatBatchDone(seq: Long): Unit =
+    markersInFlight.remove(seq)
     if seq > flatBatchesDoneThrough then
       flatBatchesDoneAhead += seq
       while flatBatchesDoneAhead.remove(flatBatchesDoneThrough + 1) do flatBatchesDoneThrough += 1
@@ -61,6 +66,16 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
   def stageDoneMarker(accountHash: ByteString, storageRoot: ByteString): Unit =
     if storageDoneStorage.isDefined && !doneMarkersDisabled then
       pendingDoneMarkers += ((accountHash, storageRoot, flatBatchSeq + 1))
+
+  /** The account's stored trie is about to be dropped and downloaded again: take back its markers, the staged ones and
+    * the durable ones, whatever their root. A resume skips an account by its marker alone, so one that outlived the
+    * rows would leave a hole nobody looks for. Durable when it returns. True when a batch still on its way may write
+    * one after this: the caller then needs another record of the account.
+    */
+  def forgetDoneMarkers(accountHash: ByteString): Boolean =
+    pendingDoneMarkers.filterInPlace { case (account, _, _) => account != accountHash }
+    storageDoneStorage.foreach(_.forget(accountHash))
+    markersInFlight.valuesIterator.exists(_.contains(accountHash))
 
   /** Remove and return the staged markers that may ride in batch `batchSeq` (see the rule above). */
   def takeDoneMarkersFor(batchSeq: Long): Seq[(ByteString, ByteString)] =
@@ -106,10 +121,11 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
       pendingFlatBatchEntries = 0
       inFlightFlatBatches += 1
       flatBatchSeq = batchSeq
+      if doneMarkers.nonEmpty then markersInFlight(batchSeq) = doneMarkers.map(_._1)
 
       val selfRef = self
       val storage = stateIngest.flatSlots // capture for Future
-      val doneStorage = storageDoneStorage
+      val markerWrite = if doneMarkers.isEmpty then None else storageDoneStorage.map(_.markDone(doneMarkers))
       val ec = flatBatchEc
       import scala.concurrent.blocking
       // Spec 023 S5b-1: counted, so that a pause waits for the batch (stopping the coordinator does not stop it)
@@ -122,7 +138,7 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
               combined = combined.and(storage.putSlotsBatch(accountHash, slots))
             }
             // Same WriteBatch as the slots: the markers commit atomically with them, never before.
-            if doneMarkers.nonEmpty then doneStorage.foreach(d => combined = combined.and(d.markDone(doneMarkers)))
+            markerWrite.foreach(m => combined = combined.and(m))
             combined.commit()
             System.currentTimeMillis() - startMs
           }
