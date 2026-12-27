@@ -1,11 +1,8 @@
-package com.chipprbots.ethereum.blockchain.sync.snap.actors.account
+package com.chipprbots.ethereum.blockchain.sync.snap
 
 import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
-
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
 
 /** The trie of one account range: a [[SnapPathTrie]] whose node writes and position deletes are collected and committed
   * in one database batch (B-1244), as the storage download does (#1533). One write per node took a WAL record and the
@@ -30,7 +27,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
   * @param write
   *   commits the updates in order, in one batch
   */
-final private[actors] class AccountRangeTrie[Update](
+final private[snap] class AccountRangeTrie[Update](
     skipLeftBoundary: Boolean,
     upsert: (Array[Byte], Array[Byte]) => Update,
     remove: Array[Byte] => Update,

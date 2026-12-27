@@ -12,6 +12,7 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.sync.ProgressMilestones
+import com.chipprbots.ethereum.blockchain.sync.snap.AccountRangeTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.AccountTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
