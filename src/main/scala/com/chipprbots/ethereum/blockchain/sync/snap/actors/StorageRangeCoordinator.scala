@@ -875,6 +875,9 @@ private[actors] class StorageRangeCoordinatorImpl(
         Behaviors.same
 
       case StorageCheckCompletion =>
+        // Buffered chunks with nothing queued, in flight or unapplied have nobody left to unblock them.
+        if pendingOrderedChunks.nonEmpty && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then
+          rescueStrandedChunks()
         // Update contract completion progress for the progress monitor
         updateContractProgress()
         // Drain side of the back-pressure watermark — if dispatches and completions have shrunk
@@ -996,16 +999,22 @@ private[actors] class StorageRangeCoordinatorImpl(
         // Cancel all in-flight requests: their responses are for the old root and will
         // contaminate stateless detection if processed. Re-queue tasks for the new root.
         //
-        // Also track, per account, the LOWEST `next` among survivors (this loop plus the buffered
+        // Also track, per account, the LOWEST `next` among survivors (the queue, this loop and the buffered
         // chunks handled below) — this becomes the re-derived ordering-gate cursor once the tries
         // are wiped further down. Chunks that had already fully completed before the refresh are
-        // NOT survivors (they are neither re-queued here nor buffered) and are correctly excluded:
-        // they are abandoned along with the discarded trie, exactly like today's pre-fix behaviour.
+        // NOT survivors (they are neither queued, re-queued here nor buffered) and are correctly excluded:
+        // the gate only ever lets ranges complete from the lowest up, so they all lie below the cursor.
         val survivingChunkStarts = mutable.Map.empty[ByteString, ByteString]
-        def trackSurvivor(t: StorageTask): Unit =
+        def trackSurvivorIn(starts: mutable.Map[ByteString, ByteString], t: StorageTask): Unit =
           if t.next != zeroSlotHash then
-            val isNewMinimum = survivingChunkStarts.get(t.accountHash).forall(cur => ByteStringOrdering.lt(t.next, cur))
-            if isNewMinimum then survivingChunkStarts(t.accountHash) = t.next
+            val isNewMinimum = starts.get(t.accountHash).forall(cur => ByteStringOrdering.lt(t.next, cur))
+            if isNewMinimum then starts(t.accountHash) = t.next
+        def trackSurvivor(t: StorageTask): Unit = trackSurvivorIn(survivingChunkStarts, t)
+        // Ranges still queued survive too, and a continuation, queued at the tail, is usually the account's lowest one.
+        // Left out, the cursor started above it: its answer was buffered under the cursor and never drained, and the
+        // account's trie never committed. One pass over the queue, taken before anything is re-queued onto it.
+        val queuedStarts = mutable.Map.empty[ByteString, ByteString]
+        tasks.foreach(t => trackSurvivorIn(queuedStarts, t))
 
         val cancelledCount = activeTasks.size
         activeTasks.values.foreach { case (_, batchTasks, _) =>
@@ -1108,8 +1117,28 @@ private[actors] class StorageRangeCoordinatorImpl(
         // entirely; explicitly setting it to each account's lowest surviving `next` keeps the
         // invariant applyOrderedStorageChunk relies on: a non-zeroSlotHash task with no tracked
         // cursor is always genuinely first-of-its-generation.
+        // `queuedStarts` holds one range start per account, so this does not scan the queue again.
+        val nonQueuedAccounts = survivingChunkStarts.size
+        var loweredByQueue = 0
+        var onlyQueued = 0
+        queuedStarts.foreach { case (accountHash, queuedStart) =>
+          survivingChunkStarts.get(accountHash) match
+            case None =>
+              onlyQueued += 1
+              survivingChunkStarts(accountHash) = queuedStart
+            case Some(start) if ByteStringOrdering.lt(queuedStart, start) =>
+              loweredByQueue += 1
+              survivingChunkStarts(accountHash) = queuedStart
+            case _ => ()
+        }
         storageTrieCursor.clear()
         storageTrieCursor ++= survivingChunkStarts
+        if survivingChunkStarts.nonEmpty then
+          log.info(
+            s"[STORAGE-ORDER] Pivot refresh: ${survivingChunkStarts.size} partly downloaded account(s) go on from " +
+              s"their lowest open range ($nonQueuedAccounts with one in flight or buffered, $onlyQueued with queued " +
+              s"ranges only); for $loweredByQueue of them the lowest was only in the queue"
+          )
 
         // Set post-refresh cooldown: peers need time to sync to the new root.
         // Dispatching immediately causes all peers to return empty → marked stateless →

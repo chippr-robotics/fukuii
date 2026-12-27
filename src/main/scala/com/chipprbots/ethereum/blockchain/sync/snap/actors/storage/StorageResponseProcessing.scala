@@ -81,34 +81,44 @@ private[actors] trait StorageResponseProcessing:
       distinctRoots: Int
   ): Unit =
     val accountHash = task.accountHash
-    // spec 022 T033: durable when this message ends; a clean end of the phase wipes the only other trace (R-5a).
-    excludedRecorder.stage(
-      Seq(ExcludedAccount(accountHash, ExcludedReason.StorageAbandoned, claimedStorageRoot = task.storageRoot))
+    val droppedSiblings = abandonAccounts(Seq(task), ExcludedReason.StorageAbandoned)
+    log.warn(
+      s"Giving up on storage for account ${accountHash.toHex} after $failureCount consecutive " +
+        s"stale-local-root verification failures across $distinctPeers peer(s)/$distinctRoots root(s) " +
+        s"(storageRoot=${task.storageRoot.toHex}; dropped $droppedSiblings queued sibling task(s)) " +
+        "— deferring to healing"
     )
-    staleRootFailuresByAccount.remove(accountHash)
+
+  /** Leave the accounts of `failed` to healing, whole, and return how many of their queued ranges were dropped.
+    *
+    * The excluded entries are staged first: they are durable when this message ends, and a clean end of the phase wipes
+    * the only other trace (spec 022 T033, R-5a). One pass over the queue however many accounts there are.
+    */
+  private def abandonAccounts(failed: Seq[StorageTask], reason: ExcludedReason): Int =
+    excludedRecorder.stage(
+      failed.map(task => ExcludedAccount(task.accountHash, reason, claimedStorageRoot = task.storageRoot))
+    )
+    val accounts = failed.iterator.map(_.accountHash).toSet
     // Give up the WHOLE account, not just the task that tripped the cap: a large account may be split into
     // parallel subtasks sharing one stale `storageRoot`; if only this subtask were dropped, each sibling would need K
     // more failures of its own (the failure history is keyed by account and was just cleared). Drop every queued
     // sibling and tombstone the account so in-flight siblings (already dispatched, answering later) and
     // timeout/peer-loss re-queues are ignored instead of rebuilding a partial trie that could never commit correctly.
-    val queuedSiblings = tasks.filter(_.accountHash == accountHash)
+    val (queuedSiblings, keep) = tasks.partition(t => accounts.contains(t.accountHash))
     if queuedSiblings.nonEmpty then
-      val keep = tasks.filterNot(_.accountHash == accountHash)
       tasks.clear()
       tasks.enqueueAll(keep)
       queuedSiblings.foreach(t => pendingTaskKeys -= ((t.accountHash, t.next)))
-    abandonedAccounts += accountHash
-    accountSubtaskCounters.remove(accountHash)
-    val doneTask = task.copy(done = true, pending = false)
-    recordCompletedTask(doneTask)
-    resetAccountTrie(accountHash)
+    failed.foreach(task => recordCompletedTask(task.copy(done = true, pending = false)))
+    accounts.foreach { accountHash =>
+      staleRootFailuresByAccount.remove(accountHash)
+      abandonedAccounts += accountHash
+      accountSubtaskCounters.remove(accountHash)
+      resetAccountTrie(accountHash)
+    }
     com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
       .setStoragePendingTries(pendingAccountTries.size.toLong)
-    log.warn(
-      s"Giving up on storage for account ${accountHash.toHex} after $failureCount consecutive " +
-        s"stale-local-root verification failures across $distinctPeers peer(s)/$distinctRoots root(s) " +
-        s"(storageRoot=${task.storageRoot.toHex}; dropped ${queuedSiblings.size} queued sibling task(s)) — deferring to healing"
-    )
+    queuedSiblings.size
 
   private var nextResponseSeq: Long = 0L
 
@@ -272,7 +282,9 @@ private[actors] trait StorageResponseProcessing:
       // completion — and any higher-range siblings already buffered behind it — until the whole
       // storage phase stalls out to the force-complete fallback.
       val task = tasks.head
-      applyOrderedStorageChunk(peer, task, Seq.empty, response.proof)
+      // A given-up account's late answer must not count it as completed.
+      if abandonedAccounts.contains(task.accountHash) then recordCompletedTask(task.copy(done = true, pending = false))
+      else applyOrderedStorageChunk(peer, task, Seq.empty, response.proof)
       log.warn(
         s"Storage proof-of-absence taken, proof unchecked: account=${task.accountString} " +
           s"storageRoot=${task.storageRoot.take(4).toHex} range=${task.rangeString} " +
@@ -300,26 +312,14 @@ private[actors] trait StorageResponseProcessing:
 
       // Track empties per task to avoid re-queueing forever.
       // If the same task yields empty responses repeatedly, skip it with a loud warning.
-      var skipped = 0
+      val skipped = mutable.ArrayBuffer.empty[StorageTask]
       tasks.filterNot(t => abandonedAccounts.contains(t.accountHash)).foreach { task =>
         val key = StorageTaskKey(task.accountHash, task.next, task.last)
         val attempts = emptyResponsesByTask.getOrElse(key, 0) + 1
         emptyResponsesByTask.update(key, attempts)
 
         if attempts >= maxEmptyResponsesPerTask then
-          // spec 022 T033: durable when this message ends; a clean end of the phase wipes the only other trace (R-5a).
-          excludedRecorder.stage(
-            Seq(ExcludedAccount(task.accountHash, ExcludedReason.StorageSkipped, claimedStorageRoot = task.storageRoot))
-          )
-          skipped += 1
-          val doneTask = task.copy(done = true, pending = false)
-          recordCompletedTask(doneTask)
-          // Discard any partial streaming trie for this account — committing now would
-          // produce a wrong root (missing slots). Already-flushed content-addressed nodes
-          // stay on disk and healing reconciles when the contract is revisited.
-          resetAccountTrie(task.accountHash)
-          com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
-            .setStoragePendingTries(pendingAccountTries.size.toLong)
+          skipped += task
           log.warn(
             s"Skipping storage task after $attempts empty StorageRanges replies: " +
               s"account=${task.accountHash.toHex} storageRoot=${task.storageRoot.toHex} range=${task.rangeString}"
@@ -332,13 +332,22 @@ private[actors] trait StorageResponseProcessing:
           )
       }
 
+      // The whole account goes to healing, like a give-up. When only this range went, its siblings built a new trie
+      // that could never commit, because the subtask count stayed one short, and only a force-complete ended it.
+      if skipped.nonEmpty then
+        val droppedSiblings = abandonAccounts(skipped.toSeq, ExcludedReason.StorageSkipped)
+        log.info(
+          s"[STORAGE-ORDER] Left ${skipped.size} skipped account(s) to healing whole " +
+            s"(dropped $droppedSiblings queued sibling task(s))"
+        )
+
       // Always mark this peer as stateless for the current root on empty response.
       // Even if some tasks were skipped, the peer still couldn't serve any data.
       // This ensures stateless detection triggers pivot refresh when ALL peers fail,
       // rather than silently draining tasks as "empty" one by one.
       markPeerStateless(peer)
 
-      if skipped > 0 then self ! StorageCheckCompletion
+      if skipped.nonEmpty then self ! StorageCheckCompletion
 
     if servedCount == 0 then
       if response.proof.nonEmpty && tasks.size == 1 then handleProofOfAbsence()
