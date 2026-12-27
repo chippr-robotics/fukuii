@@ -224,8 +224,8 @@ class SnapSyncProgressStorage(val dataSource: DataSource)
 
   /** Take `remove` out of the set and put `record` in, durably. Atomic up to `ExcludedWriteBatch` keys, which covers a
     * page's moves between kinds. A larger write is batches of that size with the fsync on the last
-    * (`storage-rocksdb.md`, so that a 200k-account force-complete is not one huge batch), `record` first: a failure or a crash part way loses no entry, and leaves what it did write;
-    * writing again is idempotent.
+    * (`storage-rocksdb.md`, so that a 200k-account force-complete is not one huge batch), `record` first: a failure or
+    * a crash part way loses no entry, and leaves what it did write; writing again is idempotent.
     */
   def updateExcluded(remove: Seq[ExcludedAccount], record: Seq[ExcludedAccount]): Unit =
     import SnapSyncProgressStorage.*
