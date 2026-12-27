@@ -211,8 +211,8 @@ object AuditThrottle:
   */
 object AuditWalk:
 
-  /** `multiGetOptimizedNoFill` holds the read lock for a batch, and a queued writer stalls behind it. So this is only
-    * the ceiling, and [[AuditThrottle.nextBatchSize]] picks each batch.
+  /** `multiGetOptimizedNoFill` holds the read lock for a batch, and `close()` waits for it. So this is only the
+    * ceiling, and [[AuditThrottle.nextBatchSize]] picks each batch.
     */
   val MaxBatch: Int = 256
 

@@ -35,8 +35,13 @@ class RocksDbDataSource(
   @volatile
   private var isClosed = false
 
-  /** This database's read/write lock: every read takes it for reading, and `doWrite`, `deleteRange` and `close()` for
-    * writing, so `close()` never frees a native handle a read or write is using.
+  /** Guards the native handles against `close()`, and nothing else: every read and every write takes the shared side
+    * (`readLock`), and `close()` alone the exclusive one, so it never frees a handle that is in use.
+    *
+    * A write does not exclude reads or other writes: RocksDB runs them side by side, and applies a batch atomically.
+    * `db.write` can wait for minutes while RocksDB holds writes back for a disk that is behind, and with the exclusive
+    * side here every read in the node waited with it (B-1251). So a caller that needs two reads to see the same data
+    * reads them in one call, or from a snapshot, as [[multiGetConfirmed]] does.
     *
     * One per instance (B-776). It guards only this instance's handles (db, column families, statistics, memory budget),
     * so a second RocksDB in the same JVM (the pool event outbox, spec 031 S7) never stalls this one's reads while it
@@ -47,7 +52,7 @@ class RocksDbDataSource(
   /** RocksDB block-cache tickers (spec 002 US2 / FR-005), or `None` when `rocksdb.enable-statistics` is off.
     *
     * Read under the DB read lock: `close()` frees the Statistics handle under the write lock, so an unlocked read could
-    * touch a freed native object. The lock is only TRIED (see [[withMetricsReadLock]]): `None` when a write holds it.
+    * touch a freed native object. The lock is only TRIED (see [[withMetricsReadLock]]): `None` while it closes.
     *
     * @return
     *   `(blockCacheHit, blockCacheMiss, indexFilterHit, indexFilterMiss)` where the index/filter components sum the
@@ -81,7 +86,7 @@ class RocksDbDataSource(
     * `memTables` overlap; do not add them.
     *
     * Taken under the DB read lock, the same fence every read uses, so it never races `close()`. The lock is only TRIED
-    * (see [[withMetricsReadLock]]): `None` when a write holds it, and the metrics sampler keeps its last sample.
+    * (see [[withMetricsReadLock]]): `None` while the database closes, and the metrics sampler keeps its last sample.
     */
   def memoryStats: Option[RocksDbMemoryStats] =
     withMetricsReadLock {
@@ -99,9 +104,9 @@ class RocksDbDataSource(
 
   /** Run a metrics read under the DB read lock, waiting at most [[MetricsLockWaitMs]] for it.
     *
-    * `doWrite` holds this database's lock exclusively for the whole `db.write`, which can last seconds (a write stall,
-    * a large batch). A scrape must not queue behind that and pile up scrape threads, so it gives up and returns `None`.
-    * Also `None` once closed, so no freed native handle is ever touched.
+    * `close()` holds this database's lock exclusively, and waits for the reads and writes in progress first, which can
+    * take long (a write stall). A scrape must not queue behind that and pile up scrape threads, so it gives up and
+    * returns `None`. Also `None` once closed, so no freed native handle is ever touched.
     */
   private def withMetricsReadLock[A](read: => Option[A]): Option[A] =
     if !dbLock.readLock().tryLock(MetricsLockWaitMs, TimeUnit.MILLISECONDS) then None
@@ -114,11 +119,11 @@ class RocksDbDataSource(
     * memory it holds, and the block cache's hits where statistics are on.
     *
     * It never waits and holds nobody up ([[whileFree]]). The read lock is TRIED, in the form that does not queue: it is
-    * taken at once unless a write holds the lock, and otherwise this returns `None` at once. (The timed form
-    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as one writer waits behind a long read: a
-    * compaction, which is when this is most wanted.) The lock is held for a bounded number of in-memory property reads
-    * and no I/O, so a writer or `close()` that arrives meanwhile waits that long and no longer. `None` too once the
-    * database is closed: no freed native handle is touched, and none is kept past the lock.
+    * taken at once unless `close()` holds the lock, and otherwise this returns `None` at once. (The timed form
+    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as a `close()` waits behind a long read or
+    * write.) The lock is held for a bounded number of in-memory property reads and no I/O, so a `close()` that arrives
+    * meanwhile waits that long and no longer. `None` too once the database is closed: no freed native handle is
+    * touched, and none is kept past the lock.
     *
     * A property this RocksDB cannot give is `None` for that figure alone, and is logged the first time; it is never a
     * zero.
@@ -181,14 +186,14 @@ class RocksDbDataSource(
       )
     }
 
-  /** Runs `read` only if no write holds the database now, and while none can begin: `None`, at once, when a write holds
-    * it or it is closed.
+  /** Runs `read` only if the database is open, and keeps it open meanwhile: `None`, at once, when `close()` holds the
+    * lock or has run. Writes go on beside it (see [[dbLock]]).
     *
     * The read lock is tried in the form that does not queue, and held while `read` runs. A thread that holds the read
     * lock takes it again without waiting, whatever is queued, so reads of this data source made inside `read` (point
-    * gets, [[properties]]) do not wait behind a writer that queued meanwhile: outside it, such a read queues behind a
-    * writer that itself waits for a long read to end (a compaction holds the read lock for its whole length), which is
-    * minutes. `read` must be short: a writer, or `close()`, waits for it. One that throws is logged once and is `None`.
+    * gets, [[properties]]) do not wait behind a `close()` that queued meanwhile: outside it, such a read queues behind
+    * that `close()`, which itself waits for a long read or a stalled write to end. `read` must be short: `close()`
+    * waits for it. One that throws is logged once and is `None`.
     */
   def whileFree[A](read: => A): Option[A] =
     val lock = dbLock.readLock()
@@ -315,8 +320,8 @@ class RocksDbDataSource(
 
   /** `multiGetAsList` in which `None` means the key is absent. RocksDB answers null, and throws nothing, both for an
     * absent key and for one whose read failed (a corrupt block, an I/O error), so each null is read again on its own:
-    * that read throws for a failed one (B-1093). The caller holds the read lock, and writers take the write lock, so
-    * the second read sees the data the batch saw.
+    * that read throws for a failed one (B-1093). Writes go on meanwhile (see [[dbLock]]), so both reads are made from
+    * one snapshot: the second sees the data the batch saw. The caller holds the lock.
     */
   private def multiGetConfirmed(
       options: ReadOptions,
@@ -325,8 +330,18 @@ class RocksDbDataSource(
   ): Seq[Option[Array[Byte]]] =
     import scala.jdk.CollectionConverters.*
     val cfList = java.util.Collections.nCopies(keys.size, handle)
-    val values = db.multiGetAsList(options, cfList, keys.asJava).asScala
-    values.lazyZip(keys).map((value, key) => Option(value).orElse(Option(db.get(handle, options, key)))).toSeq
+    val snapshot = db.getSnapshot
+    try
+      withResources(new ReadOptions(options)) { atSnapshot =>
+        atSnapshot.setSnapshot(snapshot)
+        val values = db.multiGetAsList(atSnapshot, cfList, keys.asJava).asScala.toVector
+        betweenBatchAndConfirm()
+        values.lazyZip(keys).map((value, key) => Option(value).orElse(Option(db.get(handle, atSnapshot, key)))).toSeq
+      }
+    finally db.releaseSnapshot(snapshot)
+
+  /** For tests: runs between the two reads of [[multiGetConfirmed]]. */
+  @volatile private[dataSource] var betweenBatchAndConfirm: () => Unit = () => ()
 
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit =
     doWrite(dataSourceUpdates, sync = false)
@@ -339,7 +354,8 @@ class RocksDbDataSource(
     doWrite(dataSourceUpdates, sync = true)
 
   override def deleteRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
-    dbLock.writeLock().lock()
+    // the shared side, as in doWrite
+    dbLock.readLock().lock()
     try
       assureNotClosed()
       // One native range tombstone for the whole interval — O(1) write, lazily reclaimed by
@@ -350,7 +366,7 @@ class RocksDbDataSource(
         throw error
       case NonFatal(error) =>
         throw RocksDbDataSourceException(s"DataSource error while deleting range", error)
-    finally dbLock.writeLock().unlock()
+    finally dbLock.readLock().unlock()
 
   /** Held for reading by every running manual compaction, for writing by `close()`: the native handles outlive any
     * compaction that holds it. It is not `dbLock`: a compaction holds this for its whole length and `dbLock` only to
@@ -535,7 +551,8 @@ class RocksDbDataSource(
     doWrite(updates, sync, payloadBytes.min(Int.MaxValue.toLong).toInt)
 
   private def doWrite(dataSourceUpdates: Seq[DataUpdate], sync: Boolean, reservedBytes: Int = 0): Unit =
-    dbLock.writeLock().lock()
+    // The shared side: `db.write` may wait long for the disk, and nothing else may wait with it (see [[dbLock]]).
+    dbLock.readLock().lock()
     try
       assureNotClosed()
       withResources(new WriteOptions().setSync(sync)) { writeOptions =>
@@ -566,7 +583,7 @@ class RocksDbDataSource(
         throw error
       case NonFatal(error) =>
         throw RocksDbDataSourceException(s"DataSource not updated", error)
-    finally dbLock.writeLock().unlock()
+    finally dbLock.readLock().unlock()
 
   /** ReadOptions for range scans with fillCache=false to avoid polluting the block cache. Mirrors Besu's
     * BonsaiWorldStateKeyValueStorage tailing iterator behaviour for flat DB walks. Regular point reads use the default
@@ -855,9 +872,8 @@ trait RocksDbConfig:
   // spec 015: total RocksDB cache budget in bytes (blocks + memtables). `None` = blockCacheSize + dbWriteBufferSize.
   // A `def` (not a `val`) so the default reads the subclass's vals after they are initialised.
   def memoryBudget: Option[Long] = None
-  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: doWrite holds the database's
-  // dbLock exclusively around db.write, so a stall freezes ALL reads of that database (Engine API included) until a
-  // flush completes.
+  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: a stall holds up every
+  // write of that database until a flush completes. Reads go on.
   // Off (default): the WriteBufferManager still triggers flushes at its budget; memtables can overshoot briefly.
   def writeBufferAllowStall: Boolean = false
   // spec 015: opt-in two-level (partitioned) index + partitioned filters for newly written SST files, so index/filter
