@@ -75,6 +75,38 @@ class MerkleProofVerifier(rootHash: ByteString) extends Logger:
           log.warn(s"Storage Merkle proof verification error: ${e.getClass.getSimpleName}: ${e.getMessage}")
           counted(Left(s"Storage verification error: ${e.getClass.getSimpleName}: ${e.getMessage}"))
 
+  /** The account at `accountHash` in the trie of [[rootHash]], read from the proof of that one key: `Right(None)` when
+    * the proof shows there is none. Every node on the way is found by the hash its parent holds, from the root down, so
+    * nothing else in a reply needs to be believed. `Left` when a node is missing: the proof says nothing then.
+    */
+  def lookupAccount(accountHash: ByteString, proof: Seq[ByteString]): Either[String, Option[Account]] =
+    val nodes = buildProofRawMap(proof)
+    @scala.annotation.tailrec
+    def descend(node: MptNode, key: Seq[Int]): Either[String, Option[ByteString]] = node match
+      case HashNode(hash) =>
+        decodeProofNode(nodes, ByteString(hash)) match
+          case Some(next) => descend(next, key)
+          case None       => Left("a node on the path to the account is missing from the proof")
+      case leaf: LeafNode => Right(Option.when(toNibbleSeq(leaf.key) == key)(leaf.value))
+      case ext: ExtensionNode =>
+        val shared = toNibbleSeq(ext.sharedKey)
+        if key.startsWith(shared) then descend(ext.next, key.drop(shared.length)) else Right(None)
+      case branch: BranchNode if key.nonEmpty => descend(branch.children(key.head), key.tail)
+      case NullNode                           => Right(None)
+      case _                                  => Left("the proof goes deeper than an account hash")
+    val found: Either[String, Option[Account]] =
+      try
+        descend(HashNode(rootHash.toArray), hashToNibbles(accountHash)).flatMap {
+          case None => Right(None)
+          case Some(value) =>
+            Account(value).toEither match
+              case Right(account) => Right(Some(account))
+              case Left(e)        => Left(s"undecodable account: ${e.getMessage}")
+        }
+      catch case scala.util.control.NonFatal(e) => Left(s"undecodable proof: ${e.getMessage}")
+    if found.isLeft then SNAPSyncMetrics.incrementInvalidProof()
+    found
+
   // ─── Reconstruction algorithm ───────────────────────────────────────────────
 
   /** True when some key is not strictly greater than the key before it. Walks the range once with iterators, so it is

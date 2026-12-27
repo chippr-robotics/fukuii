@@ -61,6 +61,15 @@ class SnapStorageDoneStorage(val dataSource: DataSource):
       )
       items.zip(flags).collect { case (t, None) => t }
 
+  /** Take back every marker of `accountHash`, whatever its root: its storage is about to be downloaded again over what
+    * a marker vouches for. One seek, and a write only when there is a marker. Written when it returns, so a write the
+    * caller makes afterwards is never on disk without it (the WAL replays as a prefix).
+    */
+  def forget(accountHash: ByteString): Unit =
+    val from = Prefix ++ accountHash.toArray
+    val markers = dataSource.scanRange(namespace, from, from ++ Array.fill(33)(0xff.toByte)).map(_._1).toList
+    if markers.nonEmpty then dataSource.update(Seq(DataSourceUpdateOptimized(namespace, markers, Nil)))
+
   /** Drop every marker (one range tombstone; cheap, safe on an actor thread). */
   def clear(): Unit = dataSource.deleteRange(namespace, LowestKey, AboveHighestKey)
 

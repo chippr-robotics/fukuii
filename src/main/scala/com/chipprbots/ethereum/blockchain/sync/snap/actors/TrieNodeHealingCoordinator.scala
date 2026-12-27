@@ -222,6 +222,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
   // Statistics
   var totalNodesHealed: Int = 0
+  val healedOwners: HealedOwners = new HealedOwners()
   var totalBytesReceived: Long = 0
   private val startTime = System.currentTimeMillis()
 
@@ -644,6 +645,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     */
   private def onBlockedTick(): Unit =
     emitHealProgress()
+    healedOwners.report().foreach(line => log.info(line))
     // Any lost acknowledgement (a bytecode coordinator that a supervisor restarted, say).
     if heldNodes.awaitingCode || excludedCodeAsked.nonEmpty || blockerClock.trackedCode.nonEmpty then
       try

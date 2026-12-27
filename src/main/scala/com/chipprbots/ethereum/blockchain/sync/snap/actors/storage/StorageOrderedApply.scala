@@ -48,6 +48,7 @@ private[actors] trait StorageApplyCoreApi:
   def createStorageSubTasks(task: StorageTask, lastSlotReceived: ByteString): Seq[StorageTask]
   def recordSubtaskCompletion(accountHash: ByteString): Boolean
   def stageDoneMarker(accountHash: ByteString, storageRoot: ByteString): Unit
+  def forgetDoneMarkers(accountHash: ByteString): Boolean
   def recordCompletedTask(task: StorageTask): Unit
 
 /** What the done markers (C-S3) call in the ordered apply: the storage-trie node flush, which writes an account's trie
@@ -70,6 +71,7 @@ private[actors] trait StorageChunkApplyApi:
       prebuilt: Option[PrebuiltStorageTrie] = None
   ): Unit
   def resetAccountTrie(accountHash: ByteString): Unit
+  def restartAccountTrie(accountHash: ByteString, storageRoot: ByteString): Unit
 
 /** Storage-range ordered apply (spec 016 C-S2, coordinator-characterization.md §3.3): the range-ascending ordering gate
   * (buffer an out-of-order chunk, drain the ones now in line), applying one in-order chunk (the boundary-repeat dedup,
@@ -113,6 +115,32 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
         )
       }
     )
+
+  /** A trie that starts at the first slot and is written in more than one batch: delete what an earlier run left of the
+    * account, in the batch that holds the first of its nodes and ahead of them.
+    *
+    * An earlier trie's node is complete only as long as nothing below it is written over. This trie writes children
+    * before their parent, so a hard kill part way would leave the earlier parent over the new children, and healing
+    * takes a present node for complete when a later root names it again. With no earlier rows, no node is ever on disk
+    * without its whole subtree, so neither a kill nor a supervisor restart leaves anything to clean up.
+    *
+    * It is every such start and not only one whose root was found to have moved: a later run gets the new root from the
+    * account download itself. A trie that goes on from a later slot is above nothing it writes over: the stubs on its
+    * path were deleted when the one before it was reset. A trie a worker built whole needs none of this, since its
+    * nodes are written in one batch. So the seek is made for the accounts that take several responses, and the range
+    * tombstone only when there are rows.
+    *
+    * The rows may be those of a finished account: one the account download had not checkpointed yet when the process
+    * died is identified again, whatever its marker says. Its markers go first, for a resume would skip it by one.
+    * Should a marker still be on its way to disk, the account is recorded as excluded, so that healing looks at it.
+    */
+  private def dropEarlierRows(accountHash: ByteString): Unit =
+    if !pendingAccountTries.contains(accountHash) && positionStore.hasRowsOf(accountHash) then
+      if forgetDoneMarkers(accountHash) then
+        excludedRecorder.stage(Seq(ExcludedAccount(accountHash, ExcludedReason.StorageAbandoned)))
+        excludedRecorder.flush(): Unit
+      trieNodeWrites += positionStore.removalOfRowsOf(accountHash)
+      log.debug(s"Dropping what an earlier download left of the storage of account ${accountHash.take(4).toHex}")
 
   private def positionStore =
     stateIngest.pathNodes.getOrElse(
@@ -178,6 +206,23 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     // maxEmptyResponsesPerTask consecutive empty replies for ONE chunk, i.e. a deliberate
     // "give up on this account, healing reconciles" decision, matching the trie-discard above.
     val _ = clearStorageOrderingState(accountHash)
+
+  /** The account's storage root moved to `storageRoot` while it was being downloaded: what it downloads from here on
+    * goes into a new trie, from its lowest open range. The cursor stays: it is that range. Chunks already verified stay
+    * buffered and are taken in their turn, with the new root as the one they claim.
+    *
+    * The nodes written so far stay. Each was written after its whole subtree, and the stubs above the last slot are
+    * deleted here, so a node the new trie does not write over is present with all that is below it, whichever root it
+    * belongs to. The account ends with another root than it claims, and healing fetches what differs.
+    */
+  def restartAccountTrie(accountHash: ByteString, storageRoot: ByteString): Unit =
+    pendingAccountTries.remove(accountHash).foreach(_.reset())
+    lastAppliedSlot.remove(accountHash)
+    pendingOrderedChunks.get(accountHash).foreach { chunks =>
+      chunks.mapValuesInPlace((_, chunk) => chunk.copy(task = chunk.task.copy(storageRoot = storageRoot)))
+    }
+    com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
+      .setStoragePendingTries(pendingAccountTries.size.toLong)
 
   /** Commit the buffered storage-trie nodes in one RocksDB batch. Called before anything that must not run ahead of
     * them (a flat batch that may carry completion markers, a persisted storage cursor), after each applied response,
@@ -276,16 +321,37 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     *
     * It cannot loop: each call takes at least the lowest chunk of every account out of the buffer, and that chunk
     * either finishes its range or queues a continuation above its own slots. No range is asked for twice.
+    *
+    * Every rescued account is recorded as excluded before anything of it is written: the trie that held the phase open
+    * is dropped here, and a chunk without slots starts no other, so the commit's own check might never come. For the
+    * same reason an account that still misses a range nobody will send is ended here. Each account's nodes are written
+    * on their own, so that the size of a batch does not follow the number of accounts.
+    *
+    * With `deferredMerkleization`, which no production configuration sets, there is no trie and no root check, so a
+    * rescued account can still get a done marker for its flat slots. The excluded entry stands there too.
     */
   private[actors] def rescueStrandedChunks(): Unit =
     val stranded = pendingOrderedChunks.iterator.collect {
-      case (accountHash, chunks) if chunks.nonEmpty => (accountHash, chunks.firstKey, chunks.size)
+      case (accountHash, chunks) if chunks.nonEmpty =>
+        (accountHash, chunks.firstKey, chunks.size, chunks.head._2.task.storageRoot)
     }.toList
-    stranded.foreach { case (accountHash, lowest, _) =>
+    excludedRecorder.stage(stranded.map { case (accountHash, _, _, storageRoot) =>
+      ExcludedAccount(accountHash, ExcludedReason.StorageRootMismatch, claimedStorageRoot = storageRoot)
+    })
+    val recorded = excludedRecorder.flush()
+    stranded.foreach { case (accountHash, lowest, _, _) =>
       pendingAccountTries.remove(accountHash).foreach(_.reset())
       lastAppliedSlot.remove(accountHash)
       storageTrieCursor(accountHash) = lowest
       drainOrderedStorageChunks(accountHash)
+      // Short of a range that is not queued, buffered or in flight: its trie could never commit.
+      if accountSubtaskCounters.contains(accountHash) && !pendingOrderedChunks.contains(accountHash) &&
+        !tasks.exists(_.accountHash == accountHash)
+      then
+        accountSubtaskCounters.remove(accountHash)
+        resetAccountTrie(accountHash)
+      // A decision not yet durable goes first: then the end of the message writes both.
+      if recorded then flushTrieNodeWrites()
     }
     if stranded.nonEmpty then
       log.info(
@@ -358,6 +424,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
             wholeAccountTrie match
               case Some(built) => writePrebuiltTrie(accountHash, built)
               case None =>
+                if task0.next == zeroSlotHash then dropEarlierRows(accountHash)
                 val trie = getOrCreateAccountTrie(accountHash)
                 dedupedSlots.foreach { case (slotHash, slotValue) =>
                   trie.update(slotHash.toArray, slotValue.toArray)

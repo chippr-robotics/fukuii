@@ -523,6 +523,30 @@ class MerkleProofVerifierSpec extends AnyFlatSpec with Matchers:
     ) shouldBe a[Left[?, ?]]
   }
 
+  it should "read one account from its own proof, or its absence, and believe nothing it cannot link to the root" taggedAs UnitTest in {
+    val accounts = (1 to 40).map(i => kec256(ByteString(s"account-$i")) -> Account(nonce = i, balance = i))
+    val trie = accounts.foldLeft(MerklePatriciaTrie[ByteString, Account](new TestMptStorage())) { case (t, (k, a)) =>
+      t.put(k, a)
+    }
+    val verifier = MerkleProofVerifier(ByteString(trie.getRootHash))
+    accounts.foreach { case (key, account) =>
+      verifier.lookupAccount(key, generateBoundaryProof(trie, key, key)) shouldBe Right(Some(account))
+    }
+    (1 to 40).foreach { i =>
+      val absent = kec256(ByteString(s"absent-$i"))
+      verifier.lookupAccount(absent, generateBoundaryProof(trie, absent, absent)) shouldBe Right(None)
+    }
+
+    val (key, _) = accounts.head
+    val proof = generateBoundaryProof(trie, key, key)
+    proof.size should be > 1
+    // A node left out says nothing, and so does the proof of another trie: neither is an absence.
+    proof.indices.foreach(i => verifier.lookupAccount(key, proof.patch(i, Nil, 1)) shouldBe a[Left[?, ?]])
+    verifier.lookupAccount(key, Nil) shouldBe a[Left[?, ?]]
+    MerkleProofVerifier(kec256(ByteString("other-root"))).lookupAccount(key, proof) shouldBe a[Left[?, ?]]
+    verifier.lookupAccount(key, Seq(ByteString("garbage"))) shouldBe a[Left[?, ?]]
+  }
+
   it should "reject nil-proof storage range with empty (zeroed) slot value" taggedAs UnitTest in {
     // Storage slots with empty values are deletions — the nil-proof hash check will fail
     // because the StackTrie either panics or computes a different hash

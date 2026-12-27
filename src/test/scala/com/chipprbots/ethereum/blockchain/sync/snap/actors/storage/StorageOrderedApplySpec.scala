@@ -136,6 +136,14 @@ private[actors] class StubStorageOrderedApplyState(
   def stageDoneMarker(accountHash: ByteString, storageRoot: ByteString): Unit =
     stagedMarkers += ((accountHash, storageRoot))
 
+  // The accounts whose markers were taken back; `markerOnItsWay` is the answer.
+  val forgotten: mutable.ArrayBuffer[ByteString] = mutable.ArrayBuffer.empty
+  var markerOnItsWay: Boolean = false
+
+  def forgetDoneMarkers(accountHash: ByteString): Boolean =
+    forgotten += accountHash
+    markerOnItsWay
+
   def recordCompletedTask(task: StorageTask): Unit = completedTasks += 1
 
   // StoragePeerFeedbackApi (recorded)
@@ -223,6 +231,30 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     m.tasks.toSeq shouldBe Seq(task)
     m.stagedFlat shouldBe empty
     m.completedTasks shouldBe 0
+  }
+
+  it should "take back an account's markers, and record it if one is on its way, before it drops the rows" taggedAs UnitTest in {
+    Seq(false, true).foreach { onItsWay =>
+      val positions = new PathNodeStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
+      val m =
+        module(TestInbox[SNAPSyncController.Command](), deferredMerkleization = false, pathNodes = Some(positions))
+      m.markerOnItsWay = onItsWay
+      val task = StorageTask(Account, Root, m.zeroSlotHash, key(0x7f))
+      def excluded = m.stateIngest.snapProgress.excludedPage(None, 10).map(_.subject)
+
+      m.applyOrderedStorageChunk(peer("p1"), task, slots(0x10, 0x20), Seq(ByteString("more follows")))
+      withClue("nothing was stored of it: ")(m.forgotten shouldBe empty)
+      m.resetAccountTrie(Account)
+      m.flushTrieNodeWrites()
+
+      positions.writeStorageNode(Account, Array[Byte](1, 2), Array[Byte](3))
+      m.applyOrderedStorageChunk(peer("p1"), task, slots(0x10, 0x20), Seq(ByteString("more follows")))
+      m.forgotten.toSeq shouldBe Seq(Account)
+      excluded shouldBe (if onItsWay then Seq(Account) else Nil)
+      withClue("the rows go with the batch: ")(positions.hasRowsOf(Account) shouldBe true)
+      m.flushTrieNodeWrites()
+      positions.readStorageNode(Account, Array[Byte](1, 2)) shouldBe None
+    }
   }
 
   it should "clear an account's ordering state and return its buffered tasks" taggedAs UnitTest in {

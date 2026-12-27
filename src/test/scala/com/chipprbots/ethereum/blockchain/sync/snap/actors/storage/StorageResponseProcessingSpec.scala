@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
@@ -80,6 +81,8 @@ private[actors] class StubStorageResponseProcessingState(
   var runningProcessingJobs: Int = 0
   var processingGeneration: Long = 0L
   var trieWriteNanos: Long = 0L
+  val storageTrieCursor: mutable.Map[ByteString, ByteString] = mutable.Map.empty
+  val rootRefresh: StorageRootRefresh = new StorageRootRefresh
 
   // StorageRangeEnv (self and processing are constructor vals)
   val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[StubStorageResponseProcessingState])
@@ -134,6 +137,8 @@ private[actors] class StubStorageResponseProcessingState(
     applied += ((task, accountSlots, proofForThisTask, prebuilt))
   def resetAccountTrie(accountHash: ByteString): Unit =
     calls += s"resetAccountTrie(${accountHash.take(4).toArray.map("%02x".format(_)).mkString})"
+  def restartAccountTrie(accountHash: ByteString, storageRoot: ByteString): Unit =
+    calls += s"restartAccountTrie(${accountHash.take(4).toArray.map("%02x".format(_)).mkString})"
   def flushTrieNodeWrites(): Unit = calls += "flushTrieNodeWrites"
   def recordCompletedTask(task: StorageTask): Unit = calls += s"recordCompletedTask(${task.accountString})"
 
@@ -182,6 +187,10 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
   ): StubStorageResponseProcessingState & StorageResponseProcessing =
     new StubStorageResponseProcessingState(self.ref, processing, ExecutionContext.parasitic, pool)
       with StorageResponseProcessing
+
+  /** The account's record was already read at this state root, and gave the root the task has. */
+  private def confirmRoot(m: StubStorageResponseProcessingState, task: StorageTask): Unit =
+    m.rootRefresh.settle(task.accountHash, task.storageRoot, Some(m.stateRoot)) shouldBe empty
 
   private def job(
       seq: Long,
@@ -329,13 +338,15 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     self.receiveAll() shouldBe Seq(StorageCheckCompletion, StorageCheckCompletion)
   }
 
-  it should "give an account up to healing after 3 stale-local-root failures from 2 peers, dropping its queued siblings" taggedAs UnitTest in {
+  it should "give an account whose root is confirmed up to healing after 3 stale-local-root failures from 2 peers, dropping its queued siblings" taggedAs UnitTest in {
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)
     val slots = slotsFor("a", 3)
     val staleTask = StorageTask(kec256(ByteString("a")), kec256(ByteString("wrong-root")), Min, Max)
     val sibling = staleTask.copy(next = ByteString(Array.fill[Byte](32)(0x10)))
     val other = wholeTask("other", slots)
+    confirmRoot(m, staleTask)
+    m.accountSubtaskCounters(staleTask.accountHash) = (2, 0)
     m.tasks.enqueueAll(Seq(sibling, other))
     m.pendingTaskKeys += ((sibling.accountHash, sibling.next))
     val response = StorageRanges(BigInt(1), Seq(slots), Nil)
@@ -362,6 +373,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)
     val task = StorageTask(kec256(ByteString("empty")), kec256(ByteString("root")), Min, Max)
+    confirmRoot(m, task)
     def deliverEmpty(seq: Long): Unit =
       m.pendingResponses.enqueue(job(seq, peer("p1"), Seq(task), StorageRanges(BigInt(seq), Nil, Nil), ready = true))
       m.drainProcessedResponses()
@@ -373,7 +385,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     m.calls.count(_ == "adjustResponseBytesOnFailure(p1)") shouldBe 4
 
     deliverEmpty(4L)
-    m.tasks shouldBe empty // the fifth is skipped, and the account's queued copies go with it
+    m.tasks should have size 4 // the fifth is skipped, not re-queued; an account never split is not searched for
     m.abandonedAccounts should contain(task.accountHash)
     m.calls should contain(s"recordCompletedTask(${task.accountString})")
     m.calls should contain(s"resetAccountTrie(${task.accountString})")
@@ -390,6 +402,72 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "park a split account on its third stale-root failure, with its queued and its late ranges" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val slots = slotsFor("a", 3)
+    val staleTask = StorageTask(kec256(ByteString("a")), kec256(ByteString("old-root")), Min, Max)
+    val queued = staleTask.copy(next = ByteString(Array.fill[Byte](32)(0x10)))
+    val late = staleTask.copy(next = ByteString(Array.fill[Byte](32)(0x20)))
+    val other = wholeTask("other", slots)
+    m.accountSubtaskCounters(staleTask.accountHash) = (3, 0)
+    m.tasks.enqueueAll(Seq(queued, other))
+    m.pendingTaskKeys += ((queued.accountHash, queued.next))
+    val response = StorageRanges(BigInt(1), Seq(slots), Nil)
+    // One peer, one state root: that says nothing against the account, but asking for its record costs one request.
+    (1 to 3).foreach(_ => m.processServedTasks(peer("p1"), Seq(staleTask), BigInt(1024), response, servedCount = 1))
+
+    m.rootRefresh.rangesOf(staleTask.accountHash).toSet shouldBe Set(staleTask, queued)
+    m.tasks.toList shouldBe List(other)
+    m.pendingTaskKeys shouldBe empty
+    m.abandonedAccounts shouldBe empty
+
+    m.processServedTasks(peer("p1"), Seq(late), BigInt(1024), response, servedCount = 1)
+    m.rootRefresh.rangesOf(staleTask.accountHash).toSet shouldBe Set(staleTask, queued, late)
+    m.tasks.toList shouldBe List(other)
+    m.staleRootFailureEvents shouldBe 4L
+    m.applied shouldBe empty
+  }
+
+  it should "park a split account after 5 empty replies over all its ranges" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val account = kec256(ByteString("split-empty"))
+    val ranges = (1 to 5).map { i =>
+      val at = ByteString(Array.fill[Byte](32)((i * 16).toByte))
+      StorageTask(account, kec256(ByteString("split-empty-root")), at, at)
+    }
+    m.accountSubtaskCounters(account) = (5, 0)
+    ranges.zipWithIndex.foreach { case (range, i) =>
+      m.pendingResponses.enqueue(job(i, peer("p1"), Seq(range), StorageRanges(BigInt(i), Nil, Nil), ready = true))
+      m.drainProcessedResponses()
+    }
+    m.rootRefresh.rangesOf(account).toSet shouldBe ranges.toSet
+    m.tasks shouldBe empty
+    m.abandonedAccounts shouldBe empty
+    self.receiveAll() shouldBe Seq(StorageCheckCompletion)
+  }
+
+  it should "check an answer against the root its account moved to while the answer waited" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self, processing = offActor)
+    val slots = slotsFor("moved", 3)
+    val moved = wholeTask("moved", slots)
+    val sent = moved.copy(storageRoot = kec256(ByteString("old-root")))
+    val waiting = job(0, peer("p1"), Seq(sent), StorageRanges(BigInt(1), Seq(slots), Nil), ready = true)
+    // What a worker made of it, against the old root.
+    val prebuilt = PrebuiltStorageTrie(Vector.empty, sent.storageRoot)
+    waiting.verified =
+      Some(VerifiedStorageResponse(Vector(Some(Left("complete-range hash mismatch"))), Map(0 -> prebuilt), 0L))
+    m.pendingResponses.enqueue(waiting)
+    confirmRoot(m, moved)
+
+    m.drainProcessedResponses()
+
+    m.applied.toList shouldBe List((moved, slots, Seq.empty, None))
+    m.staleRootFailureEvents shouldBe 0L
+  }
+
   it should "leave the whole account to healing when one of its ranges is skipped, and ignore its live siblings" taggedAs UnitTest in {
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)
@@ -400,6 +478,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val queuedSibling = StorageTask(account, root, boundary(0x20), boundary(0x2f))
     val liveSibling = StorageTask(account, root, boundary(0x30), boundary(0x3f))
     val other = wholeTask("other", slotsFor("other", 2))
+    confirmRoot(m, skippedRange)
     m.accountSubtaskCounters(account) = (3, 0)
     m.tasks.enqueueAll(Seq(queuedSibling, other))
     m.pendingTaskKeys += ((account, queuedSibling.next))
@@ -443,6 +522,27 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     m.calls should contain("recordPeerAnswered(p1)")
     m.calls should contain("dispatchIfPossible(p1)")
     self.receiveAll() shouldBe Seq(StorageCheckCompletion)
+  }
+
+  it should "take a proof-of-absence for progress of its range, once" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val task = StorageTask(kec256(ByteString("absent-progress")), kec256(ByteString("root")), Min, Max)
+    def refreshed(): Unit = (1 to StorageRootRefresh.MaxWithoutProgress).foreach(_ => confirmRoot(m, task))
+    def absence(seq: Long): Unit =
+      m.pendingResponses.enqueue(
+        job(seq, peer("p1"), Seq(task), StorageRanges(BigInt(1), Nil, Seq(ByteString("proof"))), ready = true)
+      )
+      m.drainProcessedResponses()
+    // The stub's gate leaves no cursor, which is what a complete account looks like; keep it open.
+    m.storageTrieCursor(task.accountHash) = Max
+    refreshed()
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Exhausted
+    absence(0)
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Confirmed
+    refreshed()
+    absence(1)
+    m.rootRefresh.decide(task.accountHash, m.stateRoot) shouldBe StorageRootRefresh.Decision.Exhausted
   }
 
   it should "split the remaining range into 16 subtasks and count an account done once every subtask is" taggedAs UnitTest in {
