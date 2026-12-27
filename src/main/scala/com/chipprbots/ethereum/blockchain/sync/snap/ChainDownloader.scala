@@ -1351,6 +1351,7 @@ class ChainDownloader private (
                 bestHeaderNumber += stored
                 headersDownloaded += stored
                 headFirstAskedMs = None
+                headerChainCheck.headersStored(bestHeaderNumber, targetBlock)
                 if headerChainCheck.trustsPinnedPivot then
                   servedRanges = (servedRanges :+ (run.head.number.value, run.last.number.value, peer))
                     .takeRight(ServedRangesKept)

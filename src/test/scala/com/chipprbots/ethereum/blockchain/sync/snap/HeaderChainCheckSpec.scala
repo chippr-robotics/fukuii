@@ -7,6 +7,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.consensus.engine.TransitionBlockHeaderValidator
+import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDifficultyError
@@ -217,6 +218,21 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
       results.collectFirst { case (number, Left(error)) => number -> error } shouldBe
         Some(headers(i).number.value -> HeaderPoWError)
     }
+  }
+
+  it should "have the next epoch's light cache built in the seal validator's caches" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val (cursor, next) = (2_370_000L, 2_400_000L) // epochs 79 and 80
+    val ecip1099 = mordorConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val shared = EthashCacheProvider.shared
+    // The caches are the process's: another spec may evict epoch 79 between the two steps, so it is tried again.
+    def setAside: Boolean =
+      val _ = shared.forBlock(cursor, ecip1099)
+      HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator).headersStored(cursor, BigInt(3_000_000))
+      shared.asideEpoch.contains((80L, EthashUtils.seed(next, ecip1099)))
+    Iterator.continually(setAside).take(20).contains(true) shouldBe true
   }
 
   "HeaderChainCheck.LinkOnly" should "accept every header and check no seal" taggedAs UnitTest in {

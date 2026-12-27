@@ -1769,3 +1769,29 @@ class ChainDownloaderHeaderCheckSpec
     waiting.foreach(_.run())
     seals.computed.asScala shouldBe empty // a worker that comes to them now computes nothing
   }
+
+  it should "tell the check the block of the last header it stored, and nothing of a refused response" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val told = new ConcurrentLinkedQueue[(BigInt, BigInt)]
+    val check = new HeaderChainCheck.Validated(
+      EasySeal,
+      mordorConfig,
+      16,
+      random = _ => 0,
+      onStored = (cursor, target) =>
+        val _ = told.add((cursor, target))
+    )
+    val rig = new Rig(check, target = BigInt(100), perRequest = 64, deferred = true, _ => ())
+    rig.nextRequest().answer(edited(Map(33 -> badSeal)))
+    val again = rig.nextRequest()
+    told.asScala shouldBe empty
+    again.answer(real(1, 64))
+    val rest = rig.nextRequest()
+    rest.from shouldBe BigInt(65)
+    told.asScala.toSeq shouldBe Seq((BigInt(64), BigInt(100)))
+    rest.answer(real(65, 100))
+    eventually(told.asScala.toSeq shouldBe Seq((BigInt(64), BigInt(100)), (BigInt(100), BigInt(100))))
+    testKit.stop(rig.downloader)
+  }

@@ -5,6 +5,8 @@ import java.security.SecureRandom
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.consensus.engine.PoSBlockHeaderValidator
+import com.chipprbots.ethereum.consensus.pow.EthashCacheAhead
+import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
 import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
@@ -79,6 +81,11 @@ sealed trait HeaderChainCheck:
       @annotation.unused headers: IndexedSeq[BlockHeader],
       @annotation.unused seals: IndexedSeq[Boolean]
   )(checks: => A): A = checks
+
+  /** The download's cursor is now at block `cursor`, validated and stored, on its way to block `target`. [[Validated]]
+    * has what the next headers need made ready ([[EthashCacheAhead]], B-1246); elsewhere nothing is done.
+    */
+  def headersStored(@annotation.unused cursor: BigInt, @annotation.unused target: BigInt): Unit = ()
 
   /** The checks that need no parent (extra data, gas used, and the seal on proof of work): a pivot header's cheap gate.
     */
@@ -168,13 +175,16 @@ object HeaderChainCheck:
     * @param sealsAhead
     *   where [[withSealsAhead]] has seals computed; None: each where it is checked. [[forChain]] gives the import's
     *   Ethash prewarm.
+    * @param onStored
+    *   what [[headersStored]] does; [[forChain]] has the next epoch's light cache built.
     */
   final class Validated(
       val validator: BlockHeaderValidatorSkeleton,
       blockchainConfig: BlockchainConfig,
       val sealSampleWindow: Int = DefaultSealSampleWindow,
       random: Int => Int = secureRandomBelow,
-      sealsAhead: Option[SealsAhead] = None
+      sealsAhead: Option[SealsAhead] = None,
+      onStored: (BigInt, BigInt) => Unit = (_, _) => ()
   ) extends HeaderChainCheck:
     require(sealSampleWindow >= 1, s"sealSampleWindow must be at least 1, was $sealSampleWindow")
 
@@ -217,6 +227,8 @@ object HeaderChainCheck:
             ahead.begin(toSeal)
             checks
           finally ahead.end(toSeal)
+
+    override def headersStored(cursor: BigInt, target: BigInt): Unit = onStored(cursor, target)
 
     def check(
         header: BlockHeader,
@@ -344,6 +356,12 @@ object HeaderChainCheck:
     def end(headers: Seq[BlockHeader]): Unit =
       EthashSealPrewarm.shared.release(headers)(using blockchainConfig)
 
+  /** The seal validator's light cache of the epoch after the cursor's, built ahead on a thread of its own. */
+  private def ethashCacheAhead(blockchainConfig: BlockchainConfig): (BigInt, BigInt) => Unit =
+    val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val ahead = new EthashCacheAhead(EthashCacheProvider.shared, ecip1099, EthashCacheAhead.builder)
+    (cursor, target) => ahead.headersStored(cursor.toLong, target)
+
   /** The check for this chain. Chains with a terminal total difficulty get [[ProofOfStake]]. Proof-of-work chains get
     * [[Validated]] with `importValidator`, the validator block import uses (`Validators.blockHeaderValidator`); a
     * proof-of-work chain whose import validator is not a [[BlockHeaderValidatorSkeleton]] (test mode's) gets
@@ -355,7 +373,12 @@ object HeaderChainCheck:
       case None =>
         importValidator match
           case skeleton: BlockHeaderValidatorSkeleton =>
-            new Validated(skeleton, blockchainConfig, sealsAhead = Some(ethashSealsAhead(blockchainConfig)))
+            new Validated(
+              skeleton,
+              blockchainConfig,
+              sealsAhead = Some(ethashSealsAhead(blockchainConfig)),
+              onStored = ethashCacheAhead(blockchainConfig)
+            )
           case _ => LinkOnly
 
   /** Whether SNAP finalisation must wait for the header download (the header hold, [[enforceHeaderHold]]): on
