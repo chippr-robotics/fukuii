@@ -8,6 +8,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.consensus.engine.TransitionBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDifficultyError
@@ -202,7 +203,9 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
     boundary should be > 1
     boundary should be < acrossEcip1099.size - 1
     def resultsOf(headers: IndexedSeq[BlockHeader]) =
-      check.withSealsAhead(headers.tail, IndexedSeq.fill(headers.size - 1)(true))(checkRun(check, headers, seal = true))
+      check.withSealsAhead(headers.head, headers.tail, IndexedSeq.fill(headers.size - 1)(true), atMost = 1024) {
+        checkRun(check, headers, seal = true)
+      }
     def withBadSealAt(i: Int): IndexedSeq[BlockHeader] =
       acrossEcip1099.updated(i, acrossEcip1099(i).copy(nonce = ByteString(Array.fill(8)(1.toByte))))
 
@@ -218,6 +221,22 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
       results.collectFirst { case (number, Left(error)) => number -> error } shouldBe
         Some(headers(i).number.value -> HeaderPoWError)
     }
+  }
+
+  it should "hand the seals to be checked to the prewarm the seal validator takes them from" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // no other spec's header: the prewarm is the process's
+    val header = fromGenesis(100).copy(extraData = ByteString("B-1246"))
+    val check = HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator)
+    // Another spec may evict epoch 0's light cache between the two steps, so it is tried again.
+    def handedOver: Boolean =
+      check.check(fromGenesis(1), fromGenesis.head, checkSeal = true) shouldBe Right(BlockHeaderValid) // epoch 0 held
+      check.withSealsAhead(fromGenesis(99), IndexedSeq(header), IndexedSeq(true), atMost = 1024) {
+        EthashSealPrewarm.shared.take(header)(using mordorConfig).isDefined
+      }
+    Iterator.continually(handedOver).take(20).contains(true) shouldBe true
   }
 
   it should "have the next epoch's light cache built in the seal validator's caches" taggedAs (

@@ -44,6 +44,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.TrieRoot
@@ -1716,11 +1717,12 @@ class ChainDownloaderHeaderCheckSpec
       expected.said.size shouldBe 1
       expected.said.head should include(s"header $refused ")
       expected.said.head should include(why)
+      val linkedTo = response.zip(genesis +: response).takeWhile((h, parent) => h.parentHash == parent.hash).size
 
       Seq(atOnce, workers).foreach { executor =>
         val ahead = new PrewarmedSeals(executor)
         outcomeOf(ahead.check, response) shouldBe expected
-        ahead.begun shouldBe Vector(sampledBlocks)
+        ahead.begun shouldBe Vector(sampledBlocks.filter(_ <= linkedTo)) // none after a broken link
         ahead.ended shouldBe ahead.begun
         ahead.held shouldBe 0
       }
@@ -1743,7 +1745,7 @@ class ChainDownloaderHeaderCheckSpec
     )
     val run = real(1, 64)
     val positions = seals.check.sealPositions(run, BigInt(256))
-    val results = seals.check.withSealsAhead(run, positions) {
+    val results = seals.check.withSealsAhead(genesis, run, positions, atMost = 64) {
       run.indices.map(i => seals.check.check(run(i), fromGenesis(i), positions(i)))
     }
     results.filter(_.isLeft) shouldBe empty
@@ -1759,10 +1761,11 @@ class ChainDownloaderHeaderCheckSpec
     val seals = new PrewarmedSeals((task: Runnable) => waiting.enqueue(task): Unit)
     val run = real(1, 64)
     val positions = seals.check.sealPositions(run, BigInt(256))
-    an[IllegalStateException] should be thrownBy seals.check.withSealsAhead[Unit](run, positions) {
-      seals.held shouldBe sampledBlocks.size
-      throw new IllegalStateException("the check ended early")
-    }
+    an[IllegalStateException] should be thrownBy seals.check
+      .withSealsAhead[Unit](genesis, run, positions, atMost = 64) {
+        seals.held shouldBe sampledBlocks.size
+        throw new IllegalStateException("the check ended early")
+      }
     seals.ended shouldBe Vector(sampledBlocks)
     seals.held shouldBe 0
     waiting.size shouldBe sampledBlocks.size
@@ -1794,4 +1797,29 @@ class ChainDownloaderHeaderCheckSpec
     rest.answer(real(65, 100))
     eventually(told.asScala.toSeq shouldBe Seq((BigInt(64), BigInt(100)), (BigInt(100), BigInt(100))))
     testKit.stop(rig.downloader)
+  }
+
+  it should "compute no seal of a response past where its headers stop following each other" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // Every header after the first claims a block next to the target, where every seal is checked.
+    val nearTheTarget = (h: BlockHeader) => h.copy(number = BlockNumber(BigInt(250)))
+    val unlinked = real(1, 1) ++ real(2, 64).map(nearTheTarget)
+    // As above, each naming the one before it as its parent: only the numbers do not follow.
+    val misnumbered = edited((2 to 64).map(_ -> nearTheTarget).toMap)
+    Seq(unlinked, misnumbered).foreach { response =>
+      new PrewarmedSeals(atOnce).check.sealPositions(response, BigInt(256)).count(identity) shouldBe 64
+      val ahead = new PrewarmedSeals(atOnce)
+      outcomeOf(ahead.check, response) shouldBe outcomeOf(new PrewarmedSeals(atOnce).plain, response)
+      ahead.begun shouldBe Vector(Seq(BigInt(1)))
+      ahead.computed.asScala.toSeq shouldBe Seq(BigInt(1))
+    }
+  }
+
+  it should "compute no seal ahead past the number of headers asked for" taggedAs (UnitTest, ConsensusTest) in {
+    val seals = new PrewarmedSeals(atOnce)
+    val run = real(1, 100)
+    seals.check.withSealsAhead(genesis, run, seals.check.sealPositions(run, BigInt(256)), atMost = 40)(())
+    seals.begun shouldBe Vector(Seq(1, 17, 33).map(BigInt(_)))
   }

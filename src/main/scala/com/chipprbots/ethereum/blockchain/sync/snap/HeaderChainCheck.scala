@@ -73,13 +73,18 @@ sealed trait HeaderChainCheck:
   ): Either[BlockHeaderError, BlockHeaderValid] =
     check(header, parent, checkSeal)
 
-  /** The result of `checks`, which checks `headers` in order with the seals where `seals` says so ([[sealPositions]]).
-    * [[Validated]] has those seals computed on other threads meanwhile (B-1246); it changes where a seal is computed,
-    * and nothing else. Here, for the checks with no seal: `checks` alone.
+  /** The result of `checks`, which checks `headers` on top of `on`, in order, with the seals where `seals` says so
+    * ([[sealPositions]]). [[Validated]] has those seals computed on other threads meanwhile (B-1246); it changes where
+    * a seal is computed, and nothing else. Here, for the checks with no seal: `checks` alone.
+    *
+    * @param atMost
+    *   how many headers were asked for: no seal after that many is computed ahead
     */
   def withSealsAhead[A](
+      @annotation.unused on: BlockHeader,
       @annotation.unused headers: IndexedSeq[BlockHeader],
-      @annotation.unused seals: IndexedSeq[Boolean]
+      @annotation.unused seals: IndexedSeq[Boolean],
+      @annotation.unused atMost: Int
   )(checks: => A): A = checks
 
   /** The download's cursor is now at block `cursor`, validated and stored, on its way to block `target`. [[Validated]]
@@ -213,16 +218,30 @@ object HeaderChainCheck:
           i += 1
       seal.toIndexedSeq
 
-    /** Hands the headers whose seal will be checked to `sealsAhead`, runs `checks`, and drops what `checks` did not
+    /** Hands the headers whose seal is to be checked to `sealsAhead`, runs `checks`, and drops what `checks` did not
       * come to (a run that failed before it), so that a worker computes no more of it. `checks` still validates every
       * header in order on this thread, and the validator takes a seal's result where it computed it before, after the
       * header's other rules: the first failure and its error are what they were.
+      *
+      * Only the first headers that follow `on` by number and parent hash are handed over, `atMost` of them. A peer
+      * writes any number in a header: a response whose headers all claim to be near the target has every seal picked,
+      * and `checks` ends at the first that does not follow.
       */
-    override def withSealsAhead[A](headers: IndexedSeq[BlockHeader], seals: IndexedSeq[Boolean])(checks: => A): A =
+    override def withSealsAhead[A](
+        on: BlockHeader,
+        headers: IndexedSeq[BlockHeader],
+        seals: IndexedSeq[Boolean],
+        atMost: Int
+    )(checks: => A): A =
       sealsAhead match
         case None => checks
         case Some(ahead) =>
-          val toSeal = headers.zip(seals).collect { case (header, true) => header }
+          val following = headers.iterator
+            .take(atMost)
+            .zip(Iterator.single(on) ++ headers.iterator)
+            .takeWhile { case (header, parent) => parent.isParentOf(header) }
+            .size
+          val toSeal = headers.take(following).zip(seals).collect { case (header, true) => header }
           try
             ahead.begin(toSeal)
             checks

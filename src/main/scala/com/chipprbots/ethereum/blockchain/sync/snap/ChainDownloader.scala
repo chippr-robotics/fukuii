@@ -1314,7 +1314,7 @@ class ChainDownloader private (
               // This thread checks the headers in order and waits for a seal a worker has begun (B-1246): it waits less
               // than it computed before, and no other message is handled between the check and the commit
               val CheckedRun(accepted, _, failure) =
-                headerChainCheck.withSealsAhead(usable, seals) {
+                headerChainCheck.withSealsAhead(tip, usable, seals, syncConfig.blockHeadersPerRequest) {
                   checkRun(peer, usable, tip, tipWeight, cutoff)((i, _) => seals(i))
                 }
               val valid = if failure.isDefined && headerChainCheck.validatesChain then 0 else accepted
