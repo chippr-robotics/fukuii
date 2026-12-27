@@ -229,7 +229,7 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
 
   /** A chain's check on a prewarm and light caches of its own, tiny ones, whose work waits in `waiting`. */
   private class Wired:
-    val waiting = mutable.Queue.empty[Runnable]
+    val waiting: mutable.Queue[Runnable] = mutable.Queue.empty
     private val later: Executor = (task: Runnable) => waiting.enqueue(task): Unit
     val caches = new EthashCacheProvider(build = (epoch, _) => Array(epoch.toInt))
     val prewarm = new EthashSealPrewarm(caches, later)

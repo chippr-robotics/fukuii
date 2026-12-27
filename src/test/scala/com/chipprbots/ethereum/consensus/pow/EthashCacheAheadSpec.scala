@@ -28,13 +28,13 @@ class EthashCacheAheadSpec extends AnyFlatSpec with Matchers:
     * [[runBuilds]]. The first `failures` builds throw.
     */
   private class Fixture(failures: Int = 0, ecip1099: Long = mordorEcip1099):
-    val builds = mutable.Buffer.empty[(Long, ByteString)]
+    val builds: mutable.Buffer[(Long, ByteString)] = mutable.Buffer.empty
     val caches = new EthashCacheProvider(build = (epoch, seed) =>
       builds += (epoch -> seed)
       if builds.size <= failures then throw new IllegalStateException("no cache")
       Array(epoch.toInt)
     )
-    val waiting = mutable.Queue.empty[Runnable]
+    val waiting: mutable.Queue[Runnable] = mutable.Queue.empty
     private val later: Executor = (r: Runnable) => waiting.enqueue(r): Unit
     val ahead = new EthashCacheAhead(caches, ecip1099, later)
 
