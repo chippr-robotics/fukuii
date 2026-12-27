@@ -1,10 +1,14 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
 import java.security.SecureRandom
+import java.util.concurrent.Executor
 
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.consensus.engine.PoSBlockHeaderValidator
+import com.chipprbots.ethereum.consensus.pow.EthashCacheAhead
+import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator
@@ -13,6 +17,7 @@ import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.ledger.BlockValidation.SealsAhead
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** How the SNAP header download ([[ChainDownloader]]) checks the headers it stores, chosen once per chain when SNAP
@@ -68,6 +73,25 @@ sealed trait HeaderChainCheck:
       checkSeal: Boolean
   ): Either[BlockHeaderError, BlockHeaderValid] =
     check(header, parent, checkSeal)
+
+  /** The result of `checks`, which checks `headers` on top of `on`, in order, with the seals where `seals` says so
+    * ([[sealPositions]]). [[Validated]] has those seals computed on other threads meanwhile (B-1246); it changes where
+    * a seal is computed, and nothing else. Here, for the checks with no seal: `checks` alone.
+    *
+    * @param atMost
+    *   how many headers were asked for: no seal after that many is computed ahead
+    */
+  def withSealsAhead[A](
+      @annotation.unused on: BlockHeader,
+      @annotation.unused headers: IndexedSeq[BlockHeader],
+      @annotation.unused seals: IndexedSeq[Boolean],
+      @annotation.unused atMost: Int
+  )(checks: => A): A = checks
+
+  /** The download's cursor is now at block `cursor`, validated and stored, on its way to block `target`. [[Validated]]
+    * has what the next headers need made ready ([[EthashCacheAhead]], B-1246); elsewhere nothing is done.
+    */
+  def headersStored(@annotation.unused cursor: BigInt, @annotation.unused target: BigInt): Unit = ()
 
   /** The checks that need no parent (extra data, gas used, and the seal on proof of work): a pivot header's cheap gate.
     */
@@ -154,12 +178,19 @@ object HeaderChainCheck:
     *
     * @param random
     *   uniform in `[0, bound)`; a CSPRNG in production ([[secureRandomBelow]]), a fixed sequence in tests.
+    * @param sealsAhead
+    *   where [[withSealsAhead]] has seals computed; None: each where it is checked. [[forChain]] gives the import's
+    *   Ethash prewarm.
+    * @param onStored
+    *   what [[headersStored]] does; [[forChain]] has the next epoch's light cache built.
     */
   final class Validated(
       val validator: BlockHeaderValidatorSkeleton,
       blockchainConfig: BlockchainConfig,
       val sealSampleWindow: Int = DefaultSealSampleWindow,
-      random: Int => Int = secureRandomBelow
+      random: Int => Int = secureRandomBelow,
+      sealsAhead: Option[SealsAhead] = None,
+      onStored: (BigInt, BigInt) => Unit = (_, _) => ()
   ) extends HeaderChainCheck:
     require(sealSampleWindow >= 1, s"sealSampleWindow must be at least 1, was $sealSampleWindow")
 
@@ -187,6 +218,37 @@ object HeaderChainCheck:
           if headers(i).number.value > forceFrom then seal(i) = true
           i += 1
       seal.toIndexedSeq
+
+    /** Hands the headers whose seal is to be checked to `sealsAhead`, runs `checks`, and drops what `checks` did not
+      * come to (a run that failed before it), so that a worker computes no more of it. `checks` still validates every
+      * header in order on this thread, and the validator takes a seal's result where it computed it before, after the
+      * header's other rules: the first failure and its error are what they were.
+      *
+      * Only the first headers that follow `on` by number and parent hash are handed over, `atMost` of them. A peer
+      * writes any number in a header: a response whose headers all claim to be near the target has every seal picked,
+      * and `checks` ends at the first that does not follow.
+      */
+    override def withSealsAhead[A](
+        on: BlockHeader,
+        headers: IndexedSeq[BlockHeader],
+        seals: IndexedSeq[Boolean],
+        atMost: Int
+    )(checks: => A): A =
+      sealsAhead match
+        case None => checks
+        case Some(ahead) =>
+          val following = headers.iterator
+            .take(atMost)
+            .zip(Iterator.single(on) ++ headers.iterator)
+            .takeWhile { case (header, parent) => parent.isParentOf(header) }
+            .size
+          val toSeal = headers.take(following).zip(seals).collect { case (header, true) => header }
+          try
+            ahead.begin(toSeal)
+            checks
+          finally ahead.end(toSeal)
+
+    override def headersStored(cursor: BigInt, target: BigInt): Unit = onStored(cursor, target)
 
     def check(
         header: BlockHeader,
@@ -303,18 +365,55 @@ object HeaderChainCheck:
         .map(_ => BlockHeaderError.HeaderExtraFieldsError(header.extraFields))
         .map(_ => BlockHeaderValid)
 
+  /** Ethash seals computed ahead by the import's own prewarm, which the seal validator
+    * ([[com.chipprbots.ethereum.consensus.pow.validators.EthashBlockHeaderValidator]]) takes its results from: on the
+    * verification pool, cores - 1 threads. It builds no light cache: a seal of an epoch whose cache is not held is
+    * checked by the caller, which builds it. Inert for a validator that checks no Ethash.
+    */
+  private def ethashSealsAhead(blockchainConfig: BlockchainConfig, prewarm: EthashSealPrewarm): SealsAhead =
+    new SealsAhead:
+      def begin(headers: Seq[BlockHeader]): Unit =
+        val _ = prewarm.prewarm(headers)(using blockchainConfig)
+      def end(headers: Seq[BlockHeader]): Unit =
+        prewarm.release(headers)(using blockchainConfig)
+
+  /** The seal validator's light cache of the epoch after the cursor's, built ahead on a thread of its own. */
+  private def ethashCacheAhead(
+      blockchainConfig: BlockchainConfig,
+      caches: EthashCacheProvider,
+      builder: Executor
+  ): (BigInt, BigInt) => Unit =
+    val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val ahead = new EthashCacheAhead(caches, ecip1099, builder)
+    (cursor, target) => ahead.headersStored(cursor.toLong, target)
+
   /** The check for this chain. Chains with a terminal total difficulty get [[ProofOfStake]]. Proof-of-work chains get
     * [[Validated]] with `importValidator`, the validator block import uses (`Validators.blockHeaderValidator`); a
     * proof-of-work chain whose import validator is not a [[BlockHeaderValidatorSkeleton]] (test mode's) gets
     * [[LinkOnly]]: the caller logs that.
+    *
+    * `prewarm` and `caches` are the ones `importValidator` takes its seals and light caches from, and `cacheBuilder` is
+    * where the next epoch's cache is built: the process's, except in tests. Read on proof of work only.
     */
-  def forChain(blockchainConfig: BlockchainConfig, importValidator: BlockHeaderValidator): HeaderChainCheck =
+  def forChain(
+      blockchainConfig: BlockchainConfig,
+      importValidator: BlockHeaderValidator,
+      prewarm: => EthashSealPrewarm = EthashSealPrewarm.shared,
+      caches: => EthashCacheProvider = EthashCacheProvider.shared,
+      cacheBuilder: => Executor = EthashCacheAhead.builder
+  ): HeaderChainCheck =
     blockchainConfig.terminalTotalDifficulty match
       case Some(ttd) => new ProofOfStake(blockchainConfig, ttd)
       case None =>
         importValidator match
-          case skeleton: BlockHeaderValidatorSkeleton => new Validated(skeleton, blockchainConfig)
-          case _                                      => LinkOnly
+          case skeleton: BlockHeaderValidatorSkeleton =>
+            new Validated(
+              skeleton,
+              blockchainConfig,
+              sealsAhead = Some(ethashSealsAhead(blockchainConfig, prewarm)),
+              onStored = ethashCacheAhead(blockchainConfig, caches, cacheBuilder)
+            )
+          case _ => LinkOnly
 
   /** Whether SNAP finalisation must wait for the header download (the header hold, [[enforceHeaderHold]]): on
     * proof-of-work chains, and wherever the download's chain anchors the pivot.

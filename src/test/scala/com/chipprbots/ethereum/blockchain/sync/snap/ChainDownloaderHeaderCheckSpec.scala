@@ -1,6 +1,12 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
 import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe as TypedTestProbe
@@ -9,7 +15,9 @@ import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestProbe
 import org.apache.pekko.util.ByteString
 
+import scala.collection.mutable
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -24,6 +32,9 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
+import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
+import com.chipprbots.ethereum.consensus.pow.EthashLightCache
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
@@ -33,9 +44,11 @@ import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.ledger.BlockValidation.SealsAhead
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
@@ -50,6 +63,7 @@ import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.network.p2p.messages.Codes
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
+import com.chipprbots.ethereum.testing.LogCapture
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -1534,4 +1548,278 @@ class ChainDownloaderHeaderCheckSpec
     again.expectNoMessage(200.millis)
     holdsTheRealChainTo(rig, 64)
     testKit.stop(rig.downloader)
+  }
+
+  // ── Seals computed ahead, on other threads (B-1246) ────────────────────────────────────────────────────────────────
+
+  private val unreadable = ByteString(Array.fill(8)(0xff.toByte))
+
+  /** Block import's header rules with the seals of [[EasySeal]], taken from an [[EthashSealPrewarm]] of its own as the
+    * Ethash validator takes them from the process's, or computed where they are checked. [[unreadable]] is a nonce the
+    * check throws for.
+    */
+  final private class PrewarmedSeals(executor: Executor, computing: () => Unit = () => ()):
+    /** The blocks whose seal was computed, on any thread. */
+    val computed = new ConcurrentLinkedQueue[BigInt]
+
+    /** What was handed over, and what was let go: block numbers, a list for each run. */
+    @volatile var begun: Vector[Seq[BigInt]] = Vector.empty
+    @volatile var ended: Vector[Seq[BigInt]] = Vector.empty
+
+    private def seal(header: BlockHeader, cache: EthashLightCache): Either[BlockHeaderError, BlockHeaderValid] =
+      cache.epoch shouldBe 0L
+      computed.add(header.number.value)
+      computing()
+      if header.nonce == unsealed then Left(BlockHeaderError.HeaderPoWError)
+      else if header.nonce == unreadable then throw new IllegalStateException("no verdict on the seal")
+      else Right(BlockHeaderValid)
+
+    private val ecip1099 = mordorConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    private val caches = new EthashCacheProvider(build = (_, _) => Array(0))
+    caches.forBlock(1L, ecip1099).epoch shouldBe 0L // held: seals of an epoch that is not are computed inline
+    private val prewarm = new EthashSealPrewarm(caches, executor, check = seal(_, _))
+
+    private object SealTaken extends BlockHeaderValidatorSkeleton:
+      protected def validateEvenMore(
+          header: BlockHeader
+      )(implicit config: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
+        prewarm.take(header).getOrElse(seal(header, caches.forBlock(header.number.value.toLong, ecip1099)))
+
+    private object Ahead extends SealsAhead:
+      def begin(headers: Seq[BlockHeader]): Unit =
+        begun :+= headers.map(_.number.value)
+        val _ = prewarm.prewarm(headers)(using mordorConfig)
+      def end(headers: Seq[BlockHeader]): Unit =
+        ended :+= headers.map(_.number.value)
+        prewarm.release(headers)(using mordorConfig)
+
+    val check: HeaderChainCheck =
+      new HeaderChainCheck.Validated(SealTaken, mordorConfig, 16, random = _ => 0, sealsAhead = Some(Ahead))
+
+    /** The same rules, each seal computed where it is checked. */
+    val plain: HeaderChainCheck = new HeaderChainCheck.Validated(SealTaken, mordorConfig, 16, random = _ => 0)
+
+    def held: Int = prewarm.held
+
+  /** Runs each task at once, on the thread that hands it over: every seal is computed before the first rule. */
+  private val atOnce: Executor = (task: Runnable) => task.run()
+
+  private def withWorkers[A](threads: Int)(f: Executor => A): A =
+    val workers = Executors.newFixedThreadPool(threads)
+    try f(workers)
+    finally
+      val _ = workers.shutdownNow()
+
+  /** Blocks 1..64, `edits` made by block number, each header naming the (edited) one before it unless its edit says
+    * otherwise: a header is bad for what its edit did to it, and for nothing else.
+    */
+  private def edited(edits: Map[Int, BlockHeader => BlockHeader]): IndexedSeq[BlockHeader] =
+    real(1, 64)
+      .scanLeft(genesis) { (prev, h) =>
+        val linked = h.copy(parentHash = prev.hash)
+        edits.get(h.number.value.toInt).fold(linked)(edit => edit(linked))
+      }
+      .tail
+
+  /** What a node does with one response: what it stored, whom it blamed and for what, what it said, and the block it
+    * asks for next.
+    */
+  final private case class Outcome(
+      cursor: BigInt,
+      tip: Option[ByteString],
+      stored: Seq[Option[ByteString]],
+      blamed: Vector[BlacklistReason],
+      blamedInSync: Vector[BlacklistReason],
+      said: List[String],
+      next: BigInt
+  )
+
+  private def outcomeOf(check: HeaderChainCheck, response: IndexedSeq[BlockHeader]): Outcome =
+    val rig = new Rig(check, target = BigInt(256), perRequest = 64, deferred = true, _ => ())
+    val request = rig.nextRequest()
+    val (next, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(system.name), classOf[ChainDownloader].getName) {
+        request.answer(response)
+        rig.nextRequest().from
+      }
+    testKit.stop(rig.downloader)
+    Outcome(
+      cursor = rig.cursor,
+      tip = rig.appState.getBackfillBestHeaderHash(),
+      stored = (1 to 64).map(n => rig.storage.blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value)),
+      blamed = rig.blacklist.added.map(_._2),
+      blamedInSync = rig.shared.added.map(_._2),
+      said = events
+        .map(_.getFormattedMessage)
+        .filter(_.contains(HeaderChainCheck.LogTag))
+        .map(_.replace(request.peerId.value, "the peer")),
+      next = next
+    )
+
+  private val badSeal: BlockHeader => BlockHeader = _.copy(nonce = unsealed)
+  private val throwingSeal: BlockHeader => BlockHeader = _.copy(nonce = unreadable)
+  private val brokenLink: BlockHeader => BlockHeader = _.copy(parentHash = fromGenesis(10).hash)
+  private val badDifficulty: BlockHeader => BlockHeader = _.copy(difficulty = Difficulty(BigInt(1)))
+
+  // The seals checked in blocks 1..64: the first of each 16, and the last of the response.
+  private val sampledBlocks: Seq[BigInt] = Seq(1, 17, 33, 49, 64).map(BigInt(_))
+
+  "ChainDownloader with the seals computed ahead" should "store a valid run as it does without, each sampled seal computed once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in withWorkers(3) { workers =>
+    val inTurn = new PrewarmedSeals(atOnce)
+    val expected = outcomeOf(inTurn.plain, edited(Map.empty))
+    expected.cursor shouldBe BigInt(64)
+    expected.next shouldBe BigInt(65)
+    expected.blamed shouldBe empty
+    inTurn.computed.asScala.toSeq shouldBe sampledBlocks
+    inTurn.begun shouldBe empty
+
+    Seq(atOnce, workers).foreach { executor =>
+      val ahead = new PrewarmedSeals(executor)
+      outcomeOf(ahead.check, edited(Map.empty)) shouldBe expected
+      ahead.computed.asScala.toSeq.sorted shouldBe sampledBlocks // no fewer, no more, none twice
+      ahead.begun shouldBe Vector(sampledBlocks)
+      ahead.ended shouldBe ahead.begun
+      ahead.held shouldBe 0
+    }
+  }
+
+  // What is wrong with the response, by block number; the block that is refused, and for what. A seal is sampled at
+  // blocks 1, 17, 33, 49 and 64.
+  private val refusals: Seq[(String, Map[Int, BlockHeader => BlockHeader], Int, String)] = Seq(
+    ("a bad seal at the first header", Map(1 -> badSeal), 1, "HeaderPoWError"),
+    ("a bad seal in the middle", Map(33 -> badSeal), 33, "HeaderPoWError"),
+    ("a bad seal at the last header", Map(64 -> badSeal), 64, "HeaderPoWError"),
+    ("two bad seals", Map(17 -> badSeal, 49 -> badSeal), 17, "HeaderPoWError"),
+    ("a bad seal after a broken parent link", Map(20 -> brokenLink, 33 -> badSeal), 20, "as its parent"),
+    ("a bad seal before a broken parent link", Map(33 -> badSeal, 40 -> brokenLink), 33, "HeaderPoWError"),
+    ("a bad seal on the header whose link is broken", Map(33 -> badSeal.andThen(brokenLink)), 33, "as its parent"),
+    ("a bad seal after another rule's failure", Map(20 -> badDifficulty, 33 -> badSeal), 20, "HeaderDifficultyError"),
+    ("a bad seal and a bad difficulty", Map(33 -> badSeal.andThen(badDifficulty)), 33, "HeaderDifficultyError"),
+    ("a seal check that throws", Map(33 -> throwingSeal), 33, "no verdict on the seal"),
+    ("a bad seal before one that throws", Map(17 -> badSeal, 33 -> throwingSeal), 17, "HeaderPoWError"),
+    ("a seal that throws before a bad one", Map(17 -> throwingSeal, 33 -> badSeal), 17, "no verdict on the seal")
+  )
+
+  refusals.foreach { case (what, edits, refused, why) =>
+    it should s"refuse a response with $what as it does without: the same header, for the same reason" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in withWorkers(3) { workers =>
+      val response = edited(edits)
+      val expected = outcomeOf(new PrewarmedSeals(atOnce).plain, response)
+      expected.cursor shouldBe BigInt(0)
+      expected.stored.flatten shouldBe empty
+      expected.next shouldBe BigInt(1)
+      expected.blamed.size shouldBe 1
+      expected.said.size shouldBe 1
+      expected.said.head should include(s"header $refused ")
+      expected.said.head should include(why)
+      val linkedTo = response.zip(genesis +: response).takeWhile((h, parent) => h.parentHash == parent.hash).size
+
+      Seq(atOnce, workers).foreach { executor =>
+        val ahead = new PrewarmedSeals(executor)
+        outcomeOf(ahead.check, response) shouldBe expected
+        ahead.begun shouldBe Vector(sampledBlocks.filter(_ <= linkedTo)) // none after a broken link
+        ahead.ended shouldBe ahead.begun
+        ahead.held shouldBe 0
+      }
+    }
+  }
+
+  it should "compute the seals of a run on several threads at once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in withWorkers(2) { workers =>
+    // Each seal check waits until two have begun: one thread alone would wait out the limit.
+    val twoBegun = new CountDownLatch(2)
+    val alone = new AtomicInteger(0)
+    val seals = new PrewarmedSeals(
+      workers,
+      () =>
+        twoBegun.countDown()
+        if !twoBegun.await(30, TimeUnit.SECONDS) then
+          val _ = alone.incrementAndGet()
+    )
+    val run = real(1, 64)
+    val positions = seals.check.sealPositions(run, BigInt(256))
+    val results = seals.check.withSealsAhead(genesis, run, positions, atMost = 64) {
+      run.indices.map(i => seals.check.check(run(i), fromGenesis(i), positions(i)))
+    }
+    results.filter(_.isLeft) shouldBe empty
+    alone.get shouldBe 0
+    seals.computed.asScala.toSeq.sorted shouldBe sampledBlocks
+  }
+
+  it should "let go of the seals a run did not come to, though the check throws" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val waiting = mutable.Queue.empty[Runnable]
+    val seals = new PrewarmedSeals((task: Runnable) => waiting.enqueue(task): Unit)
+    val run = real(1, 64)
+    val positions = seals.check.sealPositions(run, BigInt(256))
+    an[IllegalStateException] should be thrownBy seals.check
+      .withSealsAhead[Unit](genesis, run, positions, atMost = 64) {
+        seals.held shouldBe sampledBlocks.size
+        throw new IllegalStateException("the check ended early")
+      }
+    seals.ended shouldBe Vector(sampledBlocks)
+    seals.held shouldBe 0
+    waiting.size shouldBe sampledBlocks.size
+    waiting.foreach(_.run())
+    seals.computed.asScala shouldBe empty // a worker that comes to them now computes nothing
+  }
+
+  it should "tell the check the block of the last header it stored, and nothing of a refused response" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val told = new ConcurrentLinkedQueue[(BigInt, BigInt)]
+    val check = new HeaderChainCheck.Validated(
+      EasySeal,
+      mordorConfig,
+      16,
+      random = _ => 0,
+      onStored = (cursor, target) =>
+        val _ = told.add((cursor, target))
+    )
+    val rig = new Rig(check, target = BigInt(100), perRequest = 64, deferred = true, _ => ())
+    rig.nextRequest().answer(edited(Map(33 -> badSeal)))
+    val again = rig.nextRequest()
+    told.asScala shouldBe empty
+    again.answer(real(1, 64))
+    val rest = rig.nextRequest()
+    rest.from shouldBe BigInt(65)
+    told.asScala.toSeq shouldBe Seq((BigInt(64), BigInt(100)))
+    rest.answer(real(65, 100))
+    eventually(told.asScala.toSeq shouldBe Seq((BigInt(64), BigInt(100)), (BigInt(100), BigInt(100))))
+    testKit.stop(rig.downloader)
+  }
+
+  it should "compute no seal of a response past where its headers stop following each other" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // Every header after the first claims a block next to the target, where every seal is checked.
+    val nearTheTarget = (h: BlockHeader) => h.copy(number = BlockNumber(BigInt(250)))
+    val unlinked = real(1, 1) ++ real(2, 64).map(nearTheTarget)
+    // As above, each naming the one before it as its parent: only the numbers do not follow.
+    val misnumbered = edited((2 to 64).map(_ -> nearTheTarget).toMap)
+    Seq(unlinked, misnumbered).foreach { response =>
+      new PrewarmedSeals(atOnce).check.sealPositions(response, BigInt(256)).count(identity) shouldBe 64
+      val ahead = new PrewarmedSeals(atOnce)
+      outcomeOf(ahead.check, response) shouldBe outcomeOf(new PrewarmedSeals(atOnce).plain, response)
+      ahead.begun shouldBe Vector(Seq(BigInt(1)))
+      ahead.computed.asScala.toSeq shouldBe Seq(BigInt(1))
+    }
+  }
+
+  it should "compute no seal ahead past the number of headers asked for" taggedAs (UnitTest, ConsensusTest) in {
+    val seals = new PrewarmedSeals(atOnce)
+    val run = real(1, 100)
+    seals.check.withSealsAhead(genesis, run, seals.check.sealPositions(run, BigInt(256)), atMost = 40)(())
+    seals.begun shouldBe Vector(Seq(1, 17, 33).map(BigInt(_)))
   }
