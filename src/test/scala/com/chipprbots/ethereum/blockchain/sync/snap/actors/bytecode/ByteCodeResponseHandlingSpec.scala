@@ -114,6 +114,11 @@ private[actors] class StubByteCodeResponseHandlingState(
     calls += s"grow ${peer.id.value} $requested $received"
   def adjustResponseBytesTargetOnFailure(peer: Peer, reason: String): Unit = calls += s"shrink ${peer.id.value}"
   def markWorkerIdle(worker: WorkerRef): Unit = idled += worker
+
+  /** Each redispatch: the peer, and whether its slot and worker were free by then. */
+  val redispatches: mutable.ArrayBuffer[(PeerId, Boolean)] = mutable.ArrayBuffer.empty
+  def dispatchIfPossible(peer: Peer): Unit =
+    redispatches += ((peer.id, activeTasks.isEmpty && idled.nonEmpty))
   def checkCompletion(): Unit = completionChecks += 1
 
   private def notUsed(what: String): Nothing =
@@ -198,6 +203,7 @@ class ByteCodeResponseHandlingSpec extends ScalaTestWithActorTestKit() with AnyF
     m.calls.toSeq shouldBe Seq(s"grow p1 1000 ${codes.map(_.size).sum}", "clear p1")
     m.cooldowns shouldBe empty
     m.completionChecks shouldBe 1
+    withClue("the peer's next request goes out at once (B-1245): ")(m.redispatches.toSeq shouldBe Seq((p.id, true)))
   }
 
   it should "report a failed store to the controller and not blame the peer, keeping the task whole (B-488)" taggedAs UnitTest in {
@@ -216,6 +222,7 @@ class ByteCodeResponseHandlingSpec extends ScalaTestWithActorTestKit() with AnyF
     faults.map(_.where) shouldBe Seq("bytecode (2 codes)")
     withClue("a local fault is not the peer's: ")(m.cooldowns shouldBe empty)
     m.calls.toSeq shouldBe empty
+    withClue("no new fetch against a store that fails: ")(m.redispatches shouldBe empty)
     worker.receiveAll() shouldBe Seq(ByteCodeWorkerRelease(BigInt(7)))
     m.idled.toSeq shouldBe Seq(worker.ref)
   }
@@ -254,6 +261,7 @@ class ByteCodeResponseHandlingSpec extends ScalaTestWithActorTestKit() with AnyF
     m.hashFailureCounts.toMap shouldBe hashes.map(_ -> 1).toMap
     m.cooldowns.toSeq shouldBe Seq((p.id, config.baseEmpty))
     m.pendingTasks.toSeq shouldBe Seq(ByteCodeTask(hashes))
+    m.redispatches shouldBe empty
     m.bytecodesDownloaded shouldBe 0L
     m.activeTasks shouldBe empty
   }
@@ -273,6 +281,7 @@ class ByteCodeResponseHandlingSpec extends ScalaTestWithActorTestKit() with AnyF
     m.activeTasks shouldBe empty
     m.cooldowns.toSeq shouldBe Seq((p.id, config.baseInvalid))
     m.calls.toSeq shouldBe Seq("shrink p1")
+    m.redispatches shouldBe empty
     worker.receiveAll() shouldBe Seq(ByteCodeWorkerRelease(BigInt(7)))
     m.idled.toSeq shouldBe Seq(worker.ref)
     controller.hasMessages shouldBe false
