@@ -135,7 +135,7 @@ The implementation optimizes for throughput at each phase:
 | Optimization | Impact |
 |---|---|
 | **StackTrie Shortcut** | Skip MPT entirely for ~95% of contracts |
-| **Two-Phase Storage** | Buffer raw slots, sort by key, build tries on bounded thread pool |
+| **Two-Phase Storage** | Download slot ranges in parallel, build each storage trie in key order on a bounded thread pool |
 | **Adaptive Batching** | Request window scales up and down per peer based on response size and latency |
 | **Binary Stateless Detection** | Instant pivot refresh when all peers lose state |
 | **Deferred Write MPT** | ~200x speedup for account trie insertion |
