@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.db.storage
 import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.db.dataSource.DataSource
+import com.chipprbots.ethereum.db.dataSource.DataSourceRangeDelete
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.mpt.HexPrefix
@@ -270,7 +271,7 @@ class PathNodeStorage(val dataSource: DataSource):
   ): Option[Seq[(pathstate.PositionKey, ByteString)]] =
     require(owner.length == pathstate.PositionKey.OwnerLength, "the owner of a storage trie is a 32-byte account hash")
     require(chunkRows > 0, "a chunk of the scan holds at least one row")
-    val until = owner.toArray :+ 0xff.toByte
+    val until = afterRowsOf(owner)
     val listed = Vector.newBuilder[(pathstate.PositionKey, ByteString)]
     @annotation.tailrec
     def scan(from: Array[Byte], rowsSoFar: Long, bytesSoFar: Long): Boolean =
@@ -295,6 +296,20 @@ class PathNodeStorage(val dataSource: DataSource):
   /** As [[accountRowsBetween]] for the storage tries: the owner followed by the hex-prefix path, and the node. */
   def storageRowsBetween(from: Array[Byte], until: Array[Byte], limit: Int): Vector[(Array[Byte], Array[Byte])] =
     dataSource.scanRangeLimit(storageNs, from, until, limit).toVector
+
+  /** The first key past every row of `owner`, and before any other owner's ([[storageRows]] says why). */
+  private def afterRowsOf(owner: ByteString): Array[Byte] = owner.toArray :+ 0xff.toByte
+
+  /** Whether any row of the storage trie of `owner` is there: one seek. */
+  def hasRowsOf(owner: ByteString): Boolean =
+    storageRowsBetween(owner.toArray, afterRowsOf(owner), 1).nonEmpty
+
+  /** The update that deletes every row of the storage trie of `owner`, for a caller's batch: one range tombstone
+    * whatever the number of rows. What the same batch writes after it stays.
+    */
+  def removalOfRowsOf(owner: ByteString): DataSourceRangeDelete =
+    directWrites.check()
+    DataSourceRangeDelete(storageNs, owner.toArray, afterRowsOf(owner))
 
   /** The updates that leave each of `positions` holding the node given for it, or no row for `None`: for a caller's
     * batch. A position is written once: the caller gives each at most once.

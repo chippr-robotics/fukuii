@@ -115,6 +115,25 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
       }
     )
 
+  /** A trie that starts at the first slot and is written in more than one batch: delete what an earlier run left of the
+    * account, in the batch that holds the first of its nodes and ahead of them.
+    *
+    * An earlier trie's node is complete only as long as nothing below it is written over. This trie writes children
+    * before their parent, so a hard kill part way would leave the earlier parent over the new children, and healing
+    * takes a present node for complete when a later root names it again. With no earlier rows, no node is ever on disk
+    * without its whole subtree, so neither a kill nor a supervisor restart leaves anything to clean up.
+    *
+    * It is every such start and not only one whose root was found to have moved: a later run gets the new root from the
+    * account download itself. A trie that goes on from a later slot is above nothing it writes over: the stubs on its
+    * path were deleted when the one before it was reset. A trie a worker built whole needs none of this, since its
+    * nodes are written in one batch. So the seek is made for the accounts that take several responses, and the range
+    * tombstone only when there are rows.
+    */
+  private def dropEarlierRows(accountHash: ByteString): Unit =
+    if !pendingAccountTries.contains(accountHash) && positionStore.hasRowsOf(accountHash) then
+      trieNodeWrites += positionStore.removalOfRowsOf(accountHash)
+      log.debug(s"Dropping what an earlier download left of the storage of account ${accountHash.take(4).toHex}")
+
   private def positionStore =
     stateIngest.pathNodes.getOrElse(
       throw new IllegalStateException("the storage download needs a position store (stateIngest.pathNodes)")
@@ -397,6 +416,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
             wholeAccountTrie match
               case Some(built) => writePrebuiltTrie(accountHash, built)
               case None =>
+                if task0.next == zeroSlotHash then dropEarlierRows(accountHash)
                 val trie = getOrCreateAccountTrie(accountHash)
                 dedupedSlots.foreach { case (slotHash, slotValue) =>
                   trie.update(slotHash.toArray, slotValue.toArray)

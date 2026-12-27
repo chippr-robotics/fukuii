@@ -248,7 +248,12 @@ class InMemoryWorldStateProxyStorage(
             // 3. Fall back to MPT traversal (handles pre-sync data, missing flat entries)
             ImportProfile.storageRead(wrapped.get(addr)).getOrElse(0)
 
-  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value) */
+  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value)
+    *
+    * A hit is taken without a check against the storage root, so a caller that passes `flatSlotStorage` has to keep it
+    * in step with the state. No caller passes the one the SNAP download fills, and none may as it is: a contract whose
+    * storage root moved during the download has slots of the old root there, and healing does not correct them.
+    */
   private def flatLookup(addr: BigInt): Option[BigInt] =
     (flatSlotStorage, accountHash) match
       case (Some(flat), Some(acctHash)) =>

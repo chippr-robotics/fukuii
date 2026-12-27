@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.blockchain.sync.snap.actors
 import java.net.InetSocketAddress
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.BehaviorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.FishingOutcomes
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestInbox
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
@@ -15,12 +16,16 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
+import com.chipprbots.ethereum.blockchain.sync.snap.GatedTaskFileReplay
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
+import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.HealRequestFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -81,25 +86,48 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
       contract: Option[Contract],
       codeHash: ByteString = kec256(ByteString("code"))
   ):
-    private val trie: MerklePatriciaTrie[ByteString, Account] =
+    private val nodes: TestMptStorage = new TestMptStorage()
+    private val accounts: Seq[(ByteString, Account)] =
       val others = (0 until 40).map(i => kec256(ByteString(s"other-$i")) -> Account(nonce = i))
       // Differs in every world, so that no two share a state root.
       val marker = kec256(ByteString(s"marker-$name")) -> Account(nonce = 7)
       val subject =
         contract.map(c => Subject -> Account(nonce = 1, storageRoot = TrieRoot(c.root), codeHash = CodeHash(codeHash)))
-      (others ++ Seq(marker) ++ subject).foldLeft(MerklePatriciaTrie[ByteString, Account](new TestMptStorage())) {
-        case (t, (k, a)) => t.put(k, a)
-      }
+      // There is always an account after the subject.
+      val last = ByteString(Array.fill[Byte](32)(0xff.toByte)) -> Account(nonce = 9)
+      (others ++ Seq(marker, last) ++ subject).sortWith((a, b) => compare(a._1, b._1) < 0)
+    private val trie: MerklePatriciaTrie[ByteString, Account] =
+      accounts.foldLeft(MerklePatriciaTrie[ByteString, Account](nodes)) { case (t, (k, a)) => t.put(k, a) }
     val root: ByteString = ByteString(trie.getRootHash)
 
     private def encoded(nodes: Seq[MptNode]): Seq[ByteString] =
       nodes.distinctBy(n => ByteString(n.hash)).map(n => ByteString(MptTraversals.encodeNode(n)))
 
+    /** As go-ethereum answers: the first account at or after the one asked for, whichever it is, and the proofs of both
+      * ends.
+      */
     def account(request: SNAP.GetAccountRange): SNAP.AccountRange =
       if request.rootHash != root then SNAP.AccountRange(request.requestId, Nil, Nil)
       else
-        // The reply's accounts are not looked at, only its proof: a peer may put the next account there.
-        SNAP.AccountRange(request.requestId, Nil, encoded(trie.getProof(request.startingHash).getOrElse(Vector.empty)))
+        val served = accounts.find { case (k, _) => compare(k, request.startingHash) >= 0 }.toSeq
+        val edges = request.startingHash +: served.map(_._1)
+        val proof = encoded(edges.flatMap(k => trie.getProof(k).getOrElse(Vector.empty)))
+        SNAP.AccountRange(request.requestId, served, proof)
+
+    /** Every node of this state by its position, as a peer serves `GetTrieNodes`. */
+    def nodesByPath: Map[Seq[ByteString], ByteString] =
+      contract.foreach { c =>
+        c.slots.foldLeft(MerklePatriciaTrie[ByteString, ByteString](nodes)) { case (t, (k, v)) => t.put(k, v) }
+      }
+      val positions = HealingTrieFixtures.positionsOf(nodes, root)
+      val out = Map.newBuilder[Seq[ByteString], ByteString]
+      positions.foreachAccountNodeChunk(1000)(_.foreach { (path, node) =>
+        out += Seq(ByteString(path)) -> ByteString(node)
+      })
+      positions.foreachStorageNodeChunk(1000)(_.foreach { (key, node) =>
+        out += Seq(ByteString(key.take(32)), ByteString(key.drop(32))) -> ByteString(node)
+      })
+      out.result()
 
     def storage(request: SNAP.GetStorageRanges, maxSlots: Int): SNAP.StorageRanges =
       request.accountHashes should have size 1
@@ -121,13 +149,35 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
 
   private type Request = SNAP.GetAccountRange | SNAP.GetStorageRanges
 
-  /** A coordinator over stores of its own, two peers, and the requests they have not answered yet. */
-  final private class Rig(first: World, maxSlots: Int = 100, newestFirst: Boolean = false):
-    val controller: TestInbox[SNAPSyncController.Command] = TestInbox[SNAPSyncController.Command]()
+  /** A store whose synced writes, the excluded set's, fail while it is told so. */
+  final private class ProgressSource extends EphemDataSource(Map.empty):
+    var failSync: Boolean = false
+    override def updateSync(updates: Seq[DataUpdate]): Unit =
+      if failSync then throw new java.io.IOException("synthetic excluded-set write failure")
+      super.updateSync(updates)
+
+  /** What survives a process: the stores of a run, for the next one to go on with. */
+  final private class Disk:
+    val progressSource: ProgressSource = new ProgressSource
     val positions: PathNodeStorage = new PathNodeStorage(EphemDataSource())
-    val progress: SnapSyncProgressStorage = new SnapSyncProgressStorage(EphemDataSource())
+    val progress: SnapSyncProgressStorage = new SnapSyncProgressStorage(progressSource)
+    val flatSlots: FlatSlotStorage = new FlatSlotStorage(EphemDataSource())
+    val done: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlots.dataSource)
+
+  /** A coordinator over the stores of `disk`, two peers, and the requests they have not answered yet. Every message
+    * leaves its writes in the stores, so a rig that is just not used any more is a process that was killed.
+    */
+  final private class Rig(
+      first: World,
+      maxSlots: Int = 100,
+      newestFirst: Boolean = false,
+      disk: Disk = new Disk,
+      recordDone: Boolean = false
+  ):
+    val controller: TestInbox[SNAPSyncController.Command] = TestInbox[SNAPSyncController.Command]()
+    val positions: PathNodeStorage = disk.positions
+    val progress: SnapSyncProgressStorage = disk.progress
     private val peerManager = TestInbox[NetworkPeerManagerActor.Command]()
-    private val flatSlotStore = new FlatSlotStorage(EphemDataSource())
     val peers: Seq[Peer] = Seq(30301, 30302).map { port =>
       Peer(PeerId(s"peer-$port"), new InetSocketAddress("127.0.0.1", port), TestInbox[PeerActor.Command]().ref, false)
     }
@@ -136,7 +186,7 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
       private def notReached(member: String): Nothing =
         throw new UnsupportedOperationException(s"the storage download read StateIngest.$member")
       def appState: AppStateStorage = notReached("appState")
-      def flatSlots: FlatSlotStorage = flatSlotStore
+      def flatSlots: FlatSlotStorage = disk.flatSlots
       def pathNodes: Option[PathNodeStorage] = Some(positions)
       def bytecode: EvmCodeStorage = notReached("bytecode")
       def chainReader: BlockchainReader = notReached("chainReader")
@@ -164,6 +214,7 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
             flatBatchEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
             deferredMerkleization = false,
             stateIngest = ingest,
+            recordStorageDone = recordDone,
             recordExcluded = true
           )
           captured.start()
@@ -196,8 +247,10 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
       if waiting.isEmpty then None
       else Some(if newestFirst then waiting.removeLast() else waiting.removeHead())
 
-    def start(contractRoot: ByteString): Unit =
-      kit.run(StorageRangeCoordinator.AddStorageTasks(Seq(StorageTask.createStorageTask(Subject, contractRoot))))
+    def start(contractRoot: ByteString): Unit = start(Seq(StorageTask.createStorageTask(Subject, contractRoot)))
+
+    def start(tasks: Seq[StorageTask]): Unit =
+      kit.run(StorageRangeCoordinator.AddStorageTasks(tasks))
       kit.run(StorageRangeCoordinator.NoMoreStorageTasks)
       peers.foreach(p => kit.run(StorageRangeCoordinator.StoragePeerAvailable(p)))
 
@@ -238,6 +291,20 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     /** The nodes missing anywhere below the contract's root, present parents or not. */
     def missing(contract: Contract): Int = visit(contract, stopAtPresent = false)
 
+    /** The nodes of `contract` that are absent below a present parent: what healing would never look for. */
+    def holes(contract: Contract): Int =
+      def present(hash: ByteString, path: Array[Byte]): Boolean =
+        positions.readStorageNode(Subject, path).exists(rlp => kec256(ByteString(rlp)) == hash)
+      def below(node: MptNode, path: Array[Byte], parentPresent: Boolean): Int = node match
+        case branch: BranchNode =>
+          branch.children.zipWithIndex.map { case (child, i) => below(child, path :+ i.toByte, parentPresent) }.sum
+        case extension: ExtensionNode => below(extension.next, path ++ extension.sharedKey.toArray[Byte], parentPresent)
+        case HashNode(hash) =>
+          val here = present(ByteString(hash), path)
+          (if parentPresent && !here then 1 else 0) + below(contract.nodes.get(hash), path, here)
+        case _ => 0
+      below(HashNode(contract.root.toArray), Array.empty[Byte], parentPresent = false)
+
     private def visit(contract: Contract, stopAtPresent: Boolean): Int =
       def at(hash: ByteString, path: Array[Byte]): Int =
         val present = positions.readStorageNode(Subject, path).exists(rlp => kec256(ByteString(rlp)) == hash)
@@ -272,15 +339,22 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     rig.accountRequests shouldBe 0
 
     rig.pivotTo(after)
+    rig.serve(after, done = rig.excluded.isDefined)
+    withClue("recorded as the root moves, with the code hash of the same record: ") {
+      rig.excluded.map(e => (e.reason, e.claimedStorageRoot, e.claimedCodeHash)) shouldBe
+        Some((ExcludedReason.StorageRootMismatch, moved.root, newCode))
+    }
     rig.serve(after)
 
     rig.phaseEnded shouldBe true
     rig.accountRequests shouldBe 1
     rig.impl.abandonedAccounts shouldBe empty
     withClue("no slot is asked for again: ")(rig.impl.slotsDownloaded shouldBe SlotCount.toLong)
-    // The code moved as well: healing reads the record's hash at the root it ends on, and this says which to expect.
-    rig.excluded.map(e => (e.reason, e.claimedStorageRoot, e.claimedCodeHash)) shouldBe
-      Some((ExcludedReason.StorageRootMismatch, moved.root, newCode))
+    // The commit's own entry took the place of the first, and it knows no code hash. Nothing is lost by it: the claimed
+    // hashes are for the operator, and healing reads the storage root and the code hash from the account's leaf at the
+    // root it ends on (`ExcludedAccountSeeding.resolve`).
+    rig.excluded.map(e => (e.reason, e.claimedStorageRoot)) shouldBe
+      Some((ExcludedReason.StorageRootMismatch, moved.root))
     checkHealed(rig, moved)
   }
 
@@ -362,6 +436,134 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     rig.missing(moved) shouldBe 0
   }
 
+  /** Heal the state of `world` on `disk` with the real healing coordinator, to its completion. */
+  private def healToCompletion(disk: Disk, world: World): Unit =
+    val controller = createTestProbe[SNAPSyncController.Command]()
+    val peer = new HealRequestFixtures.ScriptedPeer(testKit)
+    peer.serveFrom.set(Some(world.nodesByPath))
+    val coordinator = HealingTrieFixtures.spawnCoordinator(
+      stateRoot = world.root,
+      networkPeerManager = peer.ref,
+      requestTracker = new SNAPRequestTracker()(using system.classicSystem.scheduler),
+      batchSize = 64,
+      snapSyncController = controller.ref,
+      healingWriterEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
+      pathNodeStorageOpt = Some(disk.positions),
+      movingRootDeltaHeal = true,
+      excludedStore = Some(disk.progress)
+    )(using testKit)
+    peer.coordinator.set(coordinator)
+    coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(
+      Peer(PeerId("healer"), new InetSocketAddress("127.0.0.1", 30304), TestInbox[PeerActor.Command]().ref, false)
+    )
+    coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(world.root)
+    controller.fishForMessage(60.seconds) {
+      case SNAPSyncController.StateHealingComplete => FishingOutcomes.complete
+      case _                                       => FishingOutcomes.continueAndIgnore
+    }
+    testKit.stop(coordinator)
+
+  /** An earlier run left the contract whole at A. The next one writes B over it and ends part way, in `end`, while the
+    * account is back at A. What is on disk then is healed at A.
+    */
+  private def returnToAnEarlierRoot(name: String)(end: Rig => Unit): Unit =
+    val noCode = Account.EmptyCodeHash.value
+    val (a, b) = (new Contract(SlotCount, version = 0), new Contract(SlotCount, version = 1))
+    val (first, second) = (new World(s"$name-a", Some(a), noCode), new World(s"$name-b", Some(b), noCode))
+    val back = new World(s"$name-a-again", Some(a), noCode)
+    val disk = new Disk
+    val earlier = new Rig(first, disk = disk)
+    earlier.start(a.root)
+    earlier.serve(first)
+    earlier.phaseEnded shouldBe true
+    earlier.missing(a) shouldBe 0
+
+    val rig = new Rig(second, disk = disk)
+    rig.start(a.root) // from the task file: the root is found to have moved
+    rig.serve(second, done = rig.impl.slotsDownloaded >= SlotCount / 2)
+    rig.accountRequests shouldBe 1
+    rig.excluded shouldBe defined
+    withClue("part way through a trie: ")(rig.impl.pendingAccountTries.keySet.toSet shouldBe Set(Subject))
+    end(rig)
+
+    withClue("a present node with an absent child: ")((rig.holes(a), rig.holes(b)) shouldBe ((0, 0)))
+    healToCompletion(disk, back)
+    withClue("healing says the state is complete, and it is: ")(rig.missing(a) shouldBe 0)
+
+  "A contract that goes back to the root an earlier run left it at" should "be healed whole after a kill part way" taggedAs UnitTest in
+    returnToAnEarlierRoot("killed")(_ => ())
+
+  it should "be healed whole after a supervisor restart part way" taggedAs UnitTest in
+    returnToAnEarlierRoot("restarted") { rig =>
+      rig.kit.signal(org.apache.pekko.actor.typed.PreRestart)
+    }
+
+  it should "be healed whole when the later run had the new root from the start" taggedAs UnitTest in {
+    val (a, b) = (new Contract(SlotCount, version = 0), new Contract(SlotCount, version = 1))
+    val (first, second) = (new World("fresh-a", Some(a)), new World("fresh-b", Some(b)))
+    val disk = new Disk
+    val earlier = new Rig(first, disk = disk)
+    earlier.start(a.root)
+    earlier.serve(first)
+
+    val rig = new Rig(second, disk = disk)
+    rig.start(b.root)
+    rig.serve(second, done = rig.impl.slotsDownloaded >= SlotCount / 2)
+    withClue("no root was refreshed: ")(rig.accountRequests shouldBe 0)
+    (rig.holes(a), rig.holes(b)) shouldBe ((0, 0))
+    rig.heal(a) should be > 0
+    rig.missing(a) shouldBe 0
+  }
+
+  "A root move whose record cannot be written" should "be found again after a crash, from the task file and the markers" taggedAs UnitTest in {
+    val (old, moved) = (new Contract(20, version = 0), new Contract(20, version = 1))
+    val world = new World("unrecorded", Some(moved))
+    val finished = kec256(ByteString("finished")) -> kec256(ByteString("finished-root"))
+    val file = java.nio.file.Files.createTempFile("root-refresh-tasks", ".bin")
+    try
+      java.nio.file.Files.write(file, Seq(Subject -> old.root, finished).flatMap((a, r) => a ++ r).toArray): Unit
+      val disk = new Disk
+      disk.done.markDone(Seq(finished)).commit()
+
+      /** As the controller's resume does: the file's tasks that have no marker. */
+      def tasksToResume(): Seq[StorageTask] =
+        val replay = new GatedTaskFileReplay(
+          path = file,
+          entrySize = StorageTaskFile.EntrySize,
+          endEntry = 2L,
+          chunkEntries = 10,
+          gate = () => None
+        )
+        var entries = Vector.empty[Array[Byte]]
+        while !replay.done do replay.step(chunk => entries = entries ++ chunk)
+        val tasks = entries.map(e => StorageTask.createStorageTask(ByteString(e.take(32)), ByteString(e.drop(32))))
+        disk.done.unfinished(tasks)(t => (t.accountHash, t.storageRoot))
+
+      disk.progressSource.failSync = true
+      val rig = new Rig(world, disk = disk, recordDone = true)
+      rig.start(tasksToResume())
+      rig.serve(world)
+      rig.accountRequests shouldBe 1
+      rig.impl.completedAccountCount shouldBe 1L
+      rig.excluded shouldBe None
+      withClue("the phase does not end on a decision that is not durable: ")(rig.phaseEnded shouldBe false)
+
+      // The process dies here. The marker, if one was written, is for the new root: the file's task has none.
+      disk.progressSource.failSync = false
+      disk.done.isDone(Subject, old.root) shouldBe false
+      tasksToResume().map(_.accountHash) shouldBe Seq(Subject)
+      val resumed = new Rig(world, disk = disk, recordDone = true)
+      resumed.start(tasksToResume())
+      resumed.serve(world)
+
+      resumed.phaseEnded shouldBe true
+      resumed.accountRequests shouldBe 1
+      resumed.excluded.map(e => (e.reason, e.claimedStorageRoot)) shouldBe
+        Some((ExcludedReason.StorageRootMismatch, moved.root))
+      resumed.missing(moved) shouldBe 0
+    finally java.nio.file.Files.delete(file)
+  }
+
   "An account that is gone" should "be dropped on the proof of its absence, when it had not begun" taggedAs UnitTest in {
     val old = new Contract(20, version = 0)
     val world = new World("gone-small", None)
@@ -438,19 +640,23 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     rig.excluded.map(_.reason) shouldBe Some(ExcludedReason.StorageAbandoned)
   }
 
-  /** A contract parked on its account's record, with the request for it in flight. */
-  private def parked(name: String): (Rig, World, Contract, SNAP.GetAccountRange, PeerId) =
-    val (old, moved) = (new Contract(20, version = 0), new Contract(20, version = 1))
-    val world = new World(name, Some(moved))
-    val rig = new Rig(world)
-    rig.start(old.root)
+  /** Let the peers answer from `world` until they are asked for the account, and return that request unanswered. */
+  private def untilAsked(rig: Rig, world: World): (SNAP.GetAccountRange, PeerId) =
     var found: Option[(SNAP.GetAccountRange, PeerId)] = None
     while found.isEmpty do
       rig.next() match
         case Some((r: SNAP.GetAccountRange, peerId)) => found = Some((r, peerId))
         case Some((r, _))                            => rig.answer(world, r)
         case None                                    => fail("the account is not asked for")
-    val (request, peerId) = found.get
+    found.get
+
+  /** A contract parked on its account's record, with the request for it in flight. */
+  private def parked(name: String): (Rig, World, Contract, SNAP.GetAccountRange, PeerId) =
+    val (old, moved) = (new Contract(20, version = 0), new Contract(20, version = 1))
+    val world = new World(name, Some(moved))
+    val rig = new Rig(world)
+    rig.start(old.root)
+    val (request, peerId) = untilAsked(rig, world)
     request.startingHash shouldBe Subject
     request.limitHash shouldBe Subject
     request.rootHash shouldBe world.root
@@ -474,6 +680,26 @@ class StorageRootRefreshDownloadSpec extends ScalaTestWithActorTestKit() with An
     rig.accountRequests shouldBe 2
     rig.excluded.map(_.claimedStorageRoot) shouldBe Some(newer.root)
     rig.missing(newer) shouldBe 0
+  }
+
+  it should "be answered by the one account, or by the next one when it is gone, and told apart by the proof" taggedAs UnitTest in {
+    val (present, here, moved, request, _) = parked("one-account")
+    val one = here.account(request)
+    one.accounts.map(_._1) shouldBe Seq(Subject)
+    present.kit.run(StorageRangeCoordinator.StorageAccountRecord(one))
+    present.impl.rootRefresh.current(StorageTask.createStorageTask(Subject, request.rootHash)).storageRoot shouldBe
+      moved.root
+    present.impl.abandonedAccounts shouldBe empty
+
+    val gone = new World("next-account", None)
+    val rig = new Rig(gone)
+    rig.start(moved.root)
+    val next = gone.account(untilAsked(rig, gone)._1)
+    next.accounts should have size 1
+    compare(next.accounts.head._1, Subject) should be > 0
+    rig.kit.run(StorageRangeCoordinator.StorageAccountRecord(next))
+    rig.impl.abandonedAccounts should contain(Subject)
+    rig.excluded.map(_.reason) shouldBe Some(ExcludedReason.StorageAbandoned)
   }
 
   it should "say nothing about the account when the reply has no proof, or one that does not hold" taggedAs UnitTest in {

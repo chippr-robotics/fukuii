@@ -641,6 +641,7 @@ private[actors] class StorageRangeCoordinatorImpl(
         // effort: the write may be why this is restarting, and the next incarnation reads what it loses from the task file.
         stageUndecidedAccounts()
         excludedRecorder.flush(): Unit
+        // The open tries are not reset: what is on disk of each is children without a parent yet (`dropEarlierRows`).
         taskFileSweep.cancel()
         // A supervisor restart builds a new instance (and pool); this one's workers must not linger.
         shutdownProcessingPool()
