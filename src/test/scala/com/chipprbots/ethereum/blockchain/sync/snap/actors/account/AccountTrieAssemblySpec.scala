@@ -159,6 +159,7 @@ private[actors] class StubAccountTrieAssemblyState(
 
   // AccountProgressApi
   val snapshots: mutable.ArrayBuffer[Boolean] = mutable.ArrayBuffer.empty
+
   /** Called at each snapshot, so that a test can see what was on disk by then. */
   var atSnapshot: () => Unit = () => ()
   def sendProgressSnapshot(durableRequested: Boolean = false): Unit =
