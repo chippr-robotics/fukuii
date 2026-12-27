@@ -336,6 +336,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val staleTask = StorageTask(kec256(ByteString("a")), kec256(ByteString("wrong-root")), Min, Max)
     val sibling = staleTask.copy(next = ByteString(Array.fill[Byte](32)(0x10)))
     val other = wholeTask("other", slots)
+    m.accountSubtaskCounters(staleTask.accountHash) = (2, 0)
     m.tasks.enqueueAll(Seq(sibling, other))
     m.pendingTaskKeys += ((sibling.accountHash, sibling.next))
     val response = StorageRanges(BigInt(1), Seq(slots), Nil)
@@ -373,7 +374,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     m.calls.count(_ == "adjustResponseBytesOnFailure(p1)") shouldBe 4
 
     deliverEmpty(4L)
-    m.tasks shouldBe empty // the fifth is skipped, and the account's queued copies go with it
+    m.tasks should have size 4 // the fifth is skipped, not re-queued; an account never split is not searched for
     m.abandonedAccounts should contain(task.accountHash)
     m.calls should contain(s"recordCompletedTask(${task.accountString})")
     m.calls should contain(s"resetAccountTrie(${task.accountString})")

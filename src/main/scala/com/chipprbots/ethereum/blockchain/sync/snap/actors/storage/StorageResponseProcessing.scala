@@ -92,7 +92,8 @@ private[actors] trait StorageResponseProcessing:
   /** Leave the accounts of `failed` to healing, whole, and return how many of their queued ranges were dropped.
     *
     * The excluded entries are staged first: they are durable when this message ends, and a clean end of the phase wipes
-    * the only other trace (spec 022 T033, R-5a). One pass over the queue however many accounts there are.
+    * the only other trace (spec 022 T033, R-5a). At most one pass over the queue however many accounts there are, and
+    * none when none of them was split: an account that was not has one range, which is the one in `failed`.
     */
   private def abandonAccounts(failed: Seq[StorageTask], reason: ExcludedReason): Int =
     excludedRecorder.stage(
@@ -104,7 +105,10 @@ private[actors] trait StorageResponseProcessing:
     // more failures of its own (the failure history is keyed by account and was just cleared). Drop every queued
     // sibling and tombstone the account so in-flight siblings (already dispatched, answering later) and
     // timeout/peer-loss re-queues are ignored instead of rebuilding a partial trie that could never commit correctly.
-    val (queuedSiblings, keep) = tasks.partition(t => accounts.contains(t.accountHash))
+    val split = accounts.filter(accountSubtaskCounters.contains)
+    val (queuedSiblings, keep) =
+      if split.isEmpty then (mutable.Queue.empty[StorageTask], tasks)
+      else tasks.partition(t => split.contains(t.accountHash))
     if queuedSiblings.nonEmpty then
       tasks.clear()
       tasks.enqueueAll(keep)

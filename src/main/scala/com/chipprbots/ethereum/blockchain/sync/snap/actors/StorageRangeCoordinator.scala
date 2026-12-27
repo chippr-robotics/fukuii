@@ -918,6 +918,8 @@ private[actors] class StorageRangeCoordinatorImpl(
         // Flush the final flat-slot tail if all downloads are done.
         if tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then flushPendingFlatBatch()
         if isComplete then endPhaseCleanly()
+        // Buffered chunks keep the phase open: the check moves them on if nothing else can.
+        else if pendingOrderedChunks.nonEmpty then self ! StorageCheckCompletion
         Behaviors.same
 
       case TaskFileSwept(token, outcome) =>
@@ -1016,22 +1018,20 @@ private[actors] class StorageRangeCoordinatorImpl(
         val queuedStarts = mutable.Map.empty[ByteString, ByteString]
         tasks.foreach(t => trackSurvivorIn(queuedStarts, t))
 
-        val cancelledCount = activeTasks.size
-        activeTasks.values.foreach { case (_, batchTasks, _) =>
-          batchTasks.foreach { task =>
+        // A range of an account already given up on is finished with: asked for again, its answer would be ignored.
+        def requeueSurvivor(task: StorageTask): Unit =
+          if abandonedAccounts.contains(task.accountHash) then
+            recordCompletedTask(task.copy(done = true, pending = false))
+          else
             tasks.enqueue(task.copy(pending = false))
             trackSurvivor(task)
-          }
-        }
+
+        val cancelledCount = activeTasks.size
+        activeTasks.values.foreach { case (_, batchTasks, _) => batchTasks.foreach(requeueSurvivor) }
         // Responses received but not yet applied (#1533) answered for the OLD root: re-queue their tasks exactly like the
         // cancelled requests, and start a new processing generation so their late results are dropped unwritten.
         val unappliedResponses = abandonPendingResponses()
-        unappliedResponses.foreach { job =>
-          job.tasks.foreach { task =>
-            tasks.enqueue(task.copy(pending = false))
-            trackSurvivor(task)
-          }
-        }
+        unappliedResponses.foreach(_.tasks.foreach(requeueSurvivor))
         if unappliedResponses.nonEmpty then
           log.info(
             s"Re-queued the tasks of ${unappliedResponses.size} storage response(s) not yet applied (stale root)"
@@ -1244,9 +1244,9 @@ private[actors] class StorageRangeCoordinatorImpl(
     if total == 0 then 1.0
     else completedTaskCount.toDouble / total
 
-  private def isComplete: Boolean =
+  private[actors] def isComplete: Boolean =
     noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty &&
-      pendingAccountTries.isEmpty &&
+      pendingAccountTries.isEmpty && pendingOrderedChunks.isEmpty &&
       pendingFlatBatchAccounts.isEmpty && inFlightFlatBatches == 0 && !excludedRecorder.pending
 
   /** Update contract completion counts and send progress to controller. The counter is incremented exactly once per

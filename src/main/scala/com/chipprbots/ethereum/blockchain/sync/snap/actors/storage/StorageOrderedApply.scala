@@ -276,16 +276,37 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     *
     * It cannot loop: each call takes at least the lowest chunk of every account out of the buffer, and that chunk
     * either finishes its range or queues a continuation above its own slots. No range is asked for twice.
+    *
+    * Every rescued account is recorded as excluded before anything of it is written: the trie that held the phase open
+    * is dropped here, and a chunk without slots starts no other, so the commit's own check might never come. For the
+    * same reason an account that still misses a range nobody will send is ended here. Each account's nodes are written
+    * on their own, so that the size of a batch does not follow the number of accounts.
+    *
+    * With `deferredMerkleization`, which no production configuration sets, there is no trie and no root check, so a
+    * rescued account can still get a done marker for its flat slots. The excluded entry stands there too.
     */
   private[actors] def rescueStrandedChunks(): Unit =
     val stranded = pendingOrderedChunks.iterator.collect {
-      case (accountHash, chunks) if chunks.nonEmpty => (accountHash, chunks.firstKey, chunks.size)
+      case (accountHash, chunks) if chunks.nonEmpty =>
+        (accountHash, chunks.firstKey, chunks.size, chunks.head._2.task.storageRoot)
     }.toList
-    stranded.foreach { case (accountHash, lowest, _) =>
+    excludedRecorder.stage(stranded.map { case (accountHash, _, _, storageRoot) =>
+      ExcludedAccount(accountHash, ExcludedReason.StorageRootMismatch, claimedStorageRoot = storageRoot)
+    })
+    val recorded = excludedRecorder.flush()
+    stranded.foreach { case (accountHash, lowest, _, _) =>
       pendingAccountTries.remove(accountHash).foreach(_.reset())
       lastAppliedSlot.remove(accountHash)
       storageTrieCursor(accountHash) = lowest
       drainOrderedStorageChunks(accountHash)
+      // Short of a range that is not queued, buffered or in flight: its trie could never commit.
+      if accountSubtaskCounters.contains(accountHash) && !pendingOrderedChunks.contains(accountHash) &&
+        !tasks.exists(_.accountHash == accountHash)
+      then
+        accountSubtaskCounters.remove(accountHash)
+        resetAccountTrie(accountHash)
+      // A decision not yet durable goes first: then the end of the message writes both.
+      if recorded then flushTrieNodeWrites()
     }
     if stranded.nonEmpty then
       log.info(

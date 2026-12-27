@@ -1331,6 +1331,68 @@ class StorageRangeCoordinatorSpec
       Some(com.chipprbots.ethereum.db.storage.ExcludedReason.StorageRootMismatch)
   }
 
+  it should "record a rescued account whose chunk has no slots, drop its old trie, and end the phase" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-empty", Seq.empty, low)
+    val account = chunkLo.accountHash
+    // The low range is served; the one after it was lost without being counted, and the last one proves an absence.
+    impl.accountSubtaskCounters(account) = (3, 0)
+    impl.applyOrderedStorageChunk(peer, chunkLo.copy(last = slotKey(0x11)), low, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, Seq.empty, Seq(ByteString("absence")))
+    impl.pendingAccountTries.contains(account) shouldBe true
+    impl.pendingOrderedChunks(account) should have size 1
+
+    kit.run(StorageRangeCoordinator.NoMoreStorageTasks)
+    excluded(account) shouldBe None // the phase has not ended over the buffered chunk
+    drainSelf(kit)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.storageTrieCursor shouldBe empty
+    excluded(account).map(e => (e.reason, e.claimedStorageRoot)) shouldBe
+      Some((com.chipprbots.ethereum.db.storage.ExcludedReason.StorageRootMismatch, chunkHi.storageRoot))
+    impl.isComplete shouldBe true
+  }
+
+  it should "move an account on over each gap between its buffered chunks" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-gaps", high, Seq.empty)
+    val account = chunkLo.accountHash
+    val chunkTop = chunkHi.copy(next = slotKey(0x60), last = slotKey(0x7f))
+    impl.accountSubtaskCounters(account) = (4, 1)
+    impl.applyOrderedStorageChunk(peer, chunkTop, Seq(slotKey(0x70) -> ByteString("value-70")), Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+    impl.slotsDownloaded shouldBe 1L // the lowest one; the gap above it holds the other back
+    impl.pendingOrderedChunks(account).keySet shouldBe Set(chunkTop.next)
+    drainSelf(kit)
+
+    impl.slotsDownloaded shouldBe 2L
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.trieNodeWrites shouldBe empty
+    excluded(account) shouldBe defined
+  }
+
+  it should "not ask again, after a pivot refresh, for a range of an account it gave up on" taggedAs UnitTest in {
+    val slots = Seq(slotKey(0x30) -> ByteString("v"))
+    val (impl, kit, peer, chunkLo, _) = splitAccount("given-up-in-flight", slots, Seq.empty)
+    val other = StorageTask.createStorageTask(kec256(ByteString("given-up-other")), kec256(ByteString("other-root")))
+    impl.activeTasks(BigInt(900001)) = (peer, Seq(chunkLo), BigInt(1024))
+    impl.activeTasks(BigInt(900002)) = (peer, Seq(other), BigInt(1024))
+    impl.storageTrieCursor.clear()
+    impl.abandonedAccounts += chunkLo.accountHash
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("given-up-pivot"))))
+
+    impl.tasks.toList shouldBe List(other)
+    impl.storageTrieCursor shouldBe empty
+    impl.completedTaskCount shouldBe 1L
+  }
+
   it should "go on downloading from a stranded chunk that does not reach the end of its range" taggedAs UnitTest in {
     val high = Seq(slotKey(0x30) -> ByteString("value-30"))
     val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-more", high, Seq.empty)
