@@ -342,6 +342,29 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
         requestId
       }
 
+  /** Every trie slot is taken and the queue's head needs a new one. The slots come free only when the accounts that
+    * hold them are served, and their ranges can all be behind the head: then nothing would be sent again until the
+    * stall detection moves the pivot and drops the tries. Put the ranges `servable` accepts first, in their order.
+    *
+    * One pass over the queue, made only when no range is in flight or waits to be applied: else an answer will come
+    * that moves things on. Accounts that wait for their record have no range in the queue.
+    */
+  private def bringForward(servable: StorageTask => Boolean): Boolean =
+    val stuck = activeTasks.isEmpty && pendingResponses.isEmpty &&
+      !pendingAccountTries.keysIterator.forall(rootRefresh.isParked)
+    if !stuck then false
+    else
+      val (ready, waiting) = tasks.partition(servable)
+      if ready.nonEmpty then
+        tasks.clear()
+        tasks.enqueueAll(ready)
+        tasks.enqueueAll(waiting)
+        log.info(
+          s"[STORAGE-ORDER] All ${pendingAccountTries.size} trie slots are taken and nothing is in flight: put " +
+            s"${ready.size} range(s) of the accounts that hold them ahead of ${waiting.size} other(s)"
+        )
+      ready.nonEmpty
+
   private def requestNextRanges(peer: Peer): Option[BigInt] =
     val min = ByteString(Array.fill(32)(0.toByte))
     val max = ByteString(Array.fill(32)(0xff.toByte))
@@ -365,7 +388,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
         log.debug("No more storage tasks available")
         true
       else if isPostRefreshCooldownActive || pivotRefreshRequested || isPeerStateless(peer) then true
-      else if !acceptsNewAccount(tasks.front) then
+      else if !acceptsNewAccount(tasks.front) && !bringForward(acceptsNewAccount) then
         log.debug(
           s"Storage dispatch gated by max-concurrent-storage-accounts=$maxConcurrentStorageAccounts " +
             s"(in-flight tries=${pendingAccountTries.size}); deferring new-account dispatch"

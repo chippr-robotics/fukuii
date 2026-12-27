@@ -190,7 +190,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
 
   /** The account's record was already read at this state root, and gave the root the task has. */
   private def confirmRoot(m: StubStorageResponseProcessingState, task: StorageTask): Unit =
-    m.rootRefresh.settle(task.accountHash, task.storageRoot, Some(m.stateRoot), ByteString.empty) shouldBe empty
+    m.rootRefresh.settle(task.accountHash, task.storageRoot, Some(m.stateRoot)) shouldBe empty
 
   private def job(
       seq: Long,

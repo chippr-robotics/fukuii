@@ -185,7 +185,7 @@ private[actors] trait StorageResponseProcessing:
       val accountHash = asked.accountHash
       staleRootFailuresByAccount.remove(accountHash)
       rootRefresh.rootOf(accountHash).foreach { root =>
-        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = None, lowestOpen(accountHash))
+        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = None)
         tasks.enqueueAll(ranges)
         SNAPSyncMetrics.incrementRootRefresh("unanswered")
         log.info(
@@ -230,7 +230,7 @@ private[actors] trait StorageResponseProcessing:
           // Requests in flight get the root when they are answered (`StorageRootRefresh.current`).
           if accountSubtaskCounters.contains(accountHash) then
             tasks.mapInPlace(t => if t.accountHash == accountHash then t.copy(storageRoot = root) else t): Unit
-        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = Some(stateRoot), lowestOpen(accountHash))
+        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = Some(stateRoot))
         tasks.enqueueAll(ranges)
         SNAPSyncMetrics.incrementRootRefresh(if moved then "changed" else "unchanged")
         log.info(
@@ -420,6 +420,7 @@ private[actors] trait StorageResponseProcessing:
       // A given-up account's late answer must not count it as completed.
       if abandonedAccounts.contains(task.accountHash) then recordCompletedTask(task.copy(done = true, pending = false))
       else
+        rootRefresh.advanced(task, task.last)
         applyOrderedStorageChunk(peer, task, Seq.empty, response.proof)
         forgetRootIfComplete(task.accountHash)
       log.warn(
@@ -612,6 +613,7 @@ private[actors] trait StorageResponseProcessing:
             staleRootFailuresByAccount.remove(task.accountHash)
             val slotBytes = accountSlots.map { case (hash, value) => hash.size + value.size }.sum
             totalReceivedBytes += slotBytes
+            rootRefresh.advanced(task, accountSlots.lastOption.fold(task.last)(_._1))
             // Cross-chunk range ordering (storageConcurrency parallel subtasks racing on response
             // arrival) is enforced by the gate, not here — see applyOrderedStorageChunk.
             applyOrderedStorageChunk(

@@ -41,7 +41,7 @@ class StorageRootRefreshSpec extends AnyFlatSpec with Matchers:
     refresh.isParked(low.accountHash) shouldBe true
 
     val root = hash("a-new-root")
-    refresh.settle(low.accountHash, root, Some(stateRoot), low.next) shouldBe
+    refresh.settle(low.accountHash, root, Some(stateRoot)) shouldBe
       Seq(low.copy(storageRoot = root), high.copy(storageRoot = root))
 
     refresh.isEmpty shouldBe true
@@ -54,7 +54,7 @@ class StorageRootRefreshSpec extends AnyFlatSpec with Matchers:
     val refresh = new StorageRootRefresh
     val task = range("a")
     refresh.park(task)
-    refresh.settle(task.accountHash, task.storageRoot, Some(stateRoot), ByteString.empty) should have size 1
+    refresh.settle(task.accountHash, task.storageRoot, Some(stateRoot)) should have size 1
     refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Confirmed
     refresh.decide(task.accountHash, nextStateRoot) shouldBe Decision.Ask
   }
@@ -62,21 +62,56 @@ class StorageRootRefreshSpec extends AnyFlatSpec with Matchers:
   it should "stop asking after a number of refreshes without progress, and go on as long as there is some" taggedAs UnitTest in {
     val refresh = new StorageRootRefresh
     val task = range("a")
-    def refreshAt(i: Int, lowest: ByteString): Unit =
+    def refreshAt(i: Int): Unit =
+      refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Ask
       refresh.park(task)
-      refresh.settle(task.accountHash, hash(s"root-$i"), Some(hash(s"at-$i")), lowest) should have size 1
+      refresh.settle(task.accountHash, hash(s"root-$i"), Some(hash(s"at-$i"))) should have size 1
 
     (1 to 20).foreach { i =>
-      refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Ask
-      refreshAt(i, key(i))
+      refreshAt(i)
+      refresh.advanced(task, key(i))
     }
-    (1 until StorageRootRefresh.MaxWithoutProgress).foreach { i =>
-      refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Ask
-      refreshAt(20 + i, key(20))
+    // Served again up to where it was: a pivot dropped what had been served.
+    (1 to StorageRootRefresh.MaxWithoutProgress).foreach { i =>
+      refreshAt(20 + i)
+      refresh.advanced(task, key(20))
     }
     refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Exhausted
     refresh.forget(task.accountHash) shouldBe None
     refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Ask
+  }
+
+  it should "take it for progress when any range of the account gets further, not the lowest alone" taggedAs UnitTest in {
+    val refresh = new StorageRootRefresh
+    val (low, high) = (range("a", 0x10, 0x1f), range("a", 0x20, 0x2f))
+    def refreshAt(i: Int): Unit =
+      refresh.decide(low.accountHash, stateRoot) shouldBe Decision.Ask
+      refresh.park(low)
+      refresh.settle(low.accountHash, hash(s"root-$i"), Some(hash(s"at-$i"))) should have size 1
+
+    (1 until StorageRootRefresh.MaxWithoutProgress).foreach(refreshAt)
+    refresh.advanced(low, key(0x18))
+    (1 until StorageRootRefresh.MaxWithoutProgress).foreach(refreshAt)
+    refresh.advanced(high, key(0x21)) // the low range has not moved
+    (1 until StorageRootRefresh.MaxWithoutProgress).foreach(refreshAt)
+    refresh.advanced(high, key(0x22))
+    (1 to StorageRootRefresh.MaxWithoutProgress).foreach(refreshAt)
+    refresh.decide(low.accountHash, stateRoot) shouldBe Decision.Exhausted
+  }
+
+  it should "not count a round that nobody answered" taggedAs UnitTest in {
+    val refresh = new StorageRootRefresh
+    val task = range("a")
+    def round(i: Int, answered: Boolean): Unit =
+      refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Ask
+      refresh.park(task)
+      refresh.settle(task.accountHash, task.storageRoot, Option.when(answered)(hash(s"at-$i"))) should have size 1
+
+    (1 to 3 * StorageRootRefresh.MaxWithoutProgress).foreach(round(_, answered = false))
+    (1 until StorageRootRefresh.MaxWithoutProgress).foreach(round(_, answered = true))
+    round(100, answered = false) // nor does it take back what was counted
+    round(101, answered = true)
+    refresh.decide(task.accountHash, stateRoot) shouldBe Decision.Exhausted
   }
 
   it should "bound the accounts it holds and the requests it has in flight" taggedAs UnitTest in {
@@ -137,7 +172,7 @@ class StorageRootRefreshSpec extends AnyFlatSpec with Matchers:
     val refresh = new StorageRootRefresh
     Seq("done", "open").foreach { name =>
       refresh.park(range(name))
-      refresh.settle(hash(name), hash(s"$name-root"), Some(stateRoot), ByteString.empty) should have size 1
+      refresh.settle(hash(name), hash(s"$name-root"), Some(stateRoot)) should have size 1
     }
     refresh.forgetComplete(_ == hash("open"))
     refresh.current(range("done")) shouldBe range("done")

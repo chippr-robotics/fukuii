@@ -1885,7 +1885,7 @@ class StorageRangeCoordinatorSpec
     * the replies' fault, and only the give-up rule is left.
     */
   private def confirmRoot(impl: StorageRangeCoordinatorImpl, task: StorageTask): Unit =
-    impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(impl.stateRoot), ByteString.empty) shouldBe empty
+    impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(impl.stateRoot)) shouldBe empty
 
   // ── forge review follow-ups on the K-cap ──────────────────────────────────────────────────────
 

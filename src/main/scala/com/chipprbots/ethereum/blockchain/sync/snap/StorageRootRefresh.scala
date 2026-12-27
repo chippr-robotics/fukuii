@@ -18,9 +18,9 @@ import com.chipprbots.ethereum.network.Peer
   *
   * '''Bounds.''' At most [[StorageRootRefresh.MaxParkedAccounts]] accounts are parked, with their ranges (a hash pair
   * each, and an account has at most 16) and never with slot data. What is known of an account is dropped when it
-  * completes or is given up on. After [[StorageRootRefresh.MaxWithoutProgress]] refreshes with the account's lowest
-  * open range at the same place, no further one is made: an account that changes at every pivot goes on as long as its
-  * download moves.
+  * completes or is given up on. After [[StorageRootRefresh.MaxWithoutProgress]] answered refreshes with none of the
+  * account's ranges served further than before, no further one is made: an account that changes at every pivot goes on
+  * as long as its download moves.
   *
   * Actor-confined: not thread-safe.
   */
@@ -104,22 +104,38 @@ final class StorageRootRefresh:
   /** Take the account's ranges back, with `root`.
     *
     * @param confirmedAt
-    *   the state root whose proof showed `root`; `None` when nobody answered, and `root` is only the last one known
-    * @param lowest
-    *   where the account's download stands: progress is this moving up between two refreshes
+    *   the state root whose proof showed `root`; `None` when nobody answered, and `root` is only the last one known and
+    *   nothing was learnt that could count against the account
     */
   def settle(
       accountHash: ByteString,
       root: ByteString,
-      confirmedAt: Option[ByteString],
-      lowest: ByteString
+      confirmedAt: Option[ByteString]
   ): Seq[StorageTask] =
-    val withoutProgress = known.get(accountHash).filter(_.lowest == lowest).fold(1)(_.withoutProgress + 1)
+    val before = known.get(accountHash)
     emptyReplies -= accountHash
-    known(accountHash) = Known(root, confirmedAt, lowest, withoutProgress)
+    known(accountHash) = Known(
+      root,
+      confirmedAt,
+      before.fold(0)(_.withoutProgress) + (if confirmedAt.isDefined then 1 else 0),
+      before.fold(Map.empty[ByteString, ByteString])(_.reached)
+    )
     parked.remove(accountHash).fold(Seq.empty[StorageTask]) { entry =>
       entry.requestId.foreach(inFlight.remove)
       entry.ranges.values.map(_.copy(storageRoot = root)).toSeq
+    }
+
+  /** `task` was served up to the slot `upTo`. It is progress when none of the account's refreshes saw this range get
+    * that far: a chunk that waits for a lower range is dropped when the pivot moves, and the same one served again
+    * after each pivot brings nothing. A range keeps its last slot as it goes on, which tells it from the others.
+    */
+  def advanced(task: StorageTask, upTo: ByteString): Unit =
+    known.get(task.accountHash).foreach { k =>
+      val further = k.reached.get(task.last).forall { reached =>
+        java.util.Arrays.compareUnsigned(reached.toArray, upTo.toArray) < 0
+      }
+      if further then
+        known(task.accountHash) = k.copy(withoutProgress = 0, reached = k.reached.updated(task.last, upTo))
     }
 
   /** The account is complete or given up on. Returns its request, if one is in flight, for the caller to cancel. */
@@ -186,7 +202,7 @@ object StorageRootRefresh:
     /** The root was proven at this very state root: the ranges fail for another reason, such as the peers. */
     case Confirmed
 
-    /** Refreshed [[MaxWithoutProgress]] times with no progress in between. */
+    /** Refreshed [[MaxWithoutProgress]] times, answered each time, with no progress in between. */
     case Exhausted
 
   final case class Asked(requestId: BigInt, peer: Peer, accountHash: ByteString, stateRoot: ByteString)
@@ -194,8 +210,8 @@ object StorageRootRefresh:
   final private case class Known(
       root: ByteString,
       confirmedAt: Option[ByteString],
-      lowest: ByteString,
-      withoutProgress: Int
+      withoutProgress: Int,
+      reached: Map[ByteString, ByteString]
   )
 
   final private class Parked(val root: ByteString):

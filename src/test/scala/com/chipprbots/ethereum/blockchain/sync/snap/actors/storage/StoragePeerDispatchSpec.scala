@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SnapPeerHealth
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
+import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PendingResponse
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
@@ -86,8 +87,8 @@ private[actors] class StubStoragePeerDispatchState(
   val requestTimeout: FiniteDuration = 30.seconds
   val configInitialResponseBytes: Int = 1048576
   val configMinResponseBytes: Int = 131072
-  val deferredMerkleization: Boolean = true
-  val maxConcurrentStorageAccounts: Int = 256
+  var deferredMerkleization: Boolean = true
+  var maxConcurrentStorageAccounts: Int = 256
   val processing: StorageRangeCoordinator.ProcessingSettings = StorageRangeCoordinator.ProcessingSettings.Inline
   val snapProgressStorage: Option[SnapSyncProgressStorage] = None
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(stateIngest.snapProgress, enabled = false, log)
@@ -314,6 +315,50 @@ class StoragePeerDispatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.tasks.size shouldBe 1
     h.sentTo() shouldBe Seq(q.id)
     h.cancelInFlight()
+  }
+
+  /** Every trie slot is taken, by accounts 3 and 4, and the head of the queue would open another. */
+  private def allSlotsTaken(): Harness =
+    val h = new Harness()
+    val m = h.module
+    m.deferredMerkleization = false
+    m.maxConcurrentStorageAccounts = 2
+    Seq(3, 4).foreach(i => m.pendingAccountTries(account(i)) = TestTries.rootOnly())
+    Seq(initialTask(1), continuationTask(3), initialTask(2), continuationTask(4), initialTask(5))
+      .foreach(m.tasks.enqueue(_))
+    h
+
+  it should "serve the accounts that hold the trie slots when all are taken and nothing is in flight" taggedAs UnitTest in {
+    val h = allSlotsTaken()
+    val p = peer("p1")
+    h.call(_.dispatchIfPossible(p))
+    h.module.activeTasks.values.flatMap(_._2).map(_.accountHash).toSet shouldBe Set(account(3), account(4))
+    h.module.tasks.map(_.accountHash).toSeq shouldBe Seq(account(1), account(2), account(5))
+    h.sentTo() shouldBe Seq(p.id, p.id)
+    h.cancelInFlight()
+  }
+
+  it should "leave the queue as it is while an answer can still free a slot, or when only a record can" taggedAs UnitTest in {
+    val inFlight = allSlotsTaken()
+    val p = peer("p1")
+    inFlight.module.activeTasks.put(BigInt(9), (peer("p2"), Seq(continuationTask(4)), BigInt(1024)))
+    val before = inFlight.module.tasks.toList
+    inFlight.call(_.dispatchIfPossible(p))
+    inFlight.module.tasks.toList shouldBe before
+    inFlight.sentTo() shouldBe empty
+
+    // Both accounts wait for their record, which is asked for; no range of theirs is queued.
+    val waiting = allSlotsTaken()
+    val m = waiting.module
+    m.maxInFlightPerPeer = 3 // room for a range after the two records
+    val parked = m.tasks.dequeueAll(t => m.pendingAccountTries.contains(t.accountHash))
+    parked.foreach(m.rootRefresh.park)
+    val left = m.tasks.toList
+    waiting.call(_.dispatchIfPossible(p))
+    m.rootRefresh.inFlightCount shouldBe 2
+    m.activeTasks shouldBe empty
+    m.tasks.toList shouldBe left
+    m.rootRefresh.clear().foreach(waiting.tracker.cancelRequest)
   }
 
   it should "on a timeout, cool and score the peer, halve its budget, re-queue the tasks once, and force-complete at the threshold" taggedAs UnitTest in {
