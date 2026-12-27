@@ -247,7 +247,7 @@ private class SNAPSyncControllerImpl(
   )
 
   // Storage-task completion markers (prefixed keys in the app-state column family): written by StorageRangeCoordinator
-  // with each finished account's last flat slots; read on a resume so only unfinished storage tasks are re-queued.
+  // after each finished account's trie nodes; read on a resume so only unfinished storage tasks are re-queued.
   // Scoped to one SNAP cycle — cleared when the account phase starts without carried task files and when the storage
   // phase completes. See SnapStorageDoneStorage for exactly what a marker guarantees in each mode.
   val storageDoneStorage: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlotStorage.dataSource)

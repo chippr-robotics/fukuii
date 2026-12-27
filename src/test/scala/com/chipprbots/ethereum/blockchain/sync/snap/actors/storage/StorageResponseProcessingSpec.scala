@@ -105,7 +105,6 @@ private[actors] class StubStorageResponseProcessingState(
   val stateIngest: StateIngest =
     new com.chipprbots.ethereum.blockchain.sync.snap.controller.ForwardingStateIngestForProgress(progress)
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(progress, enabled = true, log)
-  val flatBatchEntryThreshold: Int = 1000
 
   // The Apis (recorded)
   val calls: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty

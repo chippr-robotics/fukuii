@@ -80,8 +80,8 @@ accounts/s when servers are healthy. Mordor's ~2.7M accounts take ~30–50 min; 
 ~86M take a day-plus on a 2-server network.
 
 **ByteCode + Storage (phase 3):** contract code and per-account storage tries, fetched in
-adaptive batches with per-peer response-size ramping; flat slot data is also written to a
-dedicated column family for O(1) `SLOAD` later. Watch the queue/backpressure gauges — the
+adaptive batches with per-peer response-size ramping. The slots are stored in the tries only:
+the flat-slot column family (`d`) stays empty. Watch the queue/backpressure gauges — the
 Backpressure dashboard row exists precisely because this phase alternates between
 network-bound and local-trie-build-bound.
 

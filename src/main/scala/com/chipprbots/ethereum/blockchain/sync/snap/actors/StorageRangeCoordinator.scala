@@ -23,7 +23,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedRecorder
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedSweep
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
@@ -39,11 +38,12 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 // per-spawn cursor store) stays an explicit parameter: a session value, not a capability (the named FR-042 exception, user
 // decisions 2026-10-13).
 // adopt-map: pathNodeStorage -> pathNodes
-// `flatSlotStorage` (C-S3, T068) maps to `flatSlots` by the capability's own map entry in StateIngest.scala.
+// `flatSlotStorage` (C-S3, T068) maps to `flatSlots` by the capability's own map entry in StateIngest.scala: only the
+// data source it shares with the done markers is used here, no slot is written to it (B-1252).
 
 /** StorageRangeCoordinator manages storage range download workers and orchestrates the storage sync phase.
   *
-  * Downloads storage ranges for contract accounts in parallel, verifies storage proofs, and stores storage slots
+  * Downloads storage ranges for contract accounts in parallel, verifies storage proofs, and stores the storage tries
   * locally. Uses adaptive per-peer tuning for response size, batch size, and stateless peer detection to maximize
   * throughput within snap/1 protocol limits.
   *
@@ -76,8 +76,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     val configInitialResponseBytes: Int = 1048576,
     val configMinResponseBytes: Int = 131072,
     val deferredMerkleization: Boolean = true,
-    val flatBatchEntryThreshold: Int = 1000,
-    flatBatchEcOverride: Option[ExecutionContext] = None,
+    writerEcOverride: Option[ExecutionContext] = None,
     // Back-pressure watermarks — overridable in tests so we don't have to enqueue 100K StorageTasks
     // just to verify the pause/resume transition. Production defaults match the values quoted in
     // the design discussion.
@@ -146,8 +145,7 @@ private[actors] class StorageRangeCoordinatorImpl(
   // OOM at 22M completed tasks). Only the aggregate counts are ever consumed downstream; we don't need
   // to hold the task structs themselves.
   var completedTaskCount: Long = 0L
-  // Unique accounts whose full storage has been written (small-contract flat path) OR whose async
-  // trie construction has finished. Incremented exactly once per account at the "no more
+  // Unique accounts whose whole storage has been applied. Incremented exactly once per account at the "no more
   // continuations expected" transition, so this is bounded by the number of contracts in the snapshot
   // rather than the number of range requests issued — replaces the previously unbounded
   // `completedAccountHashes: Set[ByteString]` and its O(N²) progress-rebuild.
@@ -400,68 +398,37 @@ private[actors] class StorageRangeCoordinatorImpl(
   // silently accepting inconsistent peer data.
   val lastAppliedSlot: mutable.Map[ByteString, (ByteString, ByteString)] = mutable.Map.empty
 
-  // ========================================
-  // Aggregated flat-slot writes (small-contract path)
-  // ========================================
-  //
-  // ~95% of ETC contracts hit the small-contract path. Doing a synchronous
-  // RocksDB commit per contract on the actor mailbox produces a commit storm
-  // and starves the coordinator's other work. Instead, accumulate completed
-  // small contracts here and flush them off-thread in batches.
-  //
-  // Stale flushes after a pivot refresh are tagged with the state root they
-  // were aggregated under and dropped at the completion-message handler — the
-  // data is still written (writes are idempotent and any account that
-  // legitimately needs different slot values at a later root will be re-fetched
-  // and overwrite), the bookkeeping just doesn't double-count.
-
-  /** Pending (accountHash, sortedSlots) pairs awaiting flush. Package-private for unit tests. */
-  val pendingFlatBatchAccounts: ArrayBuffer[(ByteString, Seq[(ByteString, ByteString)])] =
-    mutable.ArrayBuffer.empty[(ByteString, Seq[(ByteString, ByteString)])]
-
-  /** Total slot entries currently buffered in `pendingFlatBatchAccounts`. Package-private for unit tests. */
-  var pendingFlatBatchEntries: Int = 0
-
-  /** Number of in-flight async flat-batch flushes — used to gate completion. Package-private for unit tests. */
-  var inFlightFlatBatches: Int = 0
+  /** Number of in-flight async marker batches — used to gate completion. Package-private for unit tests. */
+  var inFlightMarkerBatches: Int = 0
 
   // ── Storage-task completion markers (a resume skips finished tasks; see SnapStorageDoneStorage) ──
   //
-  // Crash-consistency rule: a marker may only become durable after every byte of the account's data.
-  //   - Trie nodes: written synchronously on this thread before the marker is staged (`commitAccountTrie`).
-  //   - Flat slots: every flat batch gets a sequence number. When the marker is staged, the account's slots are in
-  //     batches <= `flatBatchSeq` (already submitted) or still in `pendingFlatBatchAccounts`, which the NEXT batch
-  //     (`flatBatchSeq + 1`) carries. The marker records that number as `lastSlotBatch` and may ride in batch `b` only
-  //     if every batch <= lastSlotBatch has committed, or `b` IS lastSlotBatch (same atomic WriteBatch) and every
-  //     earlier one has. This holds however many threads the writer dispatcher has, and a marker never waits on
-  //     batches submitted after it (no starvation under sustained load).
-  // A batch that fails disables markers for the rest of this coordinator's life: its slots are lost and any staged
-  // account could have had a chunk in it. Losing a staged marker (crash before its batch commits) only means the task
-  // is downloaded again after a restart — today's behaviour.
+  // Crash-consistency rule: a marker may only become durable after every byte of the account's data. That data is the
+  // storage trie, whose nodes `commitAccountTrie` puts in `trieNodeWrites` before the marker is staged. `flushDoneMarkers`
+  // and `onPostStop` write that buffer on this thread, and only once the write has returned hand the markers to a batch
+  // of their own. Both stores are one RocksDB, whose WAL replays as a prefix, so no crash keeps a marker without its
+  // nodes. This holds however many threads the writer dispatcher has. No slot is stored apart from the trie (B-1252).
+  // A batch that fails disables markers for the rest of this coordinator's life. Losing a staged marker (crash before
+  // its batch commits) only means the task is downloaded again after a restart.
   val storageDoneStorage: Option[SnapStorageDoneStorage] =
     Option.when(recordStorageDone)(new SnapStorageDoneStorage(stateIngest.flatSlots.dataSource))
 
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(stateIngest.snapProgress, recordExcluded, log)
 
-  /** Fully-downloaded `(accountHash, storageRoot, lastSlotBatch)` whose marker is not written yet. Package-private for
-    * tests.
-    */
-  val pendingDoneMarkers: ArrayBuffer[(ByteString, ByteString, Long)] =
-    mutable.ArrayBuffer.empty[(ByteString, ByteString, Long)]
+  /** Fully-downloaded `(accountHash, storageRoot)` whose marker is not written yet. Package-private for tests. */
+  val pendingDoneMarkers: ArrayBuffer[(ByteString, ByteString)] = mutable.ArrayBuffer.empty[(ByteString, ByteString)]
 
-  /** Set once a flat batch failed: this coordinator writes no further markers. Package-private for tests. */
+  /** Set once a marker batch failed: this coordinator writes no further markers. Package-private for tests. */
   var doneMarkersDisabled: Boolean = false
 
-  /** Sequence number of the last submitted flat batch (1-based). */
-  var flatBatchSeq: Long = 0L
+  /** Sequence number of the last submitted marker batch (1-based). */
+  var markerBatchSeq: Long = 0L
 
-  val flatBatchesDoneAhead: mutable.Set[Long] = mutable.Set.empty[Long]
-
-  /** Dedicated dispatcher for flat-batch RocksDB commits. Tests can inject their own ExecutionContext to keep timing
-    * deterministic; production looks up `storage-writer-dispatcher` from the actor system.
+  /** Dedicated dispatcher for the marker commits and the task-file sweep. Tests can inject their own ExecutionContext
+    * to keep timing deterministic; production looks up `storage-writer-dispatcher` from the actor system.
     */
-  val flatBatchEc: ExecutionContext =
-    flatBatchEcOverride.getOrElse(context.system.classicSystem.dispatchers.lookup("storage-writer-dispatcher"))
+  val writerEc: ExecutionContext =
+    writerEcOverride.getOrElse(context.system.classicSystem.dispatchers.lookup("storage-writer-dispatcher"))
 
   // ========================================
   // Off-actor response processing (#1533)
@@ -542,8 +509,8 @@ private[actors] class StorageRangeCoordinatorImpl(
       )
       snapSyncController ! SNAPSyncController.StorageBackpressureChanged(paused = false)
 
-  /** Discard any in-memory streaming tries and flush the tail of accumulated flat-slot writes when the actor stops.
-    * Formerly `postStop`; now invoked from the `PostStop` signal handler in `active()`.
+  /** Discard any in-memory streaming tries and write the staged completion markers when the actor stops. Formerly
+    * `postStop`; now invoked from the `PostStop` signal handler in `active()`.
     */
   private def onPostStop(): Unit =
     excludedRecorder.flush(): Unit // only a decision whose write has been failing is left
@@ -574,31 +541,17 @@ private[actors] class StorageRangeCoordinatorImpl(
     // The pool goes down even if the final node flush throws (#1549).
     try flushTrieNodeWrites()
     finally shutdownProcessingPool()
-    // If the node flush above throws, the best-effort flat-slot flush below is skipped on purpose (fail loudly).
-    // Best-effort: flush any tail of accumulated flat-slot entries synchronously here so we
-    // don't lose data when the actor terminates (force-complete, restart).
-    // This synchronous commit is the next batch in sequence; the same rule picks which staged markers may ride in it
-    // (an async batch still in flight blocks the markers whose slots it carries). The rest are dropped: re-downloaded.
-    val stopBatchSeq = flatBatchSeq + 1
-    val doneMarkers = takeDoneMarkersFor(stopBatchSeq)
-    flatBatchSeq = stopBatchSeq
+    // If the node flush above throws, the markers below are not written: they would vouch for nodes that are not there.
+    // Best-effort and synchronous, so a stop (force-complete, restart) does not download finished accounts again.
+    val doneMarkers = pendingDoneMarkers.toList
     pendingDoneMarkers.clear()
-    if pendingFlatBatchAccounts.nonEmpty || doneMarkers.nonEmpty then
+    if doneMarkers.nonEmpty then
       try
-        var combined: DataSourceBatchUpdate = stateIngest.flatSlots.emptyBatchUpdate
-        pendingFlatBatchAccounts.foreach { case (accountHash, slots) =>
-          combined = combined.and(stateIngest.flatSlots.putSlotsBatch(accountHash, slots))
-        }
-        if doneMarkers.nonEmpty then storageDoneStorage.foreach(d => combined = combined.and(d.markDone(doneMarkers)))
-        combined.commit()
-        log.info(
-          s"postStop: flushed final ${pendingFlatBatchEntries} flat slot entries, ${doneMarkers.size} completion markers"
-        )
+        storageDoneStorage.foreach(_.markDone(doneMarkers).commit())
+        log.info(s"postStop: wrote ${doneMarkers.size} completion markers")
       catch
         case e: Exception =>
-          log.error(s"postStop: failed to flush final flat batch: ${e.getMessage}")
-      pendingFlatBatchAccounts.clear()
-      pendingFlatBatchEntries = 0
+          log.error(s"postStop: failed to write ${doneMarkers.size} completion markers: ${e.getMessage}")
 
   // Storage management.
   // MerkleProofVerifier is constructed inline per response (see verifyStorageRange call).
@@ -617,7 +570,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     // Periodic liveness: re-evaluate dispatch and pivot refresh even when no events flow.
     // Without this, ghost peers cause a silent stall with no incoming messages to trigger re-evaluation.
     timers.startTimerWithFixedDelay(StorageCheckCompletion, 30.seconds)
-    // Bounds how long a completion marker waits for a batch to ride in while slots trickle in below the threshold.
+    // How long a completion marker waits to be written while the download goes on.
     if recordStorageDone then timers.startTimerWithFixedDelay(FlushStorageDoneMarkers, DoneMarkerFlushInterval)
     // A new (or supervisor-restarted) instance starts with an empty queue: drop the previous instance's counts.
     intakeBudget.foreach(_.attachStorageConsumer())
@@ -718,7 +671,7 @@ private[actors] class StorageRangeCoordinatorImpl(
       case (Some(done), Some((file, expected))) =>
         val record = excludedRecorder.recordNow
         val selfRef = self
-        val token = taskFileSweep.start(flatBatchEc, stateIngest.writes)(work =>
+        val token = taskFileSweep.start(writerEc, stateIngest.writes)(work =>
           ExcludedTaskFile.recordUnfinished(file, expected, done, record, work.cancelled, chunkDone = work.chunkDone)
         )((t, outcome) => selfRef ! TaskFileSwept(t, outcome))
         timers.startSingleTimer(TaskFileSweepTimedOut(token), ExcludedSweep.NoChunkLimit)
@@ -898,9 +851,9 @@ private[actors] class StorageRangeCoordinatorImpl(
         // Drain side of the back-pressure watermark — if dispatches and completions have shrunk
         // the queue below the low-water mark, release AccountRangeCoordinator's pause.
         notifyBackpressureIfChanged()
-        // Drain the flat-batch accumulator once no more downloads are coming.
+        // Write the last completion markers once no more downloads are coming.
         if noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then
-          flushPendingFlatBatch()
+          flushDoneMarkers()
         if isComplete then endPhaseCleanly()
         else if tasks.nonEmpty || rootRefresh.nonEmpty then
           // Try to dispatch pending tasks — per-peer and global limits enforced in dispatchIfPossible().
@@ -930,8 +883,8 @@ private[actors] class StorageRangeCoordinatorImpl(
           s"No more storage tasks expected. Pending: ${tasks.size}, active: ${activeTasks.size}, " +
             s"in-flight tries: ${pendingAccountTries.size}"
         )
-        // Flush the final flat-slot tail if all downloads are done.
-        if tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then flushPendingFlatBatch()
+        // Write the last completion markers if all downloads are done.
+        if tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then flushDoneMarkers()
         if isComplete then endPhaseCleanly()
         // Buffered chunks keep the phase open: the check moves them on if nothing else can.
         else if pendingOrderedChunks.nonEmpty then self ! StorageCheckCompletion
@@ -995,8 +948,8 @@ private[actors] class StorageRangeCoordinatorImpl(
           activeTasks.keys.foreach(requestTracker.cancelRequest)
           activeTasks.clear()
           rootRefresh.clear().foreach(requestTracker.cancelRequest)
-          // Hand off any flat-slot tail still in the accumulator.
-          flushPendingFlatBatch()
+          // Hand off the completion markers still staged.
+          flushDoneMarkers()
           log.info("Storage range sync force-completed (promoting to healing phase)")
           snapSyncController ! SNAPSyncController.StorageRangeSyncForceCompleted
         Behaviors.same
@@ -1006,11 +959,8 @@ private[actors] class StorageRangeCoordinatorImpl(
         log.debug(s"Storage consecutive task failures reset on pivot refresh (was $consecutiveTaskFailures)")
         consecutiveTaskFailures = 0
 
-        // Flush before mutating `stateRoot` so the off-actor commit is tagged with the OLD root.
-        // The completion message will then arrive when `stateRoot` is the NEW root, take the stale
-        // branch in the handler, and emit the "bookkeeping ignored, data on disk" debug line. Done
-        // before the buffer-clears below so we don't have to coordinate the order with `pendingFlatBatchAccounts`.
-        flushPendingFlatBatch()
+        // The nodes and markers of the old root go out before the open tries are dropped below.
+        flushDoneMarkers()
 
         stateRoot = newStateRoot
 
@@ -1186,39 +1136,26 @@ private[actors] class StorageRangeCoordinatorImpl(
         Behaviors.same
 
       case FlushStorageDoneMarkers =>
-        // Submits the staged slots a marker waits on, and every marker whose slots have committed.
-        if pendingDoneMarkers.nonEmpty then flushPendingFlatBatch()
+        if pendingDoneMarkers.nonEmpty then flushDoneMarkers()
         Behaviors.same
 
-      case FlatBatchFlushComplete(forStateRoot, entryCount, elapsedMs, seq) =>
-        inFlightFlatBatches = (inFlightFlatBatches - 1).max(0)
-        recordFlatBatchDone(seq)
-        if forStateRoot != stateRoot then
-          log.debug(
-            s"Flat batch flush completed for stale root ${forStateRoot.take(4).toHex} " +
-              s"($entryCount entries) — bookkeeping ignored, data on disk"
-          )
-        else
-          val rate = if elapsedMs > 0 then entryCount * 1000L / elapsedMs else entryCount.toLong
-          log.debug(s"Flat batch flushed: $entryCount slots in ${elapsedMs}ms ($rate slots/s)")
+      case DoneMarkersWritten(count, seq) =>
+        inFlightMarkerBatches = (inFlightMarkerBatches - 1).max(0)
+        recordMarkersWritten(seq)
+        log.debug(s"Wrote $count storage completion markers")
         // A drained flush may have unblocked completion (NoMore + empty queues).
         self ! StorageCheckCompletion
         Behaviors.same
 
-      case FlatBatchFlushFailed(forStateRoot, entryCount, error) =>
-        inFlightFlatBatches = (inFlightFlatBatches - 1).max(0)
-        if storageDoneStorage.isDefined && !doneMarkersDisabled then
-          // The failed batch's slots are gone, and any staged account may have had a chunk in it: stop vouching.
-          doneMarkersDisabled = true
-          log.warn(
-            s"Flat batch failed: disabling storage completion markers for this coordinator " +
-              s"(${pendingDoneMarkers.size} staged markers dropped; those tasks are re-downloaded after a restart)"
-          )
-          pendingDoneMarkers.clear()
+      case DoneMarkersFailed(count, error) =>
+        inFlightMarkerBatches = (inFlightMarkerBatches - 1).max(0)
+        // Only the skip on a resume is lost: the trie nodes were written before.
         log.error(
-          s"Flat batch flush failed for $entryCount slots " +
-            s"(root ${forStateRoot.take(4).toHex}): $error. Healing phase will recover."
+          s"Writing $count storage completion markers failed: $error. This coordinator writes no more " +
+            s"(${pendingDoneMarkers.size} staged markers dropped; those tasks are downloaded again after a restart)"
         )
+        doneMarkersDisabled = true
+        pendingDoneMarkers.clear()
         self ! StorageCheckCompletion
         Behaviors.same
 
@@ -1271,7 +1208,7 @@ private[actors] class StorageRangeCoordinatorImpl(
   private[actors] def isComplete: Boolean =
     noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty && rootRefresh.isEmpty &&
       pendingAccountTries.isEmpty && pendingOrderedChunks.isEmpty &&
-      pendingFlatBatchAccounts.isEmpty && inFlightFlatBatches == 0 && !excludedRecorder.pending
+      pendingDoneMarkers.isEmpty && inFlightMarkerBatches == 0 && !excludedRecorder.pending
 
   /** Update contract completion counts and send progress to controller. The counter is incremented exactly once per
     * account at the "no continuation needed" branch of `processStorageRanges`; we just broadcast its current value,
@@ -1369,30 +1306,18 @@ object StorageRangeCoordinator:
     */
   case class UpdateMaxInFlightPerPeer(newLimit: Int) extends Command
 
-  /** An aggregated flat-slot batch (small-contract writes) finished committing on the storage-writer dispatcher.
-    * `forStateRoot` lets the coordinator drop completion messages from a superseded generation. `seq` is the batch's
-    * sequence number (completion markers wait on it); 0 = unnumbered.
-    */
-  private[actors] case class FlatBatchFlushComplete(
-      forStateRoot: ByteString,
-      entryCount: Int,
-      elapsedMs: Long,
-      seq: Long = 0L
-  ) extends Command
+  /** A batch of completion markers was committed on the storage-writer dispatcher. `seq` is its number. */
+  private[actors] case class DoneMarkersWritten(count: Int, seq: Long) extends Command
 
-  /** Periodic: submit buffered flat slots that staged completion markers wait on, and every marker that may ride. */
+  /** Periodic: write the staged completion markers. */
   private[actors] case object FlushStorageDoneMarkers extends Command
   private[actors] val DoneMarkerFlushInterval: FiniteDuration = 10.seconds
 
   /** spec 022 T033: how soon a force-complete whose excluded-set write failed tries again. */
   private[actors] val ForceCompleteRetryDelay: FiniteDuration = 5.seconds
 
-  /** Aggregated flat-slot batch failed to commit. Healing phase is expected to re-fetch the missing slots. */
-  private[actors] case class FlatBatchFlushFailed(
-      forStateRoot: ByteString,
-      entryCount: Int,
-      error: String
-  ) extends Command
+  /** A batch of completion markers failed to commit. */
+  private[actors] case class DoneMarkersFailed(count: Int, error: String) extends Command
 
   // ── Off-actor response processing (#1533) ───────────────────────────────
 
@@ -1480,13 +1405,6 @@ object StorageRangeCoordinator:
     * whose import is baselined.
     */
   private[actors] type TrieNodeWrite = DataUpdate
-
-  /** The batch the flat-slot writes and the completion markers commit in (`FlatSlotStorage.putSlotsBatch`,
-    * `SnapStorageDoneStorage.markDone`, joined with `and`). A name for the module file, so it needs no raw `DataSource`
-    * import (spec 016 C-S3): it imports this alias under the raw type's own name, which keeps the moved bodies
-    * byte-identical. The raw type stays in this file, whose import is baselined.
-    */
-  private[actors] type FlatSlotBatch = DataSourceBatchUpdate
 
   /** A response that completed its request and waits to be applied. Mutable fields are touched only on the actor. */
   final private[actors] class PendingResponse(
@@ -1653,8 +1571,7 @@ object StorageRangeCoordinator:
       initialResponseBytes: Int = 1048576,
       minResponseBytes: Int = 131072,
       deferredMerkleization: Boolean = true,
-      flatBatchEntryThreshold: Int = 1000,
-      flatBatchEcOverride: Option[ExecutionContext] = None,
+      writerEcOverride: Option[ExecutionContext] = None,
       backpressureHighWatermark: Int = 100000,
       backpressureLowWatermark: Int = 50000,
       maxConcurrentStorageAccounts: Int = 256,
@@ -1690,8 +1607,7 @@ object StorageRangeCoordinator:
           configInitialResponseBytes = initialResponseBytes,
           configMinResponseBytes = minResponseBytes,
           deferredMerkleization = deferredMerkleization,
-          flatBatchEntryThreshold = flatBatchEntryThreshold,
-          flatBatchEcOverride = flatBatchEcOverride,
+          writerEcOverride = writerEcOverride,
           backpressureHighWatermark = backpressureHighWatermark,
           backpressureLowWatermark = backpressureLowWatermark,
           maxConcurrentStorageAccounts = maxConcurrentStorageAccounts,

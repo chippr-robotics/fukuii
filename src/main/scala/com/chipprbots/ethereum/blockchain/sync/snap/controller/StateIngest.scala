@@ -33,8 +33,8 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   * '''Members''' (the storage handles `SnapControllerEnv` held before T055, one member per handle, less the hash-keyed
   * node store, which SNAP neither writes nor reads: spec 018 C8b):
   *   - progress, resume and completion markers, pivot persistence: [[appState]];
-  *   - trie stores: [[flatSlots]] (flat slots, and the data source the derived SNAP stores share), [[pathNodes]] (the
-  *     position store healing and both downloads write), [[bytecode]];
+  *   - trie stores: [[flatSlots]] (its slots, which nothing writes, and the data source the derived SNAP stores share),
+  *     [[pathNodes]] (the position store healing and both downloads write), [[bytecode]];
   *   - chain data (headers, pivot block, chain weight, best block): [[chainReader]], [[chainWriter]]. These are not
   *     trie state; ADR INF-006 records why they stay on this trait for now instead of a separate header/chain
   *     capability;
@@ -76,7 +76,9 @@ private[sync] trait StateIngest:
   /** SNAP progress, resume checkpoints, completion markers and pivot persistence (the app-state column family). */
   def appState: AppStateStorage
 
-  /** Flat storage slots. Its data source also backs the derived SNAP stores (Path nodes, done markers, BFS queue). */
+  /** Flat storage slots: nothing writes them (B-1252). Its data source backs the derived SNAP stores (Path nodes, done
+    * markers, BFS queue).
+    */
   def flatSlots: FlatSlotStorage
 
   /** The position store: what the account and storage downloads and healing write. Always there on a node; `None` only

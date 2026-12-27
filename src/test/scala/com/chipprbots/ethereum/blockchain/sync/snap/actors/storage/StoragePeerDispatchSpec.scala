@@ -93,7 +93,6 @@ private[actors] class StubStoragePeerDispatchState(
   val snapProgressStorage: Option[SnapSyncProgressStorage] = None
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(stateIngest.snapProgress, enabled = false, log)
   def stateIngest: StateIngest = throw new UnsupportedOperationException("StoragePeerDispatch read stateIngest")
-  val flatBatchEntryThreshold: Int = 1000
 
   // StorageRangeCoreApi
   def progress: Double = 0.5

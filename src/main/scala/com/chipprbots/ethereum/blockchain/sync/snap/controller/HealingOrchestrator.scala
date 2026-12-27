@@ -304,7 +304,7 @@ private[snap] trait HealingOrchestrator
     if !markerCanHold then
       ctx.log.warn(
         "[HEAL] deferred-merkleization = true: no trie was built during the download, so a done marker vouches for " +
-          "flat slots alone. The full verification walk decides completion."
+          "nothing stored. The full verification walk decides completion."
       )
 
     trieNodeHealingCoordinator = Some(

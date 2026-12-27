@@ -79,7 +79,7 @@ would need a journal and re-execution after a crash and would break "a block's s
 | `y`, `z` **new** (B-1149) | a position and a height (15.1) | what the row of `t` or `u` held before that block | **Archive only**, empty under `basic`. Section 15. |
 | `s` AppState | `state.anchor`, `state.layout` (section 5) | strings | **New keys**, same string-valued convention as `BestBlockHash` (`AppStateStorage.scala:677-723`). |
 | `n` `NodeNamespace` | node hash | wrapped node, `sn`/`dr`/`bd` rows | **Retired as a state family.** Nothing writes or reads it (genesis goes to `t`/`u`, 5.4). The namespace stays in `Namespaces.nsSeq` as an empty column family, because RocksDB must be opened with every family a datadir has; no datadir created by this layout has rows in it. |
-| `d` `FlatSlotNamespace`, `a` `FlatAccountNamespace` | unchanged | unchanged | Written by SNAP only, frozen at hand-off, never read by execution (research F3). Unchanged by this track. |
+| `d` `FlatSlotNamespace`, `a` `FlatAccountNamespace` | unchanged | unchanged | Never read by execution (research F3). `a` has no writer; `d` had SNAP until B-1252 and is now empty on a new datadir. Both are still cleared with the state. |
 
 `HP(path)` is `HexPrefix.encode(nibbles, isLeaf = false)` (`HexPrefix.scala:13-24`): the empty path is `0x00`, one nibble
 `a` is `0x1a`, two nibbles `a,b` are `0x00 0xab`, three `a,b,c` are `0x1a 0xbc`. **The keys are not prefix-ordered**: the

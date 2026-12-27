@@ -185,8 +185,8 @@ final class ExcludedSweep:
     * healthy, and a slow one that keeps finishing chunks is not, however long it takes.
     *
     * The clock starts when the work starts, not when it is queued. A storage sweep shares a one-thread dispatcher with
-    * flat-batch writes, so it can wait behind them for longer than a look, and a sweep that has not begun is not hung
-    * (beacon F4). Nor is one that began just before this look: it has had no whole look, so that gets no verdict
+    * the done-marker writes, so it can wait behind them for longer than a look, and a sweep that has not begun is not
+    * hung (beacon F4). Nor is one that began just before this look: it has had no whole look, so that gets no verdict
     * either, which is why a read hung from its first chunk is seen at the second look. A dispatcher that is wedged
     * means this waits for good. That is acceptable: everything else on it has stopped too.
     */
