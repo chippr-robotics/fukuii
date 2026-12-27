@@ -553,6 +553,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.floodCounted shouldBe 256L)
     pool.pooled shouldBe empty
     pool.peerManager.expectNoMessage(100.millis) // never disconnected
+    pool.floodCounted shouldBe 256L // and nothing counted late
     // while withheld, its type-6 announcements are not fetched
     pool.announce("flood", failingLastClaim(keys(256)))
     pool.network.expectNoMessage(200.millis)
