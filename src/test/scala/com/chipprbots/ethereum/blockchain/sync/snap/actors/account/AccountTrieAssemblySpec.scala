@@ -34,6 +34,8 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinat
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.WorkerRef
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeStats
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
+import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
+import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -56,10 +58,25 @@ private class RecordingPathNodeStorage extends PathNodeStorage(EphemDataSource()
 
   /** When set, a node write fails as a RocksDB write would (B-190). */
   var failWrites: Boolean = false
-  override def writeAccountNode(nibblePath: Array[Byte], rlp: Array[Byte]): Unit =
+
+  /** How many updates each committed write held, in order. */
+  val batches: mutable.ArrayBuffer[Int] = mutable.ArrayBuffer.empty
+
+  private val pathOfKey: mutable.Map[Seq[Byte], Seq[Byte]] = mutable.Map.empty
+
+  override def accountNodeUpsert(nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    val update = super.accountNodeUpsert(nibblePath, rlp)
+    update.toUpsert.foreach { case (key, _) => pathOfKey(key.toSeq) = nibblePath.toSeq }
+    update
+
+  override def commitDirect(updates: Seq[DataUpdate]): Unit =
     if failWrites then throw new java.io.IOException("injected node write failure")
-    written += nibblePath.toSeq
-    super.writeAccountNode(nibblePath, rlp)
+    batches += updates.size
+    updates.foreach {
+      case DataSourceUpdateOptimized(_, _, upserts) => written ++= upserts.map { case (key, _) => pathOfKey(key.toSeq) }
+      case _                                        => ()
+    }
+    super.commitDirect(updates)
 
 /** Everything `AccountTrieAssembly` needs, as a stub (spec 016 FR-016 (b), C-A3): its `AccountTrieAssemblyState`, the
   * coordinator's `AccountRangeEnv` (with a `StateIngest` whose only live member is `pathNodes`), and the
@@ -227,7 +244,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.pendingTasks.dequeue() shouldBe t.copy(rootHash = m.stateRoot)
     m.redispatchCalls shouldBe 1
     m.snapshots.toSeq shouldBe Seq(false)
-    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[SnapPathTrie])
+    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[AccountRangeTrie])
     m.completedTasks shouldBe empty
     h.selfMessages() shouldBe Seq(AccountRangeCoordinator.CheckCompletion)
   }
@@ -263,6 +280,66 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.completedTasks shouldBe empty
     m.snapshots shouldBe empty
     h.selfMessages() shouldBe Seq(StoreAccountChunk(t, all.drop(2000), 2001, 2000, isTaskRangeComplete = true))
+  }
+
+  it should "write a chunk's nodes in one batch before it yields (B-1244)" taggedAs UnitTest in {
+    val h = new Harness
+    val m = h.module
+    val all = accounts(2001)
+    val t = storedTask(m, 2001)
+    m.storingTasks(t.last) = t
+
+    h.call(_.handleStoreAccountChunk(t, all, 2001, storedSoFar = 0, isTaskRangeComplete = true))
+    h.pns.batches should have size 1
+    h.pns.batches.head should be > 1900
+
+    h.call(_.handleStoreAccountChunk(t, all.drop(2000), 2001, storedSoFar = 2000, isTaskRangeComplete = true))
+    withClue("the last chunk and the range's right boundary: ")(h.pns.batches.size should be <= 3)
+    m.completedTasks.toSeq shouldBe Seq(t.copy(done = true))
+  }
+
+  it should "store the same rows as one write per node, resumed or not (B-1244)" taggedAs UnitTest in {
+    def rows(skipLeft: Boolean)(trieOf: PathNodeStorage => SnapTrie): Map[Seq[Byte], Seq[Byte]] =
+      val source = EphemDataSource()
+      val store = new PathNodeStorage(source)
+      // What an earlier run left on the left boundary, for the resumed trie to delete.
+      if skipLeft then (0 to 3).foreach(d => store.writeAccountNode(Array.fill[Byte](d)(0), Array[Byte](1, 2, 3)))
+      val trie = trieOf(store)
+      accounts(500).foreach { case (key, account) =>
+        trie.update(key.toArray, Account.accountSerializer.toBytes(account))
+      }
+      trie.flushEmitted()
+      accounts(700).drop(500).foreach { case (key, account) =>
+        trie.update(key.toArray, Account.accountSerializer.toBytes(account))
+      }
+      trie.suspend()
+      source.storage.map { case (key, value) => key.array().toSeq -> value.toSeq }.toMap
+
+    Seq(false, true).foreach { skipLeft =>
+      val single = rows(skipLeft)(store =>
+        new SnapPathTrie(ByteString.empty, skipLeft, (p, _, b) => store.writeAccountNode(p, b), store.deleteAccountNode)
+      )
+      single should not be empty
+      withClue(s"skipLeft=$skipLeft: ")(rows(skipLeft)(new AccountRangeTrie(_, skipLeft)) shouldBe single)
+    }
+  }
+
+  it should "keep a failed batch and write it at the next flush (B-1244)" taggedAs UnitTest in {
+    val store = new RecordingPathNodeStorage
+    val trie = new AccountRangeTrie(store, skipLeftBoundary = false)
+    accounts(100).foreach { case (key, account) =>
+      trie.update(key.toArray, Account.accountSerializer.toBytes(account))
+    }
+    store.failWrites = true
+    a[java.io.IOException] should be thrownBy trie.flushEmitted()
+    store.written shouldBe empty
+
+    store.failWrites = false
+    trie.flushEmitted()
+    store.batches should have size 1
+    store.written should not be empty
+    trie.flushEmitted()
+    withClue("nothing is written twice: ")(store.batches should have size 1)
   }
 
   // B-190: a failed store is a local fault. The task's cursor is already past the response, so a re-queue would skip the

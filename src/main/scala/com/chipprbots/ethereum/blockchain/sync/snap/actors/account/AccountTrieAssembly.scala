@@ -14,7 +14,6 @@ import scala.util.control.NonFatal
 import com.chipprbots.ethereum.blockchain.sync.ProgressMilestones
 import com.chipprbots.ethereum.blockchain.sync.snap.AccountTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetCodeHashesFileInfo
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetContractAccounts
@@ -193,7 +192,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
   private lazy val storeChunkSize = 2000
 
   /** Handle a chunk of account storage, inserting a batch into the per-task SnapPathTrie and yielding back to the actor
-    * mailbox between chunks. Each node is written at its position as it is emitted.
+    * mailbox between chunks. The chunk's nodes are written at their positions in one batch before it yields.
     */
   def handleStoreAccountChunk(
       task: AccountTask,
@@ -206,11 +205,13 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
 
     try
       // Route accounts to this task's per-range StackTrie. Inserts are O(depth) memory + O(1)
-      // amortised compute; each emitted node is written at its position, so we never accumulate a multi-GiB in-memory pivot trie.
+      // amortised compute; the emitted nodes are written per chunk, so we never accumulate a multi-GiB in-memory pivot trie.
       val trie = getOrCreateTaskStackTrie(task)
       chunk.foreach { case (accountHash, account) =>
         trie.update(accountHash.toArray, Account.accountSerializer.toBytes(account))
       }
+      // One write for the chunk's nodes (B-1244), before anything below counts them as stored.
+      trie.flushEmitted()
 
       val newStored = storedSoFar + chunk.size
       // Report incremental progress so the stagnation watchdog sees activity
@@ -279,7 +280,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
           // flushes the trie batches and fsyncs the task files, which is too heavy per response).
           sendProgressSnapshot()
 
-        // Each task's SnapPathTrie writes its emissions as they come. No global flush required.
+        // Each chunk's emissions were written above. No global flush required.
         log.debug(s"Stored all $totalCount accounts via StackTrie ($accountsDownloaded total)")
         ctx.self ! CheckCompletion
     catch
@@ -360,12 +361,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
         val pns = stateIngest.pathNodes.getOrElse(
           throw new IllegalStateException("the account download needs a position store (stateIngest.pathNodes)")
         )
-        new SnapPathTrie(
-          owner = ByteString.empty,
-          skipLeftBoundary = resumeProgress.contains(task.last),
-          writePath = (path, _, blob) => pns.writeAccountNode(path, blob),
-          deleteExact = path => pns.deleteAccountNode(path)
-        )
+        new AccountRangeTrie(pns, skipLeftBoundary = resumeProgress.contains(task.last))
       }
     )
 
