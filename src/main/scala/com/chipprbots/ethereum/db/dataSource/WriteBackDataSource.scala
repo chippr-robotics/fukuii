@@ -45,7 +45,7 @@ import com.chipprbots.ethereum.utils.Logger
   *
   * '''What a crash costs.''' The blocks since the last flush, which the node imports again; never consistency. Every
   * flush inside a scope is fsynced, so this holds for a power loss too, not only for a killed process (B-1143). The
-  * fsync is made under the database's write lock: one per flush, so one per byte budget or age.
+  * flush waits for its fsync: one per flush, so one per byte budget or age.
   *
   * '''Threads.''' `writer` serialises everything that changes `below` or replaces the overlay. The overlay's own lock
   * is held for a merge and for a lookup, never while `below` is called, so that a reader that already holds the

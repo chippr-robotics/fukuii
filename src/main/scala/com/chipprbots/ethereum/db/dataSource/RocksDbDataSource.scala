@@ -86,7 +86,7 @@ class RocksDbDataSource(
     * `memTables` overlap; do not add them.
     *
     * Taken under the DB read lock, the same fence every read uses, so it never races `close()`. The lock is only TRIED
-    * (see [[withMetricsReadLock]]): `None` when a write holds it, and the metrics sampler keeps its last sample.
+    * (see [[withMetricsReadLock]]): `None` while the database closes, and the metrics sampler keeps its last sample.
     */
   def memoryStats: Option[RocksDbMemoryStats] =
     withMetricsReadLock {
@@ -119,11 +119,11 @@ class RocksDbDataSource(
     * memory it holds, and the block cache's hits where statistics are on.
     *
     * It never waits and holds nobody up ([[whileFree]]). The read lock is TRIED, in the form that does not queue: it is
-    * taken at once unless a write holds the lock, and otherwise this returns `None` at once. (The timed form
-    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as one writer waits behind a long read: a
-    * compaction, which is when this is most wanted.) The lock is held for a bounded number of in-memory property reads
-    * and no I/O, so a writer or `close()` that arrives meanwhile waits that long and no longer. `None` too once the
-    * database is closed: no freed native handle is touched, and none is kept past the lock.
+    * taken at once unless `close()` holds the lock, and otherwise this returns `None` at once. (The timed form
+    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as a `close()` waits behind a long read or
+    * write.) The lock is held for a bounded number of in-memory property reads and no I/O, so a `close()` that arrives
+    * meanwhile waits that long and no longer. `None` too once the database is closed: no freed native handle is
+    * touched, and none is kept past the lock.
     *
     * A property this RocksDB cannot give is `None` for that figure alone, and is logged the first time; it is never a
     * zero.
@@ -186,14 +186,14 @@ class RocksDbDataSource(
       )
     }
 
-  /** Runs `read` only if no write holds the database now, and while none can begin: `None`, at once, when a write holds
-    * it or it is closed.
+  /** Runs `read` only if the database is open, and keeps it open meanwhile: `None`, at once, when `close()` holds the
+    * lock or has run. Writes go on beside it (see [[dbLock]]).
     *
     * The read lock is tried in the form that does not queue, and held while `read` runs. A thread that holds the read
     * lock takes it again without waiting, whatever is queued, so reads of this data source made inside `read` (point
-    * gets, [[properties]]) do not wait behind a writer that queued meanwhile: outside it, such a read queues behind a
-    * writer that itself waits for a long read to end (a compaction holds the read lock for its whole length), which is
-    * minutes. `read` must be short: a writer, or `close()`, waits for it. One that throws is logged once and is `None`.
+    * gets, [[properties]]) do not wait behind a `close()` that queued meanwhile: outside it, such a read queues behind
+    * that `close()`, which itself waits for a long read or a stalled write to end. `read` must be short: `close()`
+    * waits for it. One that throws is logged once and is `None`.
     */
   def whileFree[A](read: => A): Option[A] =
     val lock = dbLock.readLock()
