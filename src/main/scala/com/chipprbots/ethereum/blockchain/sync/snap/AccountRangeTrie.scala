@@ -14,7 +14,9 @@ import scala.collection.mutable
   * write. `commit`, `suspend` and `reset` commit what is left with their own writes.
   *
   * A failed write throws and keeps the buffer. A `reset` after it tries the buffered nodes once more, ahead of its
-  * deletes: they are complete subtrees, so having them stored past the range's cursor is safe.
+  * deletes, in one batch. A chunk's nodes are complete subtrees, so having them stored past the range's cursor is safe.
+  * After a failed `commit` they include the range's right spine, as a crash right after a good `commit` would leave it:
+  * healing keeps a node only when its hash is the one its parent names.
   *
   * Not thread-safe: owned by the coordinator's thread, then by the finalisation Future.
   *

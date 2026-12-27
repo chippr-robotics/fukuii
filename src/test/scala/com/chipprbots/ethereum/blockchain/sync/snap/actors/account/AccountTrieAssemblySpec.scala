@@ -159,7 +159,11 @@ private[actors] class StubAccountTrieAssemblyState(
 
   // AccountProgressApi
   val snapshots: mutable.ArrayBuffer[Boolean] = mutable.ArrayBuffer.empty
-  def sendProgressSnapshot(durableRequested: Boolean = false): Unit = snapshots += durableRequested
+  /** Called at each snapshot, so that a test can see what was on disk by then. */
+  var atSnapshot: () => Unit = () => ()
+  def sendProgressSnapshot(durableRequested: Boolean = false): Unit =
+    atSnapshot()
+    snapshots += durableRequested
 
   // AccountRangeCoreApi
   val stats: AccountRangeStats = AccountRangeStats(1L, 2L, 3, 0, 0, 1.0, 4L, 5L)
@@ -297,6 +301,42 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     h.call(_.handleStoreAccountChunk(t, all.drop(2000), 2001, storedSoFar = 2000, isTaskRangeComplete = true))
     withClue("the last chunk and the range's right boundary: ")(h.pns.batches.size should be <= 3)
     m.completedTasks.toSeq shouldBe Seq(t.copy(done = true))
+  }
+
+  it should "write a chunk's nodes before the cursor snapshot that vouches for them (B-1244)" taggedAs UnitTest in {
+    Seq(false, true).foreach { rangeComplete =>
+      val h = new Harness
+      val m = h.module
+      val t = storedTask(m, 300)
+      m.storingTasks(t.last) = t
+      val writtenAtSnapshot = mutable.ArrayBuffer.empty[Int]
+      m.atSnapshot = () => writtenAtSnapshot += h.pns.written.size
+
+      h.call(_.handleStoreAccountChunk(t, accounts(300), 300, storedSoFar = 0, isTaskRangeComplete = rangeComplete))
+
+      withClue(s"rangeComplete=$rangeComplete: ") {
+        writtenAtSnapshot should have size 1
+        writtenAtSnapshot.head should be > 250
+        withClue("nothing is written after it: ")(h.pns.written.size shouldBe writtenAtSnapshot.head)
+      }
+    }
+  }
+
+  it should "write a failed chunk's nodes with the deletes of a reset, or neither (B-1244)" taggedAs UnitTest in {
+    val store = new RecordingPathNodeStorage
+    val trie = batchedTrie(store, skipLeft = false)
+    accounts(100).foreach { case (key, account) =>
+      trie.update(key.toArray, Account.accountSerializer.toBytes(account))
+    }
+    store.failWrites = true
+    a[java.io.IOException] should be thrownBy trie.flushEmitted()
+    a[java.io.IOException] should be thrownBy trie.reset()
+    store.batches shouldBe empty
+
+    store.failWrites = false
+    trie.flushEmitted()
+    withClue("one batch, with the deletes after the nodes: ")(store.batches should have size 1)
+    store.batches.head should be > store.written.size
   }
 
   private def batchedTrie(store: PathNodeStorage, skipLeft: Boolean): AccountRangeTrie[DataUpdate] =
