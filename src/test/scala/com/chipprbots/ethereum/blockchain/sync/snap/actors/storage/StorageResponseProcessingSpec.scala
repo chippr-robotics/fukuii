@@ -373,7 +373,8 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     m.calls.count(_ == "adjustResponseBytesOnFailure(p1)") shouldBe 4
 
     deliverEmpty(4L)
-    m.tasks should have size 4 // the fifth is skipped, not re-queued
+    m.tasks shouldBe empty // the fifth is skipped, and the account's queued copies go with it
+    m.abandonedAccounts should contain(task.accountHash)
     m.calls should contain(s"recordCompletedTask(${task.accountString})")
     m.calls should contain(s"resetAccountTrie(${task.accountString})")
     self.receiveAll() shouldBe Seq(StorageCheckCompletion)
@@ -387,6 +388,44 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
         )
       )
     }
+  }
+
+  it should "leave the whole account to healing when one of its ranges is skipped, and ignore its live siblings" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val account = kec256(ByteString("split"))
+    val root = kec256(ByteString("split-root"))
+    def boundary(b: Int): ByteString = ByteString(Array.fill[Byte](32)(b.toByte))
+    val skippedRange = StorageTask(account, root, boundary(0x10), boundary(0x1f))
+    val queuedSibling = StorageTask(account, root, boundary(0x20), boundary(0x2f))
+    val liveSibling = StorageTask(account, root, boundary(0x30), boundary(0x3f))
+    val other = wholeTask("other", slotsFor("other", 2))
+    m.accountSubtaskCounters(account) = (3, 0)
+    m.tasks.enqueueAll(Seq(queuedSibling, other))
+    m.pendingTaskKeys += ((account, queuedSibling.next))
+    m.emptyResponsesByTask(StorageTaskKey(account, skippedRange.next, skippedRange.last)) = 4
+    def deliver(task: StorageTask, response: StorageRanges): Unit =
+      m.pendingResponses.enqueue(job(1L, peer("p1"), Seq(task), response, ready = true))
+      m.drainProcessedResponses()
+
+    deliver(skippedRange, StorageRanges(BigInt(1), Nil, Nil))
+
+    m.abandonedAccounts should contain(account)
+    m.accountSubtaskCounters shouldBe empty
+    m.tasks.toList shouldBe List(other)
+    m.pendingTaskKeys shouldBe empty
+
+    // The sibling in flight answers later: with slots, with an absence, with nothing. None of it opens a trie again.
+    deliver(liveSibling, StorageRanges(BigInt(2), Seq(slotsFor("late", 2)), Seq(ByteString("proof"))))
+    deliver(liveSibling, StorageRanges(BigInt(3), Nil, Seq(ByteString("proof"))))
+    deliver(liveSibling, StorageRanges(BigInt(4), Nil, Nil))
+    m.applied shouldBe empty
+    m.completedAccountCount shouldBe 0L
+    m.tasks.toList shouldBe List(other)
+    m.excludedRecorder.flush() shouldBe true
+    m.progress.excludedPage(None, 10).map(e => (e.subject, e.reason)) shouldBe Seq(
+      (account, com.chipprbots.ethereum.db.storage.ExcludedReason.StorageSkipped)
+    )
   }
 
   it should "route a proof-of-absence through the ordering gate with no slots" taggedAs UnitTest in {

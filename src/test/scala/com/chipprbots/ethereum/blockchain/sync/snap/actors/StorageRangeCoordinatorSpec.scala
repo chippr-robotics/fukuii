@@ -1251,6 +1251,115 @@ class StorageRangeCoordinatorSpec
     impl.storageTrieCursor.get(accountHash) shouldBe Some(chunkHi.next)
   }
 
+  /** An account split in two, whose low range is still open, with the coordinator and a peer to answer for it. */
+  private def splitAccount(name: String, high: Seq[(ByteString, ByteString)], low: Seq[(ByteString, ByteString)]) =
+    val (impl, kit) = newImpl(
+      stateRoot = kec256(ByteString(s"$name-state")),
+      flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
+      snapSyncControllerRef = testKit.createTestProbe[SNAPSyncController.Command]().ref,
+      deferredMerkleization = false
+    )
+    val reference = TestTries.rootOnly()
+    (low ++ high).foreach { case (k, v) => reference.update(k.toArray, v.toArray) }
+    val root = reference.commit()
+    val account = kec256(ByteString(s"$name-account"))
+    val chunkLo = StorageTask(account, root, next = slotKey(0x01), last = slotKey(0x1f))
+    val chunkHi = StorageTask(account, root, next = slotKey(0x20), last = slotKey(0x3f))
+    impl.accountSubtaskCounters(account) = (2, 0)
+    impl.storageTrieCursor(account) = chunkLo.next
+    val peer = PeerTestHelpers.createTestPeer(s"$name-peer", testKit.createTestProbe[Any]().ref.toClassic)
+    (impl, kit, peer, chunkLo, chunkHi)
+
+  it should "start again from a range that is still queued when a pivot refresh finds a higher one buffered" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("queued-low", high, low)
+    impl.tasks.enqueue(chunkLo)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("queued-low-pivot"))))
+
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
+    impl.tasks.map(_.next).toSet shouldBe Set(chunkLo.next, chunkHi.next)
+
+    // Both are answered, the high one first. The account completes, with the root it claims.
+    impl.tasks.clear()
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkLo, low, Seq.empty)
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.completedAccountCount shouldBe 1L
+    impl.excludedRecorder.flush() shouldBe true
+    excluded(chunkLo.accountHash) shouldBe None
+  }
+
+  it should "keep the range order across a pivot refresh when every open range is queued" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("all-queued", high, low)
+    impl.tasks.enqueueAll(Seq(chunkHi, chunkLo)) // the low one last, as a continuation is
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("all-queued-pivot"))))
+
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
+    impl.tasks.clear()
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingAccountTries shouldBe empty // buffered: it is not the first of this trie
+    impl.applyOrderedStorageChunk(peer, chunkLo, low, Seq.empty)
+    impl.completedAccountCount shouldBe 1L
+    impl.pendingAccountTries shouldBe empty
+  }
+
+  it should "finish an account whose only work left is a buffered chunk, and leave the gap to healing" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded", high, low)
+    impl.accountSubtaskCounters(chunkLo.accountHash) = (2, 1)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.storageTrieCursor shouldBe empty
+    impl.completedAccountCount shouldBe 1L
+    impl.slotsDownloaded shouldBe 1L
+    excluded(chunkLo.accountHash).map(_.reason) shouldBe
+      Some(com.chipprbots.ethereum.db.storage.ExcludedReason.StorageRootMismatch)
+  }
+
+  it should "go on downloading from a stranded chunk that does not reach the end of its range" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-more", high, Seq.empty)
+    impl.accountSubtaskCounters(chunkLo.accountHash) = (2, 1)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq(ByteString("more-follows")))
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.tasks.toList shouldBe List(chunkHi.copy(next = slotKey(0x31)))
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(slotKey(0x31))
+    // Nothing is buffered any more, so a second check has nothing to rescue and asks for nothing twice.
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+    impl.tasks should have size 1
+    impl.slotsDownloaded shouldBe 1L
+  }
+
+  it should "leave a buffered chunk alone while a range of any account can still be answered" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("not-stranded", high, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.tasks.enqueue(chunkLo)
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
+  }
+
   it should "force-complete cleanly (StorageRangeSyncForceCompleted) even with a buffered out-of-order storage chunk pending" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("force-complete-ordering-root"))
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()

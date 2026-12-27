@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PathNodeOp
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PrebuiltStorageTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.ReadyStorageChunk
+import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.StorageCheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.TrieNodeWrite
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
@@ -263,6 +264,37 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
           if perAccount.isEmpty then pendingOrderedChunks.remove(accountHash)
           applyReadyStorageChunk(chunk.peer, chunk.task, chunk.accountSlots, chunk.proof)
         case None => draining = false
+
+  /** Move every account that has buffered chunks on from its lowest one. Only for a coordinator with nothing queued, in
+    * flight or unapplied (`StorageCheckCompletion` tests that in O(1)): no answer can come that would advance a cursor
+    * to those chunks, and before this the phase was force-completed and healing fetched the rest node by node.
+    *
+    * The trie is started again at the chunk, so what it computes is not the account's root: the commit then finds a
+    * mismatch and records the account as excluded (`applyReadyStorageChunk`), and healing goes down from the account's
+    * real root. It keeps every complete subtree the earlier trie wrote below the chunk (right hash at its position) and
+    * fetches the nodes on the seam, and any range that was never downloaded.
+    *
+    * It cannot loop: each call takes at least the lowest chunk of every account out of the buffer, and that chunk
+    * either finishes its range or queues a continuation above its own slots. No range is asked for twice.
+    */
+  private[actors] def rescueStrandedChunks(): Unit =
+    val stranded = pendingOrderedChunks.iterator.collect {
+      case (accountHash, chunks) if chunks.nonEmpty => (accountHash, chunks.firstKey, chunks.size)
+    }.toList
+    stranded.foreach { case (accountHash, lowest, _) =>
+      pendingAccountTries.remove(accountHash).foreach(_.reset())
+      lastAppliedSlot.remove(accountHash)
+      storageTrieCursor(accountHash) = lowest
+      drainOrderedStorageChunks(accountHash)
+    }
+    if stranded.nonEmpty then
+      log.info(
+        s"[STORAGE-ORDER] Rescued ${stranded.size} account(s) with ${stranded.map(_._3).sum} buffered chunk(s) and " +
+          s"no range left to unblock them: ${tasks.size} range(s) queued to go on, " +
+          s"${pendingOrderedChunks.valuesIterator.map(_.size).sum} chunk(s) still buffered"
+      )
+      // A gap above the lowest chunk leaves others behind, and nothing in flight would bring the next check.
+      if pendingOrderedChunks.nonEmpty && tasks.isEmpty then self ! StorageCheckCompletion
 
   /** Apply one verified, in-order storage chunk: insert its slots into the account's shared streaming trie, stage the
     * flat-slot mirror, and either enqueue a continuation/subtask split or — once every subtask for the account has
