@@ -244,7 +244,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.pendingTasks.dequeue() shouldBe t.copy(rootHash = m.stateRoot)
     m.redispatchCalls shouldBe 1
     m.snapshots.toSeq shouldBe Seq(false)
-    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[AccountRangeTrie])
+    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[AccountRangeTrie[?]])
     m.completedTasks shouldBe empty
     h.selfMessages() shouldBe Seq(AccountRangeCoordinator.CheckCompletion)
   }
@@ -298,6 +298,9 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.completedTasks.toSeq shouldBe Seq(t.copy(done = true))
   }
 
+  private def batchedTrie(store: PathNodeStorage, skipLeft: Boolean): AccountRangeTrie[DataUpdate] =
+    new AccountRangeTrie[DataUpdate](skipLeft, store.accountNodeUpsert, store.accountNodeRemoval, store.commitDirect)
+
   it should "store the same rows as one write per node, resumed or not (B-1244)" taggedAs UnitTest in {
     def rows(skipLeft: Boolean)(trieOf: PathNodeStorage => SnapTrie): Map[Seq[Byte], Seq[Byte]] =
       val source = EphemDataSource()
@@ -320,13 +323,13 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
         new SnapPathTrie(ByteString.empty, skipLeft, (p, _, b) => store.writeAccountNode(p, b), store.deleteAccountNode)
       )
       single should not be empty
-      withClue(s"skipLeft=$skipLeft: ")(rows(skipLeft)(new AccountRangeTrie(_, skipLeft)) shouldBe single)
+      withClue(s"skipLeft=$skipLeft: ")(rows(skipLeft)(batchedTrie(_, skipLeft)) shouldBe single)
     }
   }
 
   it should "keep a failed batch and write it at the next flush (B-1244)" taggedAs UnitTest in {
     val store = new RecordingPathNodeStorage
-    val trie = new AccountRangeTrie(store, skipLeftBoundary = false)
+    val trie = batchedTrie(store, skipLeft = false)
     accounts(100).foreach { case (key, account) =>
       trie.update(key.toArray, Account.accountSerializer.toBytes(account))
     }

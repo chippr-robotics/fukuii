@@ -361,7 +361,12 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
         val pns = stateIngest.pathNodes.getOrElse(
           throw new IllegalStateException("the account download needs a position store (stateIngest.pathNodes)")
         )
-        new AccountRangeTrie(pns, skipLeftBoundary = resumeProgress.contains(task.last))
+        new AccountRangeTrie(
+          skipLeftBoundary = resumeProgress.contains(task.last),
+          upsert = pns.accountNodeUpsert,
+          remove = pns.accountNodeRemoval,
+          write = pns.commitDirect
+        )
       }
     )
 

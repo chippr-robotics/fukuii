@@ -6,12 +6,9 @@ import scala.collection.mutable
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.actors.storage.StorageOrderedApply
-import com.chipprbots.ethereum.db.dataSource.DataUpdate
-import com.chipprbots.ethereum.db.storage.PathNodeStorage
 
 /** The trie of one account range: a [[SnapPathTrie]] whose node writes and position deletes are collected and committed
-  * in one RocksDB batch (B-1244), as the storage download does (#1533). One write per node took a WAL record and the
+  * in one database batch (B-1244), as the storage download does (#1533). One write per node took a WAL record and the
   * database's write lock for each, and held the coordinator's thread for most of the account phase.
   *
   * The batch holds the same keys and values in the same order as the single writes did. [[flushEmitted]] commits it:
@@ -23,16 +20,30 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
   * deletes: they are complete subtrees, so having them stored past the range's cursor is safe.
   *
   * Not thread-safe: owned by the coordinator's thread, then by the finalisation Future.
+  *
+  * @tparam Update
+  *   one node write or position delete, as the position store builds it
+  * @param upsert
+  *   `(nibblePath, rlpBlob) => Update`: the write of one node at its position
+  * @param remove
+  *   `nibblePath => Update`: the delete of the node at exactly that position
+  * @param write
+  *   commits the updates in order, in one batch
   */
-final private[actors] class AccountRangeTrie(store: PathNodeStorage, skipLeftBoundary: Boolean) extends SnapTrie:
+final private[actors] class AccountRangeTrie[Update](
+    skipLeftBoundary: Boolean,
+    upsert: (Array[Byte], Array[Byte]) => Update,
+    remove: Array[Byte] => Update,
+    write: Seq[Update] => Unit
+) extends SnapTrie:
 
-  private val buffered: mutable.ArrayBuffer[DataUpdate] = mutable.ArrayBuffer.empty
+  private val buffered: mutable.ArrayBuffer[Update] = mutable.ArrayBuffer.empty
 
   private val trie: SnapPathTrie = new SnapPathTrie(
     owner = ByteString.empty,
     skipLeftBoundary = skipLeftBoundary,
-    writePath = (path, _, blob) => buffered += store.accountNodeUpsert(path, blob),
-    deleteExact = path => buffered += store.accountNodeRemoval(path)
+    writePath = (path, _, blob) => buffered += upsert(path, blob),
+    deleteExact = path => buffered += remove(path)
   )
 
   override def update(key: Array[Byte], value: Array[Byte]): Unit = trie.update(key, value)
@@ -50,4 +61,8 @@ final private[actors] class AccountRangeTrie(store: PathNodeStorage, skipLeftBou
     trie.suspend()
     flushEmitted()
 
-  override def flushEmitted(): Unit = StorageOrderedApply.commitBuffered(buffered)(store.commitDirect)
+  override def flushEmitted(): Unit =
+    if buffered.nonEmpty then
+      write(buffered.toList)
+      // Only once the write has returned: a throw keeps the buffer (#1549).
+      buffered.clear()
