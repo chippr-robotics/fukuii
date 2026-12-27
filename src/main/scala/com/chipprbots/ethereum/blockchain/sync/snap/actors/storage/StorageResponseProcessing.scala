@@ -6,12 +6,18 @@ import scala.collection.mutable
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 
+import com.chipprbots.ethereum.blockchain.sync.snap.MerkleProofVerifier
+import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh.Decision
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.*
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
+import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.network.Peer
+import com.chipprbots.ethereum.network.p2p.messages.SNAP.AccountRange
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.StorageRanges
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
@@ -43,6 +49,8 @@ private[actors] trait StorageResponseProcessingState:
   var trieWriteNanos: Long
   def processingPool: Option[java.util.concurrent.ThreadPoolExecutor]
   def processingEc: ExecutionContext
+  def storageTrieCursor: mutable.Map[ByteString, ByteString]
+  def rootRefresh: StorageRootRefresh
 
 /** Storage-range response processing (spec 016 C-S4, coordinator-characterization.md §3.3): accepting a reply
   * (`handleResponse`: the tracker's validation and completion, then the queue), #1533's off-actor pipeline (the
@@ -82,6 +90,7 @@ private[actors] trait StorageResponseProcessing:
   ): Unit =
     val accountHash = task.accountHash
     val droppedSiblings = abandonAccounts(Seq(task), ExcludedReason.StorageAbandoned)
+    SNAPSyncMetrics.incrementAccountGiveUp("stale-root")
     log.warn(
       s"Giving up on storage for account ${accountHash.toHex} after $failureCount consecutive " +
         s"stale-local-root verification failures across $distinctPeers peer(s)/$distinctRoots root(s) " +
@@ -116,6 +125,7 @@ private[actors] trait StorageResponseProcessing:
     failed.foreach(task => recordCompletedTask(task.copy(done = true, pending = false)))
     accounts.foreach { accountHash =>
       staleRootFailuresByAccount.remove(accountHash)
+      rootRefresh.forget(accountHash).foreach(id => requestTracker.cancelRequest(id))
       abandonedAccounts += accountHash
       accountSubtaskCounters.remove(accountHash)
       resetAccountTrie(accountHash)
@@ -123,6 +133,124 @@ private[actors] trait StorageResponseProcessing:
     com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
       .setStoragePendingTries(pendingAccountTries.size.toLong)
     queuedSiblings.size
+
+  /** Take the account of `task` out of the download until its record is known at the current state root: `task` and the
+    * ranges still queued are parked, and the dispatch asks for the account. Ranges in flight join when they fail.
+    */
+  private def parkForRootRefresh(task: StorageTask, why: String): Unit =
+    val accountHash = task.accountHash
+    rootRefresh.park(task)
+    if accountSubtaskCounters.contains(accountHash) then
+      val (siblings, keep) = tasks.partition(_.accountHash == accountHash)
+      if siblings.nonEmpty then
+        tasks.clear()
+        tasks.enqueueAll(keep)
+        siblings.foreach { sibling =>
+          pendingTaskKeys -= ((sibling.accountHash, sibling.next))
+          rootRefresh.park(sibling)
+        }
+    log.info(
+      s"[STORAGE-ROOT] Asking for account ${accountHash.toHex} at state root ${stateRoot.take(4).toHex} ($why): " +
+        s"storageRoot=${task.storageRoot.take(4).toHex}, ${rootRefresh.rangesOf(accountHash).size} range(s) wait for it"
+    )
+
+  /** An `AccountRange` reply. The account coordinator's come here too: only the ones asked for here are looked at. */
+  def handleAccountRecord(response: AccountRange): Unit =
+    rootRefresh.asked(response.requestId).foreach { asked =>
+      // Cancelled, not completed: one account says nothing of the peer's rate for account ranges, which that feeds.
+      requestTracker.cancelRequest(response.requestId)
+      if response.proof.isEmpty then
+        // The peer does not hold this state root. An absent account comes with a proof.
+        markPeerStateless(asked.peer)
+        accountRecordUnanswered(asked, "a reply with no proof")
+      else
+        MerkleProofVerifier(asked.stateRoot).lookupAccount(asked.accountHash, response.proof) match
+          case Left(error) => accountRecordUnanswered(asked, error)
+          case Right(found) =>
+            statelessPeers.remove(asked.peer.id.value)
+            recordPeerSuccess(asked.peer.id.value)
+            lastDispatchOrResponseMs = System.currentTimeMillis()
+            applyAccountRecord(asked.accountHash, found)
+            self ! StorageCheckCompletion
+            dispatchIfPossible(asked.peer)
+    }
+
+  /** A request for an account's record timed out, or its reply proved nothing. Another peer is asked; after
+    * `StorageRootRefresh.MaxUnanswered` of them the ranges go back to the queue as they were, where the stall detection
+    * and the pivot requests of the download look after them.
+    */
+  def accountRecordUnanswered(asked: StorageRootRefresh.Asked, why: String): Unit =
+    recordPeerCooldown(asked.peer, s"account record: $why")
+    if rootRefresh.unanswered(asked.requestId) then
+      val accountHash = asked.accountHash
+      staleRootFailuresByAccount.remove(accountHash)
+      rootRefresh.rootOf(accountHash).foreach { root =>
+        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = None, lowestOpen(accountHash))
+        tasks.enqueueAll(ranges)
+        SNAPSyncMetrics.incrementRootRefresh("unanswered")
+        log.info(
+          s"[STORAGE-ROOT] No peer gave account ${accountHash.toHex} at state root ${asked.stateRoot.take(4).toHex} " +
+            s"(last: $why): ${ranges.size} range(s) back in the queue with the root they had"
+        )
+      }
+    self ! StorageCheckCompletion
+
+  /** After a range was applied: an account with no place in its order is complete. */
+  private def forgetRootIfComplete(accountHash: ByteString): Unit =
+    if !storageTrieCursor.contains(accountHash) then
+      rootRefresh.forget(accountHash).foreach(id => requestTracker.cancelRequest(id))
+
+  /** Where the account's download stands: its lowest open range, or nothing yet. */
+  private def lowestOpen(accountHash: ByteString): ByteString =
+    storageTrieCursor.getOrElse(accountHash, ByteString.empty)
+
+  /** What the proof showed for a parked account at the current state root. */
+  private def applyAccountRecord(accountHash: ByteString, found: Option[Account]): Unit =
+    staleRootFailuresByAccount.remove(accountHash)
+    found match
+      case Some(account) if account.storageRoot != Account.EmptyStorageRootHash =>
+        val before = rootRefresh.rootOf(accountHash)
+        val root = account.storageRoot.value
+        val moved = !before.contains(root)
+        if moved then
+          // Recorded first, and durable before anything of the new root is written: the account leaf on disk names the
+          // old root, whose trie will never be complete. Healing looks at the account again at the final root, and its
+          // code with it (`ExcludedAccountSeeding.resolve`), so a code hash that changed as well is fetched there.
+          excludedRecorder.stage(
+            Seq(
+              ExcludedAccount(
+                accountHash,
+                ExcludedReason.StorageRootMismatch,
+                claimedStorageRoot = root,
+                claimedCodeHash = account.codeHash.value
+              )
+            )
+          )
+          restartAccountTrie(accountHash, root)
+          // Requests in flight get the root when they are answered (`StorageRootRefresh.current`).
+          if accountSubtaskCounters.contains(accountHash) then
+            tasks.mapInPlace(t => if t.accountHash == accountHash then t.copy(storageRoot = root) else t): Unit
+        val ranges = rootRefresh.settle(accountHash, root, confirmedAt = Some(stateRoot), lowestOpen(accountHash))
+        tasks.enqueueAll(ranges)
+        SNAPSyncMetrics.incrementRootRefresh(if moved then "changed" else "unchanged")
+        log.info(
+          s"[STORAGE-ROOT] Account ${accountHash.toHex} at state root ${stateRoot.take(4).toHex}: storage root " +
+            (if moved then s"moved ${before.fold("?")(_.take(4).toHex)} -> ${root.take(4).toHex}"
+             else s"is still ${root.take(4).toHex}, so the replies were at fault") +
+            s"; ${ranges.size} range(s) go on from ${lowestOpen(accountHash).take(4).toHex}"
+        )
+      case goneOrEmpty =>
+        // Nothing left to download. Healing takes the old leaf away, or finds the account complete.
+        val outcome = if goneOrEmpty.isEmpty then "gone" else "emptied"
+        val dropped = rootRefresh.rangesOf(accountHash)
+        abandonAccounts(dropped.take(1), ExcludedReason.StorageAbandoned): Unit
+        SNAPSyncMetrics.incrementRootRefresh(outcome)
+        SNAPSyncMetrics.incrementAccountGiveUp(outcome)
+        log.info(
+          s"[STORAGE-ROOT] Account ${accountHash.toHex} at state root ${stateRoot.take(4).toHex}: " +
+            (if goneOrEmpty.isEmpty then "no such account any more" else "no storage any more") +
+            s"; ${dropped.size} range(s) dropped"
+        )
 
   private var nextResponseSeq: Long = 0L
 
@@ -139,7 +267,7 @@ private[actors] trait StorageResponseProcessing:
       seq = nextResponseSeq,
       generation = processingGeneration,
       peer = peer,
-      tasks = batchTasks,
+      tasks = batchTasks.map(rootRefresh.current),
       requestedBytes = requestedBytes,
       response = response,
       bytes = responsePayloadBytes(response),
@@ -182,12 +310,15 @@ private[actors] trait StorageResponseProcessing:
       val startNs = System.nanoTime()
       trieWriteNanos = 0L
       inlineVerifyNanos = 0L
+      // A root that moved while the response waited: what a worker made of it was against the old one.
+      val jobTasks = job.tasks.map(rootRefresh.current)
+      val moved = jobTasks.indices.filter(i => jobTasks(i).storageRoot != job.tasks(i).storageRoot).toSet
       processStorageRanges(
         job.peer,
-        job.tasks,
+        jobTasks,
         job.requestedBytes,
         job.response,
-        job.verified,
+        if moved.isEmpty then job.verified else job.verified.map(_.without(moved)),
         dispatchToPeer = !job.peerGone
       )
       flushTrieNodeWrites()
@@ -288,7 +419,9 @@ private[actors] trait StorageResponseProcessing:
       val task = tasks.head
       // A given-up account's late answer must not count it as completed.
       if abandonedAccounts.contains(task.accountHash) then recordCompletedTask(task.copy(done = true, pending = false))
-      else applyOrderedStorageChunk(peer, task, Seq.empty, response.proof)
+      else
+        applyOrderedStorageChunk(peer, task, Seq.empty, response.proof)
+        forgetRootIfComplete(task.accountHash)
       log.warn(
         s"Storage proof-of-absence taken, proof unchecked: account=${task.accountString} " +
           s"storageRoot=${task.storageRoot.take(4).toHex} range=${task.rangeString} " +
@@ -317,12 +450,25 @@ private[actors] trait StorageResponseProcessing:
       // Track empties per task to avoid re-queueing forever.
       // If the same task yields empty responses repeatedly, skip it with a loud warning.
       val skipped = mutable.ArrayBuffer.empty[StorageTask]
+      var parkedOne = false
       tasks.filterNot(t => abandonedAccounts.contains(t.accountHash)).foreach { task =>
         val key = StorageTaskKey(task.accountHash, task.next, task.last)
         val attempts = emptyResponsesByTask.getOrElse(key, 0) + 1
         emptyResponsesByTask.update(key, attempts)
+        val accountAttempts =
+          if accountSubtaskCounters.contains(task.accountHash) then rootRefresh.emptyReply(task.accountHash)
+          else attempts
+        val decision = rootRefresh.decide(task.accountHash, stateRoot)
 
-        if attempts >= maxEmptyResponsesPerTask then
+        if rootRefresh.isParked(task.accountHash) then
+          emptyResponsesByTask.remove(key)
+          rootRefresh.park(task)
+        // A peer answers for an account it does not find as it does for a state root it does not hold: with nothing.
+        else if accountAttempts >= maxEmptyResponsesPerTask && decision == Decision.Ask then
+          emptyResponsesByTask.remove(key)
+          parkForRootRefresh(task, s"$accountAttempts empty replies")
+          parkedOne = true
+        else if attempts >= maxEmptyResponsesPerTask && decision != Decision.Full then
           skipped += task
           log.warn(
             s"Skipping storage task after $attempts empty StorageRanges replies: " +
@@ -340,6 +486,7 @@ private[actors] trait StorageResponseProcessing:
       // that could never commit, because the subtask count stayed one short, and only a force-complete ended it.
       if skipped.nonEmpty then
         val droppedSiblings = abandonAccounts(skipped.toSeq, ExcludedReason.StorageSkipped)
+        skipped.foreach(_ => SNAPSyncMetrics.incrementAccountGiveUp("skipped"))
         log.info(
           s"[STORAGE-ORDER] Left ${skipped.size} skipped account(s) to healing whole " +
             s"(dropped $droppedSiblings queued sibling task(s))"
@@ -351,7 +498,7 @@ private[actors] trait StorageResponseProcessing:
       // rather than silently draining tasks as "empty" one by one.
       markPeerStateless(peer)
 
-      if skipped.nonEmpty then self ! StorageCheckCompletion
+      if skipped.nonEmpty || parkedOne then self ! StorageCheckCompletion
 
     if servedCount == 0 then
       if response.proof.nonEmpty && tasks.size == 1 then handleProofOfAbsence()
@@ -382,6 +529,7 @@ private[actors] trait StorageResponseProcessing:
     // Clear empty-response counters for tasks that are now being served.
     tasks.foreach { task =>
       emptyResponsesByTask.remove(StorageTaskKey(task.accountHash, task.next, task.last))
+      rootRefresh.served(task.accountHash)
     }
 
     val servedTasks = tasks.take(servedCount)
@@ -419,6 +567,11 @@ private[actors] trait StorageResponseProcessing:
           result
         }
         verification match
+          case Left(error) if isStaleLocalRootSignature(error) && rootRefresh.isParked(task.accountHash) =>
+            // A sibling already failed the same way: this range waits for the account's record with it.
+            staleRootFailureEvents += 1
+            rootRefresh.park(task)
+
           case Left(error) if isStaleLocalRootSignature(error) =>
             // Not evidence of peer fault (see staleRootFailuresByAccount's doc) — no peer penalty.
             val failures = staleRootFailuresByAccount.getOrElse(task.accountHash, Vector.empty) :+
@@ -432,7 +585,16 @@ private[actors] trait StorageResponseProcessing:
                 s"(stale-local-root attempt ${failures.size}/$maxStaleRootFailuresPerAccount, " +
                 s"peers=$distinctPeers, roots=$distinctRoots)"
             )
-            if failures.size >= maxStaleRootFailuresPerAccount && (distinctPeers >= 2 || distinctRoots >= 2) then
+            // The account's record is asked for before anything is given up. Only a root proven at this very state
+            // root, or refreshed again and again without the download moving, leaves the account to healing.
+            val decision =
+              if failures.size < maxStaleRootFailuresPerAccount then Decision.Full
+              else rootRefresh.decide(task.accountHash, stateRoot)
+            if decision == Decision.Ask then
+              parkForRootRefresh(task, s"${failures.size} replies did not match its root")
+            else if decision == Decision.Exhausted ||
+              (decision == Decision.Confirmed && (distinctPeers >= 2 || distinctRoots >= 2))
+            then
               giveUpOnAccountForHealing(task, failures.size, distinctPeers, distinctRoots)
               self ! StorageCheckCompletion
             else this.tasks.enqueue(task.copy(pending = false))
@@ -459,6 +621,7 @@ private[actors] trait StorageResponseProcessing:
               proofForThisTask,
               verified.flatMap(_.prebuilt.get(idx))
             )
+            forgetRootIfComplete(task.accountHash)
       }
 
     // Adjust per-peer byte budget based on total received bytes

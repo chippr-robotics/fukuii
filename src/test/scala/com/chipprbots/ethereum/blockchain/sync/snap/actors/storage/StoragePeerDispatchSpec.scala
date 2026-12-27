@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapPeerHealth
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PendingResponse
@@ -74,6 +75,7 @@ private[actors] class StubStoragePeerDispatchState(
   val pendingResponses: mutable.Queue[PendingResponse] = mutable.Queue.empty
   var pendingResponseBytes: Long = 0L
   var runningProcessingJobs: Int = 0
+  val rootRefresh: StorageRootRefresh = new StorageRootRefresh
 
   // StorageRangeEnv (context, networkPeerManager, requestTracker, snapSyncController and intakeBudget are constructor
   // vals)

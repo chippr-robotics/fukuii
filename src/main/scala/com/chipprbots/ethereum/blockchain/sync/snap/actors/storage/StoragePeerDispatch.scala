@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapPeerHealth
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
+import com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.ForceCompleteStorage
@@ -19,6 +20,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.p2p.MessageSerializable
+import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetAccountRange
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetStorageRanges
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
@@ -51,6 +53,7 @@ private[actors] trait StoragePeerDispatchState:
   def pendingResponses: mutable.Queue[PendingResponse]
   def pendingResponseBytes: Long
   def runningProcessingJobs: Int
+  def rootRefresh: StorageRootRefresh
 
 /** What `StoragePeerDispatch` calls in the coordinator core: the task-completion fraction its periodic
   * `[STORAGE-STATE]` line reports.
@@ -105,6 +108,9 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
   // pivot refresh as an escape valve — same pattern as TrieNodeHealingCoordinator BUG-M3 fix.
   private var storageIdleChecks: Int = 0
   private lazy val storageIdleEscapeThreshold: Int = 5
+
+  /** Something could be sent if a peer were free: a queued range, or an account whose record is to be asked for. */
+  private def hasDispatchWork: Boolean = tasks.nonEmpty || rootRefresh.nextToAsk.nonEmpty
 
   def isPostRefreshCooldownActive: Boolean =
     System.currentTimeMillis() < postRefreshCooldownUntilMs
@@ -176,7 +182,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
     val lowEligible = !allStateless &&
       knownAvailablePeers.size >= lowEligibleMinPoolSize &&
       eligibleCount <= lowEligibleMaxCount &&
-      tasks.nonEmpty
+      hasDispatchWork
 
     // Secondary trigger: tasks pending but no dispatch/response activity for 2 minutes.
     // Catches "ghost" peers that remain in knownAvailablePeers after disconnecting
@@ -185,7 +191,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
     // (SNAPRequestTracker timeouts are poll-based, not scheduled), so we check
     // activity time regardless of in-flight count.
     val now = System.currentTimeMillis()
-    val dispatchStalled = !allStateless && !lowEligible && tasks.nonEmpty && maxInFlightPerPeer > 0 &&
+    val dispatchStalled = !allStateless && !lowEligible && hasDispatchWork && maxInFlightPerPeer > 0 &&
       (now - lastDispatchOrResponseMs) > noActivityTimeoutMs
 
     if dispatchStalled then
@@ -279,7 +285,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
 
   /** Count in-flight requests for a given peer (pipelining support). */
   private def inFlightForPeer(peer: Peer): Int =
-    activeTasks.values.count(_._1.id == peer.id)
+    activeTasks.values.count(_._1.id == peer.id) + rootRefresh.inFlightFor(peer)
 
   private var storageMilestonePct: Int = -1
 
@@ -301,6 +307,40 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
     responseWindow.onSuccess(peer, requested, received)
 
   def adjustResponseBytesOnFailure(peer: Peer, reason: String): Unit = responseWindow.onFailure(peer, reason)
+
+  /** Ask `peer` for the record of one account whose storage root may have moved, at the current state root. The range
+    * is that one key, and a peer proves the key it starts at, whether or not there is an account.
+    */
+  private def requestAccountRecord(peer: Peer): Option[BigInt] =
+    if isPostRefreshCooldownActive || pivotRefreshRequested || isPeerStateless(peer) then None
+    else
+      rootRefresh.nextToAsk.map { accountHash =>
+        val requestId = requestTracker.generateRequestId()
+        val request = GetAccountRange(
+          requestId = requestId,
+          rootHash = stateRoot,
+          startingHash = accountHash,
+          limitHash = accountHash,
+          responseBytes = BigInt(4096)
+        )
+        rootRefresh.sent(requestId, peer, accountHash, stateRoot)
+        requestTracker.trackRequest(
+          requestId,
+          peer,
+          SNAPRequestTracker.RequestType.GetAccountRange,
+          timeout = requestTimeout,
+          ownerDecidesTimeout = true
+        )(self ! StorageRequestTimedOut(requestId))
+        log.debug(
+          s"[STORAGE-ROOT] GetAccountRange: peer=${peer.id.value} account=${accountHash.take(4).toHex} " +
+            s"root=${stateRoot.take(4).toHex} requestId=$requestId"
+        )
+        import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetAccountRange.GetAccountRangeEnc
+        val messageSerializable: MessageSerializable = new GetAccountRangeEnc(request)
+        networkPeerManager ! NetworkPeerManagerActor.SendMessageCmd(messageSerializable, peer.id)
+        lastDispatchOrResponseMs = System.currentTimeMillis()
+        requestId
+      }
 
   private def requestNextRanges(peer: Peer): Option[BigInt] =
     val min = ByteString(Array.fill(32)(0.toByte))
@@ -440,17 +480,19 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
     // Re-dispatch re-queued tasks to any known available peer that isn't stateless or on cooldown.
     tryRedispatchPendingTasks()
 
-  /** Dispatch up to maxInFlightPerPeer requests to a single peer (pipelining). */
+  /** Dispatch up to maxInFlightPerPeer requests to a single peer (pipelining): account records first, which the ranges
+    * parked for them wait on, then ranges.
+    */
   def dispatchIfPossible(peer: Peer): Unit =
     var inflight = inFlightForPeer(peer)
     var continue = true
     val peerLimit = perPeerInFlightLimit(peer)
     // A response received but not yet applied keeps its request's slot (#1533): bounds the responses held in memory.
-    while continue && tasks.nonEmpty && inflight < peerLimit &&
-      activeTasks.size + pendingResponses.size < maxInFlightRequests &&
+    while continue && hasDispatchWork && inflight < peerLimit &&
+      activeTasks.size + pendingResponses.size + rootRefresh.inFlightCount < maxInFlightRequests &&
       pendingResponseBytes < processing.maxPendingBytes
     do
-      requestNextRanges(peer) match
+      requestAccountRecord(peer).orElse(requestNextRanges(peer)) match
         case Some(_) => inflight += 1
         case None    => continue = false
 
@@ -462,7 +504,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
   private lazy val StateLogIntervalMs: Long = 30_000L
 
   def tryRedispatchPendingTasks(): Unit =
-    if tasks.nonEmpty && !isPostRefreshCooldownActive && !pivotRefreshRequested then redispatchEligible()
+    if hasDispatchWork && !isPostRefreshCooldownActive && !pivotRefreshRequested then redispatchEligible()
 
   private def redispatchEligible(): Unit =
     val now = System.currentTimeMillis()
@@ -502,7 +544,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
       val pctInt = (progress * 100).toInt
       log.info(
         s"[STORAGE-STATE] $pctInt% | pending=${tasks.size} active=${activeTasks.size} " +
-          s"completed=$completedTaskCount " +
+          s"parked=${rootRefresh.rangeCount} completed=$completedTaskCount " +
           s"workers-known=${knownAvailablePeers.size} stateless=${statelessPeers.size} " +
           s"cooling=${knownAvailablePeers.count(isPeerCoolingDown)} eligible=${eligiblePeers.size} " +
           s"strikes=${emptyResponseStrikes.size} penalised=${peerHealth.penalisedCount(now)} " +
@@ -526,7 +568,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
             s"${statelessPeers.size} stateless, " +
             s"${knownAvailablePeers.count(isPeerCoolingDown)} cooling. pending: ${tasks.size}"
         )
-      if tasks.nonEmpty && activeTasks.isEmpty then
+      if hasDispatchWork && activeTasks.isEmpty then
         storageIdleChecks += 1
         if storageIdleChecks >= storageIdleEscapeThreshold then
           log.warn(
@@ -537,7 +579,7 @@ private[actors] trait StoragePeerDispatch extends StoragePeerFeedbackApi with St
           maybeRequestPivotRefresh()
     else
       storageIdleChecks = 0
-      for peer <- eligiblePeers if tasks.nonEmpty do dispatchIfPossible(peer)
+      for peer <- eligiblePeers if hasDispatchWork do dispatchIfPossible(peer)
 
   def isPeerCoolingDown(peer: Peer): Boolean =
     peerCooldownUntilMs.get(peer.id.value).exists(_ > System.currentTimeMillis())

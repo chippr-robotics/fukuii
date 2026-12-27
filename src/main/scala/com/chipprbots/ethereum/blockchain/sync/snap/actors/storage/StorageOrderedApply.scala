@@ -70,6 +70,7 @@ private[actors] trait StorageChunkApplyApi:
       prebuilt: Option[PrebuiltStorageTrie] = None
   ): Unit
   def resetAccountTrie(accountHash: ByteString): Unit
+  def restartAccountTrie(accountHash: ByteString, storageRoot: ByteString): Unit
 
 /** Storage-range ordered apply (spec 016 C-S2, coordinator-characterization.md §3.3): the range-ascending ordering gate
   * (buffer an out-of-order chunk, drain the ones now in line), applying one in-order chunk (the boundary-repeat dedup,
@@ -178,6 +179,23 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     // maxEmptyResponsesPerTask consecutive empty replies for ONE chunk, i.e. a deliberate
     // "give up on this account, healing reconciles" decision, matching the trie-discard above.
     val _ = clearStorageOrderingState(accountHash)
+
+  /** The account's storage root moved to `storageRoot` while it was being downloaded: what it downloads from here on
+    * goes into a new trie, from its lowest open range. The cursor stays: it is that range. Chunks already verified stay
+    * buffered and are taken in their turn, with the new root as the one they claim.
+    *
+    * The nodes written so far stay. Each was written after its whole subtree, and the stubs above the last slot are
+    * deleted here, so a node the new trie does not write over is present with all that is below it, whichever root it
+    * belongs to. The account ends with another root than it claims, and healing fetches what differs.
+    */
+  def restartAccountTrie(accountHash: ByteString, storageRoot: ByteString): Unit =
+    pendingAccountTries.remove(accountHash).foreach(_.reset())
+    lastAppliedSlot.remove(accountHash)
+    pendingOrderedChunks.get(accountHash).foreach { chunks =>
+      chunks.mapValuesInPlace((_, chunk) => chunk.copy(task = chunk.task.copy(storageRoot = storageRoot)))
+    }
+    com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
+      .setStoragePendingTries(pendingAccountTries.size.toLong)
 
   /** Commit the buffered storage-trie nodes in one RocksDB batch. Called before anything that must not run ahead of
     * them (a flat batch that may carry completion markers, a persisted storage cursor), after each applied response,

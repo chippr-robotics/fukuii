@@ -314,6 +314,9 @@ private[actors] class StorageRangeCoordinatorImpl(
     */
   var staleRootFailureEvents: Long = 0L
 
+  /** The accounts whose storage root is being asked for again, with their parked ranges: open work like `tasks`. */
+  val rootRefresh: StorageRootRefresh = new StorageRootRefresh
+
   // Sentinel: when true, no more AddStorageTasks will arrive (all accounts downloaded).
   // Completion is only reported after this is set AND pending+active tasks drain.
   // Geth-aligned: coordinators run from start, tasks arrive inline during account download.
@@ -547,6 +550,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     taskFileSweep.cancel()
     // The tracker's timers outlive this actor; cancel ours so none fires for a stopped coordinator.
     activeTasks.keys.foreach(requestTracker.cancelRequest)
+    rootRefresh.clear().foreach(requestTracker.cancelRequest)
     // Discard any in-memory streaming tries — already-flushed nodes stay on disk
     // (content-addressed; healing reconciles).
     if pendingAccountTries.nonEmpty then
@@ -644,7 +648,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     }
 
   /** spec 022 T033: every account in memory whose storage is not complete: queued, in flight, answered but not applied,
-    * waiting in the ordering gate, or with a partial trie and no task left.
+    * parked until its storage root is known, waiting in the ordering gate, or with a partial trie and no task left.
     */
   private def stageUndecidedAccounts(): Unit =
     val entries = mutable.LinkedHashMap.empty[ByteString, ExcludedAccount]
@@ -654,6 +658,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     tasks.foreach(abandon)
     activeTasks.values.foreach { case (_, batch, _) => batch.foreach(abandon) }
     pendingResponses.foreach(_.tasks.foreach(abandon))
+    rootRefresh.ranges.foreach(abandon)
     pendingOrderedChunks.values.foreach(_.values.foreach(chunk => abandon(chunk.task)))
     pendingAccountTries.keysIterator
       .filterNot(entries.contains)
@@ -822,7 +827,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           log.debug(s"Ignoring StoragePeerAvailable(${peer.id.value}) due to cooldown")
         else if peerHealth.isPenalised(peer.id.value, System.currentTimeMillis()) then
           log.debug(s"Ignoring StoragePeerAvailable(${peer.id.value}) - peer is penalised for repeated timeouts")
-        else if !isComplete && tasks.nonEmpty then
+        else if !isComplete && (tasks.nonEmpty || rootRefresh.nonEmpty) then
           // Pipeline multiple requests per peer (core-geth parity).
           dispatchIfPossible(peer)
         Behaviors.same
@@ -850,6 +855,7 @@ private[actors] class StorageRangeCoordinatorImpl(
               }
             }
           }
+        rootRefresh.peerGone(peerId).foreach(requestTracker.cancelRequest)
         tryRedispatchPendingTasks()
         Behaviors.same
 
@@ -861,6 +867,10 @@ private[actors] class StorageRangeCoordinatorImpl(
 
       case StorageRangesResponseMsg(response) =>
         handleResponse(response)
+        Behaviors.same
+
+      case StorageAccountRecord(response) =>
+        handleAccountRecord(response)
         Behaviors.same
 
       case StorageTaskComplete(requestId, result) =>
@@ -876,8 +886,12 @@ private[actors] class StorageRangeCoordinatorImpl(
 
       case StorageCheckCompletion =>
         // Buffered chunks with nothing queued, in flight or unapplied have nobody left to unblock them.
-        if pendingOrderedChunks.nonEmpty && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then
+        if pendingOrderedChunks.nonEmpty && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty &&
+          rootRefresh.isEmpty
+        then
           rescueStrandedChunks()
+          // Nothing was queued, so an account that has no cursor now is complete.
+          rootRefresh.forgetComplete(storageTrieCursor.contains)
         // Update contract completion progress for the progress monitor
         updateContractProgress()
         // Drain side of the back-pressure watermark — if dispatches and completions have shrunk
@@ -887,7 +901,7 @@ private[actors] class StorageRangeCoordinatorImpl(
         if noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then
           flushPendingFlatBatch()
         if isComplete then endPhaseCleanly()
-        else if tasks.nonEmpty then
+        else if tasks.nonEmpty || rootRefresh.nonEmpty then
           // Try to dispatch pending tasks — per-peer and global limits enforced in dispatchIfPossible().
           // Previously guarded by activeTasks.isEmpty which defeated pipelining.
           maybeRequestPivotRefresh()
@@ -957,7 +971,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           forceCompleteExecuted = true
           // Responses received but not applied are abandoned with the in-flight requests (healing recovers them).
           val droppedResponses = abandonPendingResponses()
-          val abandoned = tasks.size + activeTasks.size + droppedResponses.size
+          val abandoned = tasks.size + activeTasks.size + droppedResponses.size + rootRefresh.rangeCount
           val abandonedTries = pendingAccountTries.size
           log.warn(
             s"Force-completing storage sync: $slotsDownloaded slots downloaded, " +
@@ -979,6 +993,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           // re-count failures (and re-send ForceCompleteStorage) for work this coordinator no longer owns.
           activeTasks.keys.foreach(requestTracker.cancelRequest)
           activeTasks.clear()
+          rootRefresh.clear().foreach(requestTracker.cancelRequest)
           // Hand off any flat-slot tail still in the accumulator.
           flushPendingFlatBatch()
           log.info("Storage range sync force-completed (promoting to healing phase)")
@@ -1036,6 +1051,9 @@ private[actors] class StorageRangeCoordinatorImpl(
           log.info(
             s"Re-queued the tasks of ${unappliedResponses.size} storage response(s) not yet applied (stale root)"
           )
+        // Accounts waiting for their record keep their ranges parked, and are asked for again at the new root.
+        rootRefresh.ranges.foreach(trackSurvivor)
+        rootRefresh.pivotMoved().foreach(requestTracker.cancelRequest)
         // Old-root replies still in flight are discarded as "No pending request", as before.
         activeTasks.keys.foreach(requestTracker.cancelRequest)
         activeTasks.clear()
@@ -1158,7 +1176,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           bytesDownloaded = bytesDownloaded,
           tasksCompleted = completedTaskCount.toInt,
           tasksActive = activeTasks.values.map(_._2.size).sum + pendingResponses.iterator.map(_.tasks.size).sum,
-          tasksPending = tasks.size,
+          tasksPending = tasks.size + rootRefresh.rangeCount,
           elapsedTimeMs = System.currentTimeMillis() - startTime,
           progress = progress,
           staleRootFailureEvents = staleRootFailureEvents
@@ -1211,6 +1229,11 @@ private[actors] class StorageRangeCoordinatorImpl(
         requestTracker.expireRequest(requestId)
         // A request already completed or abandoned (force-complete) is no longer in activeTasks: nothing to retry.
         if activeTasks.contains(requestId) then handleTimeout(requestId)
+        else
+          rootRefresh.asked(requestId).foreach { asked =>
+            peerHealth.recordTimeout(asked.peer.id.value, System.currentTimeMillis(), knownAvailablePeers.size): Unit
+            accountRecordUnanswered(asked, "request timeout")
+          }
         Behaviors.same
 
       // Defensive: `Command` is non-sealed (cross-file constraint), so the compiler cannot prove
@@ -1240,12 +1263,12 @@ private[actors] class StorageRangeCoordinatorImpl(
 
   def progress: Double =
     val activeCount = activeTasks.values.map(_._2.size).sum + pendingResponses.iterator.map(_.tasks.size).sum
-    val total = completedTaskCount + activeCount + tasks.size
+    val total = completedTaskCount + activeCount + tasks.size + rootRefresh.rangeCount
     if total == 0 then 1.0
     else completedTaskCount.toDouble / total
 
   private[actors] def isComplete: Boolean =
-    noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty &&
+    noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty && rootRefresh.isEmpty &&
       pendingAccountTries.isEmpty && pendingOrderedChunks.isEmpty &&
       pendingFlatBatchAccounts.isEmpty && inFlightFlatBatches == 0 && !excludedRecorder.pending
 
@@ -1435,7 +1458,13 @@ object StorageRangeCoordinator:
       verifications: Vector[Option[Either[String, Unit]]],
       prebuilt: Map[Int, PrebuiltStorageTrie],
       workerNanos: Long
-  )
+  ):
+    /** Without the results for the accounts at `indexes`: the coordinator verifies those itself. */
+    def without(indexes: Set[Int]): VerifiedStorageResponse =
+      copy(
+        verifications = verifications.zipWithIndex.map((result, i) => if indexes(i) then None else result),
+        prebuilt = prebuilt.removedAll(indexes)
+      )
 
   /** A processing job finished (any thread) — delivered through the mailbox. */
   final private[actors] case class StorageResponseProcessed(
@@ -1601,6 +1630,11 @@ object StorageRangeCoordinator:
   /** The request tracker's timeout for `requestId` fired; delivered through the mailbox. */
   private[actors] case class StorageRequestTimedOut(requestId: BigInt) extends Command
   case object StorageCheckIdle extends WorkerMessage
+
+  /** An `AccountRange` reply, which may be the one to this coordinator's request for a single account
+    * ([[StorageRootRefresh]]). The account coordinator's replies come too, and are ignored by their request id.
+    */
+  case class StorageAccountRecord(response: AccountRange) extends Command
 
   /** Behavior factory (Group S3). SNAPSyncController (through `ChildFactories`), Typed, spawns this as a child with
     * `ctx.spawn` and holds a typed `ActorRef[Command]`. SRC spawns no child workers — it dispatches GetStorageRanges

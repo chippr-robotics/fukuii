@@ -78,6 +78,25 @@ object SNAPSyncMetrics extends MetricsContainer:
       .register(metrics.registry)
       .increment()
 
+  /** One answer to the storage download's question for an account's current storage root: `outcome` is `changed`,
+    * `unchanged`, `emptied` (no storage any more), `gone` (no such account) or `unanswered`.
+    */
+  def incrementRootRefresh(outcome: String): Unit =
+    Counter
+      .builder("snapsync.storage.root.refresh")
+      .tag("outcome", outcome)
+      .register(metrics.registry)
+      .increment()
+
+  /** One account the storage download left to healing, whole: `reason` is `stale-root`, `skipped`, `gone` or `emptied`.
+    */
+  def incrementAccountGiveUp(reason: String): Unit =
+    Counter
+      .builder("snapsync.storage.giveup")
+      .tag("reason", reason)
+      .register(metrics.registry)
+      .increment()
+
   // ===== Sync Phase Metrics =====
 
   /** Current SNAP sync phase (0=Idle, 1=AccountRange, 2=ByteCode, 3=ByteCode+Storage, 4=Storage, 5=StateHealing,

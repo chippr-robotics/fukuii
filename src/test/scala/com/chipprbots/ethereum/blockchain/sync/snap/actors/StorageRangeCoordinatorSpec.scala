@@ -1734,6 +1734,8 @@ class StorageRangeCoordinatorSpec
       impl.tasks.clear()
       impl.activeTasks.clear()
 
+    confirmRoot(impl, badTask)
+
     // Attempts 1-2: below K=3 — retried each time, not yet given up on.
     feedBadAttempt(peerA, 1)
     impl.staleRootFailuresByAccount(badAccountHash) should have size 1
@@ -1879,6 +1881,12 @@ class StorageRangeCoordinatorSpec
     impl.completedAccountCount shouldBe 1L
   }
 
+  /** The account's record was already read at the current state root, and gave the root the task has: a failure is then
+    * the replies' fault, and only the give-up rule is left.
+    */
+  private def confirmRoot(impl: StorageRangeCoordinatorImpl, task: StorageTask): Unit =
+    impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(impl.stateRoot), ByteString.empty) shouldBe empty
+
   // ── forge review follow-ups on the K-cap ──────────────────────────────────────────────────────
 
   private def feedStaleRootAttempt(
@@ -1909,6 +1917,7 @@ class StorageRangeCoordinatorSpec
     val peerA = PeerTestHelpers.createTestPeer("kcap-single-a", testKit.createTestProbe[Any]().ref.toClassic)
     val acct = kec256(ByteString("kcap-single-account"))
     val task = StorageTask.createStorageTask(acct, kec256(ByteString("kcap-single-stale-root")))
+    confirmRoot(impl, task)
     (1 to 5).foreach(i => feedStaleRootAttempt(impl, peerA, task, i))
     // Past K=3 but no diversity: could be one bad peer, so the account is still being retried.
     impl.staleRootFailuresByAccount(acct) should have size 5
@@ -1929,6 +1938,7 @@ class StorageRangeCoordinatorSpec
     feedStaleRootAttempt(impl, peerA, task, 2)
     impl.abandonedAccounts should not contain acct
     kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("kcap-roots-2"))))
+    confirmRoot(impl, task)
     feedStaleRootAttempt(impl, peerA, task, 3) // 3rd failure, 2nd distinct root, still ONE peer
     impl.abandonedAccounts should contain(acct)
     impl.staleRootFailuresByAccount.get(acct) shouldBe None
@@ -1975,6 +1985,7 @@ class StorageRangeCoordinatorSpec
     val sub = impl.tasks.find(_.accountHash == acct).get
     impl.tasks.count(_.accountHash == acct) should be > 1
 
+    confirmRoot(impl, sub)
     // 3 stale-root failures across 2 peers on ONE subtask (queues deliberately not cleared).
     feedStaleRootAttempt(impl, peerA, sub, 1, clearQueues = false)
     feedStaleRootAttempt(impl, peerB, sub, 2, clearQueues = false)
@@ -2443,6 +2454,7 @@ class StorageRangeCoordinatorSpec
       times: Int
   ): Unit =
     val peer = PeerTestHelpers.createTestPeer(peerId, testKit.createTestProbe[Any]().ref.toClassic)
+    batch.foreach(confirmRoot(impl, _))
     (1 to times).foreach { i =>
       val response = StorageRanges(i, Seq.empty, Seq.empty)
       val job =
@@ -3233,6 +3245,7 @@ class StorageRangeCoordinatorSpec
     val peers = Seq("gu-a", "gu-b", "gu-a").map(id =>
       PeerTestHelpers.createTestPeer(id, testKit.createTestProbe[Any]().ref.toClassic)
     )
+    confirmRoot(impl, task)
     peers.zipWithIndex.foreach { case (p, i) =>
       impl.processServedTasks(
         p,
