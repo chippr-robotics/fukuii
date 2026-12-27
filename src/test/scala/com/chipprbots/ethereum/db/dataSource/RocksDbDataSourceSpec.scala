@@ -434,26 +434,26 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
       lockIsFree(ds)
   }
 
-  it should "return nothing at once while a write holds the lock, and wait for nobody" taggedAs (
+  it should "return nothing at once while a close holds the lock, and wait for nobody" taggedAs (
     UnitTest,
     DatabaseTest
   ) in withTempDir { dbPath =>
     val ds = filled(dbPath)
     try
-      // A write in progress holds the lock for writing. The read is made on another thread: this one, holding the
+      // A close in progress holds the lock exclusively. The read is made on another thread: this one, holding the
       // write lock, could take the read lock too.
       ds.dbLock.writeLock().lock()
       val during =
         try onAnotherThread(ds.properties())
         finally ds.dbLock.writeLock().unlock()
       during shouldBe None
-      // The write over, the next read answers.
+      // The lock free again, the next read answers.
       onAnotherThread(ds.properties()) should not be empty
     finally ds.close()
     lockIsFree(ds)
   }
 
-  it should "still answer while a writer waits behind a long read, and hold that writer up no longer than it runs" taggedAs (
+  it should "still answer while a close waits behind a long read, and hold it up no longer than it runs" taggedAs (
     UnitTest,
     DatabaseTest
   ) in withTempDir { dbPath =>
@@ -463,10 +463,12 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
       ds.dbLock.readLock().lock()
       val writer =
         try
-          val writing = Future(ds.update(Seq(DataSourceUpdate(Ns, Nil, Seq(key(250) -> value(7))))))(using
-            ExecutionContext.global
-          )
-          // The writer is queued behind the read: from here a reader that queues would wait for it.
+          val writing = Future {
+            ds.dbLock.writeLock().lock()
+            ds.dbLock.writeLock().unlock()
+          }(using ExecutionContext.global)
+          // What a close waits for, the exclusive side, is queued behind the read: from here a reader that queues would
+          // wait for it.
           val deadline = System.nanoTime() + 30.seconds.toNanos
           while !ds.dbLock.hasQueuedThreads && System.nanoTime() < deadline do Thread.onSpinWait()
           ds.dbLock.hasQueuedThreads shouldBe true
@@ -475,9 +477,8 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
           writing.isCompleted shouldBe false
           writing
         finally ds.dbLock.readLock().unlock()
-      // The long read over, the write goes through: it was held up by that read, not by the properties.
+      // The long read over, the waiting side goes through: it was held up by that read, not by the properties.
       Await.result(writer, 30.seconds)
-      ds.get(Ns, key(250)) shouldBe Some(value(7))
     finally ds.close()
     lockIsFree(ds)
   }
@@ -658,7 +659,7 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
     lockIsFree(ds)
   }
 
-  "RocksDbDataSource.whileFree" should "let a point read through while a writer waits behind a long read" taggedAs (
+  "RocksDbDataSource.whileFree" should "let a point read through while a close waits behind a long read" taggedAs (
     UnitTest,
     DatabaseTest
   ) in withTempDir { dbPath =>
@@ -669,9 +670,10 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
       ds.dbLock.readLock().lock()
       val writer =
         try
-          val writing = Future(ds.update(Seq(DataSourceUpdate(Ns, Nil, Seq(key(250) -> value(7))))))(using
-            ExecutionContext.global
-          )
+          val writing = Future {
+            ds.dbLock.writeLock().lock()
+            ds.dbLock.writeLock().unlock()
+          }(using ExecutionContext.global)
           val deadline = System.nanoTime() + 30.seconds.toNanos
           while !ds.dbLock.hasQueuedThreads && System.nanoTime() < deadline do Thread.onSpinWait()
           ds.dbLock.hasQueuedThreads shouldBe true
@@ -689,7 +691,7 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
     lockIsFree(ds)
   }
 
-  it should "run nothing while a write holds the lock, or once the database is closed, and say why with None" taggedAs (
+  it should "run nothing while a close holds the lock, or once the database is closed, and say why with None" taggedAs (
     UnitTest,
     DatabaseTest
   ) in withTempDir { dbPath =>
@@ -731,11 +733,77 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
     lockIsFree(ds)
   }
 
+  // ---- B-1251: a write shares the lock -------------------------------------------------------------------------------
+  // RocksDB can hold a write back for minutes when the disk is behind. A thread that holds the shared side stands in for
+  // such a write, or for any other read or write in progress: what goes through beside it needs the shared side only.
+
+  "RocksDbDataSource writes" should "go through beside another read or write in progress, and leave reads free (B-1251)" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in withTempDir { dbPath =>
+    val ds = filled(dbPath)
+    try
+      ds.dbLock.readLock().lock()
+      try
+        onAnotherThread(ds.update(Seq(DataSourceUpdate(Ns, Nil, Seq(key(250) -> value(7))))))
+        onAnotherThread(ds.updateSync(Seq(DataSourceUpdate(Ns, Nil, Seq(key(251) -> value(8))))))
+        onAnotherThread(ds.get(Ns, key(250))) shouldBe Some(value(7))
+        onAnotherThread(ds.get(Ns, key(251))) shouldBe Some(value(8))
+        onAnotherThread(ds.deleteRange(Ns, key(250).toArray, key(251).toArray))
+        onAnotherThread(ds.get(Ns, key(250))) shouldBe None
+        onAnotherThread(ds.get(Ns, key(251))) shouldBe Some(value(8))
+      finally ds.dbLock.readLock().unlock()
+    finally ds.close()
+    lockIsFree(ds)
+  }
+
+  it should "be refused after a close, which waits for those in progress (B-1251)" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in withTempDir { dbPath =>
+    val ds = filled(dbPath)
+    ds.dbLock.readLock().lock()
+    val closing =
+      try
+        val running = Future(ds.close())(using ExecutionContext.global)
+        val deadline = System.nanoTime() + 30.seconds.toNanos
+        while !ds.dbLock.hasQueuedThreads && System.nanoTime() < deadline do Thread.onSpinWait()
+        ds.dbLock.hasQueuedThreads shouldBe true
+        running.isCompleted shouldBe false
+        // Still open for the work that holds the lock.
+        ds.get(Ns, key(1)) should not be empty
+        running
+      finally ds.dbLock.readLock().unlock()
+    Await.result(closing, 30.seconds)
+    a[RocksDbDataSourceClosedException] should be thrownBy
+      ds.update(Seq(DataSourceUpdate(Ns, Nil, Seq(key(250) -> value(7)))))
+    lockIsFree(ds)
+  }
+
+  "RocksDbDataSource.multiGetOptimized" should "answer from one moment when a write lands inside it (B-1251)" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in withTempDir { dbPath =>
+    val ds = filled(dbPath)
+    try
+      ds.update(Seq(DataSourceUpdate(Ns, Seq(key(251)), Seq(key(250) -> value(1)))))
+      // One batch replaces the first key and adds the second, between the two reads of the call.
+      val both = Seq(DataSourceUpdate(Ns, Nil, Seq(key(250) -> value(2), key(251) -> value(2))))
+      ds.betweenBatchAndConfirm = () => onAnotherThread(ds.update(both))
+      def read(): Seq[Option[Seq[Byte]]] =
+        ds.multiGetOptimized(Ns, Seq(key(250).toArray, key(251).toArray)).map(_.map(_.toSeq))
+      read() shouldBe Seq(Some(value(1).toSeq), None)
+      ds.betweenBatchAndConfirm = () => ()
+      read() shouldBe Seq(Some(value(2).toSeq), Some(value(2).toSeq))
+    finally ds.close()
+    lockIsFree(ds)
+  }
+
   // ---- B-776 (spec 031 S7a): one lock per database --------------------------------------------------------------------
   // vault: a second RocksDB in the JVM (the pool event outbox) writes with fsync up to ~20 times a second; with one lock
   // for the process, every chain read waited for each of those writes.
 
-  "RocksDbDataSource.dbLock" should "be one per database: a write on one never holds up another's reads, writes or open (B-776)" taggedAs (
+  "RocksDbDataSource.dbLock" should "be one per database: a lock held on one never holds up another's reads, writes or open (B-776)" taggedAs (
     UnitTest,
     DatabaseTest
   ) in withTempDir { pathA =>
@@ -749,7 +817,7 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
       try
         // Keys written once: `filled` writes key(i) for 0 <= i < 2000, and key(i) wraps at 256.
         a.update(Seq(DataSourceUpdate(Ns, Nil, Seq(key(253) -> value(5)))))
-        // A write in progress on A: a thread of its own holds A's write lock until it is released. The reads below run
+        // A's lock held exclusively: a thread of its own holds A's write lock until it is released. The reads below run
         // on other threads still, since the lock is reentrant and its holder would get through whatever the design.
         val held = new java.util.concurrent.CountDownLatch(1)
         val release = new java.util.concurrent.CountDownLatch(1)
@@ -762,7 +830,7 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
         }
         try
           held.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-          // A read on A waits for that write, as it always has.
+          // A read on A waits for that holder, as it does for a close.
           val readingA = Future(a.get(Ns, key(253)))
           val deadline = System.nanoTime() + 30.seconds.toNanos
           while !a.dbLock.hasQueuedThreads && System.nanoTime() < deadline do Thread.onSpinWait()
@@ -773,7 +841,7 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
             onOwnThread(b.get(Ns, key(1))) should not be empty
             onOwnThread(b.updateSync(Seq(DataSourceUpdate(Ns, Nil, Seq(key(252) -> value(3))))))
             onOwnThread(b.get(Ns, key(252))) shouldBe Some(value(3))
-            // A's write was held the whole time, and its read is still waiting.
+            // A's lock was held the whole time, and its read is still waiting.
             a.dbLock.isWriteLocked shouldBe true
             readingA.isCompleted shouldBe false
           finally b.close()
