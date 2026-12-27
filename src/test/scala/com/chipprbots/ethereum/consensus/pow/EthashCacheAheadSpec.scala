@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
 
@@ -177,17 +178,27 @@ class EthashCacheAheadSpec extends AnyFlatSpec with Matchers:
         val _ = finish.await(30, TimeUnit.SECONDS)
       Array(epoch.toInt)
     )
-    val threads = Executors.newFixedThreadPool(2)
+    val threads = Executors.newSingleThreadExecutor()
     try
       caches.forBlock(1024, mordorEcip1099)
       new EthashCacheAhead(caches, mordorEcip1099, threads).headersStored(1024, farTarget)
       begun.await(30, TimeUnit.SECONDS) shouldBe true
       caches.heldEpochs.map(_._1) shouldBe List(0L) // set aside, not held
-      val sealCheck = threads.submit(() => caches.forBlock(30_000, mordorEcip1099))
+      val got = new AtomicReference[EthashLightCache]
+      val sealCheck = new Thread(() => got.set(caches.forBlock(30_000, mordorEcip1099)))
+      sealCheck.setDaemon(true)
+      sealCheck.start()
+      // The build goes on only when the seal check waits for it. One that built the cache itself would be in a timed
+      // wait, for `finish`, and never in this state.
+      val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+      while sealCheck.getState != Thread.State.WAITING && System.nanoTime() < limit do Thread.onSpinWait()
+      sealCheck.getState shouldBe Thread.State.WAITING
       finish.countDown()
-      sealCheck.get(30, TimeUnit.SECONDS).epoch shouldBe 1L
+      sealCheck.join(30_000L)
+      got.get.epoch shouldBe 1L
       calls.get shouldBe 1
     finally
+      finish.countDown()
       val _ = threads.shutdownNow()
   }
 

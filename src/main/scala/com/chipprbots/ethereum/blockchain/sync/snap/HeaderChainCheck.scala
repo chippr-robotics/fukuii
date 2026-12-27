@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
 import java.security.SecureRandom
+import java.util.concurrent.Executor
 
 import scala.util.control.NonFatal
 
@@ -369,24 +370,38 @@ object HeaderChainCheck:
     * verification pool, cores - 1 threads. It builds no light cache: a seal of an epoch whose cache is not held is
     * checked by the caller, which builds it. Inert for a validator that checks no Ethash.
     */
-  private def ethashSealsAhead(blockchainConfig: BlockchainConfig): SealsAhead = new SealsAhead:
-    def begin(headers: Seq[BlockHeader]): Unit =
-      val _ = EthashSealPrewarm.shared.prewarm(headers)(using blockchainConfig)
-    def end(headers: Seq[BlockHeader]): Unit =
-      EthashSealPrewarm.shared.release(headers)(using blockchainConfig)
+  private def ethashSealsAhead(blockchainConfig: BlockchainConfig, prewarm: EthashSealPrewarm): SealsAhead =
+    new SealsAhead:
+      def begin(headers: Seq[BlockHeader]): Unit =
+        val _ = prewarm.prewarm(headers)(using blockchainConfig)
+      def end(headers: Seq[BlockHeader]): Unit =
+        prewarm.release(headers)(using blockchainConfig)
 
   /** The seal validator's light cache of the epoch after the cursor's, built ahead on a thread of its own. */
-  private def ethashCacheAhead(blockchainConfig: BlockchainConfig): (BigInt, BigInt) => Unit =
+  private def ethashCacheAhead(
+      blockchainConfig: BlockchainConfig,
+      caches: EthashCacheProvider,
+      builder: Executor
+  ): (BigInt, BigInt) => Unit =
     val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
-    val ahead = new EthashCacheAhead(EthashCacheProvider.shared, ecip1099, EthashCacheAhead.builder)
+    val ahead = new EthashCacheAhead(caches, ecip1099, builder)
     (cursor, target) => ahead.headersStored(cursor.toLong, target)
 
   /** The check for this chain. Chains with a terminal total difficulty get [[ProofOfStake]]. Proof-of-work chains get
     * [[Validated]] with `importValidator`, the validator block import uses (`Validators.blockHeaderValidator`); a
     * proof-of-work chain whose import validator is not a [[BlockHeaderValidatorSkeleton]] (test mode's) gets
     * [[LinkOnly]]: the caller logs that.
+    *
+    * `prewarm` and `caches` are the ones `importValidator` takes its seals and light caches from, and `cacheBuilder` is
+    * where the next epoch's cache is built: the process's, except in tests. Read on proof of work only.
     */
-  def forChain(blockchainConfig: BlockchainConfig, importValidator: BlockHeaderValidator): HeaderChainCheck =
+  def forChain(
+      blockchainConfig: BlockchainConfig,
+      importValidator: BlockHeaderValidator,
+      prewarm: => EthashSealPrewarm = EthashSealPrewarm.shared,
+      caches: => EthashCacheProvider = EthashCacheProvider.shared,
+      cacheBuilder: => Executor = EthashCacheAhead.builder
+  ): HeaderChainCheck =
     blockchainConfig.terminalTotalDifficulty match
       case Some(ttd) => new ProofOfStake(blockchainConfig, ttd)
       case None =>
@@ -395,8 +410,8 @@ object HeaderChainCheck:
             new Validated(
               skeleton,
               blockchainConfig,
-              sealsAhead = Some(ethashSealsAhead(blockchainConfig)),
-              onStored = ethashCacheAhead(blockchainConfig)
+              sealsAhead = Some(ethashSealsAhead(blockchainConfig, prewarm)),
+              onStored = ethashCacheAhead(blockchainConfig, caches, cacheBuilder)
             )
           case _ => LinkOnly
 

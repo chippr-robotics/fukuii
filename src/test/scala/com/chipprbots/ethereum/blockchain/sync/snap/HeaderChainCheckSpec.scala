@@ -1,6 +1,10 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
+import java.util.concurrent.Executor
+
 import org.apache.pekko.util.ByteString
+
+import scala.collection.mutable
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -223,35 +227,37 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "hand the seals to be checked to the prewarm the seal validator takes them from" taggedAs (
+  /** A chain's check on a prewarm and light caches of its own, tiny ones, whose work waits in `waiting`. */
+  private class Wired:
+    val waiting = mutable.Queue.empty[Runnable]
+    private val later: Executor = (task: Runnable) => waiting.enqueue(task): Unit
+    val caches = new EthashCacheProvider(build = (epoch, _) => Array(epoch.toInt))
+    val prewarm = new EthashSealPrewarm(caches, later)
+    val check: HeaderChainCheck =
+      HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator, prewarm, caches, later)
+    val ecip1099: Long = mordorConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+
+  it should "hand the seals to be checked to the prewarm, and take back those not come to" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // no other spec's header: the prewarm is the process's
-    val header = fromGenesis(100).copy(extraData = ByteString("B-1246"))
-    val check = HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator)
-    // Another spec may evict epoch 0's light cache between the two steps, so it is tried again.
-    def handedOver: Boolean =
-      check.check(fromGenesis(1), fromGenesis.head, checkSeal = true) shouldBe Right(BlockHeaderValid) // epoch 0 held
-      check.withSealsAhead(fromGenesis(99), IndexedSeq(header), IndexedSeq(true), atMost = 1024) {
-        EthashSealPrewarm.shared.take(header)(using mordorConfig).isDefined
-      }
-    Iterator.continually(handedOver).take(20).contains(true) shouldBe true
+    val wired = new Wired
+    val _ = wired.caches.forBlock(1L, wired.ecip1099) // epoch 0 held
+    val run = fromGenesis.slice(1, 4)
+    wired.check.withSealsAhead(fromGenesis.head, run, IndexedSeq(true, false, true), atMost = 1024) {
+      wired.prewarm.held shouldBe 2
+      wired.waiting.size shouldBe 2
+    }
+    wired.prewarm.held shouldBe 0
   }
 
-  it should "have the next epoch's light cache built in the seal validator's caches" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
-    val (cursor, next) = (2_370_000L, 2_400_000L) // epochs 79 and 80
-    val ecip1099 = mordorConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
-    val shared = EthashCacheProvider.shared
-    // The caches are the process's: another spec may evict epoch 79 between the two steps, so it is tried again.
-    def setAside: Boolean =
-      val _ = shared.forBlock(cursor, ecip1099)
-      HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator).headersStored(cursor, BigInt(3_000_000))
-      shared.asideEpoch.contains((80L, EthashUtils.seed(next, ecip1099)))
-    Iterator.continually(setAside).take(20).contains(true) shouldBe true
+  it should "have the next epoch's light cache built ahead" taggedAs (UnitTest, ConsensusTest) in {
+    val wired = new Wired
+    val _ = wired.caches.forBlock(2_370_000L, wired.ecip1099) // epoch 79
+    wired.check.headersStored(BigInt(2_370_000), BigInt(3_000_000))
+    val next = (80L, EthashUtils.seed(2_400_000L, wired.ecip1099))
+    wired.caches.asideEpoch shouldBe Some(next)
+    wired.waiting.size shouldBe 1
   }
 
   "HeaderChainCheck.LinkOnly" should "accept every header and check no seal" taggedAs UnitTest in {
