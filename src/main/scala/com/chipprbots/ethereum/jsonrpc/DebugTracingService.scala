@@ -447,8 +447,10 @@ class DebugTracingService(
     *      For each tx: replay it (StxLedger.replayTransaction) → capture worldState.stateRootHash (equivalent to
     *      statedb.IntermediateRoot) 4. Return list of ByteString roots (one per tx)
     *
-    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled
-    * and persisted), so each root is the state root block execution reached after that transaction.
+    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled),
+    * so each root is the state root block execution reached after that transaction. Before Amsterdam it is the bare
+    * message call: no gas refund, no payment to the miner and no deletions, so the roots are not block execution's
+    * (B-1271).
     */
   def intermediateRoots(req: IntermediateRootsRequest): ServiceResponse[IntermediateRootsResponse] =
     StateRead

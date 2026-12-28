@@ -449,14 +449,14 @@ class InMemoryWorldStateProxy(
       copyWith(touchedAccounts = touchedAccounts + ripmdContractAddress)
     else this
 
-  /** The state root as of the last [[InMemoryWorldStateProxy.persistState]]. A world whose accounts changed since then
-    * has no root to give, and the old one would pass for it, so asking is an error.
+  /** The state root as of the last [[InMemoryWorldStateProxy.persistState]]. A world that changed since then has no
+    * root to give, and the old one would pass for it, so asking is an error: the client's, not the state's, and so not
+    * an `MPTException`, which block execution answers as missing data.
     */
   def stateRootHash: ByteString =
-    if accountsStateTrie.cache.nonEmpty then
-      throw new IllegalStateException(
-        s"state root read on a world with ${accountsStateTrie.cache.size} account changes not persisted"
-      )
+    if accountsStateTrie.cache.nonEmpty || accountCodes.nonEmpty || storageResets.nonEmpty ||
+      contractStorages.valuesIterator.exists(_.cache.nonEmpty)
+    then throw new IllegalStateException("state root read on a world with changes not persisted")
     ByteString(accountsStateTrie.inner.getRootHash)
 
   private def getStorageForAddress(address: Address, stateStorage: MptStorage) =
