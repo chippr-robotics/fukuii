@@ -160,8 +160,8 @@ A caller names a function or an event, and the node does the ABI work: the selec
 
 Limits: a call runs with the node's `eth_call` gas cap. One `get_logs` call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
-has `limit` logs or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an estimate that takes over 15 s is
-given up.
+has `limit` logs or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an
+estimate that takes over 15 s is given up.
 
 These tools answer as the JSON-RPC methods they stand for do (`eth_call`, `eth_getLogs`, `txpool_*`), so a node whose role
 does not serve the method refuses the tool. They need only `mcp`: granting it grants these reads, also on a listener that

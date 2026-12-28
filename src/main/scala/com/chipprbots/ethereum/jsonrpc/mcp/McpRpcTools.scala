@@ -322,6 +322,7 @@ object GetLogsTool:
       q <- IO(query(args, deps))
       found <- read(q, deps)
     yield
+      // nosemgrep: fukuii.unbounded-collect (limit is bounded to MaxLimit when the arguments are read)
       val texts = found.logs.iterator.take(q.limit).map(render(_, q.event))
       val first = texts.nextOption()
       val shown = first.toVector ++ texts
