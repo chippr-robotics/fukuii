@@ -97,6 +97,12 @@ object Consensus:
   /** The proposed new branch was not better than the current best one. */
   case object KeptCurrentBestBranch extends ConsensusResult
 
+  /** The one block of the branch extends the head, the consensus layer's payload of it was executed already and its
+    * state is held beside the head's, and the consensus layer still names the head as it is: nothing was executed and
+    * nothing written, and the head moves to the block when a fork choice names it (B-1243).
+    */
+  case object HeldForTheForkChoice extends ConsensusResult
+
   /** A block in the branch cannot be executed. */
   case class BranchExecutionFailure(blockToEnqueue: List[Block], failingBlockHash: ByteString, error: String)
       extends ConsensusResult

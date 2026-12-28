@@ -607,6 +607,17 @@ class BlockExecution(
 
     go(List.empty[BlockData], blocks, parentChainWeight)
 
+  /** Whether `block` was executed here and its state is in force: held beside the head's as a forward layer, or the
+    * state the disk holds. An execution of the block under way is waited for. Nothing is executed, staged or written.
+    */
+  def isHeldApart(block: Block): Boolean =
+    val hash = block.header.hash.value
+    ChainInsertLock.shared(BlockImportGate.withBlock(hash) {
+      val staged = blockchain.stageBlockStateApart(block.header)
+      try BlockImportGate.alreadyExecuted(hash, staged).isDefined
+      finally staged.discard()
+    })
+
   /** One block of [[executeAndValidateBlocksWithAccessLists]]: execute, validate and commit atomically. `beforeCommit`
     * runs after validation, immediately before the commit; a `Some` error discards the staged state and is returned
     * instead.

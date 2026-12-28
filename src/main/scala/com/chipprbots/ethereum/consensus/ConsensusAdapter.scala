@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.consensus.Consensus.ConsensusResult
 import com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranchPartially
+import com.chipprbots.ethereum.consensus.Consensus.HeldForTheForkChoice
 import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.MissingNodeUnderABranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
@@ -334,6 +335,9 @@ class ConsensusAdapter(
           toldOfTheHead(blockImportData.lastOption.map(_.block))
           // B-338: the prefix is imported, and the block that failed is a failed import, not dropped with its error
           ImportedPartially(BlockImportedToTop(blockImportData), failingBlockHash, error)
+        // Nothing to queue and no head to tell of: the block is stored, and the fork choice moves the head to it. Left
+        // in the queue, a block that becomes the head is later resolved into a reorganisation onto itself (B-503).
+        case HeldForTheForkChoice => DuplicateBlock
         case KeptCurrentBestBranch =>
           newBranch.toList.foreach(blockQueue.enqueueBlock(_))
           BlockEnqueued
