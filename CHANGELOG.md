@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversion and no fallback. This is a one-time requirement of 1.0.0: later releases will not ask for a resync.
   - **A data directory from 0.16.x or earlier is refused at start**, and nothing in it is changed. Move or delete its
     `rocksdb` directory and start again: the node syncs from the beginning (SNAP, a version 2 checkpoint archive, or
-    block import). Keep the node key and the keystore; they are not in that directory.
+    block import). On Ethereum mainnet, Sepolia and Hoodi SNAP is off by default: set `fukuii.sync.do-snap-sync =
+    true`. Keep the node key and the keystore; they are not in that directory.
   - **`fukuii.sync.snap-sync.storage-scheme` is removed.** A configuration that sets it, to any value, is refused at
     start with a message that names the key. Delete the line.
   - **`fukuii.state.path-live = false` is refused at start.** The key is shipped no more: `true` is ignored, with a
