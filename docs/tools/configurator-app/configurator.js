@@ -60,6 +60,16 @@
   // Keys the node reads that conf/base leaves unset (they appear there only as comments).
   const EXTRA = [
     {
+      key: "fukuii.sync.do-snap-sync",
+      file: "sync.conf",
+      type: "boolean",
+      // the chain entry's own value (conf/base/chains): true on every network here but the private one, see start()
+      default: "true",
+      doc:
+        "SNAP sync: download a recent state from peers, then import blocks from there. false: execute every block from " +
+        "genesis. Unset, the chain decides: on for every network here except Gorgoroth.",
+    },
+    {
       key: "fukuii.network.rpc.apis",
       file: "network.conf",
       type: "apis",
@@ -715,7 +725,7 @@
       group(
         "Sync & storage",
         null,
-        field("fukuii.sync.do-snap-sync", "SNAP sync", isEth() ? "ETH chains follow the consensus client; the presets turn SNAP off and sync blocks the CL sends." : "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
+        field("fukuii.sync.do-snap-sync", "SNAP sync", "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
         field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — recent state"], ["archive", "archive — keep all state"]] }),
         field("fukuii.history.chain", "History expiry", "Which block bodies and receipts to keep. A prune is one-way.", { kind: "select", options: historyOptions() }),
         budgetRow,
@@ -1638,6 +1648,7 @@
     SETTINGS = settings;
     BY_KEY = Object.fromEntries(settings.map((s) => [s.key, s]));
     PRESETS = schema.presets || {};
+    if (PRESETS.gorgoroth) PRESETS.gorgoroth["fukuii.sync.do-snap-sync"] = "false";
     HISTORY_POINTS = schema.historyPoints || {};
     const restored = restore();
     if (restored) state = restored;
