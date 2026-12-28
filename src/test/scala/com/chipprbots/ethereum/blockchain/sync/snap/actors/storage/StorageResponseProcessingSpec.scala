@@ -191,6 +191,12 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
   private def confirmRoot(m: StubStorageResponseProcessingState, task: StorageTask): Unit =
     m.rootRefresh.settle(task.accountHash, task.storageRoot, Some(m.stateRoot)) shouldBe empty
 
+  /** The account's record was read at one state root after another, and the download got no further in between. */
+  private def exhaustRefreshes(m: StubStorageResponseProcessingState, task: StorageTask): Unit =
+    (1 to StorageRootRefresh.MaxWithoutProgress).foreach { i =>
+      m.rootRefresh.settle(task.accountHash, task.storageRoot, Some(kec256(ByteString(s"state-$i")))) shouldBe empty
+    }
+
   private def job(
       seq: Long,
       from: Peer,
@@ -401,7 +407,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)
     val task = StorageTask(kec256(ByteString("empty")), kec256(ByteString("root")), Min, Max)
-    (1 to StorageRootRefresh.MaxWithoutProgress).foreach(_ => confirmRoot(m, task))
+    exhaustRefreshes(m, task)
     def deliverEmpty(seq: Long): Unit =
       m.pendingResponses.enqueue(job(seq, peer("p1"), Seq(task), StorageRanges(BigInt(seq), Nil, Nil), ready = true))
       m.drainProcessedResponses()
@@ -506,7 +512,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val queuedSibling = StorageTask(account, root, boundary(0x20), boundary(0x2f))
     val liveSibling = StorageTask(account, root, boundary(0x30), boundary(0x3f))
     val other = wholeTask("other", slotsFor("other", 2))
-    confirmRoot(m, skippedRange)
+    exhaustRefreshes(m, skippedRange)
     m.accountSubtaskCounters(account) = (3, 0)
     m.tasks.enqueueAll(Seq(queuedSibling, other))
     m.pendingTaskKeys += ((account, queuedSibling.next))
