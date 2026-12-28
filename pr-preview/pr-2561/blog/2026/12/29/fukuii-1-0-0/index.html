@@ -6521,10 +6521,10 @@ they need 1.0.0 before 2027-01-26.</p>
 
 <h2 id="if-you-run-an-ethereum-mainnet-node">If you run an Ethereum mainnet node<a class="headerlink" href="#if-you-run-an-ethereum-mainnet-node" title="Permanent link">&para;</a></h2>
 <p>Amsterdam (Glamsterdam) activates on <strong>2027-01-26 at 14:40:23 UTC</strong>. 1.0.0 schedules it. A node on 0.16.0 or older
-stops following the chain at that block. <strong>Set <code>fukuii.sync.do-snap-sync = true</code> before the resync.</strong> SNAP sync is off
-by default on Ethereum mainnet, Sepolia and Hoodi, and without it the node executes every block from genesis. Leave
-enough time for the sync to finish, and update your consensus client as well: Lighthouse needs v9.0.0 or later before
-2027-01-07.</p>
+stops following the chain at that block. SNAP sync is now on by default on Ethereum mainnet, Sepolia and Hoodi too. If
+your configuration sets <code>fukuii.sync.do-snap-sync = false</code>, remove that line, or the node executes every block from
+genesis. Leave enough time for the sync to finish, and update your consensus client as well: Lighthouse needs v9.0.0
+or later before 2027-01-07.</p>
 <p>We have not yet followed Ethereum mainnet at the head with this release. We measured Sepolia, below.</p>
 <p>Ethereum Classic and Mordor have no fork scheduled.</p>
 <h2 id="the-resync">The resync<a class="headerlink" href="#the-resync" title="Permanent link">&para;</a></h2>
@@ -6557,10 +6557,10 @@ needs repairs is not a synced node.</p>
 </tr>
 </tbody>
 </table>
-<p>These are single runs, on builds made shortly before the release. Our first 1.0.0 candidate took 6 h 32 min on the
-same Sepolia machine. We found most of the difference in the repairs. When the state root moved during the download,
-the largest contracts were dropped and fetched again one trie node at a time: 78 million nodes in one run. They now
-stay in the download, and the last run repaired fewer than a million.</p>
+<p>We measured these on builds made shortly before the release. Our first 1.0.0 candidate took 6 h 32 min on the same
+Sepolia machine. We found most of the difference in the repairs. When the state root moved during the download, the
+largest contracts were dropped and fetched again one trie node at a time: 78 million nodes in one run. They now stay
+in the download, and the last run repaired fewer than a million.</p>
 <p>At Sepolia's head, a block now takes 1.25 s at the median. We have not measured a SNAP sync of Ethereum mainnet or
 Ethereum Classic mainnet for this release.</p>
 <h2 id="archive-nodes">Archive nodes<a class="headerlink" href="#archive-nodes" title="Permanent link">&para;</a></h2>

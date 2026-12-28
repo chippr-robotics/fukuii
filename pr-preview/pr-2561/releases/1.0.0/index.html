@@ -6425,8 +6425,7 @@ upgrade in place. The full detail is in the
 <p>Three headlines:</p>
 <ul>
 <li><strong>An Ethereum mainnet node must run 1.0.0 before 2027-01-26 14:40:23 UTC.</strong> Amsterdam (Glamsterdam) activates then,
-  and 0.16.0 and older stop following the chain at that block. Leave time for the sync, and <a href="#before-you-upgrade-one-sync">turn SNAP
-  on</a> first.</li>
+  and 0.16.0 and older stop following the chain at that block. Leave time for the sync.</li>
 <li><strong>Sync is faster.</strong> Sepolia went from an empty data directory to following the head in 3 h 04 min, and Mordor in
   about 20 minutes. See <a href="#sync-times">Sync times</a>.</li>
 <li><strong>Archive nodes answer for the state of old blocks at any depth</strong>, from the block their history begins at.</li>
@@ -6437,9 +6436,10 @@ upgrade in place. The full detail is in the
 <li><strong>1.0.0 needs one resync.</strong> The state is stored in a new layout, and nothing converts the old one. Every existing
   node syncs once from the beginning: by SNAP, from a version 2 checkpoint archive, or by importing the blocks. An
   archive node keeps the state of old blocks only if it imports them (<a href="#archive-nodes">below</a>).</li>
-<li><strong>On Ethereum mainnet, Sepolia and Hoodi, turn SNAP on before the resync.</strong> Set <code>fukuii.sync.do-snap-sync = true</code>.
-  It is off by default there, and the node would then execute every block from genesis, which on mainnet may not
-  finish before Amsterdam. On Ethereum Classic and Mordor it is on by default.</li>
+<li><strong>SNAP sync is now on by default on Ethereum mainnet, Sepolia, Hoodi and Platåberget</strong>, as it was on Ethereum
+  Classic and Mordor. If your configuration sets <code>fukuii.sync.do-snap-sync = false</code>, remove that line, or the node
+  executes every block from genesis. On mainnet that may not finish before Amsterdam. Ephemery, Gorgoroth and custom
+  chains keep their own default.</li>
 <li><strong>An old data directory is refused at start and left unchanged.</strong> The node names the reason and exits. Move or
   delete the <code>rocksdb</code> directory inside the data directory and start again. Keep the node key and the keystore, which
   are not in it. Until you delete it, the old release still runs on it.</li>
@@ -6520,11 +6520,11 @@ upgrade in place. The full detail is in the
 </tr>
 </tbody>
 </table>
-<p>One run each, by SNAP sync: on by default on Mordor, set with <code>do-snap-sync = true</code> on Sepolia. The Sepolia run used
-the build before the MCP changes, which touch no sync code; the Mordor run used the build before that. The first 1.0.0
-candidate took 6 h 32 min on the same Sepolia machine. Most of the difference is in the repairs after the download: 78
-million trie nodes in one run before the last storage fix, fewer than a million after. Peers, disk and network change
-these times. <strong>Ethereum mainnet and Ethereum Classic mainnet SNAP syncs were not measured for this release.</strong></p>
+<p>Both by SNAP sync. The Sepolia run used the build before the MCP changes and the new SNAP default, which touch no sync
+code, and had SNAP turned on; the Mordor run used the build before that. The first 1.0.0 candidate took 6 h 32 min on
+the same Sepolia machine. Most of the difference is in the repairs after the download: 78 million trie nodes in one
+run before the last storage fix, fewer than a million after. Peers, disk and network change these times. <strong>Ethereum
+mainnet and Ethereum Classic mainnet SNAP syncs were not measured for this release.</strong></p>
 <p>At the head of Sepolia, a block took 1.25 s at the median and 1.98 s at the 95<sup>th</sup> percentile.</p>
 <p>What made it faster: proof-of-work seals of downloaded headers are checked on several threads, eight header ranges are
 fetched at a time, account nodes are written in batches, contract storage is stored once instead of twice, and large
