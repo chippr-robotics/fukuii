@@ -324,10 +324,10 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
 
   "The shipped chain configs" should {
     "schedule no Wasp or Stinger activation on any chain (FR-010), but the wasp-devnet-0 devnet's Wasp" in {
-      // The wasp-devnet-0 branch (B-1023) ships its devnet, which schedules Wasp at block 300 and nothing else. The
+      // The wasp-devnet-0 branch (B-1023) ships its devnet, which schedules Wasp at block 100 and nothing else. The
       // devnet stays on its branch: no chain of main or staging may schedule either fork.
       val DevnetSchedules = Map(
-        "wasp-devnet-0" -> EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(BigInt(300))), stinger = None)
+        "wasp-devnet-0" -> EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(BigInt(100))), stinger = None)
       )
       Config.blockchains.blockchains.keySet should contain allElementsOf DevnetSchedules.keySet
       Config.blockchains.blockchains.foreach { case (name, conf) =>

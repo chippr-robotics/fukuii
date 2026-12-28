@@ -30,22 +30,22 @@ import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.EvmConfig
 
-/** wasp-devnet-0 (B-1023), the private Ethash devnet for ETC's Wasp fork (ECIP-1132 with ECIP-1131), built from the
+/** wasp-devnet-0 (B-1023), the ETC community's devnet for the Wasp fork (ECIP-1132 with ECIP-1131), built from the
   * SHIPPED configuration of the wasp-devnet-0 branch.
   *
   * Ground truth, independent of this implementation:
-  *   - genesis hash and state root: core-geth v1.12.23 (`geth init scripts/wasp-devnet-0/core-geth-genesis.json`, then
-  *     `eth.getBlock(0)`), 2026-12-19
-  *   - fork ids: CRC32 (Python `zlib.crc32`) over that genesis hash, then over block 300 as a big-endian uint64
-  *     (EIP-2124): 0x7ba3b4da before Wasp, 0x1c8c3132 from it
+  *   - genesis hash and fork ids (0x3e50e531 before Wasp, 0x259dae6b from it): the devnet's README in
+  *     github.com/etc-clients/devnets at 01b8c64, which that repository's tools/check.py recomputes from genesis.json
+  *   - scripts/wasp-devnet-0/genesis.json: a copy of the published wasp-devnet-0/metadata/genesis.json
+  *   - state root: the empty trie, as the genesis has no account
   */
 class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
 
-  private val GenesisHash0x = "0xa50b10e17b496243b4d9b8b8b2108e082e808ef926ce2a8ce8994fda10c48cc0"
-  private val GenesisStateRoot = "b660ac393254ce9018bd0fe3b64b880d34b6d68edf9a0cf71e8ad5bd6d615b97"
+  private val GenesisHash0x = "0x4ae796ad25dfc961be00469749ee356b1433acdde5d13e6b0befa019514663e8"
+  private val GenesisStateRoot = "56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
   private val GenesisTimestamp = 1797638400L // 2026-12-19 00:00:00 UTC
-  private val WaspBlock = BigInt(300)
-  private val ChainIdValue = BigInt(61132)
+  private val WaspBlock = BigInt(100)
+  private val ChainIdValue = BigInt(655271796)
 
   private lazy val shippedRoot: TypesafeConfig =
     ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
@@ -72,16 +72,16 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
   ) in {
     devnet.networkType shouldBe NetworkType.ETC
     devnet.chainId shouldBe ChainId(ChainIdValue)
-    devnet.networkId shouldBe 61132L
+    devnet.networkId shouldBe 655271796L
     devnet.terminalTotalDifficulty shouldBe None
     entry.getString("consensus") shouldBe "ethash-pow"
     entry.getBoolean("sync.do-snap-sync") shouldBe false
-    devnet.bootstrapNodes shouldBe empty
+    devnet.bootstrapNodes should have size 4
     devnet.messConfig.enabled shouldBe false
-    devnet.monetaryPolicyConfig.eraDuration shouldBe 10000
+    devnet.monetaryPolicyConfig.eraDuration shouldBe 5000000
   }
 
-  it should "activate every ETC fork through Spiral at genesis, Wasp at block 300 and no Stinger" taggedAs (
+  it should "activate every ETC fork through Spiral at genesis, Wasp at block 100 and no Stinger" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -121,13 +121,13 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
   ) in {
     val fukuii = ConfigFactory.load("conf/wasp-devnet-0").getConfig("fukuii")
     fukuii.getString("blockchains.network") shouldBe "wasp-devnet-0"
-    fukuii.getBoolean("network.discovery.discovery-enabled") shouldBe false
+    fukuii.getBoolean("network.discovery.discovery-enabled") shouldBe true
     fukuii.getBoolean("mining.mining-enabled") shouldBe false
     fukuii.getLong("mining.gas-limit-target") shouldBe 8000000L
     ConfigValidator.validate(fukuii, Some(NetworkType.ETC)) shouldBe empty
   }
 
-  "GenesisHash" should "equal the genesis-hash the entry declares and core-geth's block 0" taggedAs (
+  "GenesisHash" should "equal the genesis-hash the entry declares and the published one" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -135,7 +135,7 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
     GenesisHash.of(devnet).map(GenesisHash.render) shouldBe Right(GenesisHash0x)
   }
 
-  "GenesisDataLoader" should "build the core-geth genesis block from the shipped genesis" taggedAs UnitTest in {
+  "GenesisDataLoader" should "build the published genesis block from the shipped genesis" taggedAs UnitTest in {
     val env = new Env
     new GenesisDataLoader(
       env.blockchainReader,
@@ -147,33 +147,50 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
     header.stateRoot.value shouldBe ByteString(Hex.decode(GenesisStateRoot))
     header.unixTimestamp shouldBe Timestamp(GenesisTimestamp)
-    header.difficulty shouldBe Difficulty(131072)
+    header.difficulty shouldBe Difficulty(16777216)
     header.gasLimit shouldBe GasAmount(8_000_000)
     // Wasp is not active at genesis: the 15-field pre-fee-market header (ECIP-1131 rule 5)
     header.extraFields shouldBe HefEmpty
     header.hash.value shouldBe ByteString(Hex.decode(GenesisHash0x.drop(2)))
   }
 
-  "the core-geth export" should "describe the same genesis block and chain ids as fukuii's genesis" taggedAs (
+  "the published genesis.json" should "describe the same genesis block and chain as fukuii's entry" taggedAs (
     UnitTest
   ) in {
-    def read(path: String): JValue = parse(scala.io.Source.fromFile(path).mkString)
-    val geth = read("scripts/wasp-devnet-0/core-geth-genesis.json")
+    def read(path: String): JValue = parse(java.nio.file.Files.readString(java.nio.file.Paths.get(path)))
+    def quantity(j: JValue): BigInt = BigInt(j.asInstanceOf[JString].s.stripPrefix("0x"), 16)
+    val published = read("scripts/wasp-devnet-0/genesis.json")
     val fukuii = read("src/main/resources/conf/base/chains/wasp-devnet-0-genesis.json")
-    Seq("difficulty", "extraData", "gasLimit", "nonce", "timestamp", "coinbase", "mixHash").foreach { k =>
-      withClue(s"$k: ")((geth \ k) shouldBe (fukuii \ k))
+    Seq("difficulty", "gasLimit", "nonce", "timestamp").foreach { k =>
+      withClue(s"$k: ")(quantity(published \ k) shouldBe quantity(fukuii \ k))
     }
-    def alloc(j: JValue): Map[String, String] =
-      (j \ "alloc") match
-        case JObject(fields) =>
-          fields.map((a, v) => a.stripPrefix("0x").toLowerCase -> (v \ "balance").asInstanceOf[JString].s).toMap
-        case other => fail(s"alloc is not an object: $other")
-    alloc(geth) shouldBe alloc(fukuii)
-    alloc(fukuii) should have size 4
-    (geth \ "config" \ "chainId") shouldBe JInt(ChainIdValue)
-    (geth \ "config" \ "networkId") shouldBe JInt(61132)
-    (geth \ "config" \ "ecip1017EraRounds") shouldBe JInt(10000)
-    (geth \ "config" \ "eip1559FBlock") shouldBe JInt(WaspBlock)
+    Seq("extraData", "coinbase", "alloc").foreach { k =>
+      withClue(s"$k: ")((published \ k) shouldBe (fukuii \ k))
+    }
+    (published \ "mixhash") shouldBe (fukuii \ "mixHash")
+
+    val config = published \ "config"
+    (config \ "chainId") shouldBe JInt(devnet.chainId.value)
+    (config \ "networkId") shouldBe JInt(devnet.networkId)
+    (config \ "ecip1017EraRounds") shouldBe JInt(devnet.monetaryPolicyConfig.eraDuration)
+    val f = devnet.forkBlockNumbers
+    val forks = Map(
+      "homesteadBlock" -> f.homesteadBlockNumber,
+      "gasRepriceBlock" -> f.eip150BlockNumber,
+      "dieHardBlock" -> f.eip160BlockNumber,
+      "gothamBlock" -> f.difficultyBombContinueBlockNumber,
+      "defuseDifficultyBombBlock" -> f.difficultyBombRemovalBlockNumber,
+      "atlantisBlock" -> f.atlantisBlockNumber,
+      "aghartaBlock" -> f.aghartaBlockNumber,
+      "phoenixBlock" -> f.phoenixBlockNumber,
+      "thanosBlock" -> f.ecip1099BlockNumber,
+      "magnetoBlock" -> f.magnetoBlockNumber,
+      "mystiqueBlock" -> f.mystiqueBlockNumber,
+      "spiralBlock" -> f.spiralBlockNumber,
+      "waspBlock" -> WaspBlock
+    )
+    // Every fork key of the published file is one of these, so a fork added there fails here.
+    config.asInstanceOf[JObject].obj.collect { case (k, JInt(n)) if k.endsWith("Block") => k -> n }.toMap shouldBe forks
   }
 
   "ForkId for wasp-devnet-0" should "list Wasp's block as the only fork" taggedAs (UnitTest, NetworkTest) in {
@@ -186,13 +203,13 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
   ) in {
     val genesisHash = ByteString(Hex.decode(GenesisHash0x.drop(2)))
     def at(n: BigInt) = ForkId.create(genesisHash, GenesisTimestamp, devnet)(n)
-    at(0) shouldBe ForkId(0x7ba3b4daL, Some(WaspBlock))
-    at(WaspBlock - 1) shouldBe ForkId(0x7ba3b4daL, Some(WaspBlock))
-    at(WaspBlock) shouldBe ForkId(0x1c8c3132L, None)
-    at(WaspBlock + 100000) shouldBe ForkId(0x1c8c3132L, None)
+    at(0) shouldBe ForkId(0x3e50e531L, Some(WaspBlock))
+    at(WaspBlock - 1) shouldBe ForkId(0x3e50e531L, Some(WaspBlock))
+    at(WaspBlock) shouldBe ForkId(0x259dae6bL, None)
+    at(WaspBlock + 100000) shouldBe ForkId(0x259dae6bL, None)
   }
 
-  "Wasp on wasp-devnet-0" should "turn the fee market and its EVM set on at block 300, not before" taggedAs (
+  "Wasp on wasp-devnet-0" should "turn the fee market and its EVM set on at block 100, not before" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {

@@ -31,9 +31,9 @@ import rlp
 from eth_account import Account
 from eth_utils import keccak, to_checksum_address
 
-GENESIS = "0xa50b10e17b496243b4d9b8b8b2108e082e808ef926ce2a8ce8994fda10c48cc0"
-CHAIN_ID = 0xEECC
-DOC_FORK_IDS = (0x7BA3B4DA, 0x1C8C3132)  # the runbook's values for --wasp-block 300; the checks derive theirs per EIP-2124
+GENESIS = "0x4ae796ad25dfc961be00469749ee356b1433acdde5d13e6b0befa019514663e8"
+CHAIN_ID = 655271796
+DOC_FORK_IDS = (0x3E50E531, 0x259DAE6B)  # the runbook's values for --wasp-block 100; the checks derive theirs per EIP-2124
 CALL_GAS = 200_000
 GWEI = 10**9
 
@@ -247,7 +247,7 @@ class Check:
 
     def fork_info(self):
         b, a = self.fork_ids
-        doc = " (the runbook's values)" if (b, a) == DOC_FORK_IDS else " (differ from the runbook's 0x7ba3b4da/0x1c8c3132)"
+        doc = " (the runbook's values)" if (b, a) == DOC_FORK_IDS else " (differ from the runbook's 0x3e50e531/0x259dae6b)"
         self.row("fork id values, computed (EIP-2124; the nodes expose none over RPC)", "INFO",
                  f"{b:#010x} with next {self.wasp}, then {a:#010x} with no next{doc}")
         for name, rpc in [("n1", self.n1)] + ([("n2", self.n2)] if self.n2 else []):
@@ -504,10 +504,10 @@ def main():
     ap.add_argument("--rpc", default="http://127.0.0.1:18546", help="node under test (JSON-RPC)")
     ap.add_argument("--rpc2", help="second node (optional)")
     ap.add_argument("--accounts", default=str(Path.home() / ".local/share/fukuii-wasp-devnet-0/dev-accounts.json"), help="JSON list of {privateKey} (address optional)")
-    ap.add_argument("--wasp-block", type=int, default=300)
+    ap.add_argument("--wasp-block", type=int, default=100)
     ap.add_argument("--miner-control", action="store_true", help="call miner_start on --rpc when a transaction needs a block")
     ap.add_argument("--past", type=int, default=20, help="mine this many blocks past the fork before the post-Wasp checks")
-    ap.add_argument("--era-length", type=int, default=10_000, help="ECIP-1017 era length (monetary-policy.era-duration of the chain conf)")
+    ap.add_argument("--era-length", type=int, default=5_000_000, help="ECIP-1017 era length (monetary-policy.era-duration of the chain conf)")
     ap.add_argument("--reward", type=int, default=5 * 10**18, help="first-era block reward in wei (monetary-policy.first-era-block-reward)")
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--out", help="write the rows as JSON here")
