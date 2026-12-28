@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-29
+## [1.0.0] - 2026-12-28
 
 ### Security
 - **Private key files are their owner's alone, and a key file is checked before it is used (B-1126).**
@@ -180,6 +180,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included; `check_chain_links` replaces `detect_reorg`, which could not detect a reorganization. `get_transaction`,
   `get_block` and `mcp_peer_list` say more, `get_etc_emission` uses the chain's own era length, the prompts name the
   tools to call, and `fukuii://chain/forks` is new. The JSON resources changed some fields: see `docs/MCP.md`.
+- **SNAP sync is on by default on Ethereum mainnet, Sepolia, Hoodi and Platåberget (B-1264).** A fresh node there
+  downloads a recent state and then follows the chain, as on Ethereum Classic and Mordor. Before, it executed every
+  block from genesis unless `fukuii.sync.do-snap-sync = true` was set. A node that already holds the state of its
+  chain goes on as before. **An archive node (`pruning.mode = "archive"`) now gets its history from the block its sync
+  ends at, unless it sets `fukuii.sync.do-snap-sync = false`. Set that before the first start:** a first start with
+  SNAP on clears the genesis state, even before a consensus client connects, and the data directory then has to be
+  deleted to sync from genesis. Ephemery, Gorgoroth and custom chains keep their own default.
 
 ### Added
 - **Ethereum mainnet schedules Amsterdam (Glamsterdam) (B-1089).** `eth-chain.conf` sets
