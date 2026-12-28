@@ -6415,8 +6415,8 @@ argument and sets nothing). The same shape as <code>docs/for-node-operators/inde
 - eth/70 and eth/71 offered;
 - <code>network.engine-api.enabled = true</code>.</p>
 <p>From the <code>hoodi</code> chain entry, as the profile sets neither (spec 024 DC-5):
-- <code>do-snap-sync = false</code> (SNAP is off, as on Sepolia; blocks come from the CL and the EL fetches state and bodies from
-  peers);
+- <code>do-snap-sync = true</code> (from 1.0.0: a fresh node downloads a recent state from peers, then follows the blocks the CL
+  names; set it to <code>false</code> to execute every block from genesis);
 - <code>mining.protocol = "engine-api"</code>, from the entry's <code>consensus = "engine-api"</code>.</p>
 <p>Peers come from four static enodes and DNS discovery (<code>all.hoodi.ethdisco.net</code>).</p>
 <h2 id="2-the-engine-api">2. The Engine API<a class="headerlink" href="#2-the-engine-api" title="Permanent link">&para;</a></h2>

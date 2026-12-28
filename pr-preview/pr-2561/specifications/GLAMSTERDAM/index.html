@@ -7201,10 +7201,10 @@ in the soak setup Lighthouse did not pick them up from <code>boot_enr.yaml</code
    anything else means the fork schedule or genesis is wrong.</p>
 </li>
 </ol>
-<p><strong>SNAP or regular sync.</strong> The <code>plataberget</code> chain entry declares <code>sync.do-snap-sync = false</code>, which the node takes
-when its profile sets none (spec 024 DC-5): a fresh node imports
-the chain from genesis over devp2p, toward the head the CL designates with <code>forkchoiceUpdated</code>. Set
-<code>fukuii.sync.do-snap-sync = true</code> in the profile to SNAP-sync to the head instead. A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
+<p><strong>SNAP or regular sync.</strong> From 1.0.0 the <code>plataberget</code> chain entry declares <code>sync.do-snap-sync = true</code>, which the node
+takes when its profile sets none (spec 024 DC-5): a fresh node SNAP-syncs to the head the CL designates with
+<code>forkchoiceUpdated</code>. Set <code>fukuii.sync.do-snap-sync = false</code> in the profile to import the chain from genesis over devp2p
+instead. A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/docs/releases/0.9.0.md#known-issues">0.9.0 release notes</a>
 for the known limits.</p>
 <p><strong>CPU.</strong> discv4 can be switched off with <code>fukuii.network.discovery.discovery-enabled = false</code>, which saves CPU on a
