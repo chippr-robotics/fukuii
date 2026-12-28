@@ -25,8 +25,8 @@ Without `-Dfukuii.datadir` the datadir is `~/.fukuii/hoodi`. This loads `conf/ho
 - `network.engine-api.enabled = true`.
 
 From the `hoodi` chain entry, as the profile sets neither (spec 024 DC-5):
-- `do-snap-sync = false` (SNAP is off, as on Sepolia; blocks come from the CL and the EL fetches state and bodies from
-  peers);
+- `do-snap-sync = true` (from 1.0.0: a fresh node downloads a recent state from peers, then follows the blocks the CL
+  names; set it to `false` to execute every block from genesis);
 - `mining.protocol = "engine-api"`, from the entry's `consensus = "engine-api"`.
 
 Peers come from four static enodes and DNS discovery (`all.hoodi.ethdisco.net`).

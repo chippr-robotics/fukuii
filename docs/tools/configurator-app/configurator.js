@@ -715,7 +715,7 @@
       group(
         "Sync & storage",
         null,
-        field("fukuii.sync.do-snap-sync", "SNAP sync", isEth() ? "ETH chains follow the consensus client; the presets turn SNAP off and sync blocks the CL sends." : "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
+        field("fukuii.sync.do-snap-sync", "SNAP sync", "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
         field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — recent state"], ["archive", "archive — keep all state"]] }),
         field("fukuii.history.chain", "History expiry", "Which block bodies and receipts to keep. A prune is one-way.", { kind: "select", options: historyOptions() }),
         budgetRow,

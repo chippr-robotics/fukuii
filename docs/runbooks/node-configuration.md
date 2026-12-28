@@ -93,7 +93,7 @@ Later sources override earlier ones:
 
 1. **`conf/base/*.conf`** — every default, pulled in by `application.conf` / `conf/app.conf`
 2. **Network preset** (`conf/<network>.conf`) — includes `application.conf`, sets `fukuii.blockchains.network` and
-   the network's own overrides (the ETH-family presets turn the Engine API on and SNAP off, for example)
+   the network's own overrides (the ETH-family presets turn the Engine API on, for example)
 3. **Your file** — the file named by `-Dconfig.file`, when it includes a preset and sets keys after it
 4. **JVM system properties** — `-Dfukuii.<key>=<value>`, highest priority
 
@@ -570,8 +570,8 @@ The [Mining Operations](mining-operations.md) runbook covers external miners and
 fukuii {
   sync {
     # SNAP sync when true; otherwise import every block from genesis
-    # (fast sync was removed; do-fast-sync is ignored with a warning). The ETH-family presets set false:
-    # those chains follow the consensus client.
+    # (fast sync was removed; do-fast-sync is ignored with a warning). True on every live network;
+    # false on ephemery and gorgoroth, whose chains a node may have to build from block 1.
     do-snap-sync = true
 
     # How often to refresh the list of peers to sync from
@@ -1080,7 +1080,7 @@ validators and consensus (`conf/testmode.conf`).
 | Engine API | `fukuii.network.engine-api.enabled` / `.port` | ETH presets: `true` / `8551` | Consensus client endpoint |
 | Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum outgoing peers |
 | Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum outgoing peers |
-| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (ETH presets: `false`) | Initial sync strategy |
+| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (Ephemery, Gorgoroth: `false`) | Initial sync strategy |
 | Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive` |
 | Metrics | `fukuii.metrics.enabled` / `.port` | `false` / `13798` | Prometheus endpoint |
 | Log Level | `logging.logs-level` | `ERROR` | `ERROR`, `WARN`, `INFO`, `DEBUG` |
