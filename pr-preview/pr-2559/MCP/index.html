@@ -6692,7 +6692,7 @@ socket.</p>
 </tr>
 <tr>
 <td>Protocol revisions</td>
-<td><code>2025-11-25</code>, <code>2025-06-18</code>, <code>2025-03-26</code>, <code>2024-11-05</code></td>
+<td><code>2026-07-28</code> (stateless), <code>2025-11-25</code>, <code>2025-06-18</code>, <code>2025-03-26</code>, <code>2024-11-05</code></td>
 </tr>
 <tr>
 <td>Off by default</td>
@@ -7019,17 +7019,26 @@ Text from a miner, the config or the caller is shown with control characters as 
 <p>The prompts take no arguments. Each names the tools to call and says what the tools cannot see.</p>
 <h2 id="protocol-details">Protocol details<a class="headerlink" href="#protocol-details" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Lifecycle.</strong> <code>initialize</code> answers the client's protocol revision if it is one of the four above, else <code>2025-11-25</code>. The
+<li><strong>Two forms, one endpoint.</strong> Each request says which it is of. One that names <code>2026-07-28</code> in <code>params._meta</code> is held to
+  that revision's rules; any other is served as before. The tools, resources and prompts are the same.</li>
+<li><strong><code>2026-07-28</code>.</strong> There is no handshake: <code>server/discover</code> answers the revisions, capabilities and instructions, and is
+  optional. <code>_meta</code> must carry <code>io.modelcontextprotocol/protocolVersion</code> and <code>io.modelcontextprotocol/clientCapabilities</code>
+  (else <code>-32602</code>). Over HTTP, <code>MCP-Protocol-Version</code>, <code>Mcp-Method</code> and, for a call, a read or a prompt, <code>Mcp-Name</code> must
+  repeat the body (else <code>-32020</code>). These refusals are 400; a method the node does not have is a 404 with <code>-32601</code>, and
+  <code>initialize</code> and <code>ping</code> are such methods here. Batches are refused. Results carry <code>resultType</code>, the server's name in
+  <code>_meta</code>, and caching hints: an hour for the lists, none for a resource.</li>
+<li><strong><code>2025-11-25</code> and before.</strong> <code>initialize</code> answers the client's revision if it is one of the four, else <code>2025-11-25</code>. The
   node keeps no session: there is no <code>Mcp-Session-Id</code>, and <code>initialize</code> is not required before other calls.</li>
-<li><strong>Later revisions.</strong> The stateless <code>2026-07-28</code> revision is not implemented. A client that speaks both revisions falls
-  back to <code>initialize</code> by itself; one pinned to <code>2026-07-28</code> cannot connect.</li>
+<li><strong>A revision the node does not speak</strong> is refused with <code>-32022</code> and the list of those it does.</li>
+<li><strong>Not offered:</strong> <code>subscriptions/listen</code> and the other optional parts (sampling, elicitation, logging, completion,
+  tasks). The node does not announce them.</li>
 <li><strong><code>/mcp</code></strong> answers POST only; GET and DELETE are 405. A notification is answered 202, and a
-  request without an <code>id</code> is refused, not run. A body that is not JSON-RPC, and an
-  <code>MCP-Protocol-Version</code> header with a revision the node does not speak, are 400. It serves MCP methods only; an
+  request without an <code>id</code> is refused, not run. A body that is not JSON-RPC is a 400. It serves MCP methods only; an
   Ethereum method there is <code>-32601</code>.</li>
 <li><strong>Other endpoints.</strong> The MCP methods are also answered on the root JSON-RPC path (<code>/</code>), on WebSocket and on IPC, beside
   the Ethereum methods. <code>mcp_initialize</code>, the name <code>initialize</code> had before, is still answered.</li>
-<li><strong>Errors.</strong> An unknown tool, prompt or argument shape is <code>-32602</code>; an unknown resource is <code>-32002</code>; a resource the node
+<li><strong>Errors.</strong> An unknown tool, prompt or argument shape is <code>-32602</code>; an unknown resource is <code>-32002</code> (<code>-32602</code> in
+  <code>2026-07-28</code>); a resource the node
   cannot read now is <code>-32603</code> with the reason.</li>
 </ul>
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
@@ -7053,11 +7062,12 @@ names, and the managed miners' pool URLs and users. Treat it as you treat <code>
 </ul>
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
-<code>McpProtocol.scala</code> (method names and revisions), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
+<code>McpProtocol.scala</code> (method names and revisions), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
 <code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share). The <code>/mcp</code> route is in
 <code>server/http/JsonRpcHttpServer.scala</code>.</p>
 <h2 id="references">References<a class="headerlink" href="#references" title="Permanent link">&para;</a></h2>
 <ul>
+<li><a href="https://modelcontextprotocol.io/specification/2026-07-28">MCP specification, 2026-07-28</a></li>
 <li><a href="https://modelcontextprotocol.io/specification/2025-11-25">MCP specification, 2025-11-25</a></li>
 <li><a href="https://www.jsonrpc.org/specification">JSON-RPC 2.0 specification</a></li>
 <li><a href="../api/JSON_RPC_API_REFERENCE/">JSON-RPC API reference</a></li>

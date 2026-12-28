@@ -7771,7 +7771,7 @@
 <li><strong>Executes the EVM</strong>: Runs the Ethereum Virtual Machine with support for the full current EIP set (base fee, blob transactions, withdrawals, beacon root, execution requests, transient storage) and the full ETC fork schedule</li>
 <li><strong>Synchronizes with the network</strong>: SNAP / fast / regular sync over devp2p for PoW chains; optimistic block import via Engine API <code>engine_newPayload</code> for PoS chains</li>
 <li><strong>Supports pluggable consensus</strong>: Ethash PoW for ETC mainnet and Mordor; Engine API-driven PoS for Ethereum mainnet and Sepolia; architected for future PoA, OP-style derivation, ZK verification, and checkpoint-based sidechains</li>
-<li><strong>Provides JSON-RPC API</strong>: Exposes standard Ethereum JSON-RPC (<code>eth_*</code>, <code>net_*</code>, <code>web3_*</code>, <code>debug_*</code>, <code>trace_*</code>, <code>admin_*</code>, <code>txpool_*</code>, <code>personal_*</code>; HTTP and WebSocket serve only <code>eth</code>, <code>net</code>, <code>web3</code> and <code>fukuii</code> until you opt in, IPC serves all of them) plus the Engine API (<code>engine_*</code> on JWT-authenticated authrpc, default port 8551) and MCP 2025-11-25 for agentic AI control</li>
+<li><strong>Provides JSON-RPC API</strong>: Exposes standard Ethereum JSON-RPC (<code>eth_*</code>, <code>net_*</code>, <code>web3_*</code>, <code>debug_*</code>, <code>trace_*</code>, <code>admin_*</code>, <code>txpool_*</code>, <code>personal_*</code>; HTTP and WebSocket serve only <code>eth</code>, <code>net</code>, <code>web3</code> and <code>fukuii</code> until you opt in, IPC serves all of them) plus the Engine API (<code>engine_*</code> on JWT-authenticated authrpc, default port 8551) and MCP 2026-07-28 for agentic AI control</li>
 <li><strong>Manages peer connections</strong>: Discovers, connects to, and communicates with other nodes via RLPx over devp2p, with current ETH wire protocol and SNAP capability support</li>
 </ul>
 <h3 id="supported-networks">Supported Networks<a class="headerlink" href="#supported-networks" title="Permanent link">&para;</a></h3>
@@ -8191,7 +8191,7 @@
             TXPOOL[Txpool Service]
             ADMIN[Admin Service]
             ENGINESVC[Engine Service&lt;br/&gt;authrpc 8551 JWT]
-            MCP[MCP Service&lt;br/&gt;MCP 2025-11-25]
+            MCP[MCP Service&lt;br/&gt;MCP 2026-07-28]
             TEST[Test Service]
             FUKUII[Fukuii Service]
         end
@@ -8237,7 +8237,7 @@
 <li><strong>Txpool Service</strong>: <code>txpool_status</code>, <code>txpool_content</code>, <code>txpool_inspect</code> mempool views</li>
 <li><strong>Admin Service</strong>: Peer manipulation (<code>addPeer</code>, <code>removePeer</code>), datadir query, log-level control, chain import/export</li>
 <li><strong>Engine Service</strong>: post-Merge CL/EL interface (see "Engine API / Consensus Layer Integration" below)</li>
-<li><strong>MCP Service</strong>: Model Context Protocol (up to 2025-11-25) at <code>/mcp</code> on the HTTP port and over IPC: read-only tools for the node and its chain, stratum tools on ETC, JSON resources and guided prompts (<a href="../../MCP/">MCP</a>)</li>
+<li><strong>MCP Service</strong>: Model Context Protocol (2026-07-28 and earlier) at <code>/mcp</code> on the HTTP port and over IPC: read-only tools for the node and its chain, stratum tools on ETC, JSON resources and guided prompts (<a href="../../MCP/">MCP</a>)</li>
 <li><strong>Personal Service</strong>: Account management</li>
 <li><strong>Test Service</strong>: Testing utilities (test mode only)</li>
 </ul>
