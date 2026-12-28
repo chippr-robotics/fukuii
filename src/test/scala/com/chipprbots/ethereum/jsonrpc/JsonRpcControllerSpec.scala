@@ -15,13 +15,18 @@ import scala.jdk.CollectionConverters.*
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger as LogbackLogger
 import org.json4s.DefaultFormats
+import org.json4s.Extraction
 import org.json4s.Formats
 import org.json4s.JArray
 import org.json4s.JInt
+import org.json4s.JLong
+import org.json4s.JNothing
 import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
+import org.json4s.jvalue2monadic
+import org.json4s.native.JsonMethods.parse
 import org.scalatest.concurrent.Eventually
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -120,6 +125,74 @@ class JsonRpcControllerSpec
       decoder.decodeJson(Some(JArray(JString(addr) :: Nil))) shouldBe Left(PersonalService.InvalidAddress)
     val valid: String = "0x" + "11" * 20
     decoder.decodeJson(Some(JArray(JString(valid) :: Nil))).map(_.address.toString) shouldBe Right(valid)
+
+  it should "take an MCP client from its handshake to a tool's answer" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val mcp: JsonRpcController = jsonRpcController.forApis(Seq("mcp"))
+    def send(message: String): JsonRpcResponse =
+      JsonRpcRequest
+        .fromJson(parse(message))
+        .fold(refused => fail(s"not read: $refused"), mcp.handleRequest(_).unsafeRunSync())
+    def result(method: String, params: String): JValue =
+      val answer = send(s"""{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""")
+      answer.error shouldBe None
+      Extraction.decompose(answer.result)
+
+    val opened: JValue =
+      result(
+        "initialize",
+        """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}"""
+      )
+    opened \ "protocolVersion" shouldBe JString("2025-06-18")
+    opened \ "serverInfo" \ "name" shouldBe JString("fukuii")
+    result("ping", "{}") shouldBe JObject()
+    send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""").error shouldBe None
+    // a name the client makes up is not served: each served name is a metric's tag, kept for the node's life
+    send("""{"jsonrpc":"2.0","method":"notifications/made-up"}""").error shouldBe Some(JsonRpcError.MethodNotFound)
+    (result("resources/templates/list", "{}") \ "resourceTemplates").children.size shouldBe 3
+    val called: JValue = result("tools/call", """{"name":"mcp_node_info","arguments":{}}""")
+    (called \ "content")(0) \ "text" match
+      case JString(text) => text should startWith("Fukuii Node Information:")
+      case other         => fail(s"no text: $other")
+
+  it should "answer a stateless MCP client without a handshake, in its own form" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val mcp: JsonRpcController = jsonRpcController.forApis(Seq("mcp"))
+    def send(method: String, extra: String = "", version: String = "2026-07-28"): JsonRpcResponse =
+      val meta =
+        s""""_meta":{"io.modelcontextprotocol/protocolVersion":"$version","io.modelcontextprotocol/clientCapabilities":{}}"""
+      JsonRpcRequest
+        .fromJson(parse(s"""{"jsonrpc":"2.0","id":1,"method":"$method","params":{$extra$meta}}"""))
+        .fold(refused => fail(s"not read: $refused"), mcp.handleRequest(_).unsafeRunSync())
+    def result(method: String, extra: String = ""): JValue =
+      val answer = send(method, extra)
+      answer.error shouldBe None
+      val json = answer.result.getOrElse(fail("no result"))
+      json \ "resultType" shouldBe JString("complete")
+      json \ "_meta" \ "io.modelcontextprotocol/serverInfo" \ "name" shouldBe JString("fukuii")
+      json
+
+    val found: JValue = result("server/discover")
+    (found \ "supportedVersions")(0) shouldBe JString("2026-07-28")
+    found \ "capabilities" \ "tools" shouldBe a[JObject]
+    for method <- Seq("server/discover", "tools/list", "prompts/list", "resources/list", "resources/templates/list") do
+      withClue(method)(result(method) \ "cacheScope" shouldBe JString("public"))
+    val status: JValue = result("resources/read", """"uri":"fukuii://node/config",""")
+    status \ "cacheScope" shouldBe JString("private")
+    status \ "ttlMs" shouldBe JLong(0)
+    result("tools/call", """"name":"mcp_node_info",""") \ "ttlMs" shouldBe JNothing
+
+    val absent: JsonRpcError = send("resources/read", """"uri":"fukuii://none",""").error.getOrElse(fail("no error"))
+    absent.code shouldBe -32602
+    absent.data shouldBe Some(JObject("uri" -> JString("fukuii://none")))
+    send("tools/list", version = "2099-01-01").error.map(_.code) shouldBe Some(-32022)
+    send("ping").error shouldBe Some(JsonRpcError.MethodNotFound)
+    // an earlier revision named in the metadata is served as that revision
+    send("tools/list", version = "2025-11-25").result.map(_ \ "resultType") shouldBe Some(JNothing)
 
   it should "handle clientVersion request" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val rpcRequest: JsonRpcRequest = newJsonRpcRequest("web3_clientVersion")

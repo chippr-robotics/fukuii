@@ -199,19 +199,21 @@ Broad namespace coverage across `eth_`, `debug_`, `trace_`, `txpool_`, `admin_`,
 
 ### Agentic Control via MCP
 
-Operations teams query node state through Claude or GPT directly — no custom dashboards required. Compliance teams pull reorg history on demand. Infrastructure teams automate capacity planning through natural language.
+The node has a [Model Context Protocol](https://modelcontextprotocol.io) server built in, so an AI assistant can read its state and its chain directly. Add `mcp` to the transport's list, e.g. `fukuii.network.rpc.http.apis = "eth,net,web3,fukuii,mcp"`, and connect any MCP client to `http://localhost:8546/mcp`:
 
-Fukuii is the first EVM execution client with a functional MCP server — built into the JSON-RPC API, not bolted on. Enable by adding `mcp` to the transport's list, e.g. `fukuii.network.rpc.http.apis = "eth,net,web3,fukuii,mcp"`. Works with any MCP-compatible AI assistant on the JSON-RPC HTTP port (8546 by default).
+```bash
+claude mcp add --transport http fukuii http://localhost:8546/mcp
+```
 
-**Operational** — node status, sync progress, peer list, fork history, chain config
+**Operational** — node status, sync progress, peers with their clients and heads, fork schedule, chain config
 
-**Investigative** — block, transaction, and account queries; reorg detection; emission schedule
+**Investigative** — block, transaction and account queries; chain link checks; the ETC emission schedule
 
-**Compliance** — historical fork history, unit conversion, chain config audit
+**Mining** (ETC) — stratum status, workers, found blocks and managed miners; the miner writes are opt-in
 
-**9 live resources** — node status, config, sync state, peer list, latest block, plus URI-templated access (`fukuii://block/123`, `fukuii://tx/0x...`, `fukuii://account/0x...`)
+**Resources** — node status, config, sync state, peers, latest block and forks as JSON, plus templates (`fukuii://block/123`, `fukuii://tx/0x...`, `fukuii://account/0x...`)
 
-**Guided prompts** — pre-built templates for health checks, troubleshooting, and operational tasks
+**Guided prompts** — health check, sync troubleshooting, peer review, mining readiness
 
 See [MCP Documentation](docs/MCP.md).
 
@@ -391,7 +393,6 @@ See [Operations Runbooks](docs/runbooks/README.md) for complete operational docu
 
 **Node operators**
 - Enhanced RPC compatibility audit against reference client test suites
-- Expanded MCP tool surface and resource coverage *(planned)*
 
 **Architecture**
 - fukuii-core / fukuii-env architectural split enabling Orbita sidechain support *(planned)*

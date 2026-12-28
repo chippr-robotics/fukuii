@@ -74,6 +74,21 @@ class JsonRpcRequestSpec extends AnyFlatSpec with Matchers:
     read("""{"jsonrpc":"2.0","method":"m","params":"x"}""") shouldBe Left(None)
   }
 
+  // B-1258: MCP clients send params by name; the Ethereum methods keep go-ethereum's refusal above
+  it should "take an MCP method's params object, and no other shape but an array" taggedAs (UnitTest, RPCTest) in {
+    for method <- List("initialize", "ping", "tools/call", "resources/templates/list", "prompts/get") do
+      withClue(method) {
+        read(s"""{"jsonrpc":"2.0","id":1,"method":"$method","params":{"a":1}}""") shouldBe Right(
+          JsonRpcRequest("2.0", method, Some(JArray(List(JObject("a" -> JInt(1))))), Some(JInt(1)))
+        )
+      }
+    read("""{"jsonrpc":"2.0","method":"notifications/initialized"}""").map(_.isNotification) shouldBe Right(true)
+    read("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":"x"}""") shouldBe refusal(
+      JsonRpcError.InvalidParams("non-array params"),
+      JInt(1)
+    )
+  }
+
   it should "read a member named twice as its last value, as go-ethereum does" taggedAs (UnitTest, RPCTest) in {
     read("""{"jsonrpc":"2.0","id":1,"id":2,"method":"a","method":"m","params":[1],"params":[2]}""") shouldBe Right(
       JsonRpcRequest("2.0", "m", Some(JArray(List(JInt(2)))), Some(JInt(2)))

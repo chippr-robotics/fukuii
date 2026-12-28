@@ -3,7 +3,9 @@
 
 **Date**: 2025-12-12  
 **Version**: 1.0.0  
-**Status**: Planning Complete - Ready for Implementation
+**Status**: Historical. This is a planning document of December 2025, kept for the record. Its endpoint counts, its
+description of the MCP tools (placeholder data) and its roadmap do not describe the node: see
+[Fukuii MCP Server](../MCP.md) for what is served today.
 
 ## Executive Summary
 

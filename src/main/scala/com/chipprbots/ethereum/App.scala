@@ -253,10 +253,9 @@ object App extends Logger:
         |                         Run with the node stopped.
         |
         |MCP (Model Context Protocol) Support:
-        |  MCP methods are available via the JSON-RPC API on port 8545
+        |  Endpoint: http://localhost:8546/mcp (the JSON-RPC HTTP port), off by default
         |  Enable with: fukuii.network.rpc.http.apis = "eth,net,web3,fukuii,mcp"
-        |  Methods: mcp_initialize, tools/list, tools/call, resources/list,
-        |           resources/read, prompts/list, prompts/get
+        |  Connect with: claude mcp add --transport http fukuii http://localhost:8546/mcp
         |
         |Options:
         |  --help, -h             Show this help message

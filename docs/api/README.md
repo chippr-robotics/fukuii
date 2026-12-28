@@ -1,6 +1,6 @@
 # Fukuii API Documentation
 
-Welcome to the Fukuii JSON-RPC API documentation. This directory contains comprehensive documentation for interacting with Fukuii's JSON-RPC interface and planning for Model Context Protocol (MCP) integration.
+Welcome to the Fukuii JSON-RPC API documentation. This directory contains comprehensive documentation for interacting with Fukuii's JSON-RPC interface and its Model Context Protocol (MCP) server.
 
 ## 📚 Documentation Index
 
@@ -38,20 +38,13 @@ Welcome to the Fukuii JSON-RPC API documentation. This directory contains compre
 
 ### MCP & Agent Control Documentation
 
-4. **[MCP Analysis Summary](./MCP_ANALYSIS_SUMMARY.md)** 🆕
-   - Executive summary of RPC inventory and MCP planning
-   - Key findings and strategic recommendations
-   - Security architecture overview
-   - Implementation timeline and success metrics
-   - **Use this for**: Understanding MCP strategy, stakeholder communication
+4. **[Fukuii MCP Server](../MCP.md)**
+   - Enabling it and connecting Claude Code, other HTTP clients and stdio clients
+   - The tools, resources and prompts, and security
+   - **Use this for**: Giving an AI assistant or agent access to a node
 
-5. **[MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md)**
-   - Architecture for Model Context Protocol server
-   - Resource and tool definitions
-   - Security considerations and authentication
-   - Implementation roadmap
-   - Deployment strategies
-   - **Use this for**: Building AI integrations, planning MCP server development
+5. **[MCP Integration](./MCP_INTEGRATION_GUIDE.md)**
+   - Writing a client of your own with an MCP SDK
 
 ### Quick Links
 
@@ -88,7 +81,7 @@ Welcome to the Fukuii JSON-RPC API documentation. This directory contains compre
 
 ### For AI Integration
 
-See [MCP Integration Guide](./MCP_INTEGRATION_GUIDE.md) for building AI-powered blockchain tools using the Model Context Protocol.
+Connect an MCP client to `http://localhost:8546/mcp`: see [Fukuii MCP Server](../MCP.md).
 
 ## 📖 API Overview
 
@@ -107,9 +100,9 @@ Fukuii organizes JSON-RPC methods into namespaces:
 | **QA** | 3 | Testing utilities | ❌ Testing only |
 | **FUKUII** | 1 | Custom extensions | ✅ Yes |
 | **TEST** | 7 | Test harness | ❌ Testing only |
-| **MCP** | 7 | Model Context Protocol | ✅ Yes |
+| **MCP** | 9 | Model Context Protocol (opt-in; [docs](../MCP.md)) | ✅ Yes |
 | **RPC** | 1 | RPC metadata | ✅ Yes |
-| **TOTAL** | 97 | All namespaces | Mixed |
+| **TOTAL** | 99 | All namespaces | Mixed |
 
 ### Core Features
 
@@ -429,9 +422,6 @@ mkdocs serve
 - ✅ Documented all endpoints
 
 ### Future Plans
-- [ ] Implement MCP Enhancement Plan (Phases 1-6)
-- [ ] Add 45+ new MCP tools for complete node control
-- [ ] Implement multi-level access control for agents
 - [ ] Add transaction tracing (debug namespace)
 - [ ] Add WebSocket subscription support
 - [ ] Implement GraphQL endpoint (optional)
