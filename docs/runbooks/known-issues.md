@@ -501,7 +501,12 @@ JAVA_OPTS="-Djava.io.tmpdir=/var/lib/fukuii/tmp" ./bin/fukuii etc
 In Kubernetes or Docker with a read-only root, mount a `tmpfs` (without `noexec`) on `/tmp`, or on the directory that
 `-Djava.io.tmpdir` names. The BLS12-381 library (`eth_pairings`) is extracted the same way.
 
-`-Dfukuii.secp256k1.backend=jvm` (or `FUKUII_SECP256K1_BACKEND=jvm`) turns the library off; it is then never loaded.
+The same library runs the BN254 precompiles (ecAdd, ecMul, ecPairing). Without it they run on fukuii's JVM code: the
+results are the same, and blocks that verify many zero-knowledge proofs take much longer. The startup log has a line for
+each: `secp256k1 public-key recovery runs on ...` and `BN254 precompiles run on ...`.
+
+`-Dfukuii.secp256k1.backend=jvm` and `-Dfukuii.bn254.backend=jvm` (or `FUKUII_SECP256K1_BACKEND=jvm` and
+`FUKUII_BN254_BACKEND=jvm`) turn off each use; with both, the library is never loaded.
 
 ---
 

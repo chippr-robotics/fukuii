@@ -524,6 +524,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Add
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
   }
 
@@ -555,6 +559,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Mul
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
   }
 
@@ -582,6 +590,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Pairing
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
   }
 
@@ -604,6 +616,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
     val ok = vm.run(buildContext(PrecompiledContracts.Bn128PairingAddr, ByteString(Hex.decode(generatorPair))))
     ok.error shouldBe None
     ok.returnData shouldEqual PrecompiledContracts.Bn128Pairing.positiveResult
+
+    PrecompiledContracts.Bn128Pairing.execJvm(ByteString(Hex.decode(pair * 2))) shouldBe None
+    PrecompiledContracts.Bn128Pairing.execJvm(ByteString(Hex.decode(generatorPair))) shouldBe
+      Some(PrecompiledContracts.Bn128Pairing.positiveResult)
   }
 
   test("BLAKE2bCompress") {
