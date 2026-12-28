@@ -469,7 +469,10 @@ private[actors] trait StorageResponseProcessing:
           emptyResponsesByTask.remove(key)
           parkForRootRefresh(task, s"$accountAttempts empty replies")
           parkedOne = true
-        else if attempts >= maxEmptyResponsesPerTask && decision != Decision.Full then
+        // With the root proven at this very state root the account is there, so an empty reply says the peer no longer
+        // holds the state: it is on its way to stateless, and the range waits for the next pivot (B-1255). An account
+        // no peer serves at any pivot still ends here, once its refreshes brought it no further.
+        else if attempts >= maxEmptyResponsesPerTask && decision == Decision.Exhausted then
           skipped += task
           log.warn(
             s"Skipping storage task after $attempts empty StorageRanges replies: " +

@@ -2314,7 +2314,9 @@ class StorageRangeCoordinatorSpec
       times: Int
   ): Unit =
     val peer = PeerTestHelpers.createTestPeer(peerId, testKit.createTestProbe[Any]().ref.toClassic)
-    batch.foreach(confirmRoot(impl, _))
+    // Refreshed at one state root after another without getting further: only then do empty replies give an account up.
+    for task <- batch; i <- 1 to com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh.MaxWithoutProgress do
+      impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(kec256(ByteString(s"state-$i")))) shouldBe empty
     (1 to times).foreach { i =>
       val response = StorageRanges(i, Seq.empty, Seq.empty)
       val job =

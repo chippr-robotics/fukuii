@@ -327,17 +327,14 @@ class SNAPFinalLiftCharacterizationSpec
     }
   }
 
-  it should "not roll in ByteCodeAndStorageSync once 80% of the storage contracts are done, and roll at 79%" taggedAs UnitTest in {
+  // B-1255: the roll stopped at 80% of the contracts, and the root left the serve window with the largest ones open.
+  it should "roll in ByteCodeAndStorageSync with all but one of the storage contracts done" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
     val snap = f.enterStorageResume()
     val network = Pivot + 97
     Using.resource(new SnapLogCapture) { log =>
       f.pollWith(snap, f.peersAt(height = network.toInt))
-      snap ! SNAPSyncController.ProgressStorageContracts(80, 100)
-      tick(f, snap)
-      log.contains(RollLine) shouldBe false
-
-      snap ! SNAPSyncController.ProgressStorageContracts(79, 100)
+      snap ! SNAPSyncController.ProgressStorageContracts(99, 100)
       tick(f, snap)
       log.contains(s"$RollLine: pivot=$Pivot network=$network age=97") shouldBe true
     }

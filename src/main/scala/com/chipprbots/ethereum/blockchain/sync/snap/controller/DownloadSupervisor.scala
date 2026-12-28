@@ -49,7 +49,6 @@ private[snap] trait DownloadSupervisorState:
   var lastBytecodeProgressMs: Long
   var lastStorageProgressMs: Long
   var storageStagnationRefreshAttempted: Boolean
-  var storageContractProgressPct: Double
   var bytecodesEstimatedTotal: Long
   var preservedRangeProgress: Map[ByteString, ByteString]
   var preservedAtPivotBlock: Option[BigInt]
@@ -532,8 +531,8 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
   /** A run of `commonSyncingArms` arms lifted into a class member (spec 016 lift before M11b, CQ-SNAP-016-32), bodies
     * unchanged: the progress reports, adjacent, in their original order: `ProgressBytecodesDownloaded`,
     * `ProgressStorageSlotsSynced` (both write a stagnation clock), `ProgressNodesHealed`, `ProgressAccountEstimate` and
-    * `ProgressStorageContracts` (writes `storageContractProgressPct`). `commonSyncingArms` delegates to it at the run's
-    * original position, so the arm order is unchanged.
+    * `ProgressStorageContracts`. `commonSyncingArms` delegates to it at the run's original position, so the arm order
+    * is unchanged.
     */
   private[snap] lazy val downloadProgressArms: PartialFunction[Command, Behavior[Command]] = {
     case ProgressBytecodesDownloaded(count) =>
@@ -560,7 +559,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
       Behaviors.same
 
     case ProgressStorageContracts(completed, total) =>
-      if total > 0 then storageContractProgressPct = completed.toDouble / total
       progressMonitor.updateStorageContracts(completed, total)
       if completed > 0 && total > 0 then
         val currentSlots = progressMonitor.getStorageSlotsSynced
