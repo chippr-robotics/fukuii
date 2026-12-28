@@ -1,0 +1,15 @@
+{
+  "kicker": "CHIPPR ROBOTICS · RELEASE",
+  "title": "fukuii",
+  "highlight": "v1.0.0",
+  "subtitle": "EVM client · ETC · Mordor · ETH · Sepolia · Hoodi",
+  "tiles": [
+    {"heading": "FASTER SYNC", "lines": ["Empty to head: Sepolia 3 h,", "Mordor 20 min"], "color": "green"},
+    {"heading": "AMSTERDAM READY", "lines": ["ETH mainnet fork scheduled:", "2027-01-26 14:40 UTC"], "color": "blue"},
+    {"heading": "DEEP ARCHIVE READS", "lines": ["State at any depth, from", "where the history begins"], "color": "purple"},
+    {"heading": "MCP SERVER", "lines": ["AI tools read your node;", "off by default"], "color": "orange"}
+  ],
+  "groundwork": {"heading": "READ FIRST", "lines": ["One resync needed;", "later releases upgrade", "in place"]},
+  "footer_left": "github.com/chippr-robotics/fukuii/releases/tag/v1.0.0",
+  "footer_right": "Scala 3.9 · JDK 25"
+}
