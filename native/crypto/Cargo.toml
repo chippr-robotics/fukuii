@@ -1,0 +1,32 @@
+[package]
+name = "fukuii-crypto"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Native cryptography for fukuii, called from the JVM through java.lang.foreign"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Measured against the JVM code and not wired in: see README.md.
+# secp256k1 recovery on libsecp256k1 (C): off until the binding is chosen (B-1069).
+secp256k1 = ["dep:secp256k1"]
+candidates = ["dep:keccak-asm", "dep:p256"]
+
+[dependencies]
+ark-bn254 = { version = "0.5", default-features = false, features = ["curve"] }
+ark-ec = { version = "0.5", default-features = false }
+ark-ff = { version = "0.5", default-features = false }
+keccak-asm = { version = "0.1", default-features = false, optional = true }
+secp256k1 = { version = "0.31", default-features = false, features = ["std", "recovery", "global-context-less-secure"], optional = true }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"], optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# catch_unwind at the C boundary needs unwinding: a panic that reaches the JVM aborts the node.
+panic = "unwind"
+overflow-checks = false
