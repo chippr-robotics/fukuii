@@ -3,7 +3,7 @@
 
 **Read before upgrading**
 • **ETH mainnet: be synced on 1.0.0 before 2027-01-26 14:40 UTC.** Amsterdam activates then, and 0.16.0 stops following the chain.
-• SNAP sync is now on by default on ETH mainnet, Sepolia and Hoodi. Remove `do-snap-sync = false` from your config if you set it.
+• SNAP sync is now on by default on ETH mainnet, Sepolia and Hoodi. Remove `do-snap-sync = false` from your config, unless you want an archive from genesis.
 • An old data directory is refused and left unchanged. Delete its `rocksdb` folder; keep `node.key` and the keystore.
 • With a consensus client, update that too. Lighthouse needs v9.0.0 or later before 2027-01-07.
 • ETC and Mordor: no fork is scheduled.
