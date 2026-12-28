@@ -1,11 +1,18 @@
 //! EIP-196 and EIP-197 on arkworks. Every check the EIPs ask for is made here: a coordinate at or above the field
 //! modulus, a point off the curve and a G2 point outside the subgroup are errors, and (0, 0) is the point at infinity.
 use ark_bn254::{g1, Bn254, Fq, Fq2, Fr, G1Affine, G1Projective, G2Affine};
-use ark_ec::{pairing::Pairing, scalar_mul::glv::GLVConfig, AffineRepr, CurveGroup};
+use ark_ec::{
+    pairing::{MillerLoopOutput, Pairing},
+    scalar_mul::glv::GLVConfig,
+    AffineRepr, CurveGroup,
+};
 use ark_ff::{BigInt, BigInteger, One, PrimeField, Zero};
 
 pub const G1: usize = 64;
 pub const PAIR: usize = 192;
+
+/// Pairs prepared at a time. A prepared pair takes about 20 KB, so an input of any length needs little over 1 MB.
+const BATCH: usize = 64;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Error {
@@ -110,16 +117,28 @@ pub fn pairing(input: &[u8]) -> Result<bool, Error> {
     if !input.len().is_multiple_of(PAIR) {
         return Err(Error::Length);
     }
-    let n = input.len() / PAIR;
-    let (mut ps, mut qs) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    for pair in input.chunks_exact(PAIR) {
-        let (p, q) = (g1_point(&pair[..64])?, g2_point(&pair[64..])?);
-        if !p.is_zero() && !q.is_zero() {
-            ps.push(p);
-            qs.push(q);
+    let mut product = None;
+    for batch in input.chunks(PAIR * BATCH) {
+        let (mut ps, mut qs) = (Vec::with_capacity(BATCH), Vec::with_capacity(BATCH));
+        for pair in batch.chunks_exact(PAIR) {
+            let (p, q) = (g1_point(&pair[..64])?, g2_point(&pair[64..])?);
+            if !p.is_zero() && !q.is_zero() {
+                ps.push(p);
+                qs.push(q);
+            }
+        }
+        if !ps.is_empty() {
+            let f = Bn254::multi_miller_loop(ps, qs).0;
+            product = Some(product.map_or(f, |p| p * f));
         }
     }
-    Ok(ps.is_empty() || Bn254::multi_pairing(ps, qs).0.is_one())
+    Ok(match product {
+        None => true,
+        Some(f) => Bn254::final_exponentiation(MillerLoopOutput(f))
+            .expect("a Miller loop's output is not zero")
+            .0
+            .is_one(),
+    })
 }
 
 #[cfg(test)]
@@ -185,6 +204,23 @@ mod tests {
             ])),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn the_product_runs_over_every_batch() {
+        let (p, q) = (point(G1Affine::generator()), twist(G2Affine::generator()));
+        let minus = point(-G1Affine::generator());
+        for n in [BATCH - 1, BATCH, BATCH + 1, 2 * BATCH, 3 * BATCH + 5] {
+            // n times (G, Q), then n times (-G, Q): a batch alone does not hold
+            let mut all = vec![(&p[..], &q[..]); n];
+            all.extend(vec![(&minus[..], &q[..]); n]);
+            assert_eq!(pairing(&pairs(&all)), Ok(true), "{n}");
+            assert_eq!(pairing(&pairs(&all[1..])), Ok(false), "{n}");
+            // a batch of nothing but infinity, and a bad pair in the last one
+            all.extend(vec![(&[0; 64][..], &q[..]); BATCH]);
+            assert_eq!(pairing(&pairs(&all)), Ok(true), "{n}");
+            assert!(pairing(&[pairs(&all[..2 * n]), [1; 192].to_vec()].concat()).is_err());
+        }
     }
 
     #[test]

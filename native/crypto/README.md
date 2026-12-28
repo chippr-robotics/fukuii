@@ -19,8 +19,8 @@ so a fault in one of those is not also ours. gnark stays the oracle in the tests
 
 sbt puts this host's `target/release` build into fukuii's jar, and any other platform's from `dist/<os>-<arch>/`
 (`linux`, `macos` or `windows`; `x86_64` or `aarch64`). `-Dfukuii.crypto.library=<file>` overrides it. With
-`FUKUII_NATIVE_CRYPTO_REQUIRED=1` the tests fail, not skip, when it is missing. Release builds for the other platforms are
-not set up yet.
+`FUKUII_NATIVE_CRYPTO_REQUIRED=1` the tests fail, not skip, when it is missing. No release build carries the library
+yet, on any platform: the jar, the packages and the Docker images run the JVM code until that is set up.
 
 ## Rules at the boundary
 
@@ -30,6 +30,7 @@ not set up yet.
 - Some faults stop the process, as they would in any native library: an allocation failure, a stack overflow, and
   libsecp256k1's own error callbacks (an internal consistency failure). They never give a wrong result.
 - Downcalls are ordinary, not `Linker.Option.critical`: a critical call holds off garbage collection while it runs.
+- Memory: a pairing prepares 64 pairs at a time, so an input of any length needs little over 1 MB beside its own bytes.
 - Stack: a mul, a recovery and a 300-pair check all ran on a 144 KB thread. The EVM's threads have 16 MiB.
 - The portable build uses no ADX or BMI2 code, since arkworks picks that when it is compiled, not when it runs.
 

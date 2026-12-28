@@ -62,6 +62,32 @@ class Bn254BackendSpec extends AnyFlatSpec with Matchers:
     pairings.map(Bn128Pairing.execJvm(_)).distinct should have size 3
   }
 
+  it should "take the library's verdict, a rejection too, without asking the JVM code" taggedAs (UnitTest, VMTest) in {
+    val said = Array.fill[Byte](64)(7)
+    val answers = new Operations:
+      def ecAdd(input: Array[Byte]): Option[Array[Byte]] = Some(said)
+      def ecMul(input: Array[Byte]): Option[Array[Byte]] = None
+      def ecPairing(input: Array[Byte]): Option[Boolean] = Some(false)
+    val native = Guarded(Some(answers), _ => fail("nothing failed"))
+    Bn128Add.exec(adds.head, native) shouldBe Some(ByteString(said))
+    Bn128Mul.exec(muls.head, native) shouldBe None
+    Bn128Pairing.exec(ByteString.empty, native) shouldBe Some(ByteString(new Array[Byte](32)))
+  }
+
+  it should "agree with the JVM code on inputs of every length" taggedAs (UnitTest, VMTest) in {
+    val rnd = new scala.util.Random(872)
+    val native = Bn254Backend.guarded
+    // a valid input cut or filled at each length: padding, `take` and the 192-byte rule decide the outcome
+    val (addition, multiplication) = (bytes(g + g + "ab" * 140), bytes(g + word(77) + "cd" * 170))
+    for n <- 0 to 260 do
+      withClue(s"$n bytes: ") {
+        Bn128Add.exec(addition.take(n), native) shouldBe Bn128Add.execJvm(addition.take(n))
+        Bn128Mul.exec(multiplication.take(n), native) shouldBe Bn128Mul.execJvm(multiplication.take(n))
+        val any = ByteString(rnd.nextBytes(n))
+        Bn128Pairing.exec(any, native) shouldBe Bn128Pairing.execJvm(any)
+      }
+  }
+
   it should "run on the JVM code when there is no library" taggedAs (UnitTest, VMTest) in
     sameAsJvm(Guarded(None, _ => fail("nothing was called")))
 

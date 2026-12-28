@@ -74,6 +74,13 @@ object Bn254Backend:
       "1014772f57bb9742735191cd5dcfe4ebbc04156b6878a0a7c9824f32ffb66e8506064e784db10e9051e52826e192715e8d7e478cb09a5e0012defa0694fbc7f5" +
         "021e2335f3354bb7922ffcc2f38d3323dd9453ac49b55441452aeaca147711b2058e1d5681b5b9e0074b0f9c8d2c68a069b920d74521e79765036d57666c5597"
 
+    /** (2^256 - 1) G: a scalar with a quotient of 5 by r. */
+    val AllOnesG: String =
+      "2f588cffe99db877a4434b598ab28f81e0522910ea52b45f0adaa772b2d5d35212f42fa8fd34fb1b33d8c6a718b6590198389b26fc9d8808d971f8b009777a97"
+
+    /** Q with p added to the imaginary part of x: the point itself to a library that reduces. */
+    val QPlusP: String = word(BigInt(Q.take(64), 16) + P) + Q.drop(64)
+
     /** On the twist, of order 10069: outside the subgroup. */
     val SmallOrder: String =
       "1f1939a35248c05963dc28c492bd5496d0ee07203ed62a4646610343b7f519d1163b1e6d53c2b9384d7a50f52db7a5f3089a85d87695f7b4f0dfb367204e3d74" +
@@ -91,6 +98,7 @@ object Bn254Backend:
       ("2 G", _.ecMul, G + word(2), Some(TwoG)),
       ("(r + 2) G", _.ecMul, G + word(R + 2), Some(TwoG)),
       ("(r - 1) G", _.ecMul, G + word(R - 1), Some(MinusG)),
+      ("(2^256 - 1) G", _.ecMul, G + "f" * 64, Some(AllOnesG)),
       ("mul off the curve", _.ecMul, word(1) + word(1) + word(0), None),
       ("mul with y = p + 2", _.ecMul, word(1) + word(P + 2) + word(1), None)
     )
@@ -100,6 +108,7 @@ object Bn254Backend:
       ("four pairs that do not", FourPairs, Some(false)),
       ("a point outside the subgroup beside infinity", G + Q + Infinity + SmallOrder, None),
       ("a G2 coordinate = p", G + word(P) + word(0) * 3, None),
+      ("a G2 coordinate + p", G + QPlusP + MinusG + Q, None),
       ("a cut pair", G + Q + "00", None)
     )
 
