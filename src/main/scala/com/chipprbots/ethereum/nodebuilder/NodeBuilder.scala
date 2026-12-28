@@ -1714,7 +1714,8 @@ trait FukuiiServiceBuilder:
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & NetworkPeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder &
     BlockchainBuilder & BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder &
-    MiningBuilder & InstanceConfigProvider =>
+    MiningBuilder & InstanceConfigProvider & PendingTransactionsManagerBuilder & EthInfoServiceBuilder &
+    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder =>
 
   /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
     * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
@@ -1742,7 +1743,15 @@ trait McpServiceBuilder:
     nodeStatusHolder,
     storagesInstance.storages.transactionMappingStorage,
     mcpStratum,
-    Some(networkPeerManager)
+    Some(networkPeerManager),
+    new com.chipprbots.ethereum.jsonrpc.mcp.McpRpc.Node(
+      instanceConfig.role,
+      pendingTransactionsManager,
+      ethInfoService,
+      ethTxService,
+      ethBlocksService,
+      ethFilterService
+    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds))
   )(using classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:

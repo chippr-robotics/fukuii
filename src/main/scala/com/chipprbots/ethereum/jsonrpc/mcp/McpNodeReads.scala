@@ -30,6 +30,7 @@ import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.forkbanner.ForkBanner
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.CanonicalTxLookup
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.StateRead
@@ -116,7 +117,7 @@ object McpNodeReads:
       deps.peerManager.askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
     )
 
-  private def unanswered[A](who: String)(ask: IO[A])(implicit timeout: Timeout): IO[A] =
+  def unanswered[A](who: String)(ask: IO[A])(implicit timeout: Timeout): IO[A] =
     ask.handleErrorWith { e =>
       IO(log.debug("MCP read: the {} did not answer", who, e)) *>
         IO.raiseError(
@@ -209,11 +210,31 @@ object McpNodeReads:
       case Hash32(digits)        => reader.getBlockHeaderByHash(BlockHash(ByteString(Hex.decode(digits))))
       case HexNumber(digits)     => reader.getBlockHeaderByNumber(BigInt(digits, 16))
       case DecimalNumber(digits) => reader.getBlockHeaderByNumber(BigInt(digits))
-      case _ =>
-        throw new McpArgumentError(
-          s"not a block: ${McpStratumTools.clean(block, 80)}. Give 'latest', 'earliest', a number (decimal or 0x hex) " +
-            "or a 32-byte hash"
-        )
+      case _                     => notABlock(block)
+
+  private def notABlock(block: String): Nothing =
+    throw new McpArgumentError(
+      s"not a block: ${McpStratumTools.clean(block, 80)}. Give 'latest', 'earliest', a number (decimal or 0x hex) " +
+        "or a 32-byte hash"
+    )
+
+  /** The block `block` names, as the JSON-RPC methods take it; whether the node has it is theirs to say. */
+  def blockParam(block: String): BlockParam = block.trim.toLowerCase match
+    case "" | "latest"         => BlockParam.Latest
+    case "earliest"            => BlockParam.Earliest
+    case Hash32(digits)        => BlockParam.WithHash(ByteString(Hex.decode(digits)))
+    case HexNumber(digits)     => BlockParam.WithNumber(BigInt(digits, 16))
+    case DecimalNumber(digits) => BlockParam.WithNumber(BigInt(digits))
+    case _                     => notABlock(block)
+
+  /** The number of the block `block` names; a hash must be one of the canonical chain. */
+  def blockNumber(deps: McpDependencies, block: String): BigInt = blockParam(block) match
+    case BlockParam.WithNumber(n) => n
+    case _ =>
+      header(deps, block)
+        .filter(h => deps.blockchainReader.getBlockHeaderByNumber(h.number.value).exists(_.hash == h.hash))
+        .map(_.number.value)
+        .getOrElse(throw new McpArgumentError(s"no such block in the chain: ${McpStratumTools.clean(block, 80)}"))
 
   private val Hash32 = "(?:0x)?([0-9a-f]{64})".r
   private val HexNumber = "0x([0-9a-f]{1,16})".r
@@ -280,11 +301,14 @@ object McpNodeReads:
   /** An account at the best block: `account` is None for an address the state has nothing at. */
   final case class AccountView(address: Address, block: BigInt, account: Option[Account])
 
+  /** The 20-byte address, or a refusal. */
+  def address(text: String): Address = text.trim match
+    case Address20(digits) => Address(ByteString(Hex.decode(digits)))
+    case _ =>
+      throw new McpArgumentError(s"not an address: ${McpStratumTools.clean(text, 80)} (expected 20 bytes of hex)")
+
   def account(deps: McpDependencies, text: String): AccountView =
-    val address = text.trim match
-      case Address20(digits) => Address(ByteString(Hex.decode(digits)))
-      case _ =>
-        throw new McpArgumentError(s"not an address: ${McpStratumTools.clean(text, 80)} (expected 20 bytes of hex)")
+    val address = McpNodeReads.address(text)
     try
       // in a scope of reads (spec 018, B-238): the disk may have moved past the best block read here
       StateRead.scoped {
@@ -321,6 +345,13 @@ object McpNodeReads:
         .filter(n => n >= min && n <= max)
         .getOrElse(throw new McpArgumentError(s"$key must be an integer from $min to $max"))
     }
+
+  /** Argument `key` as a list, empty where it is not given. */
+  def list(args: Option[JValue], key: String): List[JValue] =
+    args.fold[JValue](JNothing)(_ \ key) match
+      case JNothing | JNull => Nil
+      case JArray(items)    => items
+      case _                => throw new McpArgumentError(s"$key must be an array")
 
   def flag(args: Option[JValue], key: String): Boolean =
     args.fold[JValue](JNothing)(_ \ key) match

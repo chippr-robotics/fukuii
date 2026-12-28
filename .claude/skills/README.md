@@ -15,7 +15,7 @@ gates, instead of improvising one-off commands.
 
 | Form | Fukuii has | Good for |
 | :--- | :--- | :--- |
-| **Tools** (atomic calls) | JSON-RPC `admin_*`/`eth_*`/`miner_*`/`pool_*`, MCP tools (12 on every chain; on ETC 14 more, 5 of them opt-in miner writes), `fukuii cli` | One deterministic operation |
+| **Tools** (atomic calls) | JSON-RPC `admin_*`/`eth_*`/`miner_*`/`pool_*`, MCP tools (17 on every chain; on ETC 14 more, 5 of them opt-in miner writes), `fukuii cli` | One deterministic operation |
 | **Runbooks** (prose) | `docs/runbooks/`, `docs/operations/` | Human reading, reference depth |
 | **Skills** (this dir) | — | Multi-step *workflows* that orchestrate tools + judgement + safety gates, loaded on demand |
 

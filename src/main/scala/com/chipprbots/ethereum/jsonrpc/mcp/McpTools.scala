@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import org.apache.pekko.util.ByteString
 import org.apache.pekko.util.Timeout
 
 import cats.effect.IO
@@ -20,6 +21,10 @@ import com.chipprbots.ethereum.utils.NetworkType
 private object Schema:
   def apply(required: List[String], properties: (String, JValue)*): JValue =
     ("type" -> "object") ~ ("properties" -> JObject(properties.toList)) ~ ("required" -> required)
+
+  /** An array whose items may be of any type. */
+  def list(description: String): JValue =
+    ("type" -> "array") ~ ("items" -> JObject()) ~ ("description" -> description)
 
   def prop(kind: String, description: String): JValue = ("type" -> kind) ~ ("description" -> description)
 
@@ -265,8 +270,8 @@ object GetBlockTool:
 object GetTransactionTool:
   val name = "get_transaction"
   val description: Some[String] = Some(
-    "A mined transaction by hash: its block, sender, recipient, value, nonce, gas and whether it succeeded. A pending " +
-      "transaction is not found"
+    "A transaction by hash: its block, sender, recipient, value, nonce, gas and whether it succeeded; or that it still " +
+      "waits in this node's pool"
   )
 
   val inputSchema: JValue =
@@ -275,6 +280,7 @@ object GetTransactionTool:
   def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO {
     val hash = McpNodeReads.txHash(McpNodeReads.required(args, "hash"))
     McpNodeReads.transaction(deps, hash) match
+      case None => waiting(hash, deps)
       case Some(t) =>
         val status = t.succeeded match
           case Some(true)                  => "success"
@@ -282,7 +288,7 @@ object GetTransactionTool:
           case None if t.gasUsed.isDefined => "not recorded (before EIP-658)"
           case None                        => "unknown (this node does not hold the receipt)"
         val to = t.to.fold(if t.creates then "none (creates a contract)" else "none")(_.toString)
-        s"""Transaction Found:
+        IO.pure(s"""Transaction Found:
           |  Hash: ${McpNodeReads.hex(t.hash)}
           |  Block Number: ${t.header.number}
           |  Block Hash: ${McpNodeReads.hex(t.header.hash.value)}
@@ -296,9 +302,24 @@ object GetTransactionTool:
           |  Gas Limit: ${t.gasLimit}
           |  Gas Used: ${t.gasUsed.fold("unknown")(_.toString)}
           |  Input: ${t.inputBytes} bytes
-          |  Logs: ${t.logs.fold("unknown")(_.toString)}""".stripMargin
-      case None => s"Transaction not found: ${McpNodeReads.hex(hash)}"
-  }
+          |  Logs: ${t.logs.fold("unknown")(_.toString)}""".stripMargin)
+  }.flatten
+
+  /** A transaction in no block here: in the pool, in neither, or not in a block and the pool not read. */
+  private def waiting(hash: ByteString, deps: McpDependencies): IO[String] =
+    val absent = s"Transaction not found: ${McpNodeReads.hex(hash)}"
+    if deps.rpc.refusal("txpool_status").isDefined then
+      IO.pure(s"$absent. It is in no block here; this node has no transaction pool to look in")
+    else
+      deps.rpc.pool.attempt.map {
+        case Right(pool) =>
+          pool
+            .find(_.stx.tx.hash.value == hash)
+            .fold(absent)(p =>
+              s"Transaction Pending (in this node's pool, in no block yet):\n  ${GetTxPoolTool.line(p)}"
+            )
+        case Left(e) => s"$absent. It is in no block here; its pool could not be read (${e.getMessage})"
+      }
 
 object GetAccountTool:
   val name = "get_account"
@@ -497,6 +518,11 @@ object McpToolRegistry:
     read(GetBlockTool.name, GetBlockTool.description, Some(GetBlockTool.inputSchema)),
     read(GetTransactionTool.name, GetTransactionTool.description, Some(GetTransactionTool.inputSchema)),
     read(GetAccountTool.name, GetAccountTool.description, Some(GetAccountTool.inputSchema)),
+    read(GetGasPriceTool.name, GetGasPriceTool.description),
+    read(GetTxPoolTool.name, GetTxPoolTool.description, Some(GetTxPoolTool.inputSchema)),
+    read(GetLogsTool.name, GetLogsTool.description, Some(GetLogsTool.inputSchema)),
+    read(CallContractTool.name, CallContractTool.description, Some(CallContractTool.inputSchema)),
+    read(EstimateGasTool.name, EstimateGasTool.description, Some(EstimateGasTool.inputSchema)),
     read(CheckChainLinksTool.name, CheckChainLinksTool.description, Some(CheckChainLinksTool.inputSchema)),
     read(ConvertUnitsTool.name, ConvertUnitsTool.description, Some(ConvertUnitsTool.inputSchema))
   )
@@ -544,6 +570,11 @@ object McpToolRegistry:
       case GetBlockTool.name         => GetBlockTool.execute(arguments, deps)
       case GetTransactionTool.name   => GetTransactionTool.execute(arguments, deps)
       case GetAccountTool.name       => GetAccountTool.execute(arguments, deps)
+      case GetGasPriceTool.name      => GetGasPriceTool.execute(deps)
+      case GetTxPoolTool.name        => GetTxPoolTool.execute(arguments, deps)
+      case GetLogsTool.name          => GetLogsTool.execute(arguments, deps)
+      case CallContractTool.name     => CallContractTool.execute(arguments, deps)
+      case EstimateGasTool.name      => EstimateGasTool.execute(arguments, deps)
       case CheckChainLinksTool.name  => CheckChainLinksTool.execute(arguments, deps)
       case ConvertUnitsTool.name     => ConvertUnitsTool.execute(arguments)
       case GetEtcEmissionTool.name   => GetEtcEmissionTool.execute(deps)

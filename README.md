@@ -393,7 +393,6 @@ See [Operations Runbooks](docs/runbooks/README.md) for complete operational docu
 
 **Node operators**
 - Enhanced RPC compatibility audit against reference client test suites
-- More MCP tools: transaction pool, logs, contract calls *(planned)*
 
 **Architecture**
 - fukuii-core / fukuii-env architectural split enabling Orbita sidechain support *(planned)*

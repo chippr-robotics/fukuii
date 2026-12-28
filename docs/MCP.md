@@ -101,8 +101,13 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions` | The header, and on request up to 200 transaction hashes |
-| `get_transaction` | `hash` | A mined transaction: block, sender, recipient, value, nonce, gas, status, log count |
+| `get_transaction` | `hash` | A mined transaction: block, sender, recipient, value, nonce, gas, status, log count; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
+| `get_gas_price` | | Suggested gas price and tip, the next base fee where the chain has one, blob gas on Ethereum, how full recent blocks were |
+| `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
+| `get_logs` | `address`, `event`, `indexed`, `from_block`, `to_block`, `before_log`, `limit`: 1 to 200, default 25 | Event logs, newest first, decoded where the event's declaration is given |
+| `call_contract` | `to`, `function`, `args`, `data`, `from`, `value`, `block` | What a contract's function returns, decoded. Nothing is sent |
+| `estimate_gas` | as `call_contract` | The gas a transfer or call needs, and its cost |
 | `check_chain_links` | `depth`: 1 to 1000, default 20 | Whether recent canonical blocks are all present and linked |
 | `convert_units` | `value`, `from_unit`, `to_unit` | Exact conversion between wei, gwei and whole coins |
 
@@ -127,7 +132,40 @@ ETC and Mordor only:
 the canonical chain consistent, and the node keeps no record of it for these tools.
 
 Every tool is read-only except the five miner writes, which are refused unless you opt in (below). The tools do not read
-the node's logs, metrics, transaction pool or contract state, and send no transactions.
+the node's logs or metrics, and sign or send no transactions.
+
+### Reading contracts and logs
+
+A caller names a function or an event, and the node does the ABI work: the selector, the arguments, the answer.
+
+```json
+{
+  "name": "call_contract",
+  "arguments": {
+    "to": "0x...",
+    "function": "balanceOf(address)(uint256)",
+    "args": ["0x..."]
+  }
+}
+```
+
+- `function` is the name, the argument types, then what it returns; a Solidity declaration works too. Without what it
+  returns the answer is raw hex. All ABI types but fixed-point numbers are supported, with tuples written in parentheses.
+- Give large numbers as decimal strings, `bytes` as `0x` hex, arrays and tuples as JSON arrays. `data` takes ready call
+  data in place of `function` and `args`.
+- The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.
+- For logs, give the event as Solidity declares it, with `indexed`:
+  `Transfer(address indexed from, address indexed to, uint256 value)`. `indexed` takes values for those parameters in
+  order, `null` for any. An event's 32-byte topic hash works too, without decoding.
+
+Limits: a call runs with the node's `eth_call` gas cap. One `get_logs` call covers at most 10,000 blocks, 100 when it
+names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
+has `limit` logs or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an estimate that takes over 15 s is
+given up.
+
+These tools answer as the JSON-RPC methods they stand for do (`eth_call`, `eth_getLogs`, `txpool_*`), so a node whose role
+does not serve the method refuses the tool. They need only `mcp`: granting it grants these reads, also on a listener that
+does not serve `eth` or `txpool`.
 
 An argument a tool does not take is refused, not ignored. A tool that cannot answer (a bad argument, state not synced yet, an actor that did not reply) returns `isError: true`
 with the reason. A block or transaction the node does not have is an ordinary answer that says so.
@@ -233,7 +271,8 @@ The prompts take no arguments. Each names the tools to call and says what the to
 ## Security
 
 `mcp` shows peer addresses, and with stratum enabled what the `pool` namespace shows: miner login addresses, worker
-names, and the managed miners' pool URLs and users. Treat it as you treat `pool`.
+names, and the managed miners' pool URLs and users. Treat it as you treat `pool`. It also runs
+contract calls and log searches for its caller, as `eth` does, and shows the transaction pool.
 
 - **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
   `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs
@@ -246,14 +285,15 @@ names, and the managed miners' pool URLs and users. Treat it as you treat `pool`
 - **Rate limit.** `fukuii.network.rpc.http.rate-limit` (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve `mcp` on IPC or on a
   listener without it.
-- **Text from others.** Peer client names, miner names and block extra data come from other parties. The server shows
+- **Text from others.** Peer client names, miner names, block extra data, and what a contract returns, logs or
+  reverts with come from other parties. The server shows
   control characters as `?` and cuts long fields, but the text still reaches the model: do not give an agent that reads
   it unattended access to anything destructive.
 
 ## Source
 
 `src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
-`McpProtocol.scala` (method names and revisions), `McpStateless.scala` (the `2026-07-28` revision), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
+`McpProtocol.scala` (method names and revisions), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
 `McpPrompts.scala` and `McpNodeReads.scala` (the reads they share). The `/mcp` route is in
 `server/http/JsonRpcHttpServer.scala`.
 
