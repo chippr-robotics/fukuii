@@ -57,11 +57,17 @@ and then compares with it copies it first. The contract is
 A new instruction whose only effect is on the stack and the pc mixes in `StackOnlyOp`. One that can halt
 after `execute`'s checks (as JUMP can) calls the mutator on its non-error arm only, and is then a new caller:
 `LivePcGasRatchetSpec` lists the callers from the compiled classes and fails on a new one until it is added
-there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge. An instruction with a
-state-gas charge (EIP-8037) can never be one: `execute` rebuilds from the pre-instruction state on that arm.
+there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge. A stack-only instruction can
+never have a state-gas charge (EIP-8037): `execute` rebuilds from the pre-instruction state on that arm.
+
+An instruction that also touches memory, storage, logs or the warm sets and then moves to the next byte mixes in
+`InPlaceStepOp` (B-1268): its `effect` returns the state it was given or a copy, and the step and the charge are
+assigned on that. Its rules are contract section 5b. `LivePcGasRatchetSpec` names every such instruction, so adding
+the trait to one more needs the same review.
 
 `StepDigestGoldenSpec` holds every instruction to what it did before spec 039: per-step and final-state
-digests of 711 programs on fifteen chains (6,070 rows; 677 and 5,959 before S2's and S3's rows). It is the check to run after any change to `execute` or an
+digests of 724 programs on sixteen chains (6,526 rows). B-1268 added 456, recorded on the v1.0.0 code before its
+change; a row for a new case is always recorded on the code before the change. It is the check to run after any change to `execute` or an
 instruction; `ExecPathEquivalenceSpec` shares `execute` between the two loops it compares and cannot see
 such a defect. The table is never regenerated to make a change pass.
 

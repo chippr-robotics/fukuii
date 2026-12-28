@@ -421,7 +421,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
           val traced = tracer.isDefined || state.env.tracer.isDefined
           val before = if traced then state.withStack(state.stack.snapshot()) else state
-          // Spec 039 S1 (contracts/live-pc-gas.md §4): an instruction that only changes the stack advances `pc` and
+          // Spec 039 S1 (contracts/live-pc-gas.md §4): many instructions advance `pc` and
           // `gas` on `state` itself and returns it, so the two log lines below take both from here. `before`, when
           // traced, is a copy and keeps its own.
           val pcBefore = state.pc

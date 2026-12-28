@@ -390,6 +390,8 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
       // runs, so the non-frame path pays nothing.
       val frameSlot: Option[(Address, BigInt)] =
         if stateGas.signum != 0 && state.env.frameTx.isDefined then stateGasSlot(state) else None
+      // read before the instruction: one that steps in place (InPlaceStepOp) moves the `pc` of the state it is given
+      val pcBefore = state.pc
       val executed = execAndSpendGas(state, gas)
       // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
       // BoxesRunTime's numeric equality on every instruction. Same outcomes.
@@ -402,7 +404,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
         // measured `tx-emit-*` case: the execution component is affordable, GAS_STORAGE_SET is not, and
         // the transaction consumes its whole limit having written nothing.
         state.stack.rollback()
-        state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
+        state.copy(gas = 0, pc = pcBefore, opcodeGasCost = gas).withError(OutOfGas)
       else
         // The charge is met: the checkpoint this step armed is not needed (beacon B3). Disarmed here so that no
         // later rollback can restore it.
@@ -486,10 +488,11 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
 
   /** Runs the instruction and charges its execution gas: `exec(state).spendGas(gas)`.
     *
-    * [[StackOnlyOp]], JUMP, JUMPI and the EIP-8024 instructions override this to reach the very same `pc` and gas with
-    * no new state: they advance both on `state` and return it (spec 039 S1, `ProgramState.advanceInPlace`). The
-    * composed form copies the 28-field `ProgramState` twice per step, `step`/`goto` then `spendGas`, and on the stack
-    * and arithmetic instructions those copies were the largest single cost of interpretation.
+    * [[StackOnlyOp]], [[InPlaceStepOp]], JUMP, JUMPI and the EIP-8024 instructions override this to reach the very same
+    * `pc` and gas with no new state: they advance both on `state` and return it (spec 039 S1,
+    * `ProgramState.advanceInPlace`). The composed form copies the 28-field `ProgramState` twice per step, `step`/`goto`
+    * then `spendGas`, and on the stack and arithmetic instructions those copies were the largest single cost of
+    * interpretation.
     */
   protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
@@ -598,15 +601,18 @@ sealed trait StackOnlyOp:
   *
   * `effect` returns the state it was given when it changed only the stack, the memory or the access recorder (all live
   * already), and a copy when it changed an immutable member; either way with the `pc` and gas from before the
-  * instruction. An effect that can carry a state-gas charge returns a copy, for `OpCode.execute` rebuilds from the
-  * state before the instruction when that charge cannot be met. A halted state keeps its `pc`.
+  * instruction. A halted state is a copy and keeps its `pc`; the state the effect was given keeps its `pc` and gas.
+  * Only SSTORE can carry a state-gas charge: its effect writes storage and so returns a copy, from which
+  * `OpCode.execute` can still go back to the state before the instruction when that charge cannot be met.
+  *
+  * `LivePcGasRatchetSpec` lists every instruction that has this trait and `InPlaceInstructionSpec` runs each one.
   */
 sealed trait InPlaceStepOp:
   self: OpCode =>
 
   protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S]
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  final protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val next = effect(state)
     if next.halted then next else next.step()
 

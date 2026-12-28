@@ -498,6 +498,136 @@ private[vm] object StepDigestPrograms:
     }
   )
 
+  // ── The instructions that step in place after an effect of their own (B-1268) ────────────────────────────────────
+
+  private val Nobody: Address = Address(0xdead)
+
+  /** Each of them on every chain that has it, with the first access to an account or slot and the second. GAS after
+    * each pair, so the charge of either is in the final stack too.
+    */
+  private val effects: Seq[Case] = Seq(
+    Case(
+      "accounts read twice",
+      asm(
+        for
+          op <- Seq(BALANCE, EXTCODESIZE)
+          account <- Seq(Reader, Nobody)
+          code <- push(account) ++ ops(op) ++ push(account) ++ ops(op, GAS)
+        yield code
+      )
+    ) { s =>
+      s.error shouldBe None
+      s.stack.size shouldBe 12
+      // the last three: Nobody's code size twice, then GAS on top
+      s.stack.toSeq.slice(1, 3) shouldBe Seq(UInt256.Zero, UInt256.Zero)
+      s.stack.toSeq.slice(4, 6).exists(_.isZero) shouldBe false
+    },
+    Case("a slot read twice", on(SLOAD, SetSlot) ++ on(SLOAD, SetSlot) ++ asm(ops(GAS))) { s =>
+      s.error shouldBe None
+      s.stack.toSeq.drop(1).map(_.toBigInt) shouldBe Seq[BigInt](9, 9)
+    },
+    Case(
+      "BLOCKHASH of the parent, of the block and past it",
+      asm(Seq(1, 0, 2).flatMap { back =>
+        if back == 2 then ops(PUSH1, 1, NUMBER, ADD, BLOCKHASH) else ops(PUSH1, back, NUMBER, SUB, BLOCKHASH)
+      })
+    )(completes),
+    Case(
+      "MSTORE8 at the edges of a word",
+      on(MSTORE8, 0, 0x1ff) ++ on(MSTORE8, 31, 2) ++ on(MSTORE8, 32, 3) ++ on(MLOAD, 0) ++ asm(ops(MSIZE, GAS))
+    ) { s =>
+      s.error shouldBe None
+      s.stack.toSeq.drop(1).map(_.toBigInt) shouldBe Seq[BigInt](64, (BigInt(0xff) << 248) + 2)
+    },
+    Case(
+      "a log of every width",
+      on(MSTORE, 0, two(255) + 9) ++ on(LOG0, 0, 32) ++ on(LOG1, 1, 31, 1) ++ on(LOG2, 0, 0, 1, 2) ++
+        on(LOG3, 31, 2, 1, 2, 3) ++ on(LOG4, 64, 5, 1, 2, 3, 4) ++ asm(ops(MSIZE, GAS))
+    ) { s =>
+      s.error shouldBe None
+      s.logs.map(_.logTopics.size) shouldBe Vector(0, 1, 2, 3, 4)
+      s.stack.toSeq(1).toBigInt shouldBe BigInt(96)
+    },
+    Case(
+      "code hashes read twice",
+      asm(
+        for
+          account <- Seq(Reader, Nobody)
+          code <- push(account) ++ ops(EXTCODEHASH) ++ push(account) ++ ops(EXTCODEHASH, GAS)
+        yield code
+      ),
+      _.has(EXTCODEHASH)
+    ) { s =>
+      s.error shouldBe None
+      s.stack.toSeq.slice(1, 3) shouldBe Seq(UInt256.Zero, UInt256.Zero)
+      s.stack.toSeq.slice(4, 6).exists(_.isZero) shouldBe false
+    },
+    Case(
+      "hashes of recent blocks",
+      asm(Seq(1, 256, 257).flatMap(back => push(back) ++ ops(NUMBER, SUB, BLOCKHASH))),
+      prepare = c => c.copy(world = c.world.copy(numberOfHashes = u(two(60))))
+    ) { s =>
+      s.error shouldBe None
+      s.stack.toSeq.map(_.isZero) shouldBe Seq(true, false, false)
+    },
+    Case(
+      "call data loaded and copied",
+      on(CALLDATALOAD, 0) ++ on(CALLDATALOAD, 20) ++ on(CALLDATACOPY, 3, 5, 40) ++ on(SHA3, 0, 64) ++
+        on(MLOAD, 11) ++ asm(ops(MSIZE, GAS)),
+      prepare = _.copy(inputData = ByteString((1 to 40).map(_.toByte).toArray))
+    ) { s =>
+      s.error shouldBe None
+      s.stack.toSeq.drop(1).exists(_.isZero) shouldBe false
+    },
+    Case(
+      "code copied, its own and another account's",
+      on(CODECOPY, 1, 2, 50) ++ on(SHA3, 0, 64) ++ asm(push(40) ++ push(0) ++ push(70) ++ push(Reader)) ++
+        asm(ops(EXTCODECOPY)) ++ asm(push(9) ++ push(3) ++ push(5) ++ push(Reader) ++ ops(EXTCODECOPY)) ++
+        on(SHA3, 0, 128) ++ asm(ops(MSIZE, GAS))
+    ) { s =>
+      s.error shouldBe None
+      s.stack.size shouldBe 4
+      s.stack.toSeq.exists(_.isZero) shouldBe false
+    },
+    Case(
+      "return data copied",
+      on(MSTORE, 0, two(255) + 9) ++ on(CALL, 100_000, 4, 0, 0, 32, 0, 0) ++ on(RETURNDATACOPY, 33, 1, 31) ++
+        on(SHA3, 32, 32) ++ on(MLOAD, 32) ++ asm(ops(MSIZE, GAS)),
+      _.has(RETURNDATACOPY)
+    ) { s =>
+      s.error shouldBe None
+      s.stack.toSeq(2).toBigInt shouldBe BigInt(9)
+    },
+    Case(
+      "MCOPY over itself, both ways",
+      on(MSTORE, 0, two(255) + 9) ++ on(MCOPY, 8, 0, 40) ++ on(MCOPY, 0, 5, 50) ++ on(SHA3, 0, 64) ++ asm(ops(GAS)),
+      _.has(MCOPY)
+    )(completes),
+    Case(
+      "slots written away from and back to their first value",
+      // slot 5 starts at 9, slot 8 at 0; the GAS after each write puts its charge on the stack
+      Seq(5 -> 9, 5 -> 0, 5 -> 9, 5 -> 3, 5 -> 0, 5 -> 4, 5 -> 9, 8 -> 1, 8 -> 2, 8 -> 0, 8 -> 0)
+        .map { case (slot, value) => on(SSTORE, slot, value) ++ asm(ops(GAS)) }
+        .reduce(_ ++ _)
+    ) { s =>
+      s.error shouldBe None
+      s.stack.size shouldBe 11
+      s.gasRefund should not be BigInt(0)
+    },
+    Case(
+      "an SSTORE to a warm slot that cannot fund its state gas",
+      on(SLOAD, 77) ++ on(SSTORE, 77, 1),
+      _.config.eip8037Enabled,
+      gas = 30_000,
+      prepare = _.copy(stateGasReservoir = 0, initialStateGasReservoir = 0)
+    ) { s =>
+      s.error shouldBe Some(OutOfGas)
+      // from before the SSTORE: its pc and both its operands
+      s.pc shouldBe 100
+      s.stack.toSeq.take(2).map(_.toBigInt) shouldBe Seq[BigInt](77, 1)
+    }
+  )
+
   val groups: Seq[(String, Seq[Case])] = Seq(
     "in-place instructions that complete" -> completing,
     "GAS, PC and PUSHn" -> reading,
@@ -510,5 +640,6 @@ private[vm] object StepDigestPrograms:
     "EXP and creations" -> computed,
     "MODEXP" -> modExps,
     "gas requests past 2^63 - 1" -> requests,
-    "stack checks before the gas check" -> checkOrder
+    "stack checks before the gas check" -> checkOrder,
+    "instructions that step after an effect" -> effects
   )

@@ -43,7 +43,9 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     val (etcChains, ethChains) = chains.splitAt(EtcForkMatrix.eras.size)
     etcChains should have size etc.size
     ethChains should have size eth.size
-    (etc.zip(etcChains) :+ ("etc-stinger" -> stinger)) ++ eth.zip(ethChains) :+ ("eth-bogota" -> bogota)
+    (etc.zip(etcChains) :+ ("etc-stinger" -> stinger) :+ ("etc-eip150" -> eip150)) ++ eth.zip(
+      ethChains
+    ) :+ ("eth-bogota" -> bogota)
 
   private val programs: Seq[Case] =
     (groups ++ StepDigestPrograms.groups ++ StepDigestEthPrograms.groups).flatMap(_._2)
@@ -172,26 +174,27 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     programs.map(_.name).distinct should have size programs.size
     programs.filter(_.name.exists(_.isControl)) shouldBe empty
     // pinned, so that a row no longer run on a chain is a failure even in a regenerated table
-    programs should have size 711
+    programs should have size 724
     val rows = actual.groupMapReduce(_.chain)(_ => 1)(_ + _)
     named.map { case (name, _) => name -> rows(name) } shouldBe Seq(
-      "etc-frontier" -> 265,
-      "etc-homestead" -> 279,
-      "etc-eip160" -> 281,
-      "etc-atlantis" -> 332,
-      "etc-agharta" -> 349,
-      "etc-phoenix" -> 351,
-      "etc-magneto" -> 351,
-      "etc-mystique" -> 351,
-      "etc-spiral" -> 355,
-      "etc-wasp" -> 381,
-      "etc-stinger" -> 381,
-      "eth-cancun" -> 487,
-      "eth-osaka" -> 532,
-      "eth-amsterdam" -> 664,
-      "eth-bogota" -> 711
+      "etc-frontier" -> 274,
+      "etc-homestead" -> 288,
+      "etc-eip160" -> 290,
+      "etc-atlantis" -> 342,
+      "etc-agharta" -> 360,
+      "etc-phoenix" -> 362,
+      "etc-magneto" -> 362,
+      "etc-mystique" -> 362,
+      "etc-spiral" -> 366,
+      "etc-wasp" -> 393,
+      "etc-stinger" -> 393,
+      "etc-eip150" -> 290,
+      "eth-cancun" -> 499,
+      "eth-osaka" -> 544,
+      "eth-amsterdam" -> 677,
+      "eth-bogota" -> 724
     )
-    actual should have size 6070
+    actual should have size 6526
   }
 
   it should "complete a step of every instruction that spec 039 updates in place, on every chain" taggedAs (
@@ -201,8 +204,8 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     val completed = runs.groupMapReduce(_.chain)(_.completed)(_ ++ _)
     for (name, c) <- named do
       val inPlace = (0 to 0xff).flatMap(b => c.config.opCodeFor(b.toByte)).filter {
-        case _: StackOnlyOp | _: ImmediateStackOp | JUMP | JUMPI => true
-        case _                                                   => false
+        case _: StackOnlyOp | _: InPlaceStepOp | _: ImmediateStackOp | JUMP | JUMPI => true
+        case _                                                                      => false
       }
       withClue(s"$name: ") {
         inPlace.size should be > 90
