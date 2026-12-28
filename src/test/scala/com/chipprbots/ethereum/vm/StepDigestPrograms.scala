@@ -283,6 +283,15 @@ private[vm] object StepDigestPrograms:
 
   private val AddressOf: BigInt = UInt256(Reader.bytes).toBigInt
 
+  /** `end` after 32 bytes of memory were written and the identity precompile returned them. */
+  private def returning(end: ByteString): ByteString =
+    on(MSTORE, 0, All) ++ on(CALL, 1_000, 4, 0, 0, 32, 0, 0) ++ end
+
+  private def endsWithReturnData(size: Int, error: Option[ProgramError] = None): PS => Assertion = s =>
+    s.halted shouldBe true
+    s.error shouldBe error
+    s.returnData should have size size
+
   private def memoryShapes(huge: BigInt): Seq[(String, OpCode, ByteString)] = Seq(
     ("MLOAD at offset", MLOAD, on(MLOAD, huge)),
     ("MSTORE at offset", MSTORE, on(MSTORE, huge, 1)),
@@ -335,6 +344,19 @@ private[vm] object StepDigestPrograms:
       ends(s, 0)
       s.memory.size shouldBe 192
     },
+    // the frame ends with its own data, not the child's, whose 32 bytes are still there to replace (B-1268)
+    Case("STOP after a call that returned data", returning(asm(ops(STOP))))(endsWithReturnData(0)),
+    Case("RETURN of no bytes after a call that returned data", returning(on(RETURN, All, 0)))(endsWithReturnData(0)),
+    Case("RETURN past the memory after a call that returned data", returning(on(RETURN, 40, 70)))(
+      endsWithReturnData(70)
+    ),
+    Case("REVERT of no bytes after a call that returned data", returning(on(REVERT, All, 0)), _.has(REVERT))(
+      endsWithReturnData(0, Some(RevertOccurs))
+    ),
+    Case("REVERT past the memory after a call that returned data", returning(on(REVERT, 40, 70)), _.has(REVERT))(
+      endsWithReturnData(70, Some(RevertOccurs))
+    ),
+    Case("SELFDESTRUCT after a call that returned data", returning(on(SELFDESTRUCT, AddressOf)))(endsWithReturnData(0)),
     Case("REVERT of no bytes at offset 2^256 - 1", on(REVERT, All, 0), _.has(REVERT))(
       _.error shouldBe Some(RevertOccurs)
     ),

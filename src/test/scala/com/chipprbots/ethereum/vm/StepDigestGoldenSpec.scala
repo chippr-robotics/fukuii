@@ -177,24 +177,24 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     programs should have size 724
     val rows = actual.groupMapReduce(_.chain)(_ => 1)(_ + _)
     named.map { case (name, _) => name -> rows(name) } shouldBe Seq(
-      "etc-frontier" -> 274,
-      "etc-homestead" -> 288,
-      "etc-eip160" -> 290,
-      "etc-atlantis" -> 342,
-      "etc-agharta" -> 360,
-      "etc-phoenix" -> 362,
-      "etc-magneto" -> 362,
-      "etc-mystique" -> 362,
-      "etc-spiral" -> 366,
-      "etc-wasp" -> 393,
-      "etc-stinger" -> 393,
-      "etc-eip150" -> 290,
-      "eth-cancun" -> 499,
-      "eth-osaka" -> 544,
-      "eth-amsterdam" -> 677,
-      "eth-bogota" -> 724
+      "etc-frontier" -> 278,
+      "etc-homestead" -> 292,
+      "etc-eip160" -> 294,
+      "etc-atlantis" -> 348,
+      "etc-agharta" -> 366,
+      "etc-phoenix" -> 368,
+      "etc-magneto" -> 368,
+      "etc-mystique" -> 368,
+      "etc-spiral" -> 372,
+      "etc-wasp" -> 399,
+      "etc-stinger" -> 399,
+      "etc-eip150" -> 294,
+      "eth-cancun" -> 505,
+      "eth-osaka" -> 550,
+      "eth-amsterdam" -> 683,
+      "eth-bogota" -> 730
     )
-    actual should have size 6526
+    actual should have size 6614
   }
 
   it should "complete a step of every instruction that spec 039 updates in place, on every chain" taggedAs (

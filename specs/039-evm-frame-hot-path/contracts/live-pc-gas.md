@@ -79,6 +79,19 @@ the state the effect returned**.
 `InPlaceInstructionSpec` runs each of them on the same sixteen chains: completion on a cold and a warm entry, out of
 gas, the stack bounds, the halt inside RETURNDATACOPY, the state-gas rule and the SSTORE shortfall.
 
+## 5c. The end of a frame, and the return from a child, in one copy (B-1268)
+
+STOP, RETURN and REVERT (`EndOfFrameOp`), and the CALL family and CREATE/CREATE2 when their child returns
+(`ProgramState.afterFailedChild`, `afterSuccessfulChild`), make one new state that holds everything the instruction
+changed, the charge included. They are not in-place updates: the state the instruction was given keeps its `pc` and gas.
+
+- A frame's last state keeps the `pc` of the instruction that ended it.
+- The CALL family works out its cost once, in `execute`, from the state before the operands are consumed and the memory
+  expands: its own cost, then the grant (63/64). The grant alone is sized again, after an EIP-8037 account charge.
+- CREATE's grant is sized from the gas left after its own cost and that charge. The cost stays on every state it
+  returns, for a tracer.
+- The caller's sets are unions with the child's: a precompile's result carries none.
+
 ## 6. Frames
 
 A frame's state is created by `ProgramState.apply` for that frame and dropped with it. No pooling, no reuse.
@@ -96,7 +109,7 @@ outcomes at 2^63−1 gas are rows of `StepDigestGoldenSpec`.
   outside the 64-bit range. `ProgramState` has no bare `.toLong` on a gas operand. The helper checks the operand's
   range only: not its sign, and never a sum.
 - **Plain arithmetic on frame gas.** `gas + x` and `gas - x` are unchecked. A CALL-family instruction credits the
-  child's leftover before it charges its own cost, so the running value may pass 2^63−1 and wrap; the net is exact.
+  child's leftover and charges its own cost in one expression, whose running value may wrap; the net is exact.
   It fits because a credit only returns gas this frame already paid: `gas + stateGasFromGasLeft` never exceeds its
   value at frame entry, at most the transaction's gas limit. (On Amsterdam the net may exceed the gas before the
   instruction, when a child's EIP-8037 refill is merged; it is not bounded by that.) Between that credit and that
