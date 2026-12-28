@@ -16,6 +16,9 @@ object McpProtocol:
   val Initialize: String = "initialize"
   val Ping: String = "ping"
 
+  /** What the server speaks and has; the first call of a client of [[McpStateless]]'s revision, if it makes one. */
+  val Discover: String = "server/discover"
+
   /** The name `initialize` had here before B-1258, kept for scripts that call it. */
   val LegacyInitialize: String = "mcp_initialize"
 
@@ -30,8 +33,8 @@ object McpProtocol:
   /** The JSON-RPC namespace (`network.rpc.*.apis`) every MCP method belongs to. */
   val Namespace: String = "mcp"
 
-  /** The revisions the node speaks, newest first. All open with the `initialize` handshake; the stateless 2026-07-28
-    * revision has none, and a client that speaks both falls back to `initialize`.
+  /** The revisions the node speaks that open with the `initialize` handshake, newest first. The one after them,
+    * 2026-07-28, has no handshake: [[McpStateless]].
     */
   val SupportedVersions: List[String] = List("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -55,15 +58,11 @@ object McpProtocol:
     "notifications/roots/list_changed"
   )
 
-  /** MCP's code for a resource that is not there (resources, "Error Handling"). */
+  /** MCP's code for a resource that is not there, up to 2025-11-25 (resources, "Error Handling"). */
+  val ResourceNotFoundCode: Int = -32002
+
   def resourceNotFound(message: String, uri: String): JsonRpcError =
-    JsonRpcError(-32002, message, Some(JObject("uri" -> JString(uri))))
+    JsonRpcError(ResourceNotFoundCode, message, Some(JObject("uri" -> JString(uri))))
 
-  /** The HTTP header a client sends with the revision `initialize` agreed on. A request without it is served. */
+  /** The HTTP header that names the revision a request is of. A request without it is served. */
   val VersionHeader: String = "MCP-Protocol-Version"
-
-  /** The refusal of a [[VersionHeader]] the node does not speak: -32600, a code that tells a client of a later revision
-    * to open with `initialize`.
-    */
-  val unsupportedVersion: JsonRpcError =
-    JsonRpcError(-32600, s"unsupported $VersionHeader: this server speaks ${SupportedVersions.mkString(", ")}", None)

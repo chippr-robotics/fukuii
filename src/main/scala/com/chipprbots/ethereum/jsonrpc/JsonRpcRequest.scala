@@ -51,7 +51,14 @@ object JsonRpcRequest:
     * one object, the form the `mcp` decoders take. json4s's `extract[JsonRpcRequest]` read a missing id and a null id
     * alike, as `None`, so a notification could not be told from a call with a null id.
     */
-  def fromJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] =
+  def fromJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] = read(json, McpProtocol.isMethod)
+
+  /** [[fromJson]] for an endpoint that speaks MCP alone: a method that is not MCP's is there one it does not have, not
+    * one with bad params.
+    */
+  def fromMcpJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] = read(json, _ => true)
+
+  private def read(json: JValue, objectParams: String => Boolean): Either[Option[JsonRpcResponse], JsonRpcRequest] =
     json match
       case obj: JObject =>
         // A member named twice is read as its last value, as Go's encoding/json reads it: json4s's `\` would answer
@@ -71,7 +78,7 @@ object JsonRpcRequest:
                 member("params") match
                   case JNothing | JNull => Right(JsonRpcRequest(Version, method, None, id))
                   case params: JArray   => Right(JsonRpcRequest(Version, method, Some(params), id))
-                  case params: JObject if McpProtocol.isMethod(method) =>
+                  case params: JObject if objectParams(method) =>
                     Right(JsonRpcRequest(Version, method, Some(JArray(List(params))), id))
                   case _ if id.isEmpty => Left(None)
                   case _               => refuse(JsonRpcError.InvalidParams("non-array params"), answerId)

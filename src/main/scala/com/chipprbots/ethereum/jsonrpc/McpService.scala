@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.jsonrpc.mcp.McpNotFound
 import com.chipprbots.ethereum.jsonrpc.mcp.McpPromptRegistry
 import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
 import com.chipprbots.ethereum.jsonrpc.mcp.McpResourceRegistry
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
 import com.chipprbots.ethereum.jsonrpc.mcp.McpStratum
 import com.chipprbots.ethereum.jsonrpc.mcp.McpStratumTools
 import com.chipprbots.ethereum.jsonrpc.mcp.McpToolError
@@ -46,6 +47,14 @@ object McpService:
       instructions: Option[String] = None
   )
 
+  // server/discover, of the 2026-07-28 revision
+  case class McpDiscoverRequest()
+  case class McpDiscoverResponse(
+      supportedVersions: List[String],
+      capabilities: McpCapabilities,
+      instructions: String
+  )
+
   case class McpCapabilities(
       tools: Option[McpToolsCapability] = Some(McpToolsCapability()),
       resources: Option[McpResourcesCapability] = Some(McpResourcesCapability()),
@@ -57,6 +66,10 @@ object McpService:
   case class McpPromptsCapability(listChanged: Option[Boolean] = None)
 
   case class McpServerInfo(name: String, version: String, title: Option[String] = None)
+
+  /** This node, as the server names itself. */
+  val ServerInfo: McpServerInfo =
+    McpServerInfo(name = "fukuii", version = BuildInfo.version, title = Some("Fukuii EVM node"))
 
   // MCP Tools
   case class McpToolsListRequest()
@@ -168,11 +181,14 @@ class McpService(
       McpInitializeResponse(
         protocolVersion = McpProtocol.negotiate(requested),
         capabilities = McpCapabilities(),
-        serverInfo = McpServerInfo(name = "fukuii", version = BuildInfo.version, title = Some("Fukuii EVM node")),
+        serverInfo = ServerInfo,
         instructions = Some(instructions)
       )
     )
   }
+
+  def discover(@unused request: McpDiscoverRequest): ServiceResponse[McpDiscoverResponse] =
+    IO.pure(Right(McpDiscoverResponse(McpStateless.AllVersions, McpCapabilities(), instructions)))
 
   private def instructions: String =
     val network = McpNodeReads.networkName(blockchainConfig)

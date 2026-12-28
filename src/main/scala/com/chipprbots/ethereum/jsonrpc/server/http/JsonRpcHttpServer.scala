@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.*
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
 import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
@@ -227,15 +228,13 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
     else
       extractMethod {
         case HttpMethods.POST =>
-          optionalHeaderValueByName(McpProtocol.VersionHeader) {
-            case Some(version) if !McpProtocol.SupportedVersions.contains(version) =>
-              complete(mcpRefusal(McpProtocol.unsupportedVersion, JNull))
-            case _ =>
-              gated(rpcDraining) {
-                handleRejections(mcpRejections) {
-                  entity(as[JValue])(mcpMessage(who.controller, _))
-                }
+          gated(rpcDraining) {
+            handleRejections(mcpRejections) {
+              extractRequest { http =>
+                def header(name: String) = http.headers.find(_.is(name.toLowerCase)).map(_.value.trim)
+                entity(as[JValue])(mcpMessage(who.controller, _, header))
               }
+            }
           }
         case _ =>
           complete(HttpResponse(StatusCodes.MethodNotAllowed, headers = List(headers.Allow(HttpMethods.POST))))
@@ -244,11 +243,17 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   /** One message, or the batch the 2025-03-26 revision allows. A notification is taken with an empty 202 and runs
     * nothing: the node keeps no session it could change. A request without an id is no notification in MCP, and is
     * refused rather than run unseen. A message that is not a JSON-RPC request is a 400 with the error.
+    *
+    * A request of the stateless revision ([[McpStateless]]) is held to that revision's rules: its headers must say what
+    * its body says, it is never in a batch, and a method the node does not have is a 404 with the error.
     */
-  private def mcpMessage(controller: JsonRpcBaseController, message: JValue): Route =
+  private def mcpMessage(controller: JsonRpcBaseController, message: JValue, header: String => Option[String]): Route =
     def accepted = HttpResponse(StatusCodes.Accepted)
+    val version = header(McpProtocol.VersionHeader)
     message match
       case JArray(Nil) => complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+      case JArray(_) if version.exists(!McpProtocol.SupportedVersions.contains(_)) =>
+        complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
       case JArray(_) if config.rateLimit.enabled =>
         complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
       case JArray(items) =>
@@ -259,12 +264,20 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
           case responses => complete(HttpResponse(StatusCodes.OK, entity = JsonRpcBatch.entity(responses)))
         }
       case single =>
-        JsonRpcRequest.fromJson(single) match
+        JsonRpcRequest.fromMcpJson(single) match
           case Left(Some(refusal)) => complete((StatusCodes.BadRequest, refusal))
           case Left(None)          => complete(accepted)
           case Right(request) if request.isNotification =>
             if request.method.startsWith("notifications/") then complete(accepted)
             else complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+          case Right(request) if McpStateless.applies(request, version) =>
+            McpStateless.checkHeaders(request, header) match
+              case Left(error) => complete(mcpRefusal(error, request.id.getOrElse(JNull)))
+              case Right(_) if !McpStateless.serves(request) =>
+                val notFound =
+                  JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+                complete((StatusCodes.NotFound, notFound))
+              case Right(_) => rateLimit(handleRequest(controller, request))
           case Right(request) if !McpProtocol.isMethod(request.method) =>
             complete(
               (

@@ -19,6 +19,8 @@ import org.json4s.Extraction
 import org.json4s.Formats
 import org.json4s.JArray
 import org.json4s.JInt
+import org.json4s.JLong
+import org.json4s.JNothing
 import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
@@ -154,6 +156,43 @@ class JsonRpcControllerSpec
     (called \ "content")(0) \ "text" match
       case JString(text) => text should startWith("Fukuii Node Information:")
       case other         => fail(s"no text: $other")
+
+  it should "answer a stateless MCP client without a handshake, in its own form" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val mcp: JsonRpcController = jsonRpcController.forApis(Seq("mcp"))
+    def send(method: String, extra: String = "", version: String = "2026-07-28"): JsonRpcResponse =
+      val meta =
+        s""""_meta":{"io.modelcontextprotocol/protocolVersion":"$version","io.modelcontextprotocol/clientCapabilities":{}}"""
+      JsonRpcRequest
+        .fromJson(parse(s"""{"jsonrpc":"2.0","id":1,"method":"$method","params":{$extra$meta}}"""))
+        .fold(refused => fail(s"not read: $refused"), mcp.handleRequest(_).unsafeRunSync())
+    def result(method: String, extra: String = ""): JValue =
+      val answer = send(method, extra)
+      answer.error shouldBe None
+      val json = answer.result.getOrElse(fail("no result"))
+      json \ "resultType" shouldBe JString("complete")
+      json \ "_meta" \ "io.modelcontextprotocol/serverInfo" \ "name" shouldBe JString("fukuii")
+      json
+
+    val found: JValue = result("server/discover")
+    (found \ "supportedVersions")(0) shouldBe JString("2026-07-28")
+    found \ "capabilities" \ "tools" shouldBe a[JObject]
+    for method <- Seq("server/discover", "tools/list", "prompts/list", "resources/list", "resources/templates/list") do
+      withClue(method)(result(method) \ "cacheScope" shouldBe JString("public"))
+    val status: JValue = result("resources/read", """"uri":"fukuii://node/config",""")
+    status \ "cacheScope" shouldBe JString("private")
+    status \ "ttlMs" shouldBe JLong(0)
+    result("tools/call", """"name":"mcp_node_info",""") \ "ttlMs" shouldBe JNothing
+
+    val absent: JsonRpcError = send("resources/read", """"uri":"fukuii://none",""").error.getOrElse(fail("no error"))
+    absent.code shouldBe -32602
+    absent.data shouldBe Some(JObject("uri" -> JString("fukuii://none")))
+    send("tools/list", version = "2099-01-01").error.map(_.code) shouldBe Some(-32022)
+    send("ping").error shouldBe Some(JsonRpcError.MethodNotFound)
+    // an earlier revision named in the metadata is served as that revision
+    send("tools/list", version = "2025-11-25").result.map(_ \ "resultType") shouldBe Some(JNothing)
 
   it should "handle clientVersion request" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val rpcRequest: JsonRpcRequest = newJsonRpcRequest("web3_clientVersion")

@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.jsonrpc.TestService.*
 import com.chipprbots.ethereum.jsonrpc.TxPoolService.*
 import com.chipprbots.ethereum.jsonrpc.Web3Service.*
 import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
@@ -636,7 +637,26 @@ case class JsonRpcController(
       handle[GetAccountTransactionsRequest, GetAccountTransactionsResponse](fukuiiService.getAccountTransactions, req)
   }
 
+  /** The two eras of MCP on one endpoint, told apart by each request: one of the stateless revision ([[McpStateless]])
+    * is checked, run by the same handlers, and answered in that revision's form.
+    */
   private def handleMcpRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req if !req.isNotification && McpStateless.applies(req) && McpStateless.serves(req) =>
+      McpStateless.check(req) match
+        case Left(error) => IO.pure(errorResponse(req, error))
+        case Right(_) =>
+          handleMcpMethod(req)
+            .map(McpStateless.complete(req.method, mcpServerInfoEncoder.encodeJson(McpService.ServerInfo), _))
+    case req if (req.isNotification || !McpStateless.applies(req)) && handleMcpMethod.isDefinedAt(req) =>
+      handleMcpMethod(req)
+  }
+
+  private def handleMcpMethod: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req @ JsonRpcRequest(_, McpProtocol.Discover, _, _) =>
+      handle[McpDiscoverRequest, McpDiscoverResponse](mcpService.discover, req)(using
+        mcpDiscoverCodec,
+        mcpDiscoverCodec
+      )
     case req @ JsonRpcRequest(_, "mcp_initialize" | McpProtocol.Initialize, _, _) =>
       handle[McpInitializeRequest, McpInitializeResponse](mcpService.initialize, req)(using
         mcpInitializeCodec,

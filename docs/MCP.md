@@ -9,7 +9,7 @@ socket.
 |---|---|
 | Endpoint | `http://localhost:8546/mcp` (the JSON-RPC HTTP port, path `/mcp`), or the IPC socket for stdio clients |
 | Transport | Streamable HTTP, stateless, JSON answers; newline-delimited JSON on the IPC socket |
-| Protocol revisions | `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
+| Protocol revisions | `2026-07-28` (stateless), `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
 | Off by default | add `mcp` to the transport's `apis` |
 
 ## Enable it
@@ -208,17 +208,26 @@ The prompts take no arguments. Each names the tools to call and says what the to
 
 ## Protocol details
 
-- **Lifecycle.** `initialize` answers the client's protocol revision if it is one of the four above, else `2025-11-25`. The
+- **Two forms, one endpoint.** Each request says which it is of. One that names `2026-07-28` in `params._meta` is held to
+  that revision's rules; any other is served as before. The tools, resources and prompts are the same.
+- **`2026-07-28`.** There is no handshake: `server/discover` answers the revisions, capabilities and instructions, and is
+  optional. `_meta` must carry `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`
+  (else `-32602`). Over HTTP, `MCP-Protocol-Version`, `Mcp-Method` and, for a call, a read or a prompt, `Mcp-Name` must
+  repeat the body (else `-32020`). These refusals are 400; a method the node does not have is a 404 with `-32601`, and
+  `initialize` and `ping` are such methods here. Batches are refused. Results carry `resultType`, the server's name in
+  `_meta`, and caching hints: an hour for the lists, none for a resource.
+- **`2025-11-25` and before.** `initialize` answers the client's revision if it is one of the four, else `2025-11-25`. The
   node keeps no session: there is no `Mcp-Session-Id`, and `initialize` is not required before other calls.
-- **Later revisions.** The stateless `2026-07-28` revision is not implemented. A client that speaks both revisions falls
-  back to `initialize` by itself; one pinned to `2026-07-28` cannot connect.
+- **A revision the node does not speak** is refused with `-32022` and the list of those it does.
+- **Not offered:** `subscriptions/listen` and the other optional parts (sampling, elicitation, logging, completion,
+  tasks). The node does not announce them.
 - **`/mcp`** answers POST only; GET and DELETE are 405. A notification is answered 202, and a
-  request without an `id` is refused, not run. A body that is not JSON-RPC, and an
-  `MCP-Protocol-Version` header with a revision the node does not speak, are 400. It serves MCP methods only; an
+  request without an `id` is refused, not run. A body that is not JSON-RPC is a 400. It serves MCP methods only; an
   Ethereum method there is `-32601`.
 - **Other endpoints.** The MCP methods are also answered on the root JSON-RPC path (`/`), on WebSocket and on IPC, beside
   the Ethereum methods. `mcp_initialize`, the name `initialize` had before, is still answered.
-- **Errors.** An unknown tool, prompt or argument shape is `-32602`; an unknown resource is `-32002`; a resource the node
+- **Errors.** An unknown tool, prompt or argument shape is `-32602`; an unknown resource is `-32002` (`-32602` in
+  `2026-07-28`); a resource the node
   cannot read now is `-32603` with the reason.
 
 ## Security
@@ -244,12 +253,13 @@ names, and the managed miners' pool URLs and users. Treat it as you treat `pool`
 ## Source
 
 `src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
-`McpProtocol.scala` (method names and revisions), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
+`McpProtocol.scala` (method names and revisions), `McpStateless.scala` (the `2026-07-28` revision), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
 `McpPrompts.scala` and `McpNodeReads.scala` (the reads they share). The `/mcp` route is in
 `server/http/JsonRpcHttpServer.scala`.
 
 ## References
 
+- [MCP specification, 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
 - [MCP specification, 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25)
 - [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
 - [JSON-RPC API reference](api/JSON_RPC_API_REFERENCE.md)
