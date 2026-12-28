@@ -571,7 +571,7 @@ fukuii {
   sync {
     # SNAP sync when true; otherwise import every block from genesis
     # (fast sync was removed; do-fast-sync is ignored with a warning). True on every live network;
-    # false on ephemery and gorgoroth, whose chains a node may have to build from block 1.
+    # false on ephemery, gorgoroth and hive, whose chains a node may have to build from block 1.
     do-snap-sync = true
 
     # How often to refresh the list of peers to sync from

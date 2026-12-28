@@ -306,8 +306,10 @@ So the first block that can be traced is the one after the first that can be rea
 A SNAP sync downloads one state, that of the block it hands off at, and the history begins there. Two things follow:
 
 - **No earlier state is ever held.** For the state of every block, import or sync the chain from its genesis with
-  `pruning.mode = "archive"` and `do-snap-sync = false`. The mode has to be set before the first block: a `basic` data
-  directory that is opened as an archive has a history from its head on.
+  `pruning.mode = "archive"` and `do-snap-sync = false`. Both have to be set before the first start: with SNAP on,
+  which is the default, the first start clears the genesis state, and the data directory then has to be deleted. The
+  mode has to be set before the first block: a `basic` data directory that is opened as an archive has a history from
+  its head on.
 - **A trie node the sync did not get can be missing from the history for good.** While the node is still part of the
   current state it is fetched when it is first needed. Once a later block has replaced it (a storage slot written, a
   contract destroyed and created again) nothing can fetch it any more: peers serve recent states only. A read of the
