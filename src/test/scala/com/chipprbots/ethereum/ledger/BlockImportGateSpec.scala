@@ -168,7 +168,20 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     val Right((_, requests, _)) = r2: @unchecked
     requests shouldBe Seq(ByteString("requests"))
 
-  it should "execute again after the block's state was dropped (#1471): the gate reuses nothing stale" taggedAs (
+  // B-1243: what the importer asks before it executes a block onto the head
+  "A block held apart" should "be told as such once the payload's execution ends, and wait for it" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in new Setup:
+    given BlockchainConfig = blockchainConfig
+    val (s, _, r2) = race(engine(_), s => s.execution.isHeldApart(s.block))
+    r2 shouldBe true
+    s.executions.get() shouldBe 1
+    s.stateCommittedOnce()
+    s.blockchainWriter.dropForwardLayer(s.block.hash.value)
+    s.execution.isHeldApart(s.block) shouldBe false
+
+  "Block execution" should "execute again after the block's state was dropped (#1471): the gate reuses nothing stale" taggedAs (
     UnitTest,
     DatabaseTest
   ) in new Setup:

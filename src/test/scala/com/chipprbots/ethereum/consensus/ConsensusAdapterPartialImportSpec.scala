@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
+import com.chipprbots.ethereum.blockchain.sync.regular.DuplicateBlock
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
 import com.chipprbots.ethereum.blockchain.sync.regular.MovedOff
 import com.chipprbots.ethereum.consensus.Consensus.BranchExecutionFailure
@@ -117,6 +118,17 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
       queued(branch(1)) shouldBe false
       queued(branch(2)) shouldBe false
     }
+  )
+
+  // B-1243
+  "A block held for the fork choice" should "be answered as one this node has, with nothing queued for it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new Setup:
+    val before: List[Boolean] = branch.map(queued)
+    imported(Consensus.HeldForTheForkChoice) shouldBe DuplicateBlock
+    branch.map(queued) shouldBe before
+    blockchainReader.getBestBlock.map(_.hash) shouldBe Some(branch.head.hash)
   )
 
   "A branch whose first block failed" should "stay queued when this node's state faulted, and be dropped when the block was invalid" taggedAs (

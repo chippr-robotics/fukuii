@@ -17,6 +17,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.*
@@ -351,6 +352,106 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
         Map(1 -> "a1", 3 -> "g3", 7 -> "a2", 9 -> "t3") ++ (24 to 28).map(i => i -> s"q${i - 20}")
       )
     }
+
+  /** a1 the head, a2's payload executed and held; `named` is what the consensus layer names when a peer's copy comes.
+    */
+  private class PeersCopy(named: PeersCopy => Option[ByteString]) extends Fixture:
+    initGenesis()
+    val a1: Block = mkBlock(genesis, 1, Seq(1 -> "a1"))
+    val a2: Block = mkBlock(a1, 2, Seq(3 -> "a2"))
+    val a3: Block = mkBlock(a2, 3, Seq(7 -> "a3"))
+    val b2: Block = mkBlock(a1, 4, Seq(8 -> "b2"))
+    newPayload(a1); forkchoice(a1)
+    newPayload(a2)
+    val node: ConsensusImpl = new ConsensusImpl(
+      reader,
+      writer,
+      execution,
+      designatedHead = Some(DesignatedHead(() => named(this))),
+      reorgState = chain
+    )
+    def executionsOf(block: Block): Int = rootsWorkedOut.asScala.count(_._1 == block.hash.value)
+    def imported(blocks: Block*): Consensus.ConsensusResult =
+      node.evaluateBranch(NonEmptyList.fromListUnsafe(blocks.toList)).unsafeRunSync()
+    def headIs(block: Block): Unit =
+      reader.getBestBlock.map(_.hash) shouldBe Some(block.hash)
+      reader.getCanonicalHashByNumber(block.number.value) shouldBe Some(block.hash)
+      state.anchor shouldBe Some(BlockRef(block.hash.value, block.number.value, block.header.stateRoot.value))
+
+  // B-1243: on Sepolia nearly half the blocks were executed twice
+  "A peer's copy of a block whose payload was executed" should
+    "not be executed again, and leave the head to the fork choice that names it" taggedAs (
+      UnitTest,
+      DatabaseTest,
+      ConsensusTest
+    ) in {
+      val f = new PeersCopy(f => Some(f.a1.hash.value))
+      import f.*
+      imported(a2) shouldBe Consensus.HeldForTheForkChoice
+      executionsOf(a2) shouldBe 1
+      headIs(a1)
+      reader.getCanonicalHashByNumber(2) shouldBe None
+
+      forkchoice(a2)
+      headIs(a2)
+      executionsOf(a2) shouldBe 1
+      assertWholeState(
+        readWholeState(extendQuiet(a2, 5)),
+        Map(1 -> "a1", 3 -> "a2") ++
+          (23 to 27).map(i => i -> s"q${i - 20}")
+      )
+    }
+
+  it should "be imported as before when the consensus layer names anything but the head, or nothing" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in
+    Seq[(String, PeersCopy => Option[ByteString])](
+      "the block itself" -> (f => Some(f.a2.hash.value)),
+      "a block after it" -> (f => Some(f.a3.hash.value)),
+      "a sibling" -> (f => Some(f.b2.hash.value)),
+      "a block not held" -> (_ => Some(ByteString(Array.fill(32)(9.toByte)))),
+      "nothing: no consensus layer" -> (_ => None)
+    ).foreach { case (what, named) =>
+      withClue(s"$what: ") {
+        val f = new PeersCopy(named)
+        f.imported(f.a2) shouldBe a[Consensus.ExtendedCurrentBestBranch]
+        f.headIs(f.a2)
+      }
+    }
+
+  it should "be executed when its state is held no more" taggedAs (UnitTest, DatabaseTest, ConsensusTest) in {
+    val f = new PeersCopy(f => Some(f.a1.hash.value))
+    import f.*
+    writer.dropForwardLayer(a2.hash.value)
+    imported(a2) shouldBe a[Consensus.ExtendedCurrentBestBranch]
+    executionsOf(a2) shouldBe 2
+    headIs(a2)
+  }
+
+  it should "be imported as before with the block after it, in one batch" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    val f = new PeersCopy(f => Some(f.a1.hash.value))
+    import f.*
+    imported(a2, a3) shouldBe a[Consensus.ExtendedCurrentBestBranch]
+    headIs(a3)
+    assertWholeState(readWholeState(a3), Map(1 -> "a1", 3 -> "a2", 7 -> "a3"))
+  }
+
+  "Another block on the head" should "be executed when a payload beside it is held" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    val f = new PeersCopy(f => Some(f.a1.hash.value))
+    import f.*
+    imported(b2) shouldBe a[Consensus.ExtendedCurrentBestBranch]
+    headIs(b2)
+  }
 
   // B-511: c3 extends a2, the head, when the branch b2, b3 (from a1) starts; it no longer does once the branch is the
   // head. The payload is sent while b2 is executed, and is answered whether or not it waits for the branch.
