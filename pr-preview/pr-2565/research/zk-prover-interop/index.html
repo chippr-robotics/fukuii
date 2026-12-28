@@ -6137,10 +6137,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#decisions-needed" class="md-nav__link">
+  <a href="#decisions-for-the-revisit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Decisions needed
+        Decisions for the revisit
       
     </span>
   </a>
@@ -6736,10 +6736,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#decisions-needed" class="md-nav__link">
+  <a href="#decisions-for-the-revisit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Decisions needed
+        Decisions for the revisit
       
     </span>
   </a>
@@ -6869,8 +6869,9 @@
 
 <h1 id="zk-provers-and-fukuii-integration-patterns">ZK provers and fukuii: integration patterns<a class="headerlink" href="#zk-provers-and-fukuii-integration-patterns" title="Permanent link">&para;</a></h1>
 <p>Research note, 2026-12-28. fukuii at <code>staging</code> 1d890e53. A dated record: the drafts and projects it describes will move,
-and this page is not kept in step with them. It decides nothing; the open choices are under
-<a href="#decisions-needed">Decisions needed</a>.</p>
+and this page is not kept in step with them.</p>
+<p><strong>Outcome (maintainer, 2026-12-28):</strong> kept as research, to be revisited later. No work starts from it and no spec changes.
+The choices to make then are under <a href="#decisions-for-the-revisit">Decisions for the revisit</a>.</p>
 <p>Marks: <strong>[read]</strong> = read in source or in the spec, at the revisions under <a href="#sources">Sources</a>. <strong>[measured]</strong> = run for
 this note. <strong>[reported]</strong> = a project's own published figure, not reproduced. <strong>[est]</strong> = this note's judgement.</p>
 <h2 id="summary">Summary<a class="headerlink" href="#summary" title="Permanent link">&para;</a></h2>
@@ -7214,7 +7215,8 @@ clients should not depend on proofs arriving.</p>
 </table>
 <p>Start with ZisK and SP1, then OpenVM; the first two have the widest guest support. ETC stays out of the first round, as
 019's NG-5 says: no ETC consensus client or L1 contract would consume a proof today.</p>
-<h2 id="decisions-needed">Decisions needed<a class="headerlink" href="#decisions-needed" title="Permanent link">&para;</a></h2>
+<h2 id="decisions-for-the-revisit">Decisions for the revisit<a class="headerlink" href="#decisions-for-the-revisit" title="Permanent link">&para;</a></h2>
+<p>Check first whether EIP-8025, EIP-8288 and the <code>tests-zkevm</code> fixtures have moved.</p>
 <ol>
 <li><strong>Reopen spec 017 now?</strong> Recommended. Its waiting condition is met in substance.</li>
 <li><strong>Keep "one EVM, two targets" for spec 019?</strong> Recommended, until SP-1 reports. If both approaches fail, the fallback is
