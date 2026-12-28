@@ -46,7 +46,6 @@ private[snap] trait PivotRefresherState:
   def PivotBootstrapRetryKey: String
   def ProbeCooldownMs: Long
   def SnapServeWindowMargin: BigInt
-  def storageContractProgressPct: Double
 
 private[snap] trait PivotRefreshApi:
   def refreshPivotInPlace(
@@ -928,9 +927,13 @@ private[snap] trait PivotRefresher
     * the same point of the 30-s stagnation tick: in the two download phases, roll the pivot in place (with a readiness
     * probe) once it is more than `PivotPolicy.RootRollAgeBlocks` (96, about 3/4 of the 128-block serve window; B-031)
     * behind the head, unless a roll landed within `PivotPolicy.proactiveRollDue`'s spacing, a probe is in flight or
-    * pending commit, storage is at least 80% done, or the 30-s probe cooldown has not elapsed. The head is the SNAP
-    * peers' best block, or on a proof-of-stake chain the consensus layer's head once its header is known
-    * (`PivotPolicy.rollReferenceHead`), the head the roll's new target is taken from. Pivot-refresh policy
+    * pending commit, or the 30-s probe cooldown has not elapsed. The head is the SNAP peers' best block, or on a
+    * proof-of-stake chain the consensus layer's head once its header is known (`PivotPolicy.rollReferenceHead`), the
+    * head the roll's new target is taken from.
+    *
+    * It goes on to the end of the storage download (B-1255). It used to stop at 80% of the contracts, but the largest
+    * ones are the last to finish: on Sepolia 2026-12-28 the root then left the serve window at every peer at once with
+    * 9 of 23.1M contracts open. A contract keeps its place over a roll (`StorageRootRefresh`). Pivot-refresh policy
     * (`[PIVOT-ROLL]`): M7b moved it to `PivotRefresher` and the arm to `StagnationWatchdog`.
     */
   def maybeProactivePivotRoll(): Unit =
@@ -951,9 +954,7 @@ private[snap] trait PivotRefresher
           lastProactivePivotBlock,
           rollTargetDepth = BigInt(snapSyncConfig.pivotBlockOffset).max(SnapServeWindowMargin)
         )
-        val storageLateStage =
-          currentPhase == ByteCodeAndStorageSync && storageContractProgressPct >= 0.80
-        if rollDue && pivotProbeRequestId.isEmpty && pendingProbeCommit.isEmpty && !storageLateStage then
+        if rollDue && pivotProbeRequestId.isEmpty && pendingProbeCommit.isEmpty then
           val now = System.currentTimeMillis
           if now - lastProbeAttemptMs >= ProbeCooldownMs then
             val clHeadNote = if clock != networkBest then s" clHead=$clock" else ""

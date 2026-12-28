@@ -103,7 +103,6 @@ private[snap] class StubPivotRefresherState(
   def PivotBootstrapRetryKey: String = "pivot-bootstrap-retry"
   def ProbeCooldownMs: Long = 30_000L
   def SnapServeWindowMargin: BigInt = BigInt(50)
-  var storageContractProgressPct: Double = 0.0
 
   // SnapSharedState
   var pivotBlock: Option[BigInt] = None
@@ -800,16 +799,14 @@ class PivotRefresherSpec extends AnyFlatSpec with Matchers:
     h.parent.hasMessages shouldBe false
   }
 
-  it should "roll in the storage phase until 80% of the contracts are done" taggedAs UnitTest in {
+  it should "roll in the storage phase as in the account phase" taggedAs UnitTest in {
     val h = new Harness()
     h.module.currentPhase = SyncPhase.ByteCodeAndStorageSync
-    h.module.storageContractProgressPct = 0.80
 
-    rollAt(h, BigInt(600))
+    rollAt(h, BigInt(496))
     h.module.proactiveRollNeedsProbe shouldBe false
     h.parent.hasMessages shouldBe false
 
-    h.module.storageContractProgressPct = 0.79
     rollAt(h, BigInt(600))
     h.module.proactiveRollNeedsProbe shouldBe true
     h.module.pendingPivotRefresh shouldBe Some((BigInt(600 - 64), "proactive pivot roll"))

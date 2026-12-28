@@ -471,8 +471,8 @@ private class SNAPSyncControllerImpl(
   // as its window rather than a new constant, per "build on the existing thresholds".
   //
   // Queue depth alone is NOT sufficient evidence of a livelock: pending+active also stays flat through huge-account
-  // continuation chains and regrows after subtask splits, so a depth-only trigger fires on healthy tails (and bypasses
-  // the late-stage guard on proactive pivot rolls). The signal therefore also requires the coordinator to report
+  // continuation chains and regrows after subtask splits, so a depth-only trigger fires on healthy tails.
+  // The signal therefore also requires the coordinator to report
   // repeated stale-local-root verification failures accumulated over the same window — see
   // SNAPSyncController.evaluateStorageTail. Reset at every storage-phase entry (restartSnapSync / wakeFromDormant
   // reuse this instance, so a stale baseline would otherwise fire a spurious refresh on a second phase's first tick).
@@ -484,9 +484,6 @@ private class SNAPSyncControllerImpl(
   var lastAccountProgressMs: Long = System.currentTimeMillis()
   var lastAccountTasksCompleted: Int = 0
   var lastAccountsDownloaded: Long = 0
-  // Tracks storage contract completion (0.0–1.0) from push-based ProgressStorageContracts messages.
-  // Used to suppress proactive pivot rolls when storage is nearly done (Bug 2 guard).
-  var storageContractProgressPct: Double = 0.0
 
   /** Replaces preStart(): runs the initialization side effects, starts the handshaked-peers poll, and returns the
     * initial `idle` behavior. Called from `apply()`.

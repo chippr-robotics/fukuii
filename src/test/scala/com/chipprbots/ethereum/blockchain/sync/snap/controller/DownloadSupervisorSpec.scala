@@ -122,7 +122,6 @@ private[snap] class StubDownloadSupervisorState(
   var lastBytecodeProgressMs: Long = 0L
   var lastStorageProgressMs: Long = 0L
   var storageStagnationRefreshAttempted: Boolean = false
-  var storageContractProgressPct: Double = 0.0
   var bytecodesEstimatedTotal: Long = 0L
   var preservedRangeProgress: Map[ByteString, ByteString] = Map.empty
   var preservedAtPivotBlock: Option[BigInt] = None
@@ -657,7 +656,6 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
 
     h.call(m => m.downloadProgressArms(ProgressStorageContracts(2, 8)))
 
-    h.module.storageContractProgressPct shouldBe 0.25
     val progress = h.module.progressMonitor.currentProgress
     progress.bytecodesDownloaded shouldBe 3L
     progress.storageSlotsSynced shouldBe 200L

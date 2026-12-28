@@ -368,11 +368,40 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     m.applied shouldBe empty
   }
 
-  it should "re-queue an empty response's task with a strike, then skip it after 5" taggedAs UnitTest in {
+  // B-1255: Sepolia 2026-12-28, three of the largest contracts were left to healing 5 s before a new pivot came.
+  it should "keep a range whose root is proven at this state root, however many empty replies come" taggedAs UnitTest in {
+    val self = TestInbox[StorageRangeCoordinator.Command]()
+    val m = module(self)
+    val account = kec256(ByteString("aged-out"))
+    val low = StorageTask(account, kec256(ByteString("aged-out-root")), Min, ByteString(Array.fill[Byte](32)(0x7f)))
+    val high = low.copy(next = ByteString(Array.fill[Byte](32)(0x80.toByte)), last = Max)
+    confirmRoot(m, low)
+    m.accountSubtaskCounters(account) = (2, 0)
+    (0L until 24L).foreach { seq =>
+      val range = if seq % 2 == 0 then low else high
+      val empty = StorageRanges(BigInt(seq), Nil, Nil)
+      m.pendingResponses.enqueue(job(seq, peer(s"p$seq"), Seq(range), empty, ready = true))
+      m.tasks.dequeueAll(_ == range)
+      m.drainProcessedResponses()
+    }
+
+    m.tasks.toSet shouldBe Set(low, high)
+    m.abandonedAccounts shouldBe empty
+    m.excludedRecorder.flush()
+    m.progress.excludedPage(None, 10) shouldBe empty
+    withClue("each peer is struck, which is what asks for a new pivot: ") {
+      m.calls.count(_.startsWith("markPeerStateless")) shouldBe 24
+    }
+    // At the next state root the account's record is asked for again.
+    m.stateRoot = ByteString(Array.fill[Byte](32)(8))
+    m.rootRefresh.decide(account, m.stateRoot) shouldBe StorageRootRefresh.Decision.Ask
+  }
+
+  it should "re-queue an empty response's task with a strike, then skip it after 5 when refreshes bring it no further" taggedAs UnitTest in {
     val self = TestInbox[StorageRangeCoordinator.Command]()
     val m = module(self)
     val task = StorageTask(kec256(ByteString("empty")), kec256(ByteString("root")), Min, Max)
-    confirmRoot(m, task)
+    (1 to StorageRootRefresh.MaxWithoutProgress).foreach(_ => confirmRoot(m, task))
     def deliverEmpty(seq: Long): Unit =
       m.pendingResponses.enqueue(job(seq, peer("p1"), Seq(task), StorageRanges(BigInt(seq), Nil, Nil), ready = true))
       m.drainProcessedResponses()
