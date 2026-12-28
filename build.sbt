@@ -95,6 +95,8 @@ def fukuiiBaseSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
   name := projectName,
   organization := "com.chipprbots",
   scalaVersion := `scala-3`,
+  // AvoidRequire flags every `require`: here that is how an argument is checked, failing at once (B-1195)
+  scapegoatDisabledInspections := Seq("AvoidRequire"),
   // Override Scala library version to prevent SIP-51 errors with mixed Scala patch versions
   scalaModuleInfo ~= (_.map(_.withOverrideScalaVersion(true))),
   // organize-imports removed — built-in to Scalafix 0.11.0+
@@ -830,7 +832,7 @@ addCommandAlias("testSync", "testOnly -- -n SyncTest")
 (ThisBuild / scapegoatVersion) := "3.4.1" // scalac-scapegoat-plugin is published per full Scala version; 3.4.1 has _3.9.0
 scapegoatReports := Seq("xml", "html")
 scapegoatConsoleOutput := false
-scapegoatDisabledInspections := Seq("UnsafeTraversableMethods")
+scapegoatDisabledInspections += "UnsafeTraversableMethods" // the root's alone; AvoidRequire is every module's
 scapegoatIgnoredFiles := Seq(
   ".*/src_managed/.*",
   ".*/BuildInfo\\.scala"
