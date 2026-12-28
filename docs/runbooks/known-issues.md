@@ -468,7 +468,7 @@ sudo restorecon -R /var/tmp/fukuii
 ### Issue 17: Native secp256k1 Falls Back to the JVM
 
 **Severity**: Low (performance only)  
-**Frequency**: Hosts with a `noexec` or read-only temp directory, Windows, musl (Alpine)  
+**Frequency**: Hosts with a `noexec` or read-only temp directory, or a platform the jar has no build for  
 **Impact**: Public-key recovery (transaction senders, ECRECOVER, EIP-7702 authorities, discv4 and RLPx) runs on
 BouncyCastle, about 3x slower per recovery than libsecp256k1. Results are identical: the native library only answers
 inputs on which both give the same result, and everything else always runs on the JVM (B-1064).
@@ -481,13 +481,12 @@ The startup log names the JVM backend, with the reason:
 INFO  secp256k1 public-key recovery runs on BouncyCastle (CustomNamedCurves secp256k1) (the native library did not load ...)
 ```
 
-On a host where it loads you see `... runs on libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)`.
+On a host where it loads you see `... runs on libsecp256k1 (fukuii native library)`.
 
 #### Root Cause
 
-The native libraries ship inside `secp256k1-2.2.0.jar` and are extracted to `java.io.tmpdir` at startup, then loaded
-from there. A `noexec` mount, a read-only root (no writable `/tmp`), or a platform with no build (Windows, musl) makes
-the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
+fukuii's native library ships inside its crypto jar and is extracted to `java.io.tmpdir` at startup, then loaded from
+there. A `noexec` mount, a read-only root (no writable `/tmp`), or a platform with no build makes the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
 rest of the process, with one WARN naming the cause.
 
 #### Workaround
