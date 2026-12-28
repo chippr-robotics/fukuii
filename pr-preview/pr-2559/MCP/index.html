@@ -3068,6 +3068,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#reading-contracts-and-logs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading contracts and logs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#miner-write-opt-in" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6515,6 +6526,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#reading-contracts-and-logs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading contracts and logs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#miner-write-opt-in" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6803,12 +6825,37 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_transaction</code></td>
 <td><code>hash</code></td>
-<td>A mined transaction: block, sender, recipient, value, nonce, gas, status, log count</td>
+<td>A mined transaction: block, sender, recipient, value, nonce, gas, status, log count; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
 <td><code>address</code></td>
 <td>Balance, nonce and whether it has code, at the best block</td>
+</tr>
+<tr>
+<td><code>get_gas_price</code></td>
+<td></td>
+<td>Suggested gas price and tip, the next base fee where the chain has one, blob gas on Ethereum, how full recent blocks were</td>
+</tr>
+<tr>
+<td><code>get_txpool</code></td>
+<td><code>address</code>, <code>limit</code>: 0 to 100, default 20</td>
+<td>How many transactions wait and at what prices; the best paying ones, or one sender's</td>
+</tr>
+<tr>
+<td><code>get_logs</code></td>
+<td><code>address</code>, <code>event</code>, <code>indexed</code>, <code>from_block</code>, <code>to_block</code>, <code>before_log</code>, <code>limit</code>: 1 to 200, default 25</td>
+<td>Event logs, newest first, decoded where the event's declaration is given</td>
+</tr>
+<tr>
+<td><code>call_contract</code></td>
+<td><code>to</code>, <code>function</code>, <code>args</code>, <code>data</code>, <code>from</code>, <code>value</code>, <code>block</code></td>
+<td>What a contract's function returns, decoded. Nothing is sent</td>
+</tr>
+<tr>
+<td><code>estimate_gas</code></td>
+<td>as <code>call_contract</code></td>
+<td>The gas a transfer or call needs, and its cost</td>
 </tr>
 <tr>
 <td><code>check_chain_links</code></td>
@@ -6884,7 +6931,35 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <p><code>check_chain_links</code> finds a damaged or incomplete chain. It cannot find past reorganizations: a reorganization leaves
 the canonical chain consistent, and the node keeps no record of it for these tools.</p>
 <p>Every tool is read-only except the five miner writes, which are refused unless you opt in (below). The tools do not read
-the node's logs, metrics, transaction pool or contract state, and send no transactions.</p>
+the node's logs or metrics, and sign or send no transactions.</p>
+<h3 id="reading-contracts-and-logs">Reading contracts and logs<a class="headerlink" href="#reading-contracts-and-logs" title="Permanent link">&para;</a></h3>
+<p>A caller names a function or an event, and the node does the ABI work: the selector, the arguments, the answer.</p>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"call_contract"</span><span class="p">,</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">"arguments"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="nt">"to"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0x..."</span><span class="p">,</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">    </span><span class="nt">"function"</span><span class="p">:</span><span class="w"> </span><span class="s2">"balanceOf(address)(uint256)"</span><span class="p">,</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">    </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"0x..."</span><span class="p">]</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li><code>function</code> is the name, the argument types, then what it returns; a Solidity declaration works too. Without what it
+  returns the answer is raw hex. All ABI types but fixed-point numbers are supported, with tuples written in parentheses.</li>
+<li>Give large numbers as decimal strings, <code>bytes</code> as <code>0x</code> hex, arrays and tuples as JSON arrays. <code>data</code> takes ready call
+  data in place of <code>function</code> and <code>args</code>.</li>
+<li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.</li>
+<li>For logs, give the event as Solidity declares it, with <code>indexed</code>:
+  <code>Transfer(address indexed from, address indexed to, uint256 value)</code>. <code>indexed</code> takes values for those parameters in
+  order, <code>null</code> for any. An event's 32-byte topic hash works too, without decoding.</li>
+</ul>
+<p>Limits: a call runs with the node's <code>eth_call</code> gas cap. One <code>get_logs</code> call covers at most 10,000 blocks, 100 when it
+names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
+has <code>limit</code> logs or after about 8 s, and says what to call next (<code>to_block</code>, <code>before_log</code>) for the rest. A call or an estimate that takes over 15 s is
+given up.</p>
+<p>These tools answer as the JSON-RPC methods they stand for do (<code>eth_call</code>, <code>eth_getLogs</code>, <code>txpool_*</code>), so a node whose role
+does not serve the method refuses the tool. They need only <code>mcp</code>: granting it grants these reads, also on a listener that
+does not serve <code>eth</code> or <code>txpool</code>.</p>
 <p>An argument a tool does not take is refused, not ignored. A tool that cannot answer (a bad argument, state not synced yet, an actor that did not reply) returns <code>isError: true</code>
 with the reason. A block or transaction the node does not have is an ordinary answer that says so.</p>
 <p>The stratum reads go through the <code>pool</code> namespace's own service and encoders, so they answer what <code>pool_*</code> answers.
@@ -6894,11 +6969,11 @@ miner is registered, each read answers that in text and does not fail. A pool UR
 are <code>admin_stratum*</code> methods. Of the TUI's miner actions, <code>addpool</code>, <code>switchpool</code>, <code>removepool</code> and <code>restore forget</code>
 are not MCP tools.</p>
 <h3 id="miner-write-opt-in">Miner write opt-in<a class="headerlink" href="#miner-write-opt-in" title="Permanent link">&para;</a></h3>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>fukuii.network.rpc.mcp {
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>  # default false: stratum_miner_point_here, _restore, _restart, _enable_pool and _disable_pool are refused and
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>  # nothing is sent to the miner
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>  miner-writes = true
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>fukuii.network.rpc.mcp {
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>  # default false: stratum_miner_point_here, _restore, _restart, _enable_pool and _disable_pool are refused and
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>  # nothing is sent to the miner
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>  miner-writes = true
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>}
 </span></code></pre></div>
 <p>A miner write also needs the miner's own <code>write = true</code> in <code>fukuii.mining.stratum.managed-miners</code>, and a miner that
 answered its last poll. The writes are the TUI's <code>miner</code> action's functions (<code>ManagedMiners</code>): each is sent once and
@@ -7043,7 +7118,8 @@ Text from a miner, the config or the caller is shown with control characters as 
 </ul>
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
 <p><code>mcp</code> shows peer addresses, and with stratum enabled what the <code>pool</code> namespace shows: miner login addresses, worker
-names, and the managed miners' pool URLs and users. Treat it as you treat <code>pool</code>.</p>
+names, and the managed miners' pool URLs and users. Treat it as you treat <code>pool</code>. It also runs
+contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool.</p>
 <ul>
 <li><strong>Bind.</strong> The listener is on <code>localhost</code> by default. A non-loopback listener without TLS refuses to start unless
   <code>allow-insecure-bind = true</code>, and one that serves <code>mcp</code> logs a warning. With <code>miner-writes = true</code>, every start logs
@@ -7056,13 +7132,14 @@ names, and the managed miners' pool URLs and users. Treat it as you treat <code>
 <li><strong>Rate limit.</strong> <code>fukuii.network.rpc.http.rate-limit</code> (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve <code>mcp</code> on IPC or on a
   listener without it.</li>
-<li><strong>Text from others.</strong> Peer client names, miner names and block extra data come from other parties. The server shows
+<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, and what a contract returns, logs or
+  reverts with come from other parties. The server shows
   control characters as <code>?</code> and cuts long fields, but the text still reaches the model: do not give an agent that reads
   it unattended access to anything destructive.</li>
 </ul>
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
-<code>McpProtocol.scala</code> (method names and revisions), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
+<code>McpProtocol.scala</code> (method names and revisions), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
 <code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share). The <code>/mcp</code> route is in
 <code>server/http/JsonRpcHttpServer.scala</code>.</p>
 <h2 id="references">References<a class="headerlink" href="#references" title="Permanent link">&para;</a></h2>
