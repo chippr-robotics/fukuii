@@ -2849,6 +2849,19 @@ final private class BlockImporterLogic(
           )
           branchesNotTaken.remember(longer)
           Right(Nil)
+      case UnknownBranch if standsOnAChildOfTheHead(blocks) =>
+        // The block before the batch was left for the fork choice, which has not named it yet (B-1243): it is fetched
+        // again with this batch, and the two are imported as one, its state taken as it is held. Up to this batch's
+        // first block, so that it never comes back alone, to be left again.
+        val first = blocks.head.number.value
+        log.info("Batch {}-{} stands on the head's child: both are fetched together", first, blocks.last.number)
+        fetcher ! BlockFetcher.InvalidateBlocksFrom(
+          first - 1,
+          "the batch stands on a block the fork choice has not made the head",
+          shouldBlacklist = false
+        )
+        branchUpTo = Some(first)
+        Left(first - 1)
       case UnknownBranch =>
         val currentBlock = blocks.head.number.value.min(bestKnownBlockNumber)
         // Use the stored SNAP sync pivot as the reorg floor, matching go-ethereum's
@@ -2914,6 +2927,13 @@ final private class BlockImporterLogic(
         log.warning(msg)
         fetcher ! BlockFetcher.InvalidateBlocksFrom(goingBackTo, msg)
         Right(Nil)
+
+  /** On a chain that follows a consensus layer: whether the parent of `blocks` is stored and extends the head. */
+  private def standsOnAChildOfTheHead(blocks: NonEmptyList[Block]): Boolean =
+    branchResolution.followsConsensusLayer &&
+      blockchainReader
+        .getBlockHeaderByHash(blocks.head.header.parentHash)
+        .exists(parent => blockchainReader.getBestBlockHeader.exists(_.hash == parent.parentHash))
 
   /** Is `block`'s parent in this node's chain, so that `block` can be imported as the next block on it. */
   private def parentInChain(block: Block): Boolean =

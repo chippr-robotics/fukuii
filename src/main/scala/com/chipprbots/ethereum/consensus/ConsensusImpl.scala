@@ -445,15 +445,15 @@ class ConsensusImpl(
     * new block comes while its payload is executed, waits for that execution, and ran the block a second time before
     * the fork choice that names it came. The fork choice moves the head, as go-ethereum leaves it to.
     *
-    * What the consensus layer names is read after the wait for the payload's execution. Named anything but the head
-    * (this block, one after it, a sibling, a block not held), the block is imported as before: a fork choice that was
-    * already here may be waiting for it. A longer batch is imported as before too. Never so with no consensus layer:
-    * then it names nothing, on every ETC network among others.
+    * What the consensus layer names is read again after the wait for the payload's execution. Named anything but the
+    * head (this block, one after it, a sibling, a block not held), the block is imported as before: a fork choice that
+    * was already here may be waiting for it. A longer batch is imported as before too. Never so with no consensus
+    * layer: then it names nothing, on every ETC network among others.
     */
   private def heldForTheForkChoice(branch: NonEmptyList[Block]): Boolean =
-    def named: Option[ByteString] = designatedHead.flatMap(_.headBlockHash)
-    branch.tail.isEmpty && named.isDefined && blockExecution.isHeldApart(branch.head) &&
-    named.contains(branch.head.header.parentHash.value)
+    def namesTheParent: Boolean =
+      designatedHead.flatMap(_.headBlockHash).contains(branch.head.header.parentHash.value)
+    branch.tail.isEmpty && namesTheParent && blockExecution.isHeldApart(branch.head) && namesTheParent
 
   /** PoS only: an Engine API payload that extended the head wrote its index entry ahead of the best block
     * (`engine_newPayload` does, the best pointer moving only on forkchoiceUpdated). A different block imported at that
