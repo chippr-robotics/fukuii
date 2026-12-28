@@ -41,7 +41,8 @@ curl -s localhost:8560/health
 
 Follower roles (`replica`, `archive`) carry `fault` (string or `null`: the follower fault name) and `seedBlock`
 (`{number, hash}`) beside `retentionWindow`. `ingest` carries `exportLag`, `exportQueueDepth`, `exportBufferBytes`,
-`exportLastError` and `exportState` (integer: `0` running, `1` halted, `2` fenced). Definitions: data-model.md §3.
+`exportLastError` and `exportState` (integer: `0` running, `1` halted, `2` fenced), and since spec 018 T358 (B-1149,
+additive) `syncStopped` (string or `null`: why the sync has stopped). Definitions: data-model.md §3.
 
 ### `GET /ready`
 

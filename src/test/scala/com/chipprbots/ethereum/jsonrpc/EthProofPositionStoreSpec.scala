@@ -25,6 +25,8 @@ import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
+import com.chipprbots.ethereum.domain.ChainOfStates
+import com.chipprbots.ethereum.domain.StatesByHash
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.ProofAccount
@@ -32,7 +34,7 @@ import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProofKey
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** Spec 018 Track C, C2b (T051): `eth_getProof` answers from the position store what it answers from the hash store,
+/** Spec 018 Track C, C2b (T051): `eth_getProof` answers from the position store what the same state answers by hash,
   * byte for byte, and those bytes are frozen here.
   *
   * A proof is a list of node encodings on the path from a root to a leaf. Where a node is stored has no place in it:
@@ -48,14 +50,16 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers:
     override val dataSource: EphemDataSource = source
     override val pruningMode: PruningMode = ArchivePruning
 
-  /** A node whose best block is `block`, with the in-development guard on or off. */
-  private class Node(guard: Boolean, val block: Block, source: EphemDataSource)
+  /** A node whose best block is `block`; with `states`, one that reads the state there, by its root. */
+  private class Node(val block: Block, source: EphemDataSource, states: Option[StatesByHash] = None)
       extends Given(source)
       with Storages.DefaultStorages:
-    override protected def statePathLive: Boolean = guard
+    override protected def statePathLive: Boolean = states.isEmpty
 
-    val reader: BlockchainReader = BlockchainReader(storages)
-    val blockchain: BlockchainImpl = BlockchainImpl(storages, reader)
+    val reader: BlockchainReader =
+      states.fold(BlockchainReader(storages))(ChainOfStates.reader(storages, _))
+    val blockchain: BlockchainImpl =
+      states.fold(BlockchainImpl(storages, reader))(new ChainOfStates(storages, reader, _))
     private val writer = BlockchainWriter(storages)
     writer.storeBlock(block).commit()
     // the block is the head, as the commit that left its state would have made it (on the unified layout the writers
@@ -86,12 +90,13 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers:
     val onPositions: Node =
       val source = EphemDataSource()
       seed(source, hashed, BlockRef(header.hash.value, header.number.value, header.stateRoot.value))
-      new Node(guard = true, block, source)
+      new Node(block, source)
 
-    /** The same state written through the hash store, as a block's execution writes it. */
+    /** The same state read by its root, from a store that keeps each node by its hash: the reference. */
     val onHashes: Node =
-      val node = new Node(guard = false, block, EphemDataSource())
-      val storage = node.storages.stateStorage.getBackingStorage(1)
+      val states = new StatesByHash
+      val node = new Node(block, EphemDataSource(), Some(states))
+      val storage = states.storage
       val copied =
         hashed.positions().values.flatMap(_.values).map(rlp => ByteString(kec256(rlp.toArray)) -> rlp.toArray)
       storage.storeRawNodes(copied.toSeq)
@@ -122,7 +127,7 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers:
     crowd.head -> Nil
   )
 
-  "eth_getProof" should "answer from the position store, byte for byte, what it answers from the hash store" taggedAs
+  "eth_getProof" should "answer from the position store, byte for byte, what the same state answers by hash" taggedAs
     UnitTest in {
       val f = new Fixture
       asked.foreach { case (address, slots) =>
@@ -135,11 +140,10 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers:
       }
     }
 
-  // B-624, geth `StateAndHeaderByNumber`: a node with no pending block has no state to prove at "pending", on either
-  // layout, and says so. It is no longer the head's (spec 018 Track C, C3c had it so on the unified layout, where the
-  // pending block's state is held nowhere; the pending source keeps its block only while the head it was built on is
+  // B-624, geth `StateAndHeaderByNumber`: a node with no pending block has no state to prove at "pending", and says
+  // so. It is no longer the head's (spec 018 Track C, C3c had it so, where the pending block's state is held nowhere; the pending source keeps its block only while the head it was built on is
   // the head).
-  it should "say that the pending state is not available when there is no pending block, on either layout" taggedAs
+  it should "say that the pending state is not available when there is no pending block" taggedAs
     UnitTest in {
       val f = new Fixture
       val (address, slots) = asked.head

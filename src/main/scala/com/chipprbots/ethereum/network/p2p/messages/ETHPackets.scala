@@ -929,6 +929,8 @@ object ETHPackets:
 
     extension (bytes: Array[Byte])
       def toSignedTransaction: SignedTransaction =
+        // B-1155: no type byte to read. Refuse as the decoder refuses empty data, not by indexing past the end.
+        if bytes.isEmpty then throw RLPException("data is too short")
         val first = bytes(0)
         (first match
           case FrameTransaction.Type => PrefixedRLPEncodable(FrameTransaction.Type, rawDecodeExact(bytes.tail))
@@ -955,6 +957,7 @@ object ETHPackets:
         * (SignedTransaction, Some(rawBytes)) for Type-3 in network-wrapped form, else (stx, None).
         */
       def toSignedTransactionWithSidecar: (SignedTransaction, Option[Array[Byte]]) =
+        if bytes.isEmpty then throw RLPException("data is too short") // B-1155, as in toSignedTransaction
         val first = bytes(0)
         first match
           case Transaction.Type03 =>

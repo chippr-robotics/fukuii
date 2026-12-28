@@ -387,6 +387,41 @@ class BlockFetcherSpec
       }
       testKit.stop(blockFetcher)
 
+    // B-589: the Engine API stores block 1 while the first request, from block 1, waits for a peer. Asked again, it
+    // would reach a peer whose head is block 1 with 1024 headers wanted from it.
+    "should not ask again for headers the node has since executed by itself (B-589)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new TestSetup:
+      startFetcher()
+      val replyTo: ActorRef[PeersClient.ResponseMessage] = peersClient.expectMsgPF() {
+        case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, _, _, replyTo) if msg.block == Left(1) => replyTo
+      }
+
+      blockFetcher ! BlockFetcher.CanonicalHeadImported(1, TrieRoot(ByteString(new Array[Byte](32))))
+      replyTo ! PeersClient.NoSuitablePeer
+
+      // past the retry interval, after which the request was made again
+      peersClient.expectNoMessage(syncConfig.syncRetryInterval * 2)
+      testKit.stop(blockFetcher)
+
+    // B-589: the same request, answered after the node executed those blocks: the headers are not taken in again
+    "should drop headers that arrive for blocks the node has since executed by itself (B-589)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new TestSetup:
+      startFetcher()
+      val replyTo: ActorRef[PeersClient.ResponseMessage] = peersClient.expectMsgPF() {
+        case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, _, _, replyTo) if msg.block == Left(1) => replyTo
+      }
+
+      blockFetcher ! BlockFetcher.CanonicalHeadImported(5, TrieRoot(ByteString(new Array[Byte](32))))
+      replyTo ! PeersClient.Response(fakePeer, ETHPackets.BlockHeaders(BigInt(0), firstBlocksBatch.map(_.header)))
+
+      // neither their bodies nor more headers are asked for
+      peersClient.expectNoMessage(syncConfig.syncRetryInterval * 2)
+      testKit.stop(blockFetcher)
+
     // BF-1B: PrintStatus heartbeat probes for next block when on top
     "should probe for the next block via PrintStatus when isOnTop" taggedAs (UnitTest, SyncTest) in new TestSetup:
       // Start from block 5; knownTop initialises to 6 so fetcher immediately requests block 6

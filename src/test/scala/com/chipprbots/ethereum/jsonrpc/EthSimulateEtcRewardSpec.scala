@@ -90,7 +90,7 @@ class EthSimulateEtcRewardSpec extends AnyFlatSpec with Matchers:
 
     private val preState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
       config.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -108,7 +108,7 @@ class EthSimulateEtcRewardSpec extends AnyFlatSpec with Matchers:
       unixTimestamp = Timestamp(baseTimestamp),
       extraFields = baseExtraFields
     )
-    blockchainWriter.save(Block(base, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(Block(base, BlockBody.empty))
 
     lazy val service = new EthSimulateService(
       blockchain,

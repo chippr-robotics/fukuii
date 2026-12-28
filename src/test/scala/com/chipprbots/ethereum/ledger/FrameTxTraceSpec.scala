@@ -62,7 +62,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
   private def world: InMemoryWorldStateProxy =
     val base = InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (number: BigInt) => setup.blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       bogota.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -744,7 +744,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       amsterdamHeader(50, 500).copy(parentHash = parent.hash),
       BlockBody(Seq(invalid, legacy), Nil)
     )
-    setup.blockchainWriter.save(Block(parent, BlockBody.empty), Nil, ChainWeight.totalDifficultyOnly(1), true)
+    setup.holdState(Block(parent, BlockBody.empty), ChainWeight.totalDifficultyOnly(1))
     setup.blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(2), true)
 
     val ledger = ledgerOver(bogota)

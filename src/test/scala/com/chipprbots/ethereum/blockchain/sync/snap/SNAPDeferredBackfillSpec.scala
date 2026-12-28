@@ -89,6 +89,9 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       testKit.createTestProbe[SyncProtocol.SyncControllerReply]()
     private val progressProbe = testKit.createTestProbe[SyncProgress]()
 
+    // How far the chain downloaders' clock runs ahead of the system's, for their time limits.
+    val downloaderClockAheadMs: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(0L)
+
     // A copy of every command any chain-downloader incarnation receives (Behaviors.monitor); the real downloader runs.
     val chainMessages: TypedTestProbe[ChainDownloader.Command] = testKit.createTestProbe[ChainDownloader.Command]()
     private val monitoredChildren: ChildFactories = new ChildFactories:
@@ -129,7 +132,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
             cursorScanCap,
             deferBodiesAndReceipts,
             emptyHeaderBackoff,
-            nowMs,
+            () => nowMs() + downloaderClockAheadMs.get(),
             headerChainCheck,
             sharedBlacklist,
             lackingBackoff
@@ -160,7 +163,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       ()
 
     val pivot: BigInt = BigInt(10_000)
-    val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+    val root: ByteString = PlacedRoots.root(0x11)
 
     /** `genesis` and `terminalTotalDifficulty` default to the ETC genesis and no terminal TD; every header below the
       * pivot copies the genesis difficulty.
@@ -200,6 +203,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(persistedRoot))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, persistedRoot)
       beforeSpawn()
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
@@ -207,7 +211,6 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          storagesInstance.storages.stateStorage,
           evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],
@@ -219,7 +222,8 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
           parent.ref,
           childFactories = monitoredChildren,
           terminalTotalDifficultyOverride = terminalTotalDifficulty,
-          headerChainCheck = headerChainCheck
+          headerChainCheck = headerChainCheck,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
       eventually(pollsAnswered.get() should be >= 1)
@@ -370,7 +374,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     blockchainReader.getChainWeightByHash(pivotHeader.hash).map(_.totalDifficulty.value) shouldBe
       Some(parentTd + pivotHeader.difficulty.value)
 
-  it should "not label a selection-time pivot estimate REAL_DB_TD when the pivot's parent has no weight" taggedAs UnitTest in new Fixture:
+  it should "not label a selection-time pivot estimate REAL_DB_TD when the pivot's parent has no weight, nor hand off on it" taggedAs UnitTest in new Fixture:
     withSnapLogs { logs =>
       val snap: TypedActorRef[Command] = start(cfg(defer = false), withAncestors = true)
       awaitProcessed(snap)
@@ -379,11 +383,16 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       blockchainWriter.storeChainWeight(pivotHeader.hash, ChainWeight.totalDifficultyOnly(selectionEstimate)).commit()
 
       snap ! SNAPSyncController.HealingRootUnservable(root)
-      awaitFinalized()
+      parent.fishForMessage(15.seconds) {
+        case SyncProtocol.HealingImpossible          => FishingOutcomes.complete
+        case SNAPSyncController.SnapSyncFinalized(_) => FishingOutcomes.fail("handed off on an estimated weight")
+        case _                                       => FishingOutcomes.continueAndIgnore
+      }
+      appStateStorage.isSnapSyncDone() shouldBe false
       val line = logs.awaitLine("SNAP finalize pivot TD")
       line should include("source=PIVOT_SELECTION_ESTIMATE")
       line.contains("REAL_DB_TD") shouldBe false
-      // Only the label changes: the estimate is still the best value available without the headers.
+      // the sync starts again for the headers, which give the exact weight; the estimate is left as it was
       blockchainReader.getChainWeightByHash(pivotHeader.hash).map(_.totalDifficulty.value) shouldBe Some(
         selectionEstimate
       )
@@ -415,8 +424,12 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     }
 
   it should "be unchanged with the switch off: the downloader starts during state sync, before finalisation" taggedAs UnitTest in new Fixture:
-    val snap: TypedActorRef[Command] = start(cfg(defer = false))
+    val snap: TypedActorRef[Command] = start(cfg(defer = false), withAncestors = true)
     awaitProcessed(snap)
+    storeExactPivotWeight(
+      blockchainReader.getBlockHeaderByNumber(pivot).get,
+      Fixtures.Blocks.Genesis.header.difficulty.value * 5000
+    )
     // ChainDownloader.Start persists its target: with the switch off it is already running while state sync is not done.
     eventually(appStateStorage.getBackfillTarget() shouldBe pivot)
     appStateStorage.isSnapSyncDone() shouldBe false
@@ -466,7 +479,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   ) in new Fixture:
     // The committed pivot: a header at the pivot's number on the real parent, with another state root, stored with its
     // number index entry (as the pivot bootstrap stores it); SNAP synced its state root.
-    val otherRoot: ByteString = ByteString(Array.fill(32)(0x22.toByte))
+    val otherRoot: ByteString = PlacedRoots.root(0x22)
     var validatedPivot: BlockHeader = null
     val snap: TypedActorRef[Command] = start(
       cfg(defer = true),
@@ -486,6 +499,16 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     downloadReachedPivot(this, validatedPivot) // the download's header at the pivot is the real one
 
     snap ! SNAPSyncController.HealingRootUnservable(otherRoot)
+    // The peers are asked first which header the heaviest chain holds there (B-1166), and nothing is moved meanwhile.
+    fishChain(10.seconds) { case ChainDownloader.CheckTarget(_) => () }
+    // The copy comes before the downloader handles the message, which sets the check's deadline. Its next message, the
+    // dispatch tick at the latest, comes after it.
+    fishChain(10.seconds) { case _ => () }
+    awaitProcessed(snap)
+    parent.expectNoMessage(0.millis)
+    appStateStorage.getSnapSyncPivotHash() should not be Some(validatedPivot.hash.value)
+    // No peer is connected here: the time limit ends the check, and the downloaded header stands.
+    downloaderClockAheadMs.set(1.hour.toMillis)
     parent.fishForMessage(15.seconds) {
       case SyncProtocol.HealingImpossible => FishingOutcomes.complete
       case SNAPSyncController.SnapSyncFinalized(_) =>

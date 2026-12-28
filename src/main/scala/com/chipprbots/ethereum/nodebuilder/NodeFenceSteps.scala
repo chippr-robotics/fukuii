@@ -66,11 +66,11 @@ final class NodeFenceSteps(
   /** The starts still deferred, by name. */
   def deferredStarts: Seq[String] = deferred.get().map(_._1)
 
-  // Spec 023 names three waits that the fence answers with a 409 rather than a 504 after its bound: a checkpoint
-  // import, the combined recovery scan, and the Path publish on hand-off (B-860). None is detectable from the state
-  // the node keeps (the checkpoint import's AppState key also stands after an import a kill interrupted), so each
-  // marks itself in `unpausable` while it runs: the import and the scan in the sync controller, the publish in the
-  // SNAP controller. A wait that starts after this check is waited for at the pause.
+  // Spec 023 names the waits that the fence answers with a 409 rather than a 504 after its bound: a checkpoint
+  // import and the combined recovery scan (B-860). Neither is detectable from the state the node keeps (the checkpoint
+  // import's AppState key also stands after an import a kill interrupted), so each marks itself in `unpausable` while
+  // it runs, in the sync controller. (The third, the Path publish, went with spec 018 C8a.) A wait that starts after
+  // this check is waited for at the pause.
   def busy: IO[Option[String]] =
     IO(unpausable.running match
       case Nil => None
@@ -101,12 +101,7 @@ final class NodeFenceSteps(
     stateRecovery.filter(_.isRefusingNew).fold(IO.unit)(_.drain(deadline))
 
   // Not interruptible, and not cancelable (S5b-4 review, beacon N3, forge N5): the bound's own timeout must not
-  // interrupt a RocksDB write of the in-memory state cache part-way, so a 504 at this step can come later than the bound,
-  // by the length of that write. The lock's wait is bounded by `deadline` itself.
-  //
-  // With `pruning.mode = inmemory`, each fence persists the cache's nodes, those the pruning would still have dropped
-  // within `pruning.history` included; once on disk they are not pruned again (vault W1): a small, known cost per
-  // fence, not changed here.
+  // interrupt it with the lock taken. The lock's wait is bounded by `deadline` itself.
   //
   // Test mode's imports are drained first (B-876): one spans several blocks, each taking the lock on its own, and
   // settles the head outside it, so the lock alone could be had between two of its blocks. Both waits share `deadline`.

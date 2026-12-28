@@ -189,7 +189,14 @@ jobs:
 
           # Create annotated tag
           git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
-          git push origin "v$NEW_VERSION"
+          # B-1085: GitHub's workflow-file check on a pushed ref can time out and reject the push (run 50839752696), so
+          # retry. A push reported as failed may still have landed: that counts only if the tag names this commit.
+          for attempt in 1 2 3 4 5; do
+            if git push origin "v$NEW_VERSION"; then break; fi
+            if [ "$(git ls-remote --tags origin "refs/tags/v$NEW_VERSION^{}" | cut -f1)" = "$(git rev-parse HEAD)" ]; then break; fi
+            if [ "$attempt" = 5 ]; then echo "::error::could not push tag v$NEW_VERSION"; exit 1; fi
+            sleep $((attempt * 30))
+          done
 
           echo "Created and pushed tag v$NEW_VERSION"
 
@@ -266,7 +273,14 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION" -m "Release v$VERSION" "$GITHUB_SHA"
-          git push origin "v$VERSION"
+          # B-1085: GitHub's workflow-file check on a pushed ref can time out and reject the push (run 50839752696), so
+          # retry. A push reported as failed may still have landed: that counts only if the tag names this commit.
+          for attempt in 1 2 3 4 5; do
+            if git push origin "v$VERSION"; then break; fi
+            if [ "$(git ls-remote --tags origin "refs/tags/v$VERSION^{}" | cut -f1)" = "$GITHUB_SHA" ]; then break; fi
+            if [ "$attempt" = 5 ]; then echo "::error::could not push tag v$VERSION"; exit 1; fi
+            sleep $((attempt * 30))
+          done
           echo "Created and pushed tag v$VERSION on $GITHUB_SHA"
 
       # Same dispatch as the auto-version job (see the comment there); main releases are always

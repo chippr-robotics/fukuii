@@ -53,7 +53,7 @@ import com.chipprbots.ethereum.console.TuiStatusProbe
 import com.chipprbots.ethereum.console.TuiUpdater
 import com.chipprbots.ethereum.console.TuiView
 import com.chipprbots.ethereum.db.dataSource.RocksDbCacheMetrics
-import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.domain.BestMappingRepair
 import com.chipprbots.ethereum.domain.BlockHash
@@ -130,13 +130,9 @@ abstract class BaseNode extends Node:
       stateRecovery,
       pause = deadline => askSync[SyncProtocol.Paused.type](deadline)(SyncProtocol.Pause(_)),
       resume = deadline => askSync[SyncProtocol.Resumed.type](deadline)(SyncProtocol.Resume(_)),
-      // step 5: no writer is inside the chain insert lock; with `pruning.mode = inmemory` the state cache is persisted
-      // under it, before the hooks save their positions (forge W4)
-      exclusively = wait =>
-        com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait) {
-          storagesInstance.storages.stateStorage
-            .forcePersist(com.chipprbots.ethereum.db.storage.StateStorage.FleetFence): Unit
-        },
+      // step 5: no writer is inside the chain insert lock when the hooks save their positions (forge W4). Nothing is
+      // done under it: every commit of the state is on disk when it returns
+      exclusively = wait => com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait)(()),
       appState = storagesInstance.storages.appStateStorage,
       testImports = testImportGate,
       unpausable = unpausableWork
@@ -201,6 +197,9 @@ abstract class BaseNode extends Node:
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
     case StartStep.CheckNodeAllowlist => StdNode.failIfRefused(nodeAllowlistStore)
+    // B-1145: before the checks below, which write a record of the chain, the history policy's cutoff and the
+    // transaction-index window
+    case StartStep.RefuseUnfinishedImport => refuseAnUnfinishedImport()
     // spec 024 DC-6: a datadir made for another chain, or one whose recorded fork schedule moved an activation the head
     // has passed, refuses the start here, before any repair or store writer touches it.
     case StartStep.CheckDatadirChainRecord => checkDatadirChainRecord()
@@ -336,8 +335,8 @@ abstract class BaseNode extends Node:
     * its reference, so nothing is asked of it.
     */
   private def tuiStorageReader(): () => Option[StorageSample] =
-    storagesInstance.dataSource match
-      case rocks: RocksDbDataSource =>
+    WriteBackDataSource.rocksDb(storagesInstance.dataSource) match
+      case Some(rocks) =>
         val appState = storagesInstance.storages.appStateStorage
         // Each in words that say what the marker is and what its absence costs, and no more (vault): none says the
         // state is whole, and a marker that only a SNAP sync stamps is not a fault on a node that never ran one.
@@ -369,14 +368,6 @@ abstract class BaseNode extends Node:
                   case Some(AppStateStorage.AuditNoPivot) => "clean (checkpoint, no pivot)"
                   case Some(anchor)                       => s"clean at pivot $anchor"
                   case None => "none recorded (none owed until SNAP or a checkpoint finishes)"
-            ),
-            // Without the stamp a prune deletes no trie node: it prunes less, and the row says so.
-            "Reference counts" -> (
-              if appState.hasRefCountsExact() then "exact (genesis stamped; pruning may delete nodes)"
-              else if !appState.isDatadirCreatedUnderInvariant() then
-                "not stamped (older datadir: pruning keeps trie nodes)"
-              else if snapState then "withdrawn by SNAP or checkpoint (pruning keeps trie nodes)"
-              else "not stamped (genesis not exact: pruning keeps trie nodes)"
             ),
             "Chain weights" -> (
               if appState.hasChainWeightInvariant() then "marked (every weight follows from its parent)"
@@ -1367,6 +1358,25 @@ abstract class BaseNode extends Node:
     com.chipprbots.ethereum.blockchain.sync.PathLiveSync
       .snapRepairRefusal(System.getProperty("fukuii.snap.clearDoneOnStart", "false").toBoolean)
       .foreach(why => throw new IllegalStateException(why))
+
+  /** A datadir whose offline chain import has not finished (B-1145): refused, before any step of the start has written
+    * to the database, unless the operator accepts it
+    * ([[com.chipprbots.ethereum.blockchain.sync.PathLiveSync.unfinishedImportRefusal]]). The import command itself
+    * never comes here: it starts nothing. The mark is only ever set on the unified layout.
+    */
+  def refuseAnUnfinishedImport(): Unit =
+    import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
+    val appState = storagesInstance.storages.appStateStorage
+    val accepted = com.chipprbots.ethereum.db.storage.pathstate
+      .StateConfig(instanceConfig.config)
+      .chainImport
+      .acceptIncomplete
+    PathLiveSync
+      .unfinishedImportRefusal(appState, accepted)
+      .foreach(why => throw StdNode.startupRefusal(s"Refusing to start: $why"))
+    PathLiveSync
+      .unfinishedImport(appState)
+      .foreach(what => log.warn(s"Starting all the same (fukuii.state.import.accept-incomplete = true): $what"))
 
   /** A node on the unified state layout that would run regular sync with no state at all (spec 018 C5a part 10):
     * refused, and the node does not start

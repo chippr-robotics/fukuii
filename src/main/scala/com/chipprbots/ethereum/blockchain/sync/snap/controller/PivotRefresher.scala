@@ -30,7 +30,6 @@ private[snap] trait PivotRefresherState:
   def headerChainCheck: HeaderChainCheck
   var pendingPivotRefresh: Option[(BigInt, String)]
   var healRepegNoRootAttempts: Int
-  var validationGeneration: Long
   var preservedRangeProgress: Map[ByteString, ByteString]
   var preservedAtPivotBlock: Option[BigInt]
   def snapProgressStorage: SnapSyncProgressStorage
@@ -47,7 +46,6 @@ private[snap] trait PivotRefresherState:
   def PivotBootstrapRetryKey: String
   def ProbeCooldownMs: Long
   def SnapServeWindowMargin: BigInt
-  def storageContractProgressPct: Double
 
 private[snap] trait PivotRefreshApi:
   def refreshPivotInPlace(
@@ -606,16 +604,15 @@ private[snap] trait PivotRefresher
         else
           healRepegNoRootAttempts += 1
           if healRepegNoRootAttempts >= MaxHealRepegNoRootAttempts && lazyHandoffBlockedByAbsentPathRoot() then
-            // #1555: under the Path scheme the hand-off publishes the trie to the hash-keyed store and verifies it from
-            // the pivot root; with that root's node stored nowhere the publish scans the whole state (6-12 minutes on
-            // Platåberget), fails "Root node not found", and SyncController restarts SNAP. Keep healing on the current
+            // #1555: the hand-off samples the state from the pivot root; with that root's node not at its position the
+            // sample stops it, and SyncController restarts SNAP. Keep healing on the current
             // root instead and keep retrying the re-peg: a fresh budget, and the same counted, unservable-preserving
             // 30 s retry as below. This repeats (one WARN per exhausted budget) until the CL head or a snap peer
-            // offers a newer target. Hash scheme (ETC) never reaches this branch.
+            // offers a newer target.
             ctx.log.warn(
               s"[HEAL-REPEG] No servable root for $healRepegNoRootAttempts consecutive re-peg attempts, but the heal " +
                 s"root ${stateRoot.map(_.value.toHex.take(16)).getOrElse("?")} at pivot ${pivotBlock.getOrElse("?")} " +
-                "is not stored locally (Path scheme), so the lazy hand-off could not publish it. NOT handing off: " +
+                "is not stored locally, so the lazy hand-off could not pass its sample. NOT handing off: " +
                 "continuing to heal and retrying the re-peg every 30s with a fresh budget."
             )
             healRepegNoRootAttempts = 0
@@ -876,22 +873,14 @@ private[snap] trait PivotRefresher
                   preservedRangeProgress.map { case (k, v) => k.toHex -> v.toHex }
                 )
             stateRoot = Some(newStateRoot)
-            // Bump validationGeneration so any in-flight validation Future's result
-            // is dropped on arrival rather than applied against the stale root. The
-            // phase gate above is the primary defense; this is defense-in-depth for
-            // any code path that mutates pivot/root from a different phase.
-            validationGeneration += 1
             lastProactivePivotBlock =
               // approximate head at roll time (the roll's clock, PivotPolicy.rollReferenceHead):
               // pivotBlock = head - max(offset, margin)
               pivotBlock.map(_ + BigInt(snapSyncConfig.pivotBlockOffset).max(SnapServeWindowMargin))
-            // Note: mptStorage stays the same — content-addressed nodes don't need re-tagging.
-            // The backing storage was already created for the original pivot block number,
-            // but since nodes are keyed by hash, they're valid for any root.
 
             // Persist new pivot — but NOT during healing: AppStateStorage is updated only when healing
             // succeeds (trie walk finds 0 missing nodes). Mid-healing writes cause root mismatch (BUG-006):
-            // the new root is stored before all its nodes are healed, then validateState() sees a mismatch.
+            // the new root is stored before all its nodes are healed, and finalisation then compares the wrong pair.
             if currentPhase != StateHealing then
               PivotAnchor.committed(stateIngest, newPivotBlock, newPivotHeader).commit() // root = newStateRoot
             updateBestBlockForPivot(newPivotHeader, newPivotBlock)
@@ -938,9 +927,13 @@ private[snap] trait PivotRefresher
     * the same point of the 30-s stagnation tick: in the two download phases, roll the pivot in place (with a readiness
     * probe) once it is more than `PivotPolicy.RootRollAgeBlocks` (96, about 3/4 of the 128-block serve window; B-031)
     * behind the head, unless a roll landed within `PivotPolicy.proactiveRollDue`'s spacing, a probe is in flight or
-    * pending commit, storage is at least 80% done, or the 30-s probe cooldown has not elapsed. The head is the SNAP
-    * peers' best block, or on a proof-of-stake chain the consensus layer's head once its header is known
-    * (`PivotPolicy.rollReferenceHead`), the head the roll's new target is taken from. Pivot-refresh policy
+    * pending commit, or the 30-s probe cooldown has not elapsed. The head is the SNAP peers' best block, or on a
+    * proof-of-stake chain the consensus layer's head once its header is known (`PivotPolicy.rollReferenceHead`), the
+    * head the roll's new target is taken from.
+    *
+    * It goes on to the end of the storage download (B-1255). It used to stop at 80% of the contracts, but the largest
+    * ones are the last to finish: on Sepolia 2026-12-28 the root then left the serve window at every peer at once with
+    * 9 of 23.1M contracts open. A contract keeps its place over a roll (`StorageRootRefresh`). Pivot-refresh policy
     * (`[PIVOT-ROLL]`): M7b moved it to `PivotRefresher` and the arm to `StagnationWatchdog`.
     */
   def maybeProactivePivotRoll(): Unit =
@@ -961,9 +954,7 @@ private[snap] trait PivotRefresher
           lastProactivePivotBlock,
           rollTargetDepth = BigInt(snapSyncConfig.pivotBlockOffset).max(SnapServeWindowMargin)
         )
-        val storageLateStage =
-          currentPhase == ByteCodeAndStorageSync && storageContractProgressPct >= 0.80
-        if rollDue && pivotProbeRequestId.isEmpty && pendingProbeCommit.isEmpty && !storageLateStage then
+        if rollDue && pivotProbeRequestId.isEmpty && pendingProbeCommit.isEmpty then
           val now = System.currentTimeMillis
           if now - lastProbeAttemptMs >= ProbeCooldownMs then
             val clHeadNote = if clock != networkBest then s" clHead=$clock" else ""

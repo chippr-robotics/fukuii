@@ -29,15 +29,15 @@
                   |---------------------------------------------------------------------------------------------------------------------------------------------
                   | Integrity                                                                                                                                   
                   | Audit   pass 2 . 412,880,114 nodes . 3 holes . 3 repaired . 0 unresolved . 91,204,118 accounts . for 4h 21m                                 
-                  | State layout          unified path layout (path-live-1)                                                                                     
+                  | State layout          unified path layout (path-live-2)                                                                                     
                   | SNAP sync             done (SNAP, pivot 21883000)                                                                                           
                   | Heal invariant        marked (SNAP walk: what is present has its subtree)                                                                   
                   | Checkpoint import     none                                                                                                                  
                   | Code scan             owed: checkpoint import                                                                                               
                   | Audit pass            a pass is owed                                                                                                        
-                  | Reference counts      withdrawn by SNAP or checkpoint (pruning keeps trie nodes)                                                            
                   | Chain weights         marked (every weight follows from its parent)                                                                         
                   | Not kept by this client: a freezer for old blocks (no history is expired).                                                                  
+                  |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             

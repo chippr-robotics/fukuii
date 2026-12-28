@@ -25,20 +25,16 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader
 import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
-import com.chipprbots.ethereum.blockchain.sync.snap.PathToHashExporter
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.db.storage.history.HistoryIntent
 import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
@@ -120,7 +116,6 @@ private[snap] class StubSnapFinalizationState(
     with SnapControllerEnv
     with CoordinatorHandles
     with PhaseFlags
-    with ResumeApi
     with TaskFileSweepApi
     with HealedCodeApi
     with PeerPoolApi
@@ -135,7 +130,7 @@ private[snap] class StubSnapFinalizationState(
     historyAnswers.ref
   var chainDownloadComplete: Boolean = false
   var headerHold: Option[ByteString] = None
-  var pathPublish: Option[(BigInt, ByteString)] = None
+  var handoffSample: Option[(BigInt, ByteString)] = None
   var coordinatorGeneration: Long = 0
   val healedCodeHashes: mutable.LinkedHashSet[ByteString] = mutable.LinkedHashSet.empty
   def terminalTotalDifficulty: Option[BigInt] = None
@@ -154,28 +149,26 @@ private[snap] class StubSnapFinalizationState(
   def syncConfig: SyncConfig = chain.syncConfig
   def asyncLog: org.slf4j.Logger = notUsed("asyncLog")
   val appStateStorage: AppStateStorage = chain.storagesInstance.storages.appStateStorage
-  def stateStorage: StateStorage = notUsed("stateStorage")
   def evmCodeStorage: EvmCodeStorage = notUsed("evmCodeStorage")
   def flatSlotStorage: FlatSlotStorage = notUsed("flatSlotStorage")
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   def blockchainReader: BlockchainReader = chain.blockchainReader
   def blockchainWriter: BlockchainWriter = chain.blockchainWriter
   def pathNodeStorageOpt: Option[PathNodeStorage] = None
 
-  /** The unified state layout's hand-off (spec 018 C5a part 5): none, on the hash layout these stubs run. */
+  /** The unified state layout's hand-off (spec 018 C5a part 5): none, for the stubs that end on the hash layout (until
+    * spec 018 C8b); a test of the hand-off gives one.
+    */
   def handoff: Option[SyncHandoff] = None
 
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
     blockchainWriter,
-    validatorFactory,
     offActorWrites = stubWrites
   )
 
@@ -189,11 +182,6 @@ private[snap] class StubSnapFinalizationState(
   protected def stopChild(child: ActorRef[Nothing]): Unit = stoppedChildren += child
 
   // Callee Api traits
-  val mptStorageRequests: mutable.ArrayBuffer[BigInt] = mutable.ArrayBuffer.empty
-  // The pivot root is unreadable: what `getOrCreateMptStorage(...).get(root)` does when the publish lost the root.
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorageRequests += pivotBlockNumber
-    throw new IllegalStateException(s"no state for pivot $pivotBlockNumber")
   def accountsCompleteTaskFilePaths: Set[String] = notUsed("accountsCompleteTaskFilePaths")
   def sweepSupersededTaskFiles(keep: Set[String], reason: String): Unit = notUsed("sweepSupersededTaskFiles")
   var heldResumeReleases: Int = 0
@@ -217,8 +205,7 @@ private[snap] class StubSnapFinalizationState(
   * timers are recorded as effects). Each module call runs while the kit processes a message, as it would in the
   * controller; the backfill case runs `completedWithBackfill()` as the kit's own behaviour. The ChainDownloader launch
   * reads `pivotBlock` and the reply adapter and writes `coordinatorGeneration` and `chainDownloadComplete`; the
-  * path-publish case reads and clears `pathPublish`; the backfill case writes `chainDownloadComplete`; the healed-code
-  * hold reads `healedCodeHashes`.
+  * backfill case writes `chainDownloadComplete`; the healed-code hold reads `healedCodeHashes`.
   */
 class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
@@ -329,94 +316,6 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     h.factories.calls should have size 1
   }
 
-  it should "ignore a path-publish result when no publish is in flight" taggedAs UnitTest in {
-    val h = new Harness()
-
-    h.call(_.onPathPublishDone(PathToHashExporter.Result(accountNodes = 1L, storageNodes = 2L), 10L))
-
-    h.module.pathPublish shouldBe None
-    h.module.mptStorageRequests shouldBe empty
-    h.parent.hasMessages shouldBe false
-  }
-
-  it should "clear the publish in flight and escalate when the published pivot root is unreadable" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(7))
-    h.module.pathPublish = Some((pivot, root))
-
-    h.call(_.onPathPublishDone(PathToHashExporter.Result(accountNodes = 1L, storageNodes = 2L), 10L))
-
-    h.module.pathPublish shouldBe None
-    h.module.mptStorageRequests.toSeq shouldBe Seq(pivot)
-    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
-  }
-
-  /** A stamped datadir whose hand-off is at `root`, with the invariant marker standing or not. */
-  private def stampedHandOff(h: Harness, root: ByteString, markerStands: Boolean): Unit =
-    h.module.stateRoot = Some(TrieRoot(root))
-    h.module.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
-    if markerStands then h.module.appStateStorage.stampSnapHealInvariant().commitSync()
-
-  it should "take the reference-count stamp away before a Path publish of a lazy hand-off writes (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(3))
-    stampedHandOff(h, root, markerStands = true)
-    // The marker stands, but no walk and no decision vouches for this root: the path store may have holes.
-    h.module.healingCleanWalkRoot.get() shouldBe null
-    h.module.healingDecidedRoot.get() shouldBe null
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "take the stamp away when the root was decided but the invariant marker is gone (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(4))
-    stampedHandOff(h, root, markerStands = false)
-    h.module.healingDecidedRoot.set(root)
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "keep the stamp for a Path publish of a clean hand-off: a decision on this root and the marker standing (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(5))
-    stampedHandOff(h, root, markerStands = true)
-    h.module.healingDecidedRoot.set(root)
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe true
-  }
-
-  it should "keep it for a clean walk of this root too, and take it for a clean walk of another (#1692)" taggedAs UnitTest in {
-    val walked = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(6))
-    stampedHandOff(walked, root, markerStands = true)
-    walked.module.healingCleanWalkRoot.set(root)
-    walked.call(_.withdrawRefCountStampForPublish())
-    walked.module.appStateStorage.hasRefCountsExact() shouldBe true
-
-    val other = new Harness()
-    stampedHandOff(other, root, markerStands = true)
-    other.module.healingCleanWalkRoot.set(ByteString(Array.fill[Byte](32)(7)))
-    other.call(_.withdrawRefCountStampForPublish())
-    other.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "leave a datadir with no stamp as it is: an old Path datadir keeps every node and writes nothing (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.stateRoot = Some(TrieRoot(ByteString(Array.fill[Byte](32)(8))))
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-    h.module.appStateStorage.isDatadirCreatedUnderInvariant() shouldBe false
-  }
-
   it should "record the end of the background backfill, stop the downloader and answer Done" taggedAs UnitTest in {
     val h = new Harness(behaviour = Some(_.completedWithBackfill()))
     val downloader = TestInbox[ChainDownloader.Command]()
@@ -459,6 +358,95 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
     h.factories.calls.map(_.headerChainCheck).toSeq shouldBe Seq(check)
     h.factories.sharedBlacklists.toSeq shouldBe Seq(Some(h.module.sharedBlacklist))
+  }
+
+  // ── A pivot that is not the downloaded header, on proof of work (B-1166) ───────────────────────────────────────────
+
+  /** The download holds the blocks to `target`; the pivot at 15 is another header, pinned or known by its root alone.
+    */
+  private def proofOfWorkDivergence(h: Harness, pin: Boolean = true, target: Int = 15): BlockHeader =
+    val writer = h.module.blockchainWriter
+    val appState = h.module.appStateStorage
+    chainHeaders.take(target + 1).foreach(header => writer.storeBlockHeader(header).commit())
+    val pinned = chainHeaders(15).copy(stateRoot = otherRoot)
+    appState
+      .putBackfillBestHeader(target)
+      .and(appState.putBackfillBestHeaderHash(chainHeaders(target).hash.value))
+      .and(appState.putBackfillTargetHash(chainHeaders(target).hash.value))
+      .and(appState.putSnapSyncPivotBlock(PinnedAt))
+      .and(appState.putSnapSyncStateRoot(otherRoot.value))
+      .and(if pin then appState.putSnapSyncPivotHash(pinned.hash.value) else appState.removeSnapSyncPivotHash())
+      .commit()
+    h.module.pivotBlock = Some(PinnedAt)
+    h.module.stateRoot = Some(otherRoot)
+    h.module.headerChainCheck = new HeaderChainCheck.Validated(
+      com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator,
+      com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures.mordorConfig
+    )
+    pinned
+
+  private def targetChecksSent(h: Harness, downloader: Int = 1): Int =
+    h.kit.childInbox[ChainDownloader.Command](s"chain-downloader-$downloader").receiveAll().count {
+      case _: ChainDownloader.CheckTarget => true
+      case _                              => false
+    }
+
+  "SnapFinalization on proof of work" should "have the downloaded header checked before it moves the pivot to it" taggedAs (
+    UnitTest,
+    com.chipprbots.ethereum.testing.Tags.ConsensusTest
+  ) in {
+    val h = new Harness()
+    val pinned = proofOfWorkDivergence(h)
+
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 1
+    h.module.headerHold shouldBe defined
+    h.call(_.finalizeSnapSync(PinnedAt)) // the hold's tick: not asked again while unanswered
+    targetChecksSent(h) shouldBe 0
+    h.parent.hasMessages shouldBe false
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(pinned.hash.value)
+
+    // the header stands: the pivot is moved to it, and SNAP restarts on it
+    h.call(_.onHeaderTargetChecked(true))
+    h.parent.hasMessages shouldBe false
+    h.call(_.finalizeSnapSync(PinnedAt))
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
+    h.module.headerHold shouldBe None
+  }
+
+  it should "have it checked too when the pivot's header is known by its state root alone" taggedAs UnitTest in {
+    val h = new Harness()
+    proofOfWorkDivergence(h, pin = false)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 1
+    h.parent.hasMessages shouldBe false
+  }
+
+  it should "ask once, and end, when the download's target is above the pivot" taggedAs UnitTest in {
+    val h = new Harness()
+    proofOfWorkDivergence(h, target = 20)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 1
+    h.call(_.onHeaderTargetChecked(true))
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 0
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
+  }
+
+  it should "not ask again after a stall restart: peers cannot hold the sync at the check" taggedAs UnitTest in {
+    // A zero stall timeout: every hold tick restarts the downloader, the first one before it asks.
+    val h = new Harness(SNAPSyncConfig(headerHoldStallTimeout = Duration.Zero))
+    proofOfWorkDivergence(h)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h, downloader = 2) shouldBe 1
+    h.parent.hasMessages shouldBe false
+    h.call(_.finalizeSnapSync(PinnedAt)) // no answer: the restart ends the check
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h, downloader = 3) shouldBe 0
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
   }
 
   // ── A pivot the consensus layer chose (post-merge: HeaderChainCheck.trustsPinnedPivot) ─────────────────────────────

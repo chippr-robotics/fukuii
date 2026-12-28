@@ -37,6 +37,9 @@ final class PathStagedBlock(
 ) extends StagedBlockState:
 
   private var layer: Option[PathStagedState] = None
+  private var recordsFrom: Option[BigInt] = None
+
+  override def recordsNeededFrom(from: BigInt): Unit = synchronized { recordsFrom = Some(from) }
 
   private def knownParent: BlockRef =
     parent().getOrElse(throw new StateUnavailable(s"the parent of block ${block.show} is not known"))
@@ -83,7 +86,7 @@ final class PathStagedBlock(
       layer = None
       taken
     }
-    state.commitCanonical(staged, block, withStagedCode(extra))
+    state.commitCanonical(staged, block, withStagedCode(extra), synchronized(recordsFrom))
     ()
 
   /** The block's state kept as a forward layer beside the state the disk holds ([[PathStateStorage.commitOverlay]]):

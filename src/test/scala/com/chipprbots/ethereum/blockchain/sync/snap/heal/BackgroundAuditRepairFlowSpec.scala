@@ -29,11 +29,8 @@ import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit.Command
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.FetchedStateNode
 import com.chipprbots.ethereum.blockchain.sync.regular.StateNodeFetcher
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.AuditTestState.*
-import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.BadEntryDelete
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -44,9 +41,9 @@ import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** What the audit does with the answer of a repair (spec 018 C5b part 1 review): the hash scheme pushes a position back
-  * whatever the repair said, as it always has; by position the write runs off the actor, a store that has failed closed
-  * stops the audit and not the actor, and a position the anchor keeps declining is given up after a bound.
+/** What the audit does with the answer of a repair (spec 018 C5b part 1 review): the write runs off the actor, a store
+  * that has failed closed stops the audit and not the actor, and a position the anchor keeps declining is given up
+  * after a bound.
   */
 class BackgroundAuditRepairFlowSpec
     extends ScalaTestWithActorTestKit(
@@ -92,52 +89,6 @@ class BackgroundAuditRepairFlowSpec
       "fake-fetcher"
     )
 
-  // ---- the hash scheme: the traversal after a repair is unchanged ----------------------------------------------------
-
-  "The audit on the hash store" should "push a position back after a repair that was Rejected, and look at it again" taggedAs UnitTest in {
-    val s = new AuditTestState
-    s.app.putSnapSyncPivotBlock(5).commit()
-    s.app.snapSyncDone().commit()
-    val now = new AtomicLong(1_000_000_000_000L)
-    val storage = s.update(None, 0, (0 until 30).map(j => trieKey(1000 + j) -> longValue(j)))
-    val root =
-      s.update(None, 0, (0 until 20).map(i => trieKey(i) -> accountBytes(if i == 3 then Some(storage) else None)))
-    val (_, hash) = s.allNodes(root).filter((position, _) => position.isStorage && position.nibbles.length >= 2).last
-    val bytes = s.reader.nodes(Seq(hash)).head.asInstanceOf[RawNodeRead.Bytes].encoded
-    s.delete(hash)
-    s.setHead(10, root, now.get / 1000)
-
-    val repairs = new AtomicInteger(0)
-    val rejecting = new ArchiveStateStorage(s.nodes):
-      override def repairNode(nodeHash: ByteString, nodeEncoded: Array[Byte], bn: BigInt): RepairOutcome =
-        repairs.incrementAndGet()
-        RepairOutcome.Rejected
-    val fetches = createTestProbe[StateNodeFetcher.FetchStateNode]()
-    val audit = testKit.spawn(
-      BackgroundAudit(
-        BackgroundAudit.Deps(
-          s.app,
-          s.progress,
-          rejecting,
-          s.code,
-          s.reader,
-          fetcherTo(fetches),
-          () => now.get,
-          Some(ExecutionContext.parasitic),
-          settings
-        )
-      )
-    )
-    // The position goes back on the stack with the hash it had, is read again, found absent again, and fetched again:
-    // two requests for the one hash, where a position that was not pushed back would ask once.
-    val first = fetches.expectMessageType[StateNodeFetcher.FetchStateNode]
-    serve(first, bytes)
-    val second = fetches.expectMessageType[StateNodeFetcher.FetchStateNode]
-    second.hash shouldBe first.hash
-    repairs.get() shouldBe 1
-    testKit.stop(audit)
-  }
-
   // ---- by position ---------------------------------------------------------------------------------------------------
 
   /** The real position store, with the answer of a repair and of a delete under a spec's hand. */
@@ -169,11 +120,10 @@ class BackgroundAuditRepairFlowSpec
           BackgroundAudit.Deps(
             f.appState,
             new SnapSyncProgressStorage(f.source),
-            new ArchiveStateStorage(new NodeStorage(f.source)),
+            stub,
             code,
             new BackgroundAudit.PositionReader(_ => Some(now.get / 1000), stub, code),
             fetcherTo(fetches),
-            positions = Some(stub),
             nowMillis = () => now.addAndGet(1500),
             readEc = Some(ec),
             settings = settings

@@ -182,6 +182,58 @@ class StateRecovery(
                     ticket.finish(outcome)
                     ticket
 
+  /** For a fork choice that names `head`, known to be invalid already (B-1147): nothing is asked for, and the head may
+    * have been left on the valid part of its chain by a step before `engine_newPayload`, or the import path, found the
+    * invalid block. It goes back as after a recovery that finds one ([[backToTheFollowedHead]]), on the calling thread,
+    * which may block; only from `latestValid`, the last valid block of `head`'s chain, or a block below it on that
+    * chain. The head may stand elsewhere for a reason of its own (a branch the import path follows): it is left there.
+    *
+    * The head named before is not looked at: this fork choice is the later word, and `head` is never recorded as named.
+    * Nothing is done while another fork choice is being applied, or a fork choice's recovery is under way, which ends
+    * with the head where it is to be: the next fork choice to `head` does it.
+    *
+    * Nor under the fence or a reset: the requests' read lock is held, so neither begins before the move ends. A stop
+    * ([[close]]) does not wait for it. The Engine API's own stop comes before and waits for its calls, up to its
+    * deadline; a move that outlasts it fails at its next batch once the data source is closed. Each batch written moved
+    * the state, the index and the best block as one, so the head is then on a block of the way back, as after a crash.
+    */
+  def backFromInvalid(head: ByteString, latestValid: ByteString, sink: Sink): Unit =
+    taking.readLock().lock()
+    try
+      val underWay = running.keySet.stream.anyMatch((_, authority) => authority == Authority.ForkChoice)
+      if !refusesRequests && !underWay then backToTheFollowedHead(head, sink, knownInvalidAbove = Some(latestValid))
+    finally taking.readLock().unlock()
+
+  // the known invalid heads a return was refused for, from which block, and whether for good (B-1147): each is said
+  // once, and one the records refuse is not planned again from the same block
+  private val refusedReturns = new java.util.LinkedHashMap[ByteString, (ByteString, Boolean)](16, 0.75f, true):
+    override def removeEldestEntry(eldest: java.util.Map.Entry[ByteString, (ByteString, Boolean)]): Boolean =
+      size() > RememberedFailures
+
+  /** Whether `at` is the block `tip` names or one below it on its chain, no more than `reach` blocks. */
+  @tailrec
+  private def leadsUpTo(at: BlockRef, tip: ByteString, reach: Int): Boolean =
+    if tip == at.hash then true
+    else if reach == 0 then false
+    else
+      reader.getBlockHeaderByHash(BlockHash(tip)) match
+        case Some(header) if header.number.value > at.number => leadsUpTo(at, header.parentHash.value, reach - 1)
+        case _                                               => false
+
+  /** How many stored blocks a fork choice's recovery of `head` would execute again, when it would execute them as
+    * forward layers, no more than [[maxBlocks]] with the layers they stand on, and commit nothing in place: the
+    * recoveries short enough for the Engine API to wait for (B-1139). `None` for any other: a chain longer than that,
+    * one the walk does not reach the held state from, one that would be adopted or caught up over in place.
+    *
+    * Read as things are, with no lock: the recovery walks again and decides for itself. Reads no more than
+    * [[maxBlocks]] headers. Never executes anything.
+    */
+  def recoversAsLayers(head: ByteString): Option[Int] =
+    walk(head, maxBlocks, byRecords = true) match
+      case Right(Walked(held, chain, false)) if chain.size + state.heldDepth(refOf(held)).getOrElse(0) <= maxBlocks =>
+        Some(chain.size)
+      case _ => None
+
   /** The heads being recovered, or waiting to be. */
   def inFlight: Int = running.size
 
@@ -388,6 +440,13 @@ class StateRecovery(
             log.error(s"[STATE-RECOVERY] The recovery of head ${hex(ticket.head)} failed", failure)
             Outcome.LocalFault(s"the recovery failed: ${failure.getMessage}")
       outcome match
+        case Outcome.Invalid(_, _) if authority == Authority.ForkChoice =>
+          try backToTheFollowedHead(ticket.head, sink)
+          catch
+            case NonFatal(failure) =>
+              log.error(s"[STATE-RECOVERY] The head was not taken back from head ${hex(ticket.head)}", failure)
+        case _ => ()
+      outcome match
         // a recovery that was superseded or stopped did not fail: the head may be asked for again at once (beacon)
         case Outcome.Recovered(_) | Outcome.Adopted(_) | Outcome.AlreadyHeld | Outcome.Closed | Outcome.Superseded => ()
         case _ => failed.synchronized(failed.put(ticket.head, (System.nanoTime(), outcome, authority)))
@@ -401,12 +460,15 @@ class StateRecovery(
     // a fork choice's walk also ends where the head's chain meets the chain whose state is held, however far behind
     // what a view reaches: the head is moved there by the records (B-316)
     val byRecords = authority == Authority.ForkChoice
-    walk(head, reach, byRecords) match
-      case Left(outcome) =>
+    val walked = walk(head, reach, byRecords)
+    val onTheRecords = if byRecords then gapOnTheRecords(head, walked) else None
+    (onTheRecords, walked) match
+      case (Some(gap), _) => alongTheRecords(head, gap, sink, why)
+      case (_, Left(outcome)) =>
         logEnd(head, why, outcome)
         outcome
-      case Right(Walked(_, Nil, _)) => Outcome.AlreadyHeld
-      case Right(Walked(held, chain, _)) if authority == Authority.ForkChoice && chain.size > maxAdoptedBlocks =>
+      case (_, Right(Walked(_, Nil, _))) => Outcome.AlreadyHeld
+      case (_, Right(Walked(held, chain, _))) if authority == Authority.ForkChoice && chain.size > maxAdoptedBlocks =>
         // Beyond what a branch is adopted over (C5a part 8; the user's decision of 2026-11-15): only a straight
         // extension of the head, which is what stands between a sync's hand-off and the consensus client's head.
         // A branch that leaves the chain keeps its bound: its way back is kept in records, which reach that far.
@@ -419,14 +481,14 @@ class StateRecovery(
             )
         logEnd(head, why, outcome)
         outcome
-      case Right(Walked(held, chain, viewless))
+      case (_, Right(Walked(held, chain, viewless)))
           if authority == Authority.ForkChoice &&
             (viewless || chain.size + state.heldDepth(refOf(held)).getOrElse(0) > maxBlocks) =>
         // more than the layers may hold, with those it stands on: committed in place, as a long branch is (C4d part 4).
         // So too a branch whose fork no view reaches: nothing can be executed on a view of it, and the head is moved
         // down to it by the records first, as the import path adopts a heavier chain that forks that deep (C4e part 4)
         adopt(head, held, chain, sink, why)
-      case Right(Walked(_, chain, _)) =>
+      case (_, Right(Walked(_, chain, _))) =>
         log.info(
           s"[STATE-RECOVERY] Executing ${chain.size} stored block(s) again, ${chain.head.number.value} to " +
             s"${chain.last.number.value}, for head ${hex(head)} ($why): their state is not held"
@@ -455,6 +517,56 @@ class StateRecovery(
                 logEnd(head, why, outcome)
                 outcome
 
+  /** Where the walk found more blocks than may be executed, and the records lead nearly all of the way all the same
+    * (B-1145): the head goes back to a branch it was on, and a redo record or a few of that branch are damaged or were
+    * never written. A walk knows of states that are held and of none the records could make, so it would have the whole
+    * branch executed from the fork, or given up for its length and the state with it.
+    *
+    * Then only the first blocks without records are executed, in place, on the block the records lead to ([[adopt]]).
+    * The head is left on the last of them, on the branch it was asked to go to, and the next fork choice goes on from
+    * there by the records. The blocks without records are held to the bound a branch is: a branch never executed has
+    * none and is as long as it was.
+    *
+    * So too when the head is on the branch already, left there by such a step or by the batches of a move that was
+    * refused later: the chain is an extension of the head then, and a catch-up would execute every block of it, those
+    * with records too. A catch-up after a hand-off is none of this: its blocks have no records.
+    */
+  private def gapOnTheRecords(head: ByteString, walked: Either[Outcome, Walked]): Option[OnTheRecords] =
+    val tooLong = walked match
+      case Left(Outcome.TooLong(_))   => true
+      case Left(_)                    => false
+      case Right(Walked(_, chain, _)) => chain.size > maxAdoptedBlocks
+    if !tooLong then None
+    else
+      for
+        header <- reader.getBlockHeaderByHash(BlockHash(head))
+        gap <- state.gapOnTheWayTo(refOf(header), reader.headerLink)
+        if gap.notRecorded <= maxAdoptedBlocks
+        held <- reader.getBlockHeaderByHash(BlockHash(gap.heldTo.hash))
+        blocks = gap.blocks.flatMap(block => reader.getBlockHeaderByHash(BlockHash(block.hash)))
+        if blocks.size == gap.blocks.size
+      yield
+        log.warn(
+          s"[STATE-RECOVERY] The records lead to block ${gap.heldTo.show} on the way to head ${hex(head)}, and " +
+            s"${gap.notRecorded} block(s) above it have none: ${blocks.size} are executed there, and the head then " +
+            "goes on by the records"
+        )
+        OnTheRecords(held, blocks, gap.notRecorded)
+
+  /** The blocks of `gap` committed in place on the block the records lead to. A redo record on the way there that is
+    * damaged is found as it is applied, and is gone then: the records lead less far, with one block more to execute,
+    * and that is done at once, not after the cool-down of a head that failed. Each round has a block more without
+    * records than the last, and no more than a branch is adopted over, so it ends.
+    */
+  @tailrec
+  private def alongTheRecords(head: ByteString, gap: OnTheRecords, sink: Sink, why: String): Outcome =
+    adopt(head, gap.held, gap.blocks, sink, why) match
+      case refused @ Outcome.NotAdopted(_) =>
+        gapOnTheRecords(head, walk(head, maxCatchUp, byRecords = true)) match
+          case Some(again) if !closed && again.notRecorded > gap.notRecorded => alongTheRecords(head, again, sink, why)
+          case _                                                             => refused
+      case other => other
+
   /** The highest block of `head`'s chain whose state is held, and the blocks above it, oldest first: no more than
     * `reach` of them.
     *
@@ -470,8 +582,8 @@ class StateRecovery(
     def down(at: BlockHeader, above: List[BlockHeader]): Either[Outcome, Walked] =
       if state.stateAvailable(refOf(at)) then Right(Walked(at, above, viewless = false))
       // Only where the head's chain leaves the index: the block above it is not of the index. Never the head itself,
-      // nor a block of a head that is an ancestor of the head, which a fork choice does not move the head down to (the
-      // walk goes on down, and finds no state). And behind the anchor, where the index is the anchor's ancestry: it
+      // nor a block of a head that is an ancestor of the head: a fork choice moves the head down to that one by the
+      // records alone, with nothing to execute (B-1177; the walk goes on down, and finds no state). And behind the anchor, where the index is the anchor's ancestry: it
       // may run ahead of the anchor (after a sync's hand-off), and a block there is reached by no record (B-480)
       else if byRecords && above.headOption.exists(child => !ofTheIndex(child)) && behindTheAnchor(at) then
         Right(Walked(at, above, viewless = true))
@@ -652,7 +764,7 @@ class StateRecovery(
                         case refused: StateFault     =>
                           // a move of more than one batch may have written some of them: the head goes back, unless
                           // the consensus client has named another head, whose fork choice moves it
-                          if asked() && state.anchor != from then moveBack(sink, from)
+                          if asked() && state.anchor != from then moveBack(sink, from): Unit
                           Some(if asked() then Outcome.NotAdopted(refused.getMessage) else Outcome.Superseded)
                     movedTo.getOrElse {
                       // the block this adoption's own writes leave the head on: `held`, then each block it commits
@@ -669,7 +781,7 @@ class StateRecovery(
                         case refused @ (Outcome.Invalid(_, _) | Outcome.LocalFault(_)) =>
                           // only from there (B-464): a fork choice to another head may have moved the head meanwhile,
                           // and not yet recorded it as the head it followed
-                          moveBack(sink, from, leftOn = Some(leftOn))
+                          moveBack(sink, from, leftOn = Some(leftOn)): Unit
                           refused
                         case other => other
                     }
@@ -703,8 +815,10 @@ class StateRecovery(
     *   - '''no records are held and nothing is moved back'''. Nothing of the node's chain is left. A block found
     *     invalid on the way, or a fault of this node, leaves the head at the last block committed, which is the last
     *     valid block of the chain: after a hand-off there is no head the consensus client validated to go back to, and
-    *     the blocks under the head cannot be undone below the block the state began at (beacon). The invalid block and
-    *     what stands on it are handed to the [[Sink]], as ever;
+    *     the blocks under the head cannot be undone below the block the state began at (beacon). Where there is one,
+    *     and the head is not on its chain, it is gone back to after an invalid block ([[backToTheFollowedHead]]), and
+    *     not after a fault: the chain is no extension of that head, and may be too long to be adopted from there once
+    *     the fault is gone (B-1147). The invalid block and what stands on it are handed to the [[Sink]], as ever;
     *   - '''the bodies are read a chunk at a time''': thousands of blocks at once do not fit a heap.
     *
     * It stops when the consensus client names a head that the chain does not lead to, or the node stops; what was
@@ -936,6 +1050,60 @@ class StateRecovery(
   ): Either[BlockExecutionError, Any] =
     execution.executeAndAdoptBlockIf(block, parentWeight, beforeCommit)
 
+  /** After a block of `head`'s chain was found invalid: the head is on the head of the last fork choice followed, or on
+    * a chain that stands on it. A fork choice answered INVALID changes no head (execution-apis paris.md,
+    * `engine_forkchoiceUpdatedV1`), and the head may have been left on the branch by a step before the one that failed
+    * (B-1145): the blocks a damaged redo record cost, committed before the fork choice that found the invalid one; or
+    * the batches of a move refused later. An adoption moves the head back itself; an execution as layers and a catch-up
+    * do not.
+    *
+    * With no head followed, as after a hand-off or a restart, and with the followed one below the head on its chain,
+    * the head is left where it is: at the last valid block. So it is when another head is named meanwhile, whose fork
+    * choice moves it: looked at after the head is read, so that a move that began since finds the head elsewhere, and
+    * [[moveBack]] is refused.
+    *
+    * @param knownInvalidAbove
+    *   for a fork choice to a head known to be invalid ([[backFromInvalid]]), the last valid block of its chain: the
+    *   head goes back from that chain only. No other fork choice may be being applied then, looked at after the head is
+    *   read and before the head followed is: one that ended before is the head followed, and one that moves the head
+    *   later has it found elsewhere
+    */
+  private def backToTheFollowedHead(
+      head: ByteString,
+      sink: Sink,
+      knownInvalidAbove: Option[ByteString] = None
+  ): Unit =
+    val leftOn = state.anchor
+    val noOtherIsNamed =
+      if knownInvalidAbove.isDefined then !sink.forkChoiceApplying
+      else
+        stillAsked(head, sink) || sink.requestedHead.forall { requested =>
+          sink.followedHead.contains(requested) || reader.getBlockHeaderByHash(BlockHash(requested)).isEmpty
+        }
+    val leftIt = leftOn.exists { at =>
+      sink.followedHead.flatMap(hash => reader.getBlockHeaderByHash(BlockHash(hash))).exists { followed =>
+        followed.number.value > at.number ||
+        !reader.getCanonicalHashByNumber(followed.number.value).contains(followed.hash)
+      }
+    }
+    val onItsChain = knownInvalidAbove.forall(valid => leftOn.exists(leadsUpTo(_, valid, maxCatchUp)))
+    val refusedBefore =
+      if knownInvalidAbove.isEmpty then None else refusedReturns.synchronized(Option(refusedReturns.get(head)))
+    val refusedForGood = refusedBefore.exists((at, forGood) => forGood && leftOn.exists(_.hash == at))
+    if !closed && noOtherIsNamed && leftIt && onItsChain && !refusedForGood then
+      if refusedBefore.isEmpty then
+        log.info(
+          s"[STATE-RECOVERY] Head ${hex(head)} is invalid, and the head was left on its chain at " +
+            s"${leftOn.fold("no block")(_.show)}: it goes back to the head followed last"
+        )
+      val refused = moveBack(sink, from = None, leftOn = leftOn.map(_.hash), saidBefore = refusedBefore.isDefined)
+      if knownInvalidAbove.isDefined then
+        refusedReturns.synchronized {
+          refused.zip(leftOn) match
+            case Some((why, at)) => refusedReturns.put(head, (at.hash, why.isInstanceOf[ReorgTooDeep])): Unit
+            case None            => refusedReturns.remove(head): Unit
+        }
+
   /** The head moved back after a branch failed: to the head of the last fork choice followed, or to where the adoption
     * found it. A way back that cannot be taken (its records unreadable) leaves the head on the last block committed,
     * all of whose blocks are valid: said at ERROR, and the state does not fail closed.
@@ -948,8 +1116,19 @@ class StateRecovery(
     * head right after it is read. So the move back is refused when its plan finds the head elsewhere: the plan is made
     * under the lock that keeps other moves out, and no fork choice moves the head between that look and the move's
     * write. The head is then left where the fork choice put it.
+    *
+    * @param saidBefore
+    *   a refusal is said at DEBUG: it was said already
+    * @return
+    *   what refused it, when the head could not be moved back
     */
-  private def moveBack(sink: Sink, from: Option[BlockRef], leftOn: Option[ByteString] = None): Unit =
+  private def moveBack(
+      sink: Sink,
+      from: Option[BlockRef],
+      leftOn: Option[ByteString] = None,
+      saidBefore: Boolean = false
+  ): Option[Throwable] =
+    var refusal: Option[Throwable] = None
     val targets = (sink.followedHead.toList ++ from.map(_.hash).toList).distinct
     // the block the head was found on, when it was not `leftOn`
     val movedTo = new java.util.concurrent.atomic.AtomicReference[Option[BlockRef]](None)
@@ -966,19 +1145,24 @@ class StateRecovery(
         catch
           case NonFatal(refused) =>
             if movedTo.get.isEmpty then
-              log.warn(s"[STATE-RECOVERY] The head was not moved back to ${refOf(header).show}: ${refused.getMessage}")
+              refusal = Some(refused)
+              val said = s"[STATE-RECOVERY] The head was not moved back to ${refOf(header).show}: ${refused.getMessage}"
+              if saidBefore then log.debug(said) else log.warn(said)
             false
       ))
     }
     (back, movedTo.get) match
-      case (Some(header), _) => log.info(s"[STATE-RECOVERY] The head is back at ${refOf(header).show}")
+      case (Some(header), _) =>
+        log.info(s"[STATE-RECOVERY] The head is back at ${refOf(header).show}")
+        None
       case (None, Some(at)) =>
         log.info(s"[STATE-RECOVERY] The head is not moved back: a fork choice moved it to ${at.show} meanwhile")
+        None
       case (None, None) =>
-        log.error(
-          s"[STATE-RECOVERY] The head could not be moved back after the branch failed: it is left at " +
-            s"${state.anchor.map(_.show).getOrElse("no block")}, whose blocks are valid"
-        )
+        val said = s"[STATE-RECOVERY] The head could not be moved back after the branch failed: it is left at " +
+          s"${state.anchor.map(_.show).getOrElse("no block")}, whose blocks are valid"
+        if saidBefore then log.debug(said) else log.error(said)
+        refusal
 
   /** The highest block of `held`'s chain that the index of blocks by number names: where it leaves the chain whose
     * state is held (the index is that chain, I6).
@@ -999,7 +1183,10 @@ class StateRecovery(
       case Outcome.Recovered(n) =>
         log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) executed again, their state is held")
       case Outcome.Adopted(n) =>
-        log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at it")
+        log.info(
+          s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at " +
+            s"${state.anchor.fold("no block")(_.show)}"
+        )
       case Outcome.AlreadyHeld | Outcome.Closed => ()
       case other => log.warn(s"[STATE-RECOVERY] Head ${hex(head)} ($why) not recovered: $other")
 
@@ -1064,6 +1251,9 @@ object StateRecovery:
 
     /** The head of the last fork choice the node followed: where a branch found invalid takes the head back. */
     def followedHead: Option[ByteString] = None
+
+    /** Whether a fork choice is being applied: it may have moved the head before [[followedHead]] says so. */
+    def forkChoiceApplying: Boolean = false
 
     /** `block`, never executed before, fails a rule of consensus: it and what stands on it are invalid, `above` among
       * them (the blocks of the head's chain above it, up to the head, oldest first), with its parent the latest valid
@@ -1151,6 +1341,11 @@ object StateRecovery:
     * blocks above it, oldest first. `viewless` when no view of `held` can be made: it is reached by the records only.
     */
   final private case class Walked(held: BlockHeader, chain: List[BlockHeader], viewless: Boolean)
+
+  /** What [[StateRecovery.gapOnTheRecords]] found: `held`, the block the records lead to, the blocks right above it to
+    * execute, oldest first, and how many above it have no records in all.
+    */
+  final private case class OnTheRecords(held: BlockHeader, blocks: List[BlockHeader], notRecorded: Int)
 
   sealed private trait Step
   private case object Moved extends Step

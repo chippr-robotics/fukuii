@@ -252,5 +252,28 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     counting.calls.get shouldBe 2 // the dropped cell's worker computed nothing
   }
 
+  // B-1092: the offline import releases the cells of the blocks it read ahead and did not import
+  it should "release cells, so that a worker computes nothing for them and the header is checked inline" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val b = new CountingBuilder
+    val caches = new EthashCacheProvider(build = b.build)
+    caches.forBlock(100L, ecip1099)
+    val held = new HeldExecutor
+    val counting = new CountingCheck
+    val prewarm = new EthashSealPrewarm(caches, held, check = counting.check)
+
+    prewarm.prewarm(List(at(100), at(102), at(104))) shouldBe 3
+    prewarm.release(List(at(102), at(104), at(106))) // 106 has no cell: nothing to drop
+    prewarm.held shouldBe 1
+    held.runAll()
+    counting.calls.get shouldBe 1 // only block 100's cell was computed
+    prewarm.take(at(102)) shouldBe None // released: checked inline
+    prewarm.take(at(100)).isDefined shouldBe true
+    prewarm.release(Nil)
+    prewarm.held shouldBe 0
+  }
+
   /** A failure of the check that is no verdict on the seal. */
   final private class OutOfMemoryErrorLike extends RuntimeException("check failed")

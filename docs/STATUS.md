@@ -57,6 +57,7 @@ must become required or be formally re-scoped in a reviewed PR.
 
 | Check | Covers | Promote by | Issue | Note |
 |---|---|---|---|---|
+| `ci-sync-tests` | `sbt testSync`, the src/test suites tagged SyncTest, which testEssential and testStandard exclude. PRs into staging and main that change code; not a `needs` of the ci-test-build aggregator, and not run on pushes. | 2027-03-31 | B-1169 |  |
 | `hive-upstream-definition` | The fukuii client definition hive itself builds (clients/fukuii/, from chipprbots/fukuii:latest), run unmodified against this checkout's build: smoke/genesis, nightly and on promotions to main. Its `upstream-definition-drift` job fails when hive/fukuii/ and hive's copy differ (B-569). | 2027-03-31 | #1402 | New 2026-11-27 (B-569). Points at the ethereum/hive#1677 branch until that pull request merges; then at ethereum/hive master. Promote to required for main promotions once it has a green run. |
 | `hive-consensus` | ethereum/consensus — state-transition conformance. | 2027-03-31 | #1402 |  |
 | `hive-consume-engine` | EELS consume-engine — payload import via Engine API. Runs the fixed shard consume-engine-13 of .github/hive-shards.json (874 tests, ~44 min) to completion; the whole suite runs in hive-full, by hand before a release. | 2027-03-31 | #1402 |  |

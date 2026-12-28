@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.db.storage.BlockHeadersStorage
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.ChainWeightStorage
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
+import com.chipprbots.ethereum.db.storage.DirectRowWrites
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
@@ -32,6 +33,7 @@ import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.utils.LazyLogger
 
@@ -48,18 +50,20 @@ import com.chipprbots.ethereum.utils.LazyLogger
   * '''One of these for a data source.''' The clock and the lock are this object's: a second one over the same data
   * source would have its own, and neither would see the other's moves. The node builds one, in `Storages`.
   *
-  * It exists only behind the in-development guard `fukuii.state.path-live`.
-  *
   * @param maxViewAgeMoves
   *   how many state moves a view outlives (`state.overlay.max-view-age-moves`)
   * @param settings
   *   what a commit is bounded by, keeps and reports
+  * @param nodeCache
+  *   verified nodes by position, which the reads of execution and of RPC go through (B-1140, [[PathNodeCache]]); the
+  *   clock evicts what every in-place write writes. `None` reads every node from its row
   */
 final class PathStateStorage(
     rows: PathNodeStorage,
     appState: AppStateStorage,
     maxViewAgeMoves: Int = 8,
-    settings: PathStateStorage.CommitSettings = PathStateStorage.CommitSettings()
+    settings: PathStateStorage.CommitSettings = PathStateStorage.CommitSettings(),
+    nodeCache: Option[PathNodeCache] = PathNodeCache.forStorage()
 ) extends LazyLogger
     with PositionRepairs:
   import PathStateStorage.*
@@ -68,12 +72,20 @@ final class PathStateStorage(
   require(appState.dataSource eq dataSource, "the anchor and the rows it describes are written in one batch")
 
   private val changesets = new ChangesetStorage(dataSource)
+  private val history = new StateHistory(dataSource)
+
+  // `state.archive`, read once: every block asks for it, in either mode. Whoever writes it forgets it here first, so
+  // that it is read again, whether or not the write went through. Under the state lock.
+  private var archiveStartRead: Option[Option[ArchiveStart]] = None
 
   /** The clock of in-place moves, started from the anchor the datadir holds. */
-  val clock: StateMoveLog = new StateMoveLog(maxViewAgeMoves, appState.getStateAnchor(), settings.maxMoveLogBytes)
+  val clock: StateMoveLog =
+    new StateMoveLog(maxViewAgeMoves, appState.getStateAnchor(), settings.maxMoveLogBytes, nodeCache)
 
   /** The lock of the in-place writers (data-model 7.0). */
   val lock: StateLock = new StateLock
+
+  directWritesFollowTheAnchor()
 
   // the anchor the datadir opens with is told, so that its gauge does not read 0 until the first commit (B-328)
   told("the anchor at open")(settings.observer.anchorAt(clock.anchor))
@@ -177,7 +189,7 @@ final class PathStateStorage(
     window.get match
       case Some(known) if known.anchor == held => known
       case _ =>
-        val built = AncestorWindow.of(changesets, held, settings.maxReverseHops)
+        val built = AncestorWindow.of(changesets, held, settings.maxReverseHops, appState.getChangesetPrunedTo())
         window.set(Some(built))
         built
 
@@ -192,7 +204,7 @@ final class PathStateStorage(
   private def windowFor(held: BlockRef, epoch: Long): Option[AncestorWindow] =
     val seen = window.get
     seen.filter(_.anchor == held).orElse {
-      val built = AncestorWindow.of(changesets, held, settings.maxReverseHops)
+      val built = AncestorWindow.of(changesets, held, settings.maxReverseHops, appState.getChangesetPrunedTo())
       Option.when(clock.epoch == epoch && clock.anchor.contains(held)) {
         // not over a window a writer put there meanwhile, which is of a later anchor
         window.compareAndSet(seen, Some(built))
@@ -258,7 +270,14 @@ final class PathStateStorage(
               // built and kept between the look above and now
               val built = indexes.find(anchor, fork, epoch, reader.isDefined).getOrElse {
                 val made =
-                  ReverseIndex.between(changesets, anchor, fork, settings.maxReverseHops, settings.maxReverseIndexBytes)
+                  ReverseIndex.between(
+                    changesets,
+                    anchor,
+                    fork,
+                    settings.maxReverseHops,
+                    settings.maxReverseIndexBytes,
+                    appState.getChangesetPrunedTo()
+                  )
                 indexes.keep(made, epoch, reader.isDefined)
                 told("an index that was built")(settings.observer.indexBuilt(made.bytes))
                 made
@@ -367,7 +386,41 @@ final class PathStateStorage(
       case HeadMovePlan.Outcome.Refused(reason, detail) => Some(new ReorgTooDeep(reason, detail))
       case _                                            => None
 
-  /** [[planMove]], and the size of each changeset record it read, by block hash: what a move cuts its batches by. */
+  /** The blocks to execute on the way to `target`, where the records lead part of the way and go on after them: a redo
+    * record that was damaged, or never written, on a way that is otherwise recorded. `None` where the move is planned
+    * or refused, and where nothing says how far it could be made. It changes nothing: whoever executes them moves the
+    * head to `heldTo` first, and that move is held to everything a move is.
+    */
+  def gapOnTheWayTo(target: BlockRef, link: ByteString => Option[HeadMovePlan.Link]): Option[PathStateStorage.Gap] =
+    planMove(target, link) match
+      case HeadMovePlan.Outcome.NotHeld(_, Some(heldTo)) =>
+        @annotation.tailrec
+        def above(at: ByteString, found: List[HeadMovePlan.Link]): Option[List[HeadMovePlan.Link]] =
+          if at == heldTo.hash then Some(found)
+          else
+            link(at) match
+              case Some(block) if block.block.number > heldTo.number => above(block.parentHash, block :: found)
+              case _                                                 => None
+        val prunedTo = appState.getChangesetPrunedTo()
+        def recorded(at: HeadMovePlan.Link): Boolean =
+          val block = at.block
+          !HeadMovePlan.isPruned(prunedTo, block.number) &&
+          changesets.undoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).exists { undo =>
+            !undo.incomplete && undo.number == block.number && undo.postStateRoot == block.stateRoot &&
+            undo.parentHash == at.parentHash &&
+            changesets.redoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).contains(undo)
+          }
+        above(target.hash, Nil).flatMap { blocks =>
+          val marked = blocks.map(block => block.block -> recorded(block))
+          val first = marked.takeWhile((_, isRecorded) => !isRecorded).map(_._1)
+          Option.when(first.nonEmpty)(PathStateStorage.Gap(heldTo, first, marked.count((_, isRecorded) => !isRecorded)))
+        }
+      case _ => None
+
+  /** [[planMove]], and what each block whose records it read costs a batch, by block hash: what a move cuts its batches
+    * by. A block to apply costs its two records. One to reverse costs its undo record and what its redo record can be
+    * at most ([[MaxNodeEntryBytes]] for each entry): how long that is, is known once the rows are read.
+    */
   private def planMoveSized(
       target: BlockRef,
       link: ByteString => Option[HeadMovePlan.Link]
@@ -414,11 +467,23 @@ final class PathStateStorage(
         val finalized = finalizedNow()
         val headers = link
         val sources = new HeadMovePlan.Sources:
-          def recordHeader(
+          private val undoLengths = collection.mutable.HashMap.empty[ByteString, Long]
+          def undoHeader(
+              number: BigInt,
               blockHash: ByteString
           ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]] =
-            changesets.headerAndLength(blockHash).map { (header, length) =>
-              sizes.foreach(_.update(blockHash, length))
+            changesets.undoHeaderAndLength(number, blockHash).map { (header, length) =>
+              undoLengths.update(blockHash, length)
+              sizes.foreach(_.update(blockHash, length + header.fold(_ => 0L, _.entries * MaxNodeEntryBytes)))
+              header
+            }
+          // asked only of a block to apply, after its undo record
+          def redoHeader(
+              number: BigInt,
+              blockHash: ByteString
+          ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]] =
+            changesets.redoHeaderAndLength(number, blockHash).map { (header, length) =>
+              sizes.foreach(_.update(blockHash, undoLengths.getOrElse(blockHash, 0L) + length))
               header
             }
           def layer(block: BlockRef): Option[ForwardLayer] = overlay.layerOf(block)
@@ -429,8 +494,13 @@ final class PathStateStorage(
           maxReverse = heldFrom.fold(settings.maxReorgDepth(anchor.number, finalized.map(_.number))) { from =>
             settings.maxReorgDepth(anchor.number, finalized.map(_.number)).max((anchor.number - from + 1).toInt)
           },
-          // above the anchor a block is applied from a layer, or from the record of a branch that was the head
-          maxForward = (settings.maxReverseHops.toLong + settings.maxForwardLayers).min(Int.MaxValue.toLong).toInt,
+          // Above the anchor a block is applied from a layer, or from the record of a branch that was the head. The way
+          // back up from an attempt is as long as the way down was, which under `archive` is as far as a plan goes
+          maxForward =
+            val byRecords =
+              heldFrom.fold(settings.maxReverseHops)(_ => settings.maxReverseHops.max(HeadMovePlan.MaxBlocks))
+            (byRecords.toLong + settings.maxForwardLayers).min(Int.MaxValue.toLong).toInt
+          ,
           prunedTo = appState.getChangesetPrunedTo(),
           origin = appState.getStateOrigin(),
           finalized = finalized
@@ -506,7 +576,7 @@ final class PathStateStorage(
       // holds: at the look at the anchor the view itself is made from, so that whoever counts such views counts exactly
       // those that are made
       notTheAnchor: BlockRef => Unit = _ => (),
-      // a reader of the chain the disk is on ([[viewBehind]]): a block that forward layers lead to is refused as soon
+      // a reader of the chain the disk is on ([[viewByTheRecords]]): a block that layers lead to is refused as soon
       // as the layers are found, before an index is built for a fork the reader would never be handed
       layersRefused: Boolean = false
   ): StateView =
@@ -579,10 +649,10 @@ final class PathStateStorage(
   /** An execution is staged on `view`: the layers it reads through are in use (data-model 6.4). */
   private def staged(parent: BlockRef, view: StateView): PathStagedState =
     overlay.used(view.layers)
-    new PathStagedState(parent, view)
+    new PathStagedState(parent, view, nodeCache)
 
   /** `block`'s state for a reader that writes nothing. */
-  def readOnly(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block))
+  def readOnly(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block), nodeCache)
 
   /** The state of the anchor, or of a block '''behind it''' that its changeset records lead back to, for a reader that
     * writes nothing: a block of the anchor's own chain, read through the records and never through an executed block
@@ -600,7 +670,8 @@ final class PathStateStorage(
     *   when the calling thread holds the state lock
     */
   private[pathstate] def readOnlyBehind(block: BlockRef, reader: Reader): MptStorage =
-    PathMptStorage.readOnly(viewBehind(block, reader))
+    // a peer is served a state, and a state behind the head is read by no execution: neither fills the node cache
+    PathMptStorage.readOnly(viewBehind(block, reader), nodeCache, fills = false)
 
   /** [[readOnlyBehind]] for a peer that is served a state by its root: one request at a time, each done with its state
     * before the next is taken, so that what peers hold is one state. Whoever reads otherwise reads in a scope
@@ -669,6 +740,37 @@ final class PathStateStorage(
     */
   private val nearReads = new BehindPool(settings.maxReadsNearHead, settings.maxSharersPerBlockBehindHead)
 
+  /** The permits of the reads of an archive's state history: one for each '''scope''', however many blocks it reads.
+    * Such a read holds no index, so what is bounded is not memory made for a block but threads that wait for the disk,
+    * and the seeks they set against those of block processing.
+    */
+  final private class HistoryPool(scopes: Int):
+    private val permits = new Semaphore(scopes)
+
+    /** The permit of one more scope and how it is given back, or `None` when every one is taken. Never waits. */
+    def take(): Option[() => Unit] =
+      Option.when(permits.tryAcquire()) {
+        val returned = new AtomicBoolean(false)
+        () => if returned.compareAndSet(false, true) then permits.release()
+      }
+
+    def inFlight: Int = scopes - permits.availablePermits
+
+  private val deepHistoryReads = new HistoryPool(settings.maxHistoryReads)
+
+  /** As many as `basic` admits near the head, and counted apart for the same reason (B-616): a request for `latest`
+    * that the head moved on from by a block is not refused because old blocks are being read.
+    */
+  private val nearHistoryReads = new HistoryPool(settings.maxReadsNearHead * settings.maxSharersPerBlockBehindHead)
+
+  /** When a batch that reversed blocks was last written (`System.nanoTime`). It is set before the clock comes to rest
+    * after that batch, so whoever finds a block gone from the chain finds this too.
+    */
+  @volatile private var reversedAt: Option[Long] = None
+
+  /** The canonical index, which moves with the anchor, in its batch. */
+  private val canonical = new BlockNumberMappingStorage(dataSource)
+
   /** Whether `block` is within `nearHeadBlocks` behind `anchor`, by number alone. A block of that number on another
     * chain is counted as near too, but a reader is refused it before an index is built for it ([[viewBehind]]: by the
     * forward layers that lead to it, or by the anchor's window not holding it), so its near permit costs no walk.
@@ -684,6 +786,9 @@ final class PathStateStorage(
 
   /** How many blocks within `nearHeadBlocks` of the anchor are read in scopes right now (B-616). */
   def readsNearHeadInFlight: Int = nearReads.inFlight
+
+  /** How many scopes read an archive's state history right now, near the head and further behind it. */
+  def historyReadsInFlight: Int = nearHistoryReads.inFlight + deepHistoryReads.inFlight
 
   /** [[readOnlyBehind]] for a caller of the JSON-RPC, and for anyone whose reads are not one at a time: '''the state of
     * a block behind the anchor is handed out only inside a [[ReadScope]], and for no more than `maxReadsBehindHead`
@@ -705,20 +810,31 @@ final class PathStateStorage(
     *   as [[readOnlyBehind]]; when `block` is behind the anchor and the caller is in no scope; and, to be asked again
     *   (`askAgain`), when as many reads behind the anchor as may be are in flight
     */
-  def readOnlyInScope(block: BlockRef): MptStorage = PathMptStorage.readOnly(viewInScope(block))
+  def readOnlyInScope(block: BlockRef): MptStorage = PathMptStorage.readOnly(viewInScope(block), nodeCache)
 
   /** [[readOnlyInScope]] for an execution that commits nothing (`eth_call`, a simulation, a trace at a block of the
     * chain): what it persists is kept beside the view, read back by that execution, and dropped with the storage.
     * Nothing is written, no layer is kept, and no layer is read through or counted as used.
     */
-  def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block))
+  def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block), nodeCache)
 
   private def viewInScope(block: BlockRef): StateView =
+    val archive = isArchive
     def counted(anchor: BlockRef): Unit = ReadScope.ambient match
       case None =>
         throw new StateUnavailable(
           s"the state of block ${block.show} is not the state the disk holds, and this caller reads no other"
         )
+      // read out of the history, which holds no index: the scope is counted, and not the blocks (data-model 15.9)
+      case Some(scope) if archive =>
+        val pool = if isNearHead(anchor, block) then nearHistoryReads else deepHistoryReads
+        if !scope.leave(pool, ByteString.empty)(pool.take()) then
+          told("a read behind the head that was refused")(settings.observer.readRefused())
+          throw new StateUnavailable(
+            s"the state of block ${block.show} is not available right now: as many requests as may read the state " +
+              "history at once are reading it. Ask again shortly",
+            askAgain = true
+          )
       case Some(scope) =>
         val (pool, cap) =
           if isNearHead(anchor, block) then (nearReads, settings.maxReadsNearHead)
@@ -742,13 +858,214 @@ final class PathStateStorage(
           )
     // Counted when the view finds the block is not the one the disk holds, and before it reads a record for it: one
     // more than may be is refused before it costs a walk.
-    viewBehind(block, Reader.Rpc, counted)
+    if !archive then viewByTheRecords(block, Reader.Rpc, counted)
+    else
+      val before = generation.get
+      try viewOfThePast(block, counted)
+      catch
+        case refused: StateUnavailable if refused.cause.contains(UnavailableCause.NotOnTheChain) =>
+          throw unsettled(block, before).getOrElse(refused)
+
+  /** Why `block`, which is not on the chain the disk is on, may be asked for again; `None` when it is not held, and
+    * asking again finds the same.
+    *
+    *   - The head left blocks since the reading scope was opened: the number it was found by may name another block
+    *     now. It is stale, so the request is run again and looks the number up again. A request that names it by its
+    *     hash is then told, in its new scope, that the block is not held.
+    *   - The head is being moved: it stands on a block it may not stay on, and a block above that one may be of its
+    *     chain again when the move ends.
+    *
+    * @param before
+    *   the head's generation before the view was asked for
+    */
+  private def unsettled(block: BlockRef, before: Long): Option[StateFault] =
+    val leftMeanwhile = reversedAt.exists(at => ReadScope.ambient.exists(scope => at - scope.openedAt >= 0))
+    if leftMeanwhile then
+      val epoch = clock.epoch
+      Some(new StaleStateViewException(block, epoch, epoch, "the head left blocks while it was asked for"))
+    else if before % 2 != 0 || generation.get != before then
+      Some(
+        new StateBusy(
+          "a move of the head",
+          s"the state of block ${block.show} was not read: the head is being moved, and does not stand on that block"
+        )
+      )
+    else None
+
+  /** Whether this datadir has a state history, which its readers then read behind the anchor ([[ArchiveStart]]). */
+  private def isArchive: Boolean = appState.getArchiveStart().isDefined
+
+  /** The lowest block whose state a caller of the JSON-RPC may be served ([[viewBehind]] for [[Reader.Rpc]]): none when
+    * the datadir holds no state.
+    *
+    *   - With a state history: the block the history begins at ([[ArchiveStart]]), which is the genesis only on a node
+    *     that executed from it; one that began with a sync, or whose history was begun again, starts later.
+    *   - With none: the lowest block the changeset records lead back to from the anchor ([[AncestorWindow]]), which is
+    *     the anchor itself when no record leads anywhere. It is fewer than `pruning.history` blocks behind after a
+    *     sync, a start of the records, or a block that was committed without one.
+    *
+    * '''It is a bound, not a promise.''' No block below it is served. One at or above it is refused when its state is
+    * damaged, when too many states behind the head are being read at once, and, with no history, when the changes
+    * between it and the anchor are more than a reader's index may hold (`maxReverseIndexBytes`): finding that out means
+    * building the index, which this does not do.
+    *
+    * No lock is taken. With no history the window is the one a reader uses ([[windowFor]]): built once from the
+    * records' headers and kept, then moved on by each commit, so a caller who asks again and again costs one walk.
+    */
+  def oldestStateServed: Option[BigInt] = oldestStateServed(ViewTries)
+
+  @annotation.tailrec
+  private def oldestStateServed(triesLeft: Int): Option[BigInt] =
+    val (epoch, held) = clock.atRest.getOrElse((clock.epoch, clock.anchor))
+    held match
+      case None => None
+      case Some(anchor) =>
+        appState.getArchiveStart() match
+          case Some(start) => Some(start.number)
+          case None =>
+            windowFor(anchor, epoch) match
+              case Some(behind)          => Some(anchor.number - behind.ancestors.size)
+              case None if triesLeft > 0 => oldestStateServed(triesLeft - 1)
+              // the disk moved each time a window was built: the block it holds is served, whatever else is
+              case None => Some(anchor.number)
+
+  /** The view of the anchor, or of a block behind it on its own chain, for a reader: through the history on an archive,
+    * through the changeset records otherwise.
+    *
+    * '''A peer is served by the records on an archive too''', and by the history where they do not lead. It is served
+    * on the thread of the actor that handles the network, and asks for thousands of nodes of one of the last 128
+    * blocks: through the index each is looked up in memory and read once, and through the history each costs a seek
+    * besides.
+    */
+  private def viewBehind(block: BlockRef, reader: Reader): StateView =
+    if !isArchive then viewByTheRecords(block, reader)
+    else
+      reader match
+        case Reader.Peer =>
+          try viewByTheRecords(block, reader)
+          catch case _: StateUnavailable => viewOfThePast(block)
+        case Reader.Rpc => viewOfThePast(block)
+
+  /** The view of the anchor, or on an archive of any block behind it from the one its history begins at, however far
+    * behind: it is read as it is needed ([[PastState]]), so opening it is one seek for the root.
+    *
+    * '''The root is the check that the block is on the chain the disk is on''' (data-model 15.2): the state read at its
+    * height must be the one its header names. No index of blocks by number is asked, and no window of ancestors.
+    *
+    * @throws StateUnavailable
+    *   for a block above the anchor or not on its chain ([[UnavailableCause.NotOnTheChain]]), one below the beginning
+    *   of the history, which is named ([[UnavailableCause.BeforeHistory]]), and a canonical one whose root is not what
+    *   its header names ([[UnavailableCause.RootDamaged]])
+    */
+  private def viewOfThePast(
+      block: BlockRef,
+      notTheAnchor: BlockRef => Unit = _ => (),
+      triesLeft: Int = ViewTries
+  ): StateView =
+    if lock.isHeldByCurrentThread then
+      throw new IllegalStateException(
+        s"A view of block ${block.show} cannot be made by the holder of the state lock " +
+          s"('${lock.holder.getOrElse("?")}'): it waits for the batch that is being written"
+      )
+    refuseIfFaulted()
+    val (epoch, held) = clock.awaitRest()
+    def refused(why: String, cause: Option[UnavailableCause] = None): Left[StateUnavailable, StateView] =
+      Left(new StateUnavailable(s"the state of block ${block.show} is not held: $why", cause = cause))
+    val made: Either[StateUnavailable, StateView] = held match
+      case None          => refused("there is no state anchor")
+      case Some(`block`) => Right(new StateView(block, epoch, clock, rows))
+      case Some(anchor) =>
+        notTheAnchor(anchor)
+        appState.getArchiveStart() match
+          case None => refused("the state history was given up")
+          case Some(start) if block.number < start.number =>
+            refused(
+              s"this node's state history begins at block ${start.show}",
+              Some(UnavailableCause.BeforeHistory(start.number))
+            )
+          case Some(_) if block.number >= anchor.number =>
+            refused(
+              s"the disk holds ${anchor.show}, and the block is not below it",
+              Some(UnavailableCause.NotOnTheChain)
+            )
+          case Some(_) =>
+            val past = new PastState(block, clock, rows, history, pastWatcher)
+            if past.hasTheRoot then Right(new StateView(block, epoch, clock, rows, past = Some(past)))
+            else if canonical.get(block.number).contains(block.hash) then
+              refused(
+                "it is of the chain, and what is stored as the root of its state is not the node its header names",
+                Some(UnavailableCause.RootDamaged)
+              )
+            else
+              refused(
+                s"the disk holds ${anchor.show}, and the block is not of its chain",
+                Some(UnavailableCause.NotOnTheChain)
+              )
+    // what was read is one observation only if no batch began meanwhile, also what refuses
+    if clock.epoch == epoch then
+      made.fold(
+        refused =>
+          if refused.cause.contains(UnavailableCause.RootDamaged) then toldOfDamage(block, refused)
+          throw refused
+        ,
+        identity
+      )
+    else if triesLeft > 0 then
+      told("a view made again")(settings.observer.viewRetried())
+      viewOfThePast(block, notTheAnchor, triesLeft - 1)
+    else
+      told("a view that could not be made")(settings.observer.viewStale())
+      throw new StaleStateViewException(
+        block,
+        epoch,
+        clock.epoch,
+        "the disk moved on each time a view of it was being made"
+      )
+
+  /** The blocks whose damaged roots were said, forgotten when there are [[MaxDamagedRootsSaid]] of them. */
+  private val damagedRootsSaid = ConcurrentHashMap.newKeySet[ByteString]()
+
+  /** The root of a canonical block's state is damaged: counted each time it is met, and said at ERROR once for a block.
+    */
+  private def toldOfDamage(block: BlockRef, refused: StateUnavailable): Unit =
+    told("a damaged root in the state history")(settings.observer.historyFault(hole = false))
+    if damagedRootsSaid.size >= MaxDamagedRootsSaid then damagedRootsSaid.clear()
+    if damagedRootsSaid.add(block.hash) then
+      log.error(
+        s"[STATE-HISTORY] ${refused.reason}. This is damage on disk and not a reorganisation. Reads of that block are " +
+          "refused; the state of the head is not concerned"
+      )
+
+  /** What the reads of the history tell: the metrics, and a fault at most once a second in the log, since each repeats
+    * with every request that meets it.
+    */
+  private val pastWatcher: PastState.Watcher = new PastState.Watcher:
+    private val quietUntil = new java.util.concurrent.atomic.AtomicLong(Long.MinValue)
+
+    override def sought(live: Boolean): Unit =
+      told("a read of the state history")(settings.observer.historySought(live))
+
+    override def fault(block: BlockRef, position: PositionKey, fault: PastState.Fault): Unit =
+      // only a state that began with a sync has holes: one executed from its genesis was whole
+      val hole = fault == PastState.Fault.Nothing && appState.getStateOrigin().isDefined
+      told("a fault of the state history")(settings.observer.historyFault(hole))
+      val (now, quiet) = (settings.nowMillis(), quietUntil.get)
+      if now >= quiet && quietUntil.compareAndSet(quiet, now + 1000) then
+        val why = fault match
+          case PastState.Fault.Nothing      => "no node is there, where one is named"
+          case PastState.Fault.Damaged(why) => why
+        val what = s"[STATE-HISTORY] The state of block ${block.show} cannot be read in ${position.show}: $why"
+        if hole then
+          log.warn(
+            s"$what. Most likely the sync this state began with left it out. The read is refused, and repairs nothing"
+          )
+        else log.error(s"$what. The read is refused; the state of the head is not concerned")
 
   /** The view of the anchor, or of a block behind it on its own chain, for a reader. A block that forward layers lead
     * to is refused when they are found, before any index is built for it (B-239): on a fork that index would be built
     * for a view the reader is never handed.
     */
-  private def viewBehind(block: BlockRef, reader: Reader, notTheAnchor: BlockRef => Unit = _ => ()): StateView =
+  private def viewByTheRecords(block: BlockRef, reader: Reader, notTheAnchor: BlockRef => Unit = _ => ()): StateView =
     val view = viewOf(block, Some(reader), notTheAnchor = notTheAnchor, layersRefused = true)
     // refused in viewOf already; checked again so that no view through a layer is ever handed to a reader
     if view.layers.nonEmpty then
@@ -758,7 +1075,7 @@ final class PathStateStorage(
   /** `block`'s state for an execution that commits nothing: what it persists is kept beside the view and dropped with
     * the storage (`eth_call`, a simulation, a trace, a payload being built).
     */
-  def throwaway(block: BlockRef): MptStorage = PathMptStorage.throwaway(view(block))
+  def throwaway(block: BlockRef): MptStorage = PathMptStorage.throwaway(view(block), nodeCache)
 
   /** A reader of `parent`'s state for the access-list prefetch, or `None` when that state cannot be viewed: a prefetch
     * only warms caches, and a block whose parent is not the anchor simply executes without one.
@@ -769,7 +1086,7 @@ final class PathStateStorage(
       budgetBytes: Long,
       onLoaded: ByteString => Unit
   ): Option[PrefetchNodeReader] =
-    try Some(PathPrefetchReader(view(parent), cache, budgetBytes, onLoaded))
+    try Some(PathPrefetchReader(view(parent), cache, budgetBytes, onLoaded, nodeCache))
     catch case _: StateFault => None
 
   /** Whether `blockHash` is the block whose state the disk holds: its changes are committed and in force. */
@@ -806,12 +1123,14 @@ final class PathStateStorage(
         Option.when(!changesets.isEmpty)("changeset records"),
         appState.getChangesetPrunedTo().map(height => s"a count of pruned changesets ($height)"),
         appState.getStateOrigin().map(origin => s"a state that began at block ${origin.show}"),
+        appState.getArchiveStart().map(start => s"a state history that begins at block ${start.show}"),
         appState.getStateLayout().map(stamp => s"the layout stamp '$stamp'")
       ).flatten
       if held.nonEmpty then
         throw new IllegalStateException(
           s"A genesis cannot be committed to a data directory that already holds ${held.mkString(", ")}"
         )
+      deleteHistoryOfNoArchive()
 
       if layer.changes.resetOwners.nonEmpty then
         throw new IllegalStateException(
@@ -846,10 +1165,12 @@ final class PathStateStorage(
           appState.putStateLayout().updates ++
           // the block this state began at: no move of the head goes below it
           appState.putStateOrigin(genesis).updates ++
+          historyBeginsAt(genesis) ++
           appState.putStateAnchor(genesis).updates
       clock.inFlight(StateMove(genesis, written.view.mapValues(_ => Option.empty[ByteString]).toMap))(
         dataSource.updateSync(updates)
       )
+      directWritesFollowTheAnchor()
       told("the anchor of the genesis")(settings.observer.anchorAt(Some(genesis)))
     }
 
@@ -895,6 +1216,7 @@ final class PathStateStorage(
           Option.when(!changesets.isEmpty)("changeset records"),
           appState.getChangesetPrunedTo().map(height => s"a count of pruned changesets ($height)"),
           appState.getStateOrigin().map(origin => s"a state that began at block ${origin.show}"),
+          appState.getArchiveStart().map(start => s"a state history that begins at block ${start.show}"),
           appState.getStateFinalized().map(block => s"a finalized block (${block.number})"),
           Option.when(appState.isSnapSyncDone())("a sync that says it is done"),
           Option.when(appState.isStateResetPending())(
@@ -906,7 +1228,10 @@ final class PathStateStorage(
             s"A sync cannot hand off at block ${pivot.show} on a data directory that already holds " +
               held.mkString(", ")
           )
-        if !appState.getStateLayout().contains(StateLayout.PathLive1) then
+        com.chipprbots.ethereum.db.storage.DatabaseFormat.refusalOf(appState).foreach { why =>
+          throw new IllegalStateException(s"A sync cannot hand off at block ${pivot.show}: $why")
+        }
+        if !appState.getStateLayout().contains(StateLayout.PathLive2) then
           throw new IllegalStateException(
             s"A sync cannot hand off at block ${pivot.show}: the data directory is not stamped as the unified " +
               s"layout's (${appState.getStateLayout().fold("no stamp")(stamp => s"'$stamp'")})"
@@ -922,13 +1247,19 @@ final class PathStateStorage(
               "node its state root names (for the root of the empty trie: there are rows)"
           )
 
+        deleteHistoryOfNoArchive()
         val updates: Seq[DataUpdate] =
           extra.toSeq.flatMap(_.updates) ++
+            historyBeginsAt(pivot) ++
             appState.snapSyncDone().updates ++
             // the block this state began at: no move of the head goes below it
             appState.putStateOrigin(pivot).updates ++
             appState.putStateAnchor(pivot).updates
-        clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
+        // The sync's own writers are held off before the write and not after it: rows one of them still buffers, and
+        // writes once the anchor is there, would be under the history. They are let on again if the write fails.
+        DirectRowWrites.of(dataSource).refuse(settings.keepsHistory)
+        try clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
+        finally directWritesFollowTheAnchor()
         told("the anchor of a hand-off")(settings.observer.anchorAt(Some(pivot)))
         // nothing was kept in memory of a datadir with no state; said again, so that it does not rest on that
         overlay.clear()
@@ -937,6 +1268,136 @@ final class PathStateStorage(
         named = None
       }
     finally moves.unlock()
+
+  // ---- the state history of an archive (data-model 15, B-1149) ----
+
+  /** At a start, once the datadir has passed the layout's guard and before any block (data-model 15.8): makes the
+    * datadir's history what the configured mode asks for.
+    *
+    *   - An archive with no `state.archive`: its history begins here, at the anchor. With no anchor nothing is written,
+    *     and the genesis commit or the hand-off of a sync writes it in its own batch.
+    *   - `state.archive` under `basic`: refused, since a history that stops cannot be gone on with; or, with `drop`,
+    *     given up for good. The key goes first, synced, and the rows after it.
+    *   - '''Rows with no `state.archive`''' are what a `drop` that was killed left. They are deleted before anything
+    *     else, in either mode: a history begun over them would read them.
+    *
+    * @param drop
+    *   `fukuii.state.archive.drop-history`
+    */
+  @throws[StateLayoutGuard.Refused]("on a datadir that is an archive, under `basic` and with no `drop`")
+  def settleHistory(drop: Boolean): Unit =
+    lock.locked("the start of the state history") {
+      archiveStartIsWritten()
+      (settings.keepsHistory, archiveStart()) match
+        case (true, Some(start)) =>
+          log.info(s"[STATE-HISTORY] This archive serves the state of every block from block ${start.show} on")
+          if drop then
+            log.warn(
+              "[STATE-HISTORY] fukuii.state.archive.drop-history is set and pruning.mode is \"archive\": nothing is " +
+                "dropped. It is for a start with pruning.mode = basic"
+            )
+        case (false, Some(start)) if !drop =>
+          throw anArchiveUnderBasic(start)
+        case (false, Some(start)) =>
+          archiveStartIsWritten()
+          appState.removeArchiveStart().and(appState.removeArchiveHold()).commitSync()
+          history.clear()
+          log.warn(s"[STATE-HISTORY] The state history from block ${start.show} on is given up, and deleted")
+        case (keeps, None) =>
+          deleteHistoryOfNoArchive()
+          if keeps then
+            clock.anchor.foreach { held =>
+              archiveStartIsWritten()
+              appState.putArchiveStart(ArchiveStart.at(held)).commitSync()
+              log.warn(
+                s"[STATE-HISTORY] The state history begins at block ${held.show}. States before it are not held; to " +
+                  "have them, import or sync the chain from its genesis with pruning.mode = archive."
+              )
+            }
+    }
+
+  /** After each step that gives the datadir an anchor or takes it away: an archive that holds a state takes no row but
+    * in this store's batches ([[DirectRowWrites]]).
+    */
+  private def directWritesFollowTheAnchor(): Unit =
+    DirectRowWrites.of(dataSource).refuse(settings.keepsHistory && clock.anchor.isDefined)
+
+  /** The rows of a history no `state.archive` stands for: deleted before one is written. Not synced: the synced write
+    * that follows makes the deletes durable with it, and until then they are asked for again.
+    */
+  private def deleteHistoryOfNoArchive()(using StateLockHeld): Unit =
+    if appState.getArchiveStart().isEmpty && !history.isEmpty then
+      log.warn("[STATE-HISTORY] Rows of a state history that was given up are left: they are deleted")
+      history.clear()
+
+  private def archiveStart()(using StateLockHeld): Option[ArchiveStart] =
+    archiveStartRead.getOrElse {
+      val start = appState.getArchiveStart()
+      archiveStartRead = Some(start)
+      start
+    }
+
+  private def archiveStartIsWritten()(using StateLockHeld): Unit = archiveStartRead = None
+
+  /** A clear under `basic` of a datadir that is an archive would end its history with no one having asked for it: a
+    * tool that opens the datadir and has not settled the history ([[settleHistory]]) comes here.
+    */
+  private def refuseToEndAHistory()(using StateLockHeld): Unit =
+    if !settings.keepsHistory then archiveStart().foreach(start => throw anArchiveUnderBasic(start))
+
+  /** Whether this node is an archive by its configuration, its history begun or not (`pruning.mode = "archive"`). */
+  def keepsHistory: Boolean = settings.keepsHistory
+
+  /** What its operator permits one clear for (`state.archive.allow-clear`). */
+  def allowClear: Option[ByteString] = settings.allowClear
+
+  /** An archive gives its state up, and its history with it, on its operator's word alone (data-model 15.6): where
+    * `state.archive.allow-clear` names what the node waits at ([[ArchiveHold]]), once. Who asks for an escalation's
+    * clear has looked already ([[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds]]); it is looked at again here,
+    * where the clear is written, so that no way to it goes by without. A hold that ended meanwhile is no longer there.
+    */
+  private def refuseToClearAnArchive()(using StateLockHeld): Unit =
+    if settings.keepsHistory then
+      val permitted = scala.util.Try(appState.getArchiveHold().exists { hold =>
+        settings.allowClear.contains(hold.branch.hash) &&
+        !hold.wasClearedFor(appState.getStateEscalationLast(), appState.getStateEscalationGivenUp())
+      })
+      if !permitted.getOrElse(false) then
+        throw new StateClearRefused(
+          "this node is an archive, whose history would be lost, and state.archive.allow-clear does not name what it " +
+            s"waits at${permitted.failed.toOption.fold("")(why => s" (${why.getMessage})")}"
+        )
+
+  private def anArchiveUnderBasic(start: ArchiveStart): StateLayoutGuard.Refused =
+    new StateLayoutGuard.Refused(
+      s"This data directory is an archive: it holds the state history from block ${start.number}. With " +
+        "pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, " +
+        "to give the history up for good, start once with fukuii.state.archive.drop-history = true."
+    )
+
+  /** The update that begins the history at `block`, in the batch that gives the datadir its anchor. */
+  private def historyBeginsAt(block: BlockRef)(using StateLockHeld): Seq[DataUpdate] =
+    archiveStartIsWritten()
+    if settings.keepsHistory then appState.putArchiveStart(ArchiveStart.at(block)).updates else Nil
+
+  /** Where the history begins, for a writer that is about to move the state: none when this datadir keeps none.
+    *
+    * It throws where the mode and the datadir disagree, which [[settleHistory]] does not let a start reach: a block
+    * written then would leave a gap in the history, or rows of one that has no beginning.
+    */
+  private def historyBegun()(using StateLockHeld): Option[ArchiveStart] =
+    (settings.keepsHistory, archiveStart()) match
+      case (true, None) =>
+        throw new IllegalStateException(
+          s"The state is not moved: this node is an archive, and its data directory has no ${ArchiveStart.Key}, which " +
+            "the start writes"
+        )
+      case (false, Some(start)) =>
+        throw new IllegalStateException(
+          s"The state is not moved: the data directory holds a state history from block ${start.show}, and this node " +
+            "would leave a gap in it"
+        )
+      case (_, start) => start
 
   /** A fresh layer over `parent`'s state for one execution of a block that builds on it.
     *
@@ -969,11 +1430,15 @@ final class PathStateStorage(
     * @throws StateBusy
     *   while another thread's attempt that holds the records is open ([[withRecordsHeld]]): nothing is written, and the
     *   caller asks again once it has ended
+    * @param recordsFrom
+    *   for the offline chain import alone (B-1145): a block below this height is written with no changeset record,
+    *   where [[skipsRecord]] allows it. `None`, for everyone else, writes one for every block
     */
   def commitCanonical(
       staged: Option[PathStagedState],
       block: BlockRef,
-      extra: Option[DataSourceBatchUpdate]
+      extra: Option[DataSourceBatchUpdate],
+      recordsFrom: Option[BigInt] = None
   ): CommitOutcome =
     extra.foreach(other =>
       require(other.dataSource eq dataSource, "a block and its state are written in one batch, to one data source")
@@ -999,9 +1464,14 @@ final class PathStateStorage(
               // The rows of each storage trie the block replaced, as the disk holds them: the parent's (data-model
               // 3.6). Scanned here, under the lock, so that they are the rows this batch is written over; and bounded
               // in rows and in bytes, since they are held in memory and the lock is held meanwhile.
+              // An archive lists and deletes none of them: they are the history of the blocks before (15.5).
               val finalised =
-                executed.changes.finalise(owner => rows.storageRows(owner, maxOwnerRows, settings.maxOwnerScanBytes))
-              val applied = commitInPlace(finalised, diffOf(finalised, held, block), block, extra, finalized)
+                if historyBegun().isDefined then
+                  StateHistory.overRows(executed.changes.finalise(_ => None), rows.read(_).map(ByteString(_)))
+                else
+                  executed.changes.finalise(owner => rows.storageRows(owner, maxOwnerRows, settings.maxOwnerScanBytes))
+              val applied =
+                commitInPlace(finalised, diffOf(finalised, held, block), block, extra, finalized, recordsFrom)
               movedTo(held, block, applied)
               applied
             case Some(executed) =>
@@ -1022,6 +1492,16 @@ final class PathStateStorage(
         overlayTold()
       case CommitOutcome.AlreadyApplied => ()
     outcome
+
+  /** The height from which an offline import that ends at block `last` must write changeset records, so that it leaves
+    * the records it would leave had it written them all (B-1145): the floor of retention at `last`, with no finalized
+    * block or with the one this store holds, whichever keeps more. `None` when every record is kept, as no node does.
+    */
+  def importRecordsFrom(last: BigInt): Option[BigInt] =
+    for
+      unnamed <- settings.retention.floor(last, None)
+      named <- settings.retention.floor(last, finalizedNow().map(_.number))
+    yield unnamed.min(named)
 
   // ---- repair and on-demand writes by position (data-model 7.5, C5b) ----
 
@@ -1162,11 +1642,14 @@ final class PathStateStorage(
       "destruction of the state for a new genesis",
       nanos => told("the wait for the state lock")(settings.observer.lockWaited(nanos))
     ) {
+      refuseToEndAHistory()
       removalOfTheState() match
         case None => throw new IllegalStateException(tooManyKeysToDestroy)
         case Some(deletes) =>
           val updates: Seq[DataUpdate] = deletes ++ appState.removeStateMarks().updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(updates))
+          directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
           // executed blocks kept beside a state that is gone are of no state, and neither is what was derived from
           // its records
@@ -1230,7 +1713,9 @@ final class PathStateStorage(
     * @param givenUpFor
     *   on proof of work, the branch the escalation is for ([[GivenUpBranches]]): recorded in the same batch
     */
-  @throws[StateClearRefused]("when an attempt holds the records: nothing was written")
+  @throws[StateClearRefused](
+    "when an attempt holds the records, or for an escalation of an archive its operator has not permitted: nothing was written"
+  )
   def clearForResync(
       genesisHash: ByteString,
       atMillis: Long,
@@ -1274,6 +1759,8 @@ final class PathStateStorage(
               "follow from where it ends. Ask again once it has ended"
           )
         }
+        refuseToEndAHistory()
+        if escalation.isDefined then refuseToClearAnArchive()
         val index = new BlockNumberMappingStorage(dataSource)
         val retry =
           if again then
@@ -1290,7 +1777,9 @@ final class PathStateStorage(
           )
           val begins: Seq[DataUpdate] =
             appState.stateClearBatch(genesisHash, atMillis, escalation, givenUpFor, trim, retry).updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(begins))
+          directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
           // executed blocks kept beside a state that is gone are of no state, and neither is what was derived from its
           // records, the fault that was found in it, or the block that was finalized on it
@@ -1436,6 +1925,7 @@ final class PathStateStorage(
               .and(appState.putStateResetTrim(trim.copy(upper = trim.upper.max(reached))))
               .and(appState.headerCursorsBackTo(trim.commonBlock, index.get(_)))
           }
+          archiveStartIsWritten()
           dataSource.updateSync(again.updates)
           deleteEveryRowAndRecord()
           deleteTheIndexAboveTheCommonBlock()
@@ -1458,6 +1948,8 @@ final class PathStateStorage(
       Namespaces.StateChangesetNamespace,
       Namespaces.StateTriePathNamespace,
       Namespaces.StorageTriePathNamespace,
+      Namespaces.AccountTrieHistoryNamespace,
+      Namespaces.StorageTrieHistoryNamespace,
       Namespaces.SnapSyncProgressNamespace,
       Namespaces.BfsQueueNamespace,
       Namespaces.FlatAccountNamespace,
@@ -1471,11 +1963,21 @@ final class PathStateStorage(
     for
       ofRows <- rows.removalOfEveryRow(settings.maxKeysDestroyed)
       ofRecords <- changesets.removalOfEverything(settings.maxKeysDestroyed)
-    yield ofRows ++ ofRecords
+      ofHistory <- history.removalOfEverything(settings.maxKeysDestroyed)
+    yield ofRows ++ ofRecords ++ ofHistory
 
   private def tooManyKeysToDestroy: String =
     s"The state holds more than ${settings.maxKeysDestroyed} rows or changeset keys: too many to delete in one " +
       "batch. Test mode's new genesis is for the states test mode makes; use another data directory."
+
+  /** The history rows a batch wrote, and their bytes with their keys: nothing without a history. */
+  private def toldOfHistory(written: Seq[DataSourceUpdateOptimized]): Unit =
+    val rows = written.iterator.map(_.toUpsert.size.toLong).sum
+    if rows > 0 then
+      told("the history rows written") {
+        val bytes = written.iterator.flatMap(_.toUpsert).map((key, value) => key.length.toLong + value.length).sum
+        settings.observer.historyWritten(rows, bytes)
+      }
 
   /** `tell`, whose failure is the observer's own: it is logged, and changes nothing of the commit it was told of. */
   private def told(what: String)(tell: => Unit): Unit =
@@ -1799,6 +2301,11 @@ final class PathStateStorage(
   // the gauge of the open attempt's age reads this store, by its own clock (B-462)
   told("the age of the open attempt")(settings.observer.attemptAgeOf(() => oldestAttemptAgeMillis))
 
+  // and the one of where the history begins reads AppState when it is asked
+  told("where the history begins")(
+    settings.observer.historyBeginsAt(() => appState.getArchiveStart().map(_.number))
+  )
+
   /** Whether an attempt holds the records right now ([[withRecordsHeld]]), read without a lock: for a caller that would
     * undo work of its own before a clear that is then refused (B-465). The clear's own check, under the state lock, is
     * the one that counts: an attempt may begin or end just after this is read.
@@ -1997,7 +2504,7 @@ final class PathStateStorage(
     * @param admit
     *   why the move as planned is not to be made, when it is not: asked of each plan before anything of it is written
     *   or counted, and a refusal ends the move with a [[StateUnavailable]] and nothing written (a fork choice moves the
-    *   head up or across, never down to an ancestor of the head: C4d part 2b)
+    *   head down to an ancestor only from a head that a fork choice set: B-1177)
     * @param forkChoice
     *   a move a consensus client's fork choice asks for, which is made while another thread's attempt is open: the
     *   attempt follows the head the consensus client names, and stops when another is named (`StateRecovery`). Any
@@ -2206,14 +2713,17 @@ final class PathStateStorage(
       throw new IllegalStateException(
         s"the move to block ${chunk.head.show} was not written: it came without the rows that move the best block with it"
       )
+    val begun = historyBegun()
     val batch = new MoveBatch(
       position => rows.read(position).map(ByteString(_)),
       (owner, maxRows, maxBytes) => rows.storageRows(owner, maxRows, maxBytes),
-      changesets.getUncached,
+      block => changesets.undoUncached(block.number, block.hash),
+      block => changesets.redoUncached(block.number, block.hash),
       diffOf,
       maxOwnerRows,
       settings.maxOwnerScanBytes,
-      settings.maxRecordBytes
+      settings.maxRecordBytes,
+      keepsHistory = begun.isDefined
     )
     val built =
       try
@@ -2225,11 +2735,28 @@ final class PathStateStorage(
           overlay.drop(refused.block.hash)
           dropUnreachable(chunk.from)
           throw refused.cause
+        case refused: MoveBatch.RedoRefused =>
+          // In a write of its own: it is no part of the state, and a plan that has seen it finds it gone, as here.
+          log.error(
+            s"[STATE-MOVE] The move from ${chunk.from.show} to ${chunk.head.show} was not written: " +
+              s"${refused.getMessage}. This data directory's changeset records are corrupt. The record is deleted, " +
+              "and the block is executed again"
+          )
+          dataSource.update(changesets.redoRemoval(refused.block.number, refused.block.hash))
+          // the blocks before it were applied, here or in a batch before, from records that hold: a move gets that far,
+          // and the block is executed there
+          throw new StateUnavailable(refused.getMessage, heldTo = Some(refused.parent))
         case corrupt: ReorgTooDeep =>
           log.error(s"[STATE-MOVE] The move from ${chunk.from.show} to ${chunk.head.show} was not written: $corrupt")
           throw corrupt
 
-    val (changesetUpdates, prunedHeights, prunedTo) = changesetIndexed(chunk.head) {
+    built.redos.filter(_.record.isEmpty).foreach { redo =>
+      log.warn(
+        s"[STATE-MOVE] What block ${redo.block.show} left is ${redo.bytes} bytes, more than a record may be " +
+          s"(${settings.maxRecordBytes}): it is reversed, and applying it again takes its execution"
+      )
+    }
+    val (changesetUpdates, prunedHeights, prunedTo) =
       val pruned =
         if chunk.reverse.isEmpty then pruning(chunk.forward.head.block.number, chunk.head.number, finalized)
         else
@@ -2244,13 +2771,30 @@ final class PathStateStorage(
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (
-        pruned.deletes ++ built.records.flatMap(written => changesets.recordUpdates(written.record)) ++ moved,
+        pruned.deletes ++ built.records.flatMap(written => changesets.recordUpdates(written.record)) ++
+          built.redos.flatMap { redo =>
+            // one too large to record leaves none: not the one an earlier reversal of the block wrote either
+            redo.record.fold(changesets.redoRemoval(redo.block.number, redo.block.hash))(
+              changesets.redoUpdates(redo.block.number, redo.block.hash, _)
+            )
+          } ++ moved,
         pruned.heights,
         pruned.reached
       )
-    }
+    // Moved back below where the history begins, by records from before it did: it begins at the lowest block this
+    // batch reaches, and not at the one it ends on. Every block above that one is applied with its history rows.
+    val lowered: Seq[DataUpdate] =
+      begun.zip(chunk.reverse.lastOption.map(_.parent)) match
+        case Some((start, lowest)) if lowest.number < start.number =>
+          archiveStartIsWritten()
+          appState.putArchiveStart(ArchiveStart.at(lowest)).updates
+        case _ => Nil
+
+    val historyUpdates = history.updates(built.history)
     val updates: Seq[DataUpdate] =
-      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ changesetUpdates ++
+      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ historyUpdates ++
+        lowered ++ changesetUpdates ++
+        importEnded(chunk.head, prunedTo, finalized) ++
         appState.putStateAnchor(chunk.head).updates
 
     val started = System.nanoTime()
@@ -2260,9 +2804,13 @@ final class PathStateStorage(
     // the move. Above a bound it is not kept: the batch is a barrier, and every view made before it is stale (vault).
     val preBytes =
       built.before.iterator.map((position, node) => position.rowKey.length.toLong + node.fold(0)(_.length)).sum
-    if preBytes > settings.maxMovePreBytes then clock.inFlightBarrier(chunk.head)(dataSource.update(updates))
-    else clock.inFlight(StateMove(chunk.head, built.before))(dataSource.update(updates))
+    def write(): Unit =
+      dataSource.update(updates)
+      if chunk.reverse.nonEmpty then reversedAt = Some(System.nanoTime())
+    if preBytes > settings.maxMovePreBytes then clock.inFlightBarrier(chunk.head)(write())
+    else clock.inFlight(StateMove(chunk.head, built.before))(write())
     val nanos = System.nanoTime() - started
+    toldOfHistory(historyUpdates)
 
     // A look at some of what was written. It cannot fail unless the store wrote other bytes than it was given, and
     // then nothing more is written to it, and no state is given out: the caller says so once what is kept in memory
@@ -2318,16 +2866,21 @@ final class PathStateStorage(
     overlayTold()
 
   /** The anchor has moved from `parent` to `block`, whose batch has returned. The window of ancestors follows it, when
-    * there is one: `parent` is now the nearest, unless the block's record is a tombstone, which nothing is read across;
-    * and the ancestors whose records the batch pruned are gone. Then the layers: the block's own, and every one that
-    * nothing leads to any more. Only now: a view that is being made finds either the layer or a moved epoch (see
-    * [[viewAfter]]).
+    * there is one: `parent` is now the nearest, unless the block's record is a tombstone, which nothing is read across,
+    * or the block was written with none (B-1145); and the ancestors whose records the batch pruned are gone. Then the
+    * layers: the block's own, and every one that nothing leads to any more. Only now: a view that is being made finds
+    * either the layer or a moved epoch (see [[viewAfter]]).
     */
   private def movedTo(parent: BlockRef, block: BlockRef, outcome: CommitOutcome)(using StateLockHeld): Unit =
     val advanced = (window.get, outcome) match
       case (Some(known), CommitOutcome.Applied(commit)) if known.anchor == parent =>
         Some(
-          known.advancedTo(block, commit.tombstone.isDefined, floor = commit.prunedTo - 1, settings.maxReverseHops)
+          known.advancedTo(
+            block,
+            tombstone = commit.tombstone.isDefined || !commit.recorded,
+            floor = commit.prunedTo - 1,
+            settings.maxReverseHops
+          )
         )
       case _ => None
     window.set(advanced)
@@ -2349,13 +2902,19 @@ final class PathStateStorage(
       diff: BlockDiff,
       block: BlockRef,
       extra: Option[DataSourceBatchUpdate],
-      finalized: Option[BigInt]
+      finalized: Option[BigInt],
+      recordsFrom: Option[BigInt]
   )(using StateLockHeld): CommitOutcome =
+    val withRecords = recordsFrom.fold[Records](Records.Kept)(recordsOf(block, _, finalized))
+    val skipped = withRecords.isInstanceOf[Records.Skipped]
     val tombstone: Option[TombstoneCause] =
-      if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
-      else if BlockDiffCodec.encodedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
+      if skipped then None
+      else if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
+      else if BlockDiffCodec.boundedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
       else None
-    val record = if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
+    val record: Option[BlockDiff] = Option.when(!skipped)(
+      if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
+    )
 
     // What the batch leaves at each position it writes, and what a reader of the parent's state must go on seeing
     // there. For a trie whose old rows were not listed, the second is read: one point read for each row written.
@@ -2371,16 +2930,31 @@ final class PathStateStorage(
       diff.changes.view.mapValues(_.prior).toMap ++
         unrecorded.keysIterator.map(position => position -> rows.read(position).map(ByteString(_)))
 
-    val (changesetUpdates, prunedHeights, prunedTo) = changesetIndexed(block) {
-      val pruned = pruning(block, finalized)
+    val (changesetUpdates, prunedHeights, prunedTo) =
+      val pruned = withRecords match
+        case Records.Kept         => pruning(block, finalized)
+        case Records.DrawnDown(_) => pruningUnder(block, block.number)
+        case Records.Skipped(_)   => pruningUnder(block, block.number + 1)
       // The deletes come before the record: a batch applies its updates in order, and no delete may follow the write
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
-      (pruned.deletes ++ changesets.recordUpdates(record) ++ moved, pruned.heights, pruned.reached)
-    }
+      (pruned.deletes ++ record.toSeq.flatMap(changesets.recordUpdates) ++ moved, pruned.heights, pruned.reached)
+
+    // from the diff and not from the record, which is empty when it is too large
+    val historyUpdates =
+      if settings.keepsHistory then
+        history.updates(diff.changes.view.map { (position, change) =>
+          (position, block.number) -> StateHistory.Entry.Held(change.prior)
+        })
+      else Nil
 
     val updates: Seq[DataUpdate] =
-      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ changesetUpdates ++
+      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ historyUpdates ++ changesetUpdates ++
+        (withRecords match
+          case Records.Kept            => importEnded(block, prunedTo, finalized)
+          case Records.DrawnDown(from) => importUnderWay(from)
+          case Records.Skipped(from)   => importUnderWay(from)
+        ) ++
         appState.putStateAnchor(block).updates
 
     val started = System.nanoTime()
@@ -2390,6 +2964,8 @@ final class PathStateStorage(
         settings.maxMovePreBytes
     then clock.inFlightBarrier(block)(dataSource.update(updates))
     else clock.inFlight(StateMove(block, before))(dataSource.update(updates))
+    val nanos = System.nanoTime() - started
+    toldOfHistory(historyUpdates)
 
     CommitOutcome.Applied(
       Commit(
@@ -2397,14 +2973,70 @@ final class PathStateStorage(
         positions = written.size,
         stateBytes =
           written.iterator.map((position, node) => position.rowKey.length.toLong + node.fold(0)(_.length)).sum,
-        recordBytes = BlockDiffCodec.encodedLength(record),
+        recordBytes = record.fold(0L)(BlockDiffCodec.encodedLength),
         tombstone = tombstone,
         unlistedOwners = finalised.unlisted,
         prunedHeights = prunedHeights,
         prunedTo = prunedTo,
-        nanos = System.nanoTime() - started
+        nanos = nanos,
+        recorded = record.isDefined
       )
     )
+
+  /** What is done with the changeset records of `block`, committed by the offline import that needs records from height
+    * `recordsFrom` up (B-1145). Below that height a block is written with none, unless
+    *
+    *   - every record is kept, or an attempt holds the records ([[withRecordsHeld]]): they are its way back;
+    *   - more heights below it may still have records than one batch deletes. Nothing leads back from a block with no
+    *     record, so the records under it go with it, and they go in its own batch. So before the first such block the
+    *     records under the blocks being written are drawn down, [[RetentionPolicy.CatchUpHeights]] to a batch, by
+    *     blocks that are written with theirs: a few blocks on a data directory that has followed the chain, about a
+    *     thousand on an archive that kept a million (T357).
+    */
+  private def recordsOf(block: BlockRef, recordsFrom: BigInt, finalized: Option[BigInt])(using
+      StateLockHeld
+  ): Records =
+    if block.number >= recordsFrom || heldFrom.isDefined || settings.retention.floor(block.number, finalized).isEmpty
+    then Records.Kept
+    else if appState.getChangesetPrunedTo().forall(block.number + 1 - _ <= RetentionPolicy.CatchUpHeights) then
+      Records.Skipped(recordsFrom)
+    else Records.DrawnDown(recordsFrom)
+
+  /** What retention does in the batch of a block of an import that [[recordsOf]] says goes with no record, or draws the
+    * records down before one that does: the records below height `end`, which is at or right above `block`, are
+    * deleted, no more than [[RetentionPolicy.CatchUpHeights]] heights of them. The mark moves with them in the batch,
+    * past the block itself when it has none, so that its missing record is one that is no longer kept and never this
+    * datadir's corruption, and no record is left below the mark, where nothing would delete it.
+    *
+    * '''It deletes records retention would keep''', so the batch says that the import is under way
+    * ([[importUnderWay]]): a node does not start on what a kill leaves in the middle of it.
+    */
+  private def pruningUnder(block: BlockRef, end: BigInt)(using StateLockHeld): Pruning =
+    val from = appState.getChangesetPrunedTo().getOrElse(block.number)
+    val (deletes, reached) = changesets.pruneUpdates(from, end, RetentionPolicy.CatchUpHeights)
+    Pruning(
+      deletes,
+      movedTo = Option.when(reached > from)(reached),
+      reached = reached,
+      // the block's own height has no record to delete, but for another block's
+      heights = (reached.min(block.number) - from).max(0).toInt
+    )
+
+  /** The mark of an import that has not given the head its undo depth ([[StateImportIncomplete]]), in the batch of a
+    * block written with no record: written once, and again when an import with another last block goes on.
+    */
+  private def importUnderWay(recordsFrom: BigInt): Seq[DataUpdate] =
+    val mark = StateImportIncomplete(recordsFrom)
+    if appState.getStateImportIncomplete().contains(mark) then Nil
+    else appState.putStateImportIncomplete(mark).updates
+
+  /** The removal of that mark, in the batch that leaves `head` with every record retention keeps below it, `reached`
+    * being the lowest height with one.
+    */
+  private def importEnded(head: BlockRef, reached: BigInt, finalized: Option[BigInt]): Seq[DataUpdate] =
+    if reached <= settings.retention.fullReach(head.number, finalized) && appState.getStateImportIncomplete().isDefined
+    then appState.removeStateImportIncomplete().updates
+    else Nil
 
   /** What retention does in this block's batch. The first block committed on a datadir starts the count at itself: no
     * height below it has a record.
@@ -2413,8 +3045,7 @@ final class PathStateStorage(
     pruning(block.number, block.number, finalized)
 
   /** [[pruning]], in a batch that records the blocks from height `first` up to `head`. No height from `first` up is
-    * pruned in it: the index of a height is read from the disk, which does not hold what this batch writes there, and a
-    * record written and deleted in one batch would be left behind with nothing to name it (beacon).
+    * pruned in it: what it records there is what the way back is made of.
     */
   private def pruning(first: BigInt, head: BigInt, finalized: Option[BigInt])(using StateLockHeld): Pruning =
     appState.getChangesetPrunedTo() match
@@ -2427,19 +3058,23 @@ final class PathStateStorage(
             Pruning(deletes, Option.when(next > from)(next), reached = next, heights = (next - from).toInt)
           case _ => Pruning(Nil, movedTo = None, reached = from, heights = 0)
 
-  /** `build`, which reads the index of changeset records. An index that cannot be read is this datadir's corruption,
-    * and is said as that, with the block that met it: it is no fault of the block.
-    */
-  private def changesetIndexed[A](block: BlockRef)(build: => A): A =
-    try build
-    catch
-      case e: ChangesetStorage.CorruptIndex =>
-        throw new IllegalStateException(
-          s"The index of changeset records is corrupt; block ${block.show} was not committed: ${e.getMessage}",
-          e
-        )
-
 object PathStateStorage:
+
+  /** What a block of the offline import does with changeset records ([[PathStateStorage.recordsOf]]). `from` is the
+    * height the import needs records from.
+    */
+  private enum Records:
+    /** It is written with its own, and retention deletes what it always does. */
+    case Kept
+
+    /** It is written with its own, and the oldest are deleted, whether retention would keep them or not. */
+    case DrawnDown(from: BigInt)
+
+    /** It is written with none, and those below it go. */
+    case Skipped(from: BigInt)
+
+  /** How many damaged roots are remembered as said. */
+  private val MaxDamagedRootsSaid: Int = 1024
 
   /** A key above every key of the state's column families, in bytes of 0xff: the bound of a range delete of one. */
   val KeyBoundBytes: Int = 128
@@ -2455,6 +3090,22 @@ object PathStateStorage:
   val IndexTrimSaidEvery: Int = 100
 
   private val MaxFaultsShown = 3
+
+  /** What a move is held up by, and is not beyond ([[PathStateStorage.gapOnTheWayTo]]).
+    *
+    * @param heldTo
+    *   the highest block of the way a move could be made to
+    * @param blocks
+    *   the blocks right above it that have no records to apply them from, oldest first
+    * @param notRecorded
+    *   how many blocks of the whole way above `heldTo` have none, those among them
+    */
+  final case class Gap(heldTo: BlockRef, blocks: List[BlockRef], notRecorded: Int)
+
+  /** The most bytes an entry of a redo record has: a branch of the account trie (16 children of 33 bytes, an empty
+    * value, and the list's 3 bytes), the longest key (an owner and a path of 64 nibbles) and the lengths and marks.
+    */
+  private val MaxNodeEntryBytes: Long = 532L + 65 + 8
 
   /** How often a move of the head is planned again because the state, or a layer of the plan, changed under it. */
   private val MoveReplans = 3
@@ -2636,10 +3287,18 @@ object PathStateStorage:
       // the anchor as a deep one.
       nearHeadBlocks: Int = 0,
       maxReadsNearHead: Int = 16,
+      // How many scopes may read an archive's state history at once (`state.archive.max-history-reads`), those of
+      // blocks near the anchor apart.
+      maxHistoryReads: Int = 64,
+      // What an archive that waits for its operator may be cleared for, once (`state.archive.allow-clear`, B-1149).
+      allowClear: Option[ByteString] = None,
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
-      attemptAgeWarnMillis: Long = AttemptAgeWarnMillis
+      attemptAgeWarnMillis: Long = AttemptAgeWarnMillis,
+      // Whether every block leaves what it replaced in the state history (`pruning.mode = "archive"`, data-model 15),
+      // on a datadir whose history was begun ([[PathStateStorage.settleHistory]]).
+      keepsHistory: Boolean = false
   )
 
   object CommitSettings:
@@ -2648,6 +3307,9 @@ object PathStateStorage:
 
     /** The most blocks behind the anchor that a read may be and still count as near it. */
     val NearHeadBlocksBound: Int = 64
+
+    /** The most requests that may read the state history at once: each holds a thread. */
+    val MaxHistoryReadsBound: Int = 4096
 
     def of(config: StateConfig, finalized: () => Option[FinalizedBlock], observer: CommitObserver): CommitSettings =
       require(
@@ -2677,6 +3339,11 @@ object PathStateStorage:
         s"state.overlay.max-reads-near-head (${config.overlay.maxReadsNearHead}) is not between 1 and " +
           s"$MaxReadsBehindHeadBound"
       )
+      require(
+        config.archiveMaxHistoryReads >= 1 && config.archiveMaxHistoryReads <= MaxHistoryReadsBound,
+        s"state.archive.max-history-reads (${config.archiveMaxHistoryReads}) is not between 1 and " +
+          s"$MaxHistoryReadsBound: each request that reads the state history holds a thread"
+      )
       CommitSettings(
         config.changeset.maxEntriesPerOwnerDelete,
         config.changeset.maxRecordBytes,
@@ -2688,16 +3355,16 @@ object PathStateStorage:
         maxForwardBytes = config.overlay.maxBytes / 2,
         maxLayerBytes = config.overlay.maxLayerBytes,
         pinnedMaxBytes = config.overlay.pinnedMaxBytes,
-        // How far behind the anchor a view reaches (data-model 4.5): as far as the records that are kept, which in
-        // the archive mode are all of them, so that there it is a number of its own.
+        // How far behind the anchor a block is executed on a view (data-model 4.5): as far as the records that are
+        // kept, which in the archive mode are 65,536 blocks of them, so that there it is a number of its own.
         maxReverseHops = config.pruning.mode match
           case StateConfig.Mode.Archive => config.archiveViewReach
           case StateConfig.Mode.Basic   => config.retention.maxBlocks
         ,
         maxBlocksPerMove = config.maxBlocksPerMoveBatch,
         checksBestBlock = true,
-        // The archive mode keeps every record, so there the floor of retention is no bound: a depth that is
-        // configured is, and otherwise what one plan holds.
+        // Under `archive` the depth is what one plan holds, or the one that is configured: what bounds a move there is
+        // the records that are kept (`archive.record-blocks`), and not the finalized block's distance as it is now.
         maxReorgDepth = (config.pruning.mode, config.reorgMaxDepth) match
           case (StateConfig.Mode.Archive, StateConfig.ReorgDepth.Floor) => (_, _) => HeadMovePlan.MaxBlocks
           case _                                                        => config.maxReorgDepth
@@ -2707,7 +3374,10 @@ object PathStateStorage:
         maxReadsBehindHead = config.overlay.maxReadsBehindHead,
         maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead,
         nearHeadBlocks = config.overlay.nearHeadBlocks,
-        maxReadsNearHead = config.overlay.maxReadsNearHead
+        maxReadsNearHead = config.overlay.maxReadsNearHead,
+        maxHistoryReads = config.archiveMaxHistoryReads,
+        allowClear = config.archiveAllowClear,
+        keepsHistory = config.pruning.mode == StateConfig.Mode.Archive
       )
 
   /** Why a block's record is a tombstone: it has no entries, and no head move may cross it (data-model 3.6). */
@@ -2726,6 +3396,9 @@ object PathStateStorage:
     *   heights whose records retention deleted in this batch
     * @param prunedTo
     *   the lowest height that may still hold a record
+    * @param recorded
+    *   whether the block has a changeset record, a tombstone among them: false for a block of the offline import far
+    *   below its last one (B-1145)
     */
   final case class Commit(
       block: BlockRef,
@@ -2736,7 +3409,8 @@ object PathStateStorage:
       unlistedOwners: Seq[ByteString],
       prunedHeights: Int,
       prunedTo: BigInt,
-      nanos: Long
+      nanos: Long,
+      recorded: Boolean = true
   )
 
   /** One batch of a head move, as it was written. */
@@ -2846,6 +3520,20 @@ object PathStateStorage:
       * once, when the store is made (B-462).
       */
     def attemptAgeOf(ageMillis: () => Option[Long]): Unit = ()
+
+    /** A batch wrote `rows` rows of an archive's state history, `bytes` with their keys. */
+    def historyWritten(rows: Long, bytes: Long): Unit = ()
+
+    /** A node of a state behind the head was looked for in the history; `live` when no block had changed it since, and
+      * the live row was read too.
+      */
+    def historySought(live: Boolean): Unit = ()
+
+    /** A node of a state the history serves is not found: a `hole` of the sync the state began with, or damage. */
+    def historyFault(hole: Boolean): Unit = ()
+
+    /** How to read the lowest block whose state the history serves, none on a node that is no archive: told once. */
+    def historyBeginsAt(first: () => Option[BigInt]): Unit = ()
 
   object CommitObserver:
     val Silent: CommitObserver = new CommitObserver {}

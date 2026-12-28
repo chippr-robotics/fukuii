@@ -692,7 +692,7 @@ class EphemeryReleaseSpec extends AnyFlatSpec with Matchers:
     )
   }
 
-  "B2" should "refuse a storage key or value without 0x, which the loader would read as decimal" taggedAs (UnitTest) in {
+  "B2" should "refuse a storage key or value without 0x, or one that is not whole bytes" taggedAs (UnitTest) in {
     def withStorage(slots: (String, Js)*): ReleaseInputs =
       base.editGenesis(
         _.edit("alloc")(a =>
@@ -702,11 +702,12 @@ class EphemeryReleaseSpec extends AnyFlatSpec with Matchers:
           )
         )
       )
-    refusesWith[CannotRepresent](withStorage("1" -> JStr("0x1")), "storage key must be 0x-prefixed hex")
-    refusesWith[CannotRepresent](withStorage("0x1" -> JStr("5")), "storage value must be 0x-prefixed hex")
-    refusesWith[CannotRepresent](withStorage("0x1" -> num(5)), "storage value must be 0x-prefixed hex")
+    refusesWith[CannotRepresent](withStorage("01" -> JStr("0x01")), "storage key must be 0x-prefixed hex")
+    refusesWith[CannotRepresent](withStorage("0x01" -> JStr("05")), "storage value must be 0x-prefixed hex")
+    refusesWith[CannotRepresent](withStorage("0x01" -> num(5)), "storage value must be 0x-prefixed hex")
+    refusesWith[CannotRepresent](withStorage("0x1" -> JStr("0x05")), "storage key must be 0x-prefixed hex")
     // prefixed: it gets as far as the hash
-    refused(withStorage("0x1" -> JStr("0x5"))) shouldBe a[HashMismatch]
+    refused(withStorage("0x01" -> JStr("0x05"))) shouldBe a[HashMismatch]
   }
 
   "B3" should "refuse a gap in the fork schedule" taggedAs (UnitTest) in {

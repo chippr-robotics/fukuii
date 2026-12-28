@@ -8,7 +8,7 @@ import scala.collection.mutable.ArrayBuffer
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.Namespaces
@@ -101,15 +101,14 @@ object HistoryChain:
       chain :+ block
     }
 
-abstract class HistoryExpiryNode(chain: String, layout: Boolean) extends EphemOnLayout:
-  def pathLive: Boolean = layout
+abstract class HistoryExpiryNode(chain: String) extends EphemBlockchainTestSetup:
   implicit override lazy val blockchainConfig: BlockchainConfig = Config.blockchains.blockchains(chain)
 
   lazy val appState = storagesInstance.storages.appStateStorage
   lazy val stores: HistoryStores = HistoryStores(storagesInstance.storages)
   val genesis: BlockHeader = Fixtures.Blocks.Genesis.header
 
-  /** The lock the node's own pruner takes: the head's lock on the hash layout, the state's on the unified one. */
+  /** The lock the node's own pruner takes. */
   lazy val lock: HistoryLock = new HistoryLock:
     def held[A](what: String)(body: => A): A = blockchainWriter.underTheHeadMoveLock(what)(body)
 

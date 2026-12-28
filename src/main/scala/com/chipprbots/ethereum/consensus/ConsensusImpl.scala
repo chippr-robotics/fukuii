@@ -40,6 +40,8 @@ import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecutionError
 import com.chipprbots.ethereum.ledger.BlockExecutionError.MPTError
 import com.chipprbots.ethereum.ledger.BlockMetrics
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.CorruptNodeException
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
@@ -426,10 +428,32 @@ class ConsensusImpl(
   )(implicit
       blockchainConfig: BlockchainConfig
   ): ConsensusResult =
-    val displaced = displacedBy(branch.toList)
-    val outcome = executeBranch(branch.toList, currentBestBlockWeight, adoptEachBlock = true, accessLists)
-    abandonDisplaced(displaced, outcome.executed)
-    answered(branch, outcome)
+    if heldForTheForkChoice(branch) then
+      log.info(
+        "Block {} came from a peer after its payload was executed: not executed again, its state is held for the fork choice",
+        branch.head.idTag
+      )
+      HeldForTheForkChoice
+    else
+      val displaced = displacedBy(branch.toList)
+      val outcome = executeBranch(branch.toList, currentBestBlockWeight, adoptEachBlock = true, accessLists)
+      abandonDisplaced(displaced, outcome.executed)
+      answered(branch, outcome)
+
+  /** Whether the import has nothing to do for `branch`, one block onto the head (B-1243): `newPayload` executed it and
+    * its state is held beside the head's, and the consensus layer still names the head it stands on. A peer's copy of a
+    * new block comes while its payload is executed, waits for that execution, and ran the block a second time before
+    * the fork choice that names it came. The fork choice moves the head, as go-ethereum leaves it to.
+    *
+    * What the consensus layer names is read again after the wait for the payload's execution. Named anything but the
+    * head (this block, one after it, a sibling, a block not held), the block is imported as before: a fork choice that
+    * was already here may be waiting for it. A longer batch is imported as before too. Never so with no consensus
+    * layer: then it names nothing, on every ETC network among others.
+    */
+  private def heldForTheForkChoice(branch: NonEmptyList[Block]): Boolean =
+    def namesTheParent: Boolean =
+      designatedHead.flatMap(_.headBlockHash).contains(branch.head.header.parentHash.value)
+    branch.tail.isEmpty && namesTheParent && blockExecution.isHeldApart(branch.head) && namesTheParent
 
   /** PoS only: an Engine API payload that extended the head wrote its index entry ahead of the best block
     * (`engine_newPayload` does, the best pointer moving only on forkchoiceUpdated). A different block imported at that
@@ -663,6 +687,55 @@ class ConsensusImpl(
           sideKept.toList ++ outcome.executed,
           ended(outcome, toRun.branch).getOrElse(ChunkedRun.Ended.Whole)
         )
+
+  /** The head moved back to `oldHead`, up the chain it left, by the records its reversal wrote. A block of that chain
+    * whose redo record is refused, or was never written, is executed there and committed in place, and the move goes on
+    * after it (B-1145): the block was the node's own, its body is stored, and its records are held from retention while
+    * this runs. Each round executes one block more of `oldCanonical`, so it ends.
+    *
+    * '''Bounded by the depth of the reorganisation and by nothing else.''' A bound such as the one a fork choice's
+    * branch has would leave the head part of the way, on a chain lighter than the one it left. As many blocks are
+    * executed as have no usable record, which on a sound disk is none: a peer cannot cause it.
+    *
+    * @throws StateFault
+    *   when the head cannot be moved back: it is on a block the last batch or commit reached
+    */
+  @tailrec
+  private def alongTheOldChain(
+      oldHead: BlockHeader,
+      oldCanonical: List[(BigInt, BlockHash)],
+      accessLists: Map[ByteString, BlockAccessList]
+  )(implicit blockchainConfig: BlockchainConfig): Unit =
+    // to `target`, or to the highest block below it the records lead to
+    @tailrec
+    def asFarAsHeld(target: BlockHeader): BlockHeader =
+      val refused: Option[StateUnavailable] =
+        try
+          blockchainWriter.moveHeadInPlace(target, blockchainReader)
+          None
+        catch case unavailable: StateUnavailable if unavailable.heldTo.isDefined => Some(unavailable)
+      refused match
+        case None => target
+        case Some(unavailable) =>
+          unavailable.heldTo
+            .flatMap(held => blockchainReader.getBlockHeaderByHash(BlockHash(held.hash)))
+            .filter(_.number.value < target.number.value) match
+            case Some(lower) => asFarAsHeld(lower)
+            case None        => throw unavailable
+    val at = asFarAsHeld(oldHead)
+    if at.hash != oldHead.hash then
+      def lost(why: String) = new StateUnavailable(s"the block after ${at.number} on the chain the head left $why")
+      val next = oldCanonical.find((number, _) => number == at.number.value + 1).getOrElse(throw lost("is not known"))
+      if !blockchainReader.getBlockHeaderByHash(next._2).exists(_.parentHash == at.hash) then
+        throw lost("does not stand on it")
+      val weight =
+        blockchainReader.getChainWeightByHash(at.hash).getOrElse(throw lost("has a parent of no known weight"))
+      log.warn("REORG-AT-THE-CAP: block {} of the chain the head left has no records to apply: it is executed", next._1)
+      executeInChunks(ToRun(List(next), Nil, at.hash), weight, adoptEachBlock = true, accessLists).ended match
+        case ChunkedRun.Ended.Whole            => ()
+        case ChunkedRun.Ended.Faulted(fault)   => throw fault
+        case ChunkedRun.Ended.Failed(_, error) => throw lost(s"failed when it was executed again: ${error.describe}")
+      alongTheOldChain(oldHead, oldCanonical, accessLists)
 
   /** The best-block pointer, set to the last block of a batch that was adopted.
     *
@@ -977,6 +1050,10 @@ class ConsensusImpl(
                               )
                             )
                           case ChunkedRun.Ended.Faulted(fault) => Left(notJudged(fault))
+                          // a hole in the state on disk, not in what the block did: fetched, not remembered
+                          case ChunkedRun.Ended.Failed(failing, MPTError(hole: MissingNodeException))
+                              if namesAFetch(hole) =>
+                            Left(holeUnder(newBranch, hole, failing.header.parentHash))
                           // A block that was executed and accepted before and fails now says nothing of the branch: this
                           // node's own fault, or a changed configuration. It is not reported invalid and the branch is
                           // not judged; it is remembered, and the branch not queued again, so that it is not executed
@@ -1135,7 +1212,7 @@ class ConsensusImpl(
         // whether the head is the old head again: a move back that fails leaves it on a block of the branch
         def backToTheOldHead(): Boolean =
           try
-            blockchainWriter.moveHeadInPlace(oldHead, blockchainReader)
+            alongTheOldChain(oldHead, oldCanonical, accessLists)
             log.info("REORG-AT-THE-CAP: the head is back at block {}", oldHead.number)
             true
           catch
@@ -1459,6 +1536,35 @@ class ConsensusImpl(
       )
     anchor
 
+  /** Whether a missing node met while a branch was executed on layers is one to fetch (B-1184): a trie node that names
+    * its position, which a layered view does only where the row there is the anchor's (`StateView.placesAHole`), or
+    * contract code, which is fetched by its hash (B-1219). Code a block of the branch or of a forward layer deployed is
+    * in the code store before its layer is kept (`PathStagedBlock.commitApart`), so it is not missing here. An entry
+    * that is there and is not its node is not one to fetch: a fault as before.
+    */
+  private def namesAFetch(missing: MissingNodeException): Boolean = missing match
+    case _: CorruptNodeException => false
+    case _: MissingCodeException => true
+    case _                       => missing.location.isDefined
+
+  /** The answer for such a node or code: nothing has moved and nothing was judged, whatever of the branch was executed
+    * before it. What was executed is kept, by its layers, and the whole branch is tried again once it is there.
+    * `executedOn` is the block whose state a peer is asked by.
+    */
+  private def holeUnder(
+      newBranch: NonEmptyList[Block],
+      hole: MissingNodeException,
+      executedOn: BlockHash
+  ): ConsensusResult =
+    log.warn(
+      "[STATE-HOLE] REORG blocks [{}-{}] not judged: a node or code of the state on disk is missing, and is fetched: {}",
+      newBranch.head.number,
+      newBranch.last.number,
+      hole.getMessage
+    )
+    val stateRoot = blockchainReader.getBlockHeaderByHash(executedOn).map(_.stateRoot.value)
+    new MissingNodeUnderABranch(hole, newBranch.toList, stateRoot)
+
   /** What a branch executed on layers comes to: the head moved to it, kept, or a fault ([[reorganiseOnLayers]]). */
   private def settleOnLayers(
       outcome: BlockExecution.BatchOutcome,
@@ -1478,11 +1584,21 @@ class ConsensusImpl(
     val fault: Option[StateFault] = outcome.stateFault.orElse(outcome.error.collect { case MPTError(reason) =>
       new StateUnavailable(s"a trie read failed during the execution of the branch: $reason")
     })
-    fault match
+    (fault, outcome.error) match
+      // as on a fault, nothing is moved; the node is fetched (B-1184)
+      case (_, Some(MPTError(hole: MissingNodeException))) if outcome.stateFault.isEmpty && namesAFetch(hole) =>
+        // Whichever block of the branch met it, the state under the branch names the node too: the layers between them,
+        // had one changed the position, would have answered for it. Code has no position: an account that names it may
+        // be of a block of the branch, so it is asked for by the state the failing block was executed on (B-1219)
+        val under = newBranch.head.header.parentHash
+        val executedOn = hole match
+          case _: MissingCodeException => executed.lastOption.fold(under)(_.block.header.hash)
+          case _                       => under
+        holeUnder(newBranch, hole, executedOn)
       // nothing is moved on a fault, whatever was executed before it: the old head stands, and the layers wait
       // for the next attempt (so the importer is never told of a fault with the head moved; forge)
-      case Some(fault) => notJudged(fault)
-      case None =>
+      case (Some(fault), _) => notJudged(fault)
+      case (None, _) =>
         val executedWeight = executed.foldLeft(parentWeight)((w, b) => w.increase(b.block.header))
         // Whether the head goes to what was executed. By weight (proof of work): when it outweighs the head, a valid
         // prefix before an invalid block included (W4). By the consensus layer's head (part 5): only when the whole

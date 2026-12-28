@@ -34,7 +34,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapHeapWatchdog
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
@@ -46,9 +45,7 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -106,10 +103,7 @@ private[snap] class StubSyncLifecycleState(
   var healingValidatedRoot: Option[TrieRoot] = None
   val healingWalkLocalOnly: AtomicBoolean = new AtomicBoolean(false)
   var bytecodesEstimatedTotal: Long = 0L
-  var mptStorage: Option[MptStorage] = None
   var coordinatorGeneration: Long = 0L
-  var validationGeneration: Long = 0L
-  var validationInProgress: Boolean = false
   var snapPeerEvictionStarted: Boolean = false
   var snapServerPeersSchedulerStarted: Boolean = false
   val cancelledTimerKeys: mutable.ArrayBuffer[Any] = mutable.ArrayBuffer.empty
@@ -134,10 +128,8 @@ private[snap] class StubSyncLifecycleState(
   def syncConfig: SyncConfig = notUsed("syncConfig")
   val asyncLog: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[SyncLifecycleSpec])
   val appStateStorage: AppStateStorage = new AppStateStorage(dataSource)
-  def stateStorage: StateStorage = notUsed("stateStorage")
   def evmCodeStorage: EvmCodeStorage = notUsed("evmCodeStorage")
   def flatSlotStorage: FlatSlotStorage = notUsed("flatSlotStorage")
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   def networkPeerManager: ActorRef[NetworkPeerManagerActor.Command] = notUsed("networkPeerManager")
   def blockchainReader: BlockchainReader = notUsed("blockchainReader")
@@ -150,13 +142,11 @@ private[snap] class StubSyncLifecycleState(
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
-    blockchainWriter,
-    validatorFactory
+    blockchainWriter
   )
 
   // CoordinatorHandles
@@ -184,8 +174,8 @@ private[snap] class StubSyncLifecycleState(
   * call that returns a behaviour (`enterDormantMode`) becomes the kit's behaviour, so the dormant `DormantWakeUp` arm
   * is driven through the kit. No clock is waited on. The critical-failure count reads and writes `criticalFailureCount`
   * and `accountsAtLastCriticalFailure`; dormancy reads and writes `dormantRetryCount` and clears the refresh and probe
-  * state; the wake and the restart reset the round's state (`mptStorage`, the generations, `bytecodesEstimatedTotal`,
-  * ...); the heap watchdog is started through the trait's `heapWatchdogStart` seam.
+  * state; the wake and the restart reset the round's state (the generations, `bytecodesEstimatedTotal`, ...); the heap
+  * watchdog is started through the trait's `heapWatchdogStart` seam.
   */
 class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) with AnyFlatSpecLike with Matchers:
 
@@ -275,8 +265,6 @@ class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     m.healingCleanWalkRoot.set(root.value)
     m.healingDecidedRoot.set(root.value)
     m.coordinatorGeneration = 4L
-    m.validationGeneration = 6L
-    m.validationInProgress = true
     m.consecutivePivotRefreshes = 7
     m.bootstrapRetryCount = 5
 
@@ -380,7 +368,6 @@ class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     m.currentPhase shouldBe SyncPhase.Idle
     m.pivotBlock shouldBe None
     m.stateRoot shouldBe None
-    m.mptStorage shouldBe None
     m.accountsComplete shouldBe false
     m.bytecodePhaseComplete shouldBe false
     m.storagePhaseComplete shouldBe false
@@ -390,8 +377,6 @@ class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     withClue("spec 022: no earlier walk's proof outlives this: ")(m.healingCleanWalkRoot.get() shouldBe null)
     withClue("spec 022: nor an earlier decision: ")(m.healingDecidedRoot.get() shouldBe null)
     m.coordinatorGeneration shouldBe 5L
-    m.validationGeneration shouldBe 7L
-    m.validationInProgress shouldBe false
     m.consecutivePivotRefreshes shouldBe 0
     m.bootstrapRetryCount shouldBe 0
     m.dormantRetryCount shouldBe 1
@@ -458,8 +443,6 @@ class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     m.stateRoot shouldBe None
     m.currentPhase shouldBe SyncPhase.Idle
     m.coordinatorGeneration shouldBe 5L
-    m.validationGeneration shouldBe 7L
-    m.validationInProgress shouldBe false
     m.consecutivePivotRefreshes shouldBe 7
     m.bootstrapRetryCount shouldBe 5
     m.progressMonitor.currentProgress.accountsSynced shouldBe 0L
@@ -520,7 +503,6 @@ class SyncLifecycleSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       m.stoppedChildren should have size 4
       m.accountsComplete shouldBe false
       m.coordinatorGeneration shouldBe 5L
-      m.validationGeneration shouldBe 7L
   }
 
   it should "do nothing on DelayedRestart in any other phase" taggedAs UnitTest in {

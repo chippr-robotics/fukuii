@@ -8,6 +8,21 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 
 object ProgramState:
+
+  /** A gas amount as a 64-bit operand for a frame's gas (spec 039 S2, contracts/live-pc-gas.md §7).
+    *
+    * Every amount that reaches a frame's gas is one the frame was shown able to pay, or a credit of gas an ancestor
+    * paid, or a start gas bounded by the block's or the call's gas limit: all at most 2^63 - 1 in size. A value outside
+    * 64 bits here is therefore a defect upstream, and truncating it would turn that defect into wrong gas. It throws.
+    *
+    * It checks the operand's range only. Not its sign: a credit is a negative charge. And never a sum: a call credits
+    * the child's leftover before the caller's charge, so a frame's gas may pass 2^63 - 1 in between and wrap (see
+    * `spendGas`).
+    */
+  private[vm] def frameGas(amount: BigInt): Long =
+    if amount.isValidLong then amount.toLong
+    else throw new ArithmeticException(s"gas amount outside 64 bits reached a frame: $amount")
+
   def apply[W <: WorldStateProxy[W, S], S <: Storage[S]](
       vm: VM[W, S],
       context: ProgramContext[W, S],
@@ -16,7 +31,7 @@ object ProgramState:
     ProgramState(
       vm = vm,
       env = env,
-      gas = env.startGas,
+      gas = frameGas(env.startGas),
       world = context.world,
       staticCtx = context.staticCtx,
       addressesToDelete = context.initialAddressesToDelete,
@@ -62,7 +77,14 @@ object ProgramState:
   * @param env
   *   program constants
   * @param gas
-  *   current gas for the execution
+  *   current gas for the execution: a signed 64-bit integer since spec 039 S2, while every cost stays a `BigInt`
+  *   (contracts/live-pc-gas.md §7). A frame may start below zero, and it may wrap between a call's credit and its
+  *   charge (`spendGas`). Never multiply or divide it as a `Long`. LIVE since spec 039 S1, as `pc` is: an instruction
+  *   that only changes the stack advances both in place (`advanceInPlace`, `advanceInPlaceConst`, `jumpInPlace`) and
+  *   returns this same state, so no state is built for it. A `copy` reads both when it is made, so it is a snapshot of
+  *   them: code that needs the pre-instruction `pc` or `gas` after `execute` reads them, or copies the state, first
+  *   (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). Nothing but those three methods assigns either
+  *   (`LivePcGasRatchetSpec`).
   * @param world
   *   world state
   * @param addressesToDelete
@@ -103,12 +125,12 @@ object ProgramState:
 case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     vm: VM[W, S],
     env: ExecEnv,
-    gas: BigInt,
+    var gas: Long,
     world: W,
     addressesToDelete: Set[Address],
     stack: Stack = Stack.empty(),
     memory: Memory = Memory.empty,
-    pc: Int = 0,
+    var pc: Int = 0,
     returnData: ByteString = ByteString.empty,
     gasRefund: BigInt = 0,
     internalTxs: Vector[InternalTransaction] = Vector.empty,
@@ -166,8 +188,18 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
 
   def inputData: ByteString = env.inputData
 
+  /** Charges `amount`, or credits it when negative.
+    *
+    * The subtraction is plain 64-bit arithmetic, and must stay so (spec 039 S2): a CALL-family instruction credits the
+    * child's leftover here BEFORE the instruction's own cost is charged, so with more than about 2^62 gas the running
+    * value passes 2^63 - 1 and wraps, and the charge that follows unwraps it to the exact result. That result fits:
+    * `gas + stateGasFromGasLeft` never exceeds its value at frame entry, which is at most the transaction's gas limit.
+    * (On Amsterdam the result may exceed the gas before the instruction, when a child's refill is merged.)
+    * `Math.subtractExact` would throw on valid blocks. Nothing compares, widens or renders `gas` between that credit
+    * and that charge.
+    */
   def spendGas(amount: BigInt): ProgramState[W, S] =
-    copy(gas = gas - amount)
+    copy(gas = gas - ProgramState.frameGas(amount))
 
   // ── EIP-8037 state-gas channel ──────────────────────────────────────────────
 
@@ -198,7 +230,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       val fromGasLeft = amount - fromReservoir
       copy(
         stateGasReservoir = stateGasReservoir - fromReservoir,
-        gas = gas - fromGasLeft,
+        gas = gas - ProgramState.frameGas(fromGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft + fromGasLeft,
         evmStateGasUsed = evmStateGasUsed + amount
       )
@@ -214,7 +246,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     else
       val toGasLeft = amount.min(stateGasFromGasLeft)
       copy(
-        gas = gas + toGasLeft,
+        gas = gas + ProgramState.frameGas(toGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft - toGasLeft,
         stateGasReservoir = stateGasReservoir + (amount - toGasLeft),
         evmStateGasUsed = evmStateGasUsed - amount
@@ -263,7 +295,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val netStateGas = stateGasBaseline - stateGasReservoir + stateGasFromGasLeft
     copy(
       evmStateGasUsed = evmStateGasUsed - netStateGas,
-      gas = gas + stateGasFromGasLeft,
+      gas = gas + ProgramState.frameGas(stateGasFromGasLeft),
       stateGasFromGasLeft = 0,
       stateGasReservoir = stateGasBaseline
     )
@@ -288,7 +320,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     )
     val d = merged.stateGasReservoir.min(merged.stateGasFromGasLeft)
     merged.copy(
-      gas = merged.gas + d,
+      gas = merged.gas + ProgramState.frameGas(d),
       stateGasReservoir = merged.stateGasReservoir - d,
       stateGasFromGasLeft = merged.stateGasFromGasLeft - d
     )
@@ -309,15 +341,35 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def goto(i: Int): ProgramState[W, S] =
     copy(pc = i)
 
-  /** `step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of two: the whole transition of an instruction
-    * that only changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala).
+  /** `step(pcIncrement).spendGas(gasSpent)` without a new state: the whole transition of an instruction that only
+    * changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala). It assigns `pc`
+    * and `gas` and returns THIS state (spec 039 S1).
+    *
+    * Only for a path that does not halt, and last on it: after the stack effect and every check, both of which read the
+    * `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
+    * `withError(...)`, a copy, and leaves this state's `pc` and `gas` as they were.
     */
-  def stepAndSpendGas(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = pc + pcIncrement, gas = gas - gasSpent)
+  private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - ProgramState.frameGas(gasSpent)
+    this
 
-  /** `goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
-  def jumpAndSpendGas(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = dest, gas = gas - gasSpent)
+  /** `advanceInPlace`, under the same rules, for a cost that is already a 64-bit value from `EvmConfig`'s constant-cost
+    * table (spec 039 S3, contracts/live-pc-gas.md §8). The caller, `OpCode.execute`, has checked `0 <= cost <= gas`, so
+    * the subtraction cannot wrap and no conversion is needed. Called only by `StackOnlyOp.execConstGas`.
+    */
+  private[vm] def advanceInPlaceConst(pcIncrement: Int, cost: Long): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - cost
+    this
+
+  /** `goto(dest).spendGas(gasSpent)` without a new state: a JUMP or JUMPI that is taken. Same rules as
+    * `advanceInPlace`.
+    */
+  private[vm] def jumpInPlace(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = dest
+    gas = gas - ProgramState.frameGas(gasSpent)
+    this
 
   /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */
   def withStack(stack: Stack): ProgramState[W, S] =

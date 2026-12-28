@@ -93,11 +93,15 @@ private[snap] trait CoordinatorHandles:
     accountRangeCoordinator.foreach(_ ! AccountRangeCoordinator.PivotRefreshed(root))
     storageRangeCoordinator.foreach(_ ! StorageRangeCoordinator.StoragePivotRefreshed(root))
 
-  /** Route a SNAP response to the one coordinator that owns its request type. */
+  /** Route a SNAP response to the coordinator that owns its request type. Two ask for account ranges: the storage
+    * coordinator does so for one account whose storage root has moved. Request ids are unique across them, so each
+    * takes the replies to its own.
+    */
   def forwardResponse(response: SNAP.AccountRange | SNAP.ByteCodes | SNAP.StorageRanges | SNAP.TrieNodes): Unit =
     response match
       case r: SNAP.AccountRange =>
         accountRangeCoordinator.foreach(_ ! AccountRangeCoordinator.AccountRangeResponseMsg(r))
+        storageRangeCoordinator.foreach(_ ! StorageRangeCoordinator.StorageAccountRecord(r))
       case r: SNAP.ByteCodes =>
         bytecodeCoordinator.foreach(_ ! ByteCodeCoordinator.ByteCodesResponseMsg(r))
       case r: SNAP.StorageRanges =>

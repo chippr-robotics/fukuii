@@ -5,7 +5,8 @@ description: >-
   code only). Use after mithril or wraith changes, or before opening a PR, to
   review logic, readability, structure, simplicity, performance, security, and
   Scala-FP idioms (Scala 3.9, spec 020) across 8 independent lenses; owns review
-  of the operator TUI (`console/`: terminal lifecycle, render loop, input). Reports
+  of the operator TUI (`console/`: terminal lifecycle, render loop, input), of node
+  wiring and lifecycle (`nodebuilder/`) and of the fork notices (`forkbanner/`). Reports
   findings by lens and severity — does not edit source. NEVER reviews
   consensus-critical code (consensus/, vm/, crypto/, domain/, block execution in
   ledger/, mpt/, rlp/); defers those to forge (ETC) or beacon (ETH).
@@ -34,6 +35,14 @@ For those areas, direct the main session to `forge` (ETC/Mordor) or `beacon`
 (ETH/Sepolia). You cover everything outside the consensus boundary: sync,
 metrics, RPC, networking, node configuration, build tooling, tests, and new
 utilities.
+
+Two areas are yours by default, and need a second reader:
+- **`nodebuilder/`** (wiring, start, stop): you review structure and lifecycle; the owner of the component being wired
+  reviews its behaviour, and `vault` reviews `ShutdownSequence.scala` and `NodeFenceSteps.scala`.
+- **`forkbanner/`**: you review it; `forge` or `beacon` confirms what it says about a fork.
+
+You are never the only reviewer of a chain definition (`src/main/resources/conf/base/chains/`): it goes to `beacon` or
+`forge`. The transaction pool (`transactions/`) goes to `warden`.
 
 ## Shared protocols (reference when framing findings)
 

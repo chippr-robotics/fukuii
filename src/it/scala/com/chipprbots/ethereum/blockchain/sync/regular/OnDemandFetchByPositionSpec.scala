@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
@@ -139,7 +140,7 @@ class OnDemandFetchByPositionSpec extends AnyFlatSpec with Matchers:
         PathStateTestKit.allRows(rows) shouldBe stateOf(oracle, block1.header)
       }
       // and the hash-keyed store, which this layout does not read, was not written
-      node.storagesInstance.storages.nodeStorage.get(ByteString(kec256(holeNode.toArray))) shouldBe None
+      new NodeStorage(node.storagesInstance.dataSource).get(ByteString(kec256(holeNode.toArray))) shouldBe None
     finally node.close()
 
   private def withDatadir(test: File => Any): Unit =
@@ -192,7 +193,7 @@ object OnDemandFetchByPositionSpec:
   trait ArchivePruningBuilder extends PruningConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
     override val pruningMode: PruningMode = ArchivePruning
 
-  /** Seals block 1 by executing it on its hash store: what block 1's state is. */
+  /** Seals block 1 by executing it apart from any node's import: what block 1's state is. */
   final class Oracle(terminalTotalDifficulty: Option[BigInt] = None) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig =
       terminalTotalDifficulty.fold(super.blockchainConfig)(ttd =>
@@ -204,6 +205,7 @@ object OnDemandFetchByPositionSpec:
         .over(blockchainReader, blockchainWriter, storagesInstance.storages)
         .loadGenesisData(Genesis)
         .get
+      scratchTheHeldState()
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
     /** A child of `parent` with one call of `Reader` from the sender, sealed with the state root execution gives. */
@@ -230,7 +232,7 @@ object OnDemandFetchByPositionSpec:
         gasUsed = GasAmount.Zero
       )
       val block = Block(template, BlockBody(Seq(call), Nil))
-      blockExecution.executeBlockNoValidation(block) match
+      sealer.executeBlockNoValidation(block) match
         case Right((_, gasUsed, stateRoot)) =>
           val sealedBlock =
             block.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed)))
@@ -238,7 +240,7 @@ object OnDemandFetchByPositionSpec:
           sealedBlock
         case Left(error) => throw new IllegalStateException(s"the oracle could not seal block 1: $error")
 
-  /** `header`'s state on `host`'s hash store, as rows of the position store. */
+  /** `header`'s state in `host`'s scratch store, as rows of the position store. */
   def stateOf(host: Oracle, header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
     val positions = statePositions(host, header)
     (
@@ -247,7 +249,7 @@ object OnDemandFetchByPositionSpec:
     )
 
   private def statePositions(host: Oracle, header: BlockHeader) =
-    val nodes = host.storagesInstance.storages.nodeStorage
+    val nodes = host.scratchNodes
     RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the oracle lacks a node"))
@@ -335,7 +337,6 @@ object OnDemandFetchByPositionSpec:
           consensusAdapter,
           blockchainReader,
           blockchainWriter,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           new BranchResolution(blockchainReader, designatedHead),
           syncConfig,
@@ -350,7 +351,6 @@ object OnDemandFetchByPositionSpec:
           supervisor.ref.toTyped,
           peerEventBus.ref.toTyped,
           networkPeerManager.ref.toTyped,
-          blockchain,
           CacheBasedBlacklist.empty(100),
           this,
           exhausts = new BlockImporter.ExhaustCount,

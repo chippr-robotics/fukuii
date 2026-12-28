@@ -120,9 +120,9 @@ class EvmCodeStorage(val dataSource: DataSource) extends TransactionalKeyValueSt
       EvmCodeStorage.sizes.remove(cacheKey(hash))
       RepairOutcome.Written
 
-  /** [[StateStorage.deleteBadNode]] for code that fails its hash (spec 022 decision 15), under the same lock, so its
-    * look from the best root sees no block commit part way. That lock is not what writes code on demand, so the bytes
-    * are read again after the look. Code that passes its hash is never deleted.
+  /** The delete of code that fails its hash (spec 022 decision 15), under [[StateCommitLock]]. Neither a block's commit
+    * nor what writes code on demand takes that lock, so the bytes are read again after the look from the best root.
+    * Code that passes its hash is never deleted.
     */
   def deleteBadCode(hash: CodeHash, stillReached: () => Boolean): BadEntryDelete =
     def kept: Option[BadEntryDelete] =
@@ -131,7 +131,7 @@ class EvmCodeStorage(val dataSource: DataSource) extends TransactionalKeyValueSt
           .getOptimizedNoFill(namespace, hash.toArray)
           .forall(existing => java.util.Arrays.equals(kec256(existing), hash.toArray))
       )(BadEntryDelete.NoLongerBad)
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       StateStorage.deleteUnless(kept, stillReached) { () =>
         remove(hash).commit()
         EvmCodeStorage.shared.remove(cacheKey(hash))

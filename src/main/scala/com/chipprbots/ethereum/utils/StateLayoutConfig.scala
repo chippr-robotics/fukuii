@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.utils
 
+import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
 
 /** The `state` section of the node configuration (`base/state.conf`).
@@ -9,10 +10,14 @@ import com.typesafe.config.ConfigFactory
   */
 object StateLayoutConfig:
 
-  /** `fukuii.state.path-live`: the in-development guard of spec 018 Track C. It selects the unified, position-keyed
-    * state layout while the track's slices land, so that staging stays green between them. It is not an operator
-    * option, and it is deleted with the Hash-scheme code it guards in the track's last slice.
+  /** The key of the guard the unified layout was developed behind (spec 018 Track C). It is shipped no more: unset, the
+    * node runs on the unified layout, the only one it has. `false` is refused at start (`ConfigValidator`).
     */
+  val PathLiveKey: String = "state.path-live"
+
+  /** What a `fukuii` block says of the layout. `false` is for the specs' reference execution alone (T283). */
+  def pathLiveIn(fukuii: Config): Boolean = !fukuii.hasPath(PathLiveKey) || fukuii.getBoolean(PathLiveKey)
+
   lazy val pathLive: Boolean =
     val root = ConfigFactory.load()
-    root.hasPath("fukuii.state.path-live") && root.getBoolean("fukuii.state.path-live")
+    !root.hasPath("fukuii") || pathLiveIn(root.getConfig("fukuii"))

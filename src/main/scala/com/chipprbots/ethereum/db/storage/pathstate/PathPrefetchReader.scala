@@ -19,6 +19,9 @@ import com.chipprbots.ethereum.db.storage.PrefetchNodeReader
   * the fault is thrown to the caller, which counts it, and the reader reports itself exhausted.
   *
   * It records nothing: a prefetch read is not a read of the block's execution (spec 017).
+  *
+  * On the store's [[PathNodeCache]] (B-1140) it reads and fills as the execution does: what it reads from the rows is
+  * there for the execution's walk, by position.
   */
 object PathPrefetchReader:
 
@@ -26,6 +29,7 @@ object PathPrefetchReader:
       view: StateView,
       cache: Option[DecodedNodeCache],
       budgetBytes: Long,
-      onLoaded: ByteString => Unit = _ => ()
+      onLoaded: ByteString => Unit = _ => (),
+      nodeCache: Option[PathNodeCache] = None
   ): PrefetchNodeReader =
-    PrefetchNodeReader.stoppingOnFault(PathMptStorage.readOnly(view), cache, budgetBytes, onLoaded)
+    PrefetchNodeReader.stoppingOnFault(PathMptStorage.readOnly(view, nodeCache), cache, budgetBytes, onLoaded)

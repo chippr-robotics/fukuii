@@ -71,12 +71,9 @@ class HoodiGenesisSpec extends AnyFlatSpec with Matchers:
     // Hoodi's alloc has THREE accounts with storage (deposit contract, 7002, 7251). The load is not refused for that
     // (unifiedLayoutRefusal refuses only a duplicate address, or storage on a non-eth-compatible chain); countsExact is
     // simply false. A refusal would throw here.
-    new GenesisDataLoader(
-      env.blockchainReader,
-      env.blockchainWriter,
-      env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
-    ).loadGenesisData()(using hoodi)
+    GenesisDataLoader
+      .over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
+      .loadGenesisData()(using hoodi)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
 

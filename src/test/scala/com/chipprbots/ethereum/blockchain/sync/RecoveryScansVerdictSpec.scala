@@ -17,7 +17,6 @@ import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.RepairOutcome
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.DirectRowMptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
@@ -44,7 +43,6 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - each scan (`CombinedRecoveryScan` whole and by shard, the sharded and parallel `CombinedRecoveryScanner`) finds
   *     on rows exactly what it finds on hashes, for each injected gap (the legacy storage and bytecode scans were held
   *     here too until B-217 retired them);
-  *   - the hash scheme and the guard off are untouched (`RecoveryScanStores` hands back the hash store);
   *   - the scan only reads rows, one position at a time, and a state that moves under it ends it and is never a gap.
   */
 class RecoveryScansVerdictSpec extends AnyFlatSpec with Matchers:
@@ -333,23 +331,13 @@ class RecoveryScansVerdictSpec extends AnyFlatSpec with Matchers:
     s.hashStore(aliceRoot).forOwner(Some(aliceOwner)).holdsNodeAt(NibblePath.Empty, hash) shouldBe false
   }
 
-  "RecoveryScanStores" should "hand back the hash store with no position store, and the anchor's rows with one" taggedAs
+  "RecoveryScanStores" should "call the anchor's root readable while its row is held, and no other root" taggedAs
     UnitTest in {
       val s = new Seeded
-      val ds = EphemDataSource()
-      val (stateStorage, _, _) = StateStorage.createTestStateStorage(ds)
-      // guard off, Hash scheme: the hash store, as it was
-      RecoveryScanStores.forRoot(stateStorage, None, s.root, 0).getClass shouldBe
-        stateStorage.getBackingStorage(0).getClass
-      RecoveryScanStores.readable(stateStorage, None, s.root, 0) shouldBe false // the state is not in this store
-      // on the layout: only the anchor's root is readable, and the anchor is the state to scan
       val positions = s.positionStore()
-      RecoveryScanStores.readable(stateStorage, Some(positions), s.root, 0) shouldBe true
-      RecoveryScanStores.readable(stateStorage, Some(positions), ByteString(kec256("other".getBytes)), 0) shouldBe false
-      RecoveryScanStores.anchorOf(Some(positions)) shouldBe Some(s.anchor)
-      RecoveryScanStores.anchorOf(None) shouldBe None
-      RecoveryScanStores
-        .readable(stateStorage, Some(s.positionStore(s.stored(None).head)), s.root, 0) shouldBe false
+      RecoveryScanStores.readable(positions, s.root) shouldBe true
+      RecoveryScanStores.readable(positions, ByteString(kec256("other".getBytes))) shouldBe false
+      RecoveryScanStores.readable(s.positionStore(s.stored(None).head), s.root) shouldBe false
     }
 
   extension [A](a: A)

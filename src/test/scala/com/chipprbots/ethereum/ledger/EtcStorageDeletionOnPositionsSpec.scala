@@ -8,7 +8,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
@@ -16,19 +15,20 @@ import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 
-/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on the hash store and
-  * on the unified state layout, to the same state.
+/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and on
+  * the unified state layout, to the same state.
   *
   *   - '''SELFDESTRUCT.''' Before Bastion no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
   *     its storage, whenever it was created. From Bastion (ECIP-1121) EIP-6780 applies, as on ETH from Cancun: it is
@@ -42,7 +42,7 @@ import com.chipprbots.ethereum.utils.*
   * Two nodes, one on each layout, are given the same transactions block after block. Each block is prepared by the
   * node's generator, so its state root is what that node computes; the two blocks must be the same block (the state
   * root is in its hash). Then each node imports it, and on the unified layout the rows on disk after each block are
-  * exactly the block's state as the hash store holds it, the block's record is whole (no tombstone) and valid, and at
+  * exactly the block's state as the reference holds it, the block's record is whole (no tombstone) and valid, and at
   * the end the records take the rows back, block by block, to the genesis state.
   */
 class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
@@ -104,6 +104,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       numbers: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ) extends EphemBlockchainTestSetup:
+    // the node on the unified layout, or the reference it is held to, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = numbers,
       etcForkSchedule = schedule,
@@ -127,7 +129,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       new Shared with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
         override protected def statePathLive: Boolean = guard
 
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    loadGenesisWith(_.loadGenesisData())
 
     val clock = new Clock
     lazy val generator: TestBlockGenerator = mining.blockGenerator.withBlockTimestampProvider(clock)
@@ -185,7 +187,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     val onPositions = new Node(EphemDataSource(), guard = true, fork.numbers, fork.schedule)
     onPositions.head.header.hash shouldBe onHashes.head.header.hash
     private val genesis = onPositions.head.header
-    private val nodes = new NodeStorage(onHashes.source)
+    private val nodes = onHashes.scratchNodes
     private val rows = new PathNodeStorage(onPositions.source)
     private val records = new ChangesetStorage(onPositions.source)
     private val pathState = onPositions.storagesInstance.storages.pathStateStorage.get
@@ -232,7 +234,11 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
           Some(BlockRef(prepared.header.hash.value, prepared.header.number.value, prepared.header.stateRoot.value))
         disk shouldBe stateOf(prepared.header)
         PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
-        val record = records.get(prepared.header.hash.value).flatMap(_.toOption)
+        val (accounts, storage) = disk
+        val record = records
+          .undoOf(prepared.header.hash.value)
+          .flatMap(_.toOption)
+          .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))))
         record.map(_.validate) shouldBe Some(Nil)
         record.foreach { diff =>
           tombstones += (if diff.incomplete then 1 else 0)
@@ -256,8 +262,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     def undoAll(): Unit =
       tombstones shouldBe 0
       chain.zip(chain.tail).reverse.foreach { (parent, header) =>
-        val record = records.get(header.hash.value).flatMap(_.toOption).get
-        onPositions.source.update(rows.rowUpdates(record.changes.view.mapValues(_.prior)))
+        val record = records.undoOf(header.hash.value).flatMap(_.toOption).get
+        onPositions.source.update(rows.rowUpdates(record.entries.view.mapValues(_.prior)))
         withClue(s"${fork.name}, block ${header.number} undone: ")(disk shouldBe stateOf(parent))
       }
 

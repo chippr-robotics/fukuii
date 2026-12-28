@@ -15,6 +15,7 @@ import org.rocksdb.*
 
 import com.chipprbots.ethereum.db.dataSource.DataSource.*
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.*
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.TryWithResources.withResources
 
@@ -23,7 +24,7 @@ class RocksDbDataSource(
     private val rocksDbConfig: RocksDbConfig,
     private var readOptions: ReadOptions,
     private var dbOptions: DBOptions,
-    private var cfOptions: ColumnFamilyOptions,
+    private var cfOptions: Seq[ColumnFamilyOptions],
     private val nameSpaces: Seq[Namespace],
     private var handles: Map[Namespace, ColumnFamilyHandle],
     private var statistics: Option[Statistics],
@@ -34,8 +35,13 @@ class RocksDbDataSource(
   @volatile
   private var isClosed = false
 
-  /** This database's read/write lock: every read takes it for reading, and `doWrite`, `deleteRange` and `close()` for
-    * writing, so `close()` never frees a native handle a read or write is using.
+  /** Guards the native handles against `close()`, and nothing else: every read and every write takes the shared side
+    * (`readLock`), and `close()` alone the exclusive one, so it never frees a handle that is in use.
+    *
+    * A write does not exclude reads or other writes: RocksDB runs them side by side, and applies a batch atomically.
+    * `db.write` can wait for minutes while RocksDB holds writes back for a disk that is behind, and with the exclusive
+    * side here every read in the node waited with it (B-1251). So a caller that needs two reads to see the same data
+    * reads them in one call, or from a snapshot, as [[multiGetConfirmed]] does.
     *
     * One per instance (B-776). It guards only this instance's handles (db, column families, statistics, memory budget),
     * so a second RocksDB in the same JVM (the pool event outbox, spec 031 S7) never stalls this one's reads while it
@@ -46,7 +52,7 @@ class RocksDbDataSource(
   /** RocksDB block-cache tickers (spec 002 US2 / FR-005), or `None` when `rocksdb.enable-statistics` is off.
     *
     * Read under the DB read lock: `close()` frees the Statistics handle under the write lock, so an unlocked read could
-    * touch a freed native object. The lock is only TRIED (see [[withMetricsReadLock]]): `None` when a write holds it.
+    * touch a freed native object. The lock is only TRIED (see [[withMetricsReadLock]]): `None` while it closes.
     *
     * @return
     *   `(blockCacheHit, blockCacheMiss, indexFilterHit, indexFilterMiss)` where the index/filter components sum the
@@ -80,7 +86,7 @@ class RocksDbDataSource(
     * `memTables` overlap; do not add them.
     *
     * Taken under the DB read lock, the same fence every read uses, so it never races `close()`. The lock is only TRIED
-    * (see [[withMetricsReadLock]]): `None` when a write holds it, and the metrics sampler keeps its last sample.
+    * (see [[withMetricsReadLock]]): `None` while the database closes, and the metrics sampler keeps its last sample.
     */
   def memoryStats: Option[RocksDbMemoryStats] =
     withMetricsReadLock {
@@ -98,9 +104,9 @@ class RocksDbDataSource(
 
   /** Run a metrics read under the DB read lock, waiting at most [[MetricsLockWaitMs]] for it.
     *
-    * `doWrite` holds this database's lock exclusively for the whole `db.write`, which can last seconds (a write stall,
-    * a large batch). A scrape must not queue behind that and pile up scrape threads, so it gives up and returns `None`.
-    * Also `None` once closed, so no freed native handle is ever touched.
+    * `close()` holds this database's lock exclusively, and waits for the reads and writes in progress first, which can
+    * take long (a write stall). A scrape must not queue behind that and pile up scrape threads, so it gives up and
+    * returns `None`. Also `None` once closed, so no freed native handle is ever touched.
     */
   private def withMetricsReadLock[A](read: => Option[A]): Option[A] =
     if !dbLock.readLock().tryLock(MetricsLockWaitMs, TimeUnit.MILLISECONDS) then None
@@ -113,11 +119,11 @@ class RocksDbDataSource(
     * memory it holds, and the block cache's hits where statistics are on.
     *
     * It never waits and holds nobody up ([[whileFree]]). The read lock is TRIED, in the form that does not queue: it is
-    * taken at once unless a write holds the lock, and otherwise this returns `None` at once. (The timed form
-    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as one writer waits behind a long read: a
-    * compaction, which is when this is most wanted.) The lock is held for a bounded number of in-memory property reads
-    * and no I/O, so a writer or `close()` that arrives meanwhile waits that long and no longer. `None` too once the
-    * database is closed: no freed native handle is touched, and none is kept past the lock.
+    * taken at once unless `close()` holds the lock, and otherwise this returns `None` at once. (The timed form
+    * [[withMetricsReadLock]] uses honours the queue, so it fails for as long as a `close()` waits behind a long read or
+    * write.) The lock is held for a bounded number of in-memory property reads and no I/O, so a `close()` that arrives
+    * meanwhile waits that long and no longer. `None` too once the database is closed: no freed native handle is
+    * touched, and none is kept past the lock.
     *
     * A property this RocksDB cannot give is `None` for that figure alone, and is logged the first time; it is never a
     * zero.
@@ -180,14 +186,14 @@ class RocksDbDataSource(
       )
     }
 
-  /** Runs `read` only if no write holds the database now, and while none can begin: `None`, at once, when a write holds
-    * it or it is closed.
+  /** Runs `read` only if the database is open, and keeps it open meanwhile: `None`, at once, when `close()` holds the
+    * lock or has run. Writes go on beside it (see [[dbLock]]).
     *
     * The read lock is tried in the form that does not queue, and held while `read` runs. A thread that holds the read
     * lock takes it again without waiting, whatever is queued, so reads of this data source made inside `read` (point
-    * gets, [[properties]]) do not wait behind a writer that queued meanwhile: outside it, such a read queues behind a
-    * writer that itself waits for a long read to end (a compaction holds the read lock for its whole length), which is
-    * minutes. `read` must be short: a writer, or `close()`, waits for it. One that throws is logged once and is `None`.
+    * gets, [[properties]]) do not wait behind a `close()` that queued meanwhile: outside it, such a read queues behind
+    * that `close()`, which itself waits for a long read or a stalled write to end. `read` must be short: `close()`
+    * waits for it. One that throws is logged once and is `None`.
     */
   def whileFree[A](read: => A): Option[A] =
     val lock = dbLock.readLock()
@@ -282,21 +288,17 @@ class RocksDbDataSource(
     finally dbLock.readLock().unlock()
 
   /** Batch point-lookup via a single JNI call. Amortises per-call overhead and bloom-filter evaluation across the
-    * batch; up to 16 keys per branch node in the healing DFS, up to 512 per reference-count update (B-1074). Null
-    * entries in the result list indicate an absent key. Read with the same options as [[getOptimized]] (the configured
-    * checksum check), so a batch reads exactly what its keys read one at a time.
+    * batch; up to 16 keys per branch node in the healing DFS, up to 512 per reference-count update (B-1074). Read with
+    * the same options as [[getOptimized]] (the configured checksum check), so a batch reads exactly what its keys read
+    * one at a time, and fails where one of them would ([[multiGetConfirmed]]).
     */
   override def multiGetOptimized(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        val keyList = keys.asJava
-        db.multiGetAsList(readOptions, cfList, keyList).asScala.map(Option(_)).toSeq
+        multiGetConfirmed(readOptions, handles(namespace), keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
@@ -306,18 +308,40 @@ class RocksDbDataSource(
   override def multiGetOptimizedNoFill(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        db.multiGetAsList(scanReadOptions, cfList, keys.asJava).asScala.map(Option(_)).toSeq
+        multiGetConfirmed(scanReadOptions, handles(namespace), keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
           throw RocksDbDataSourceException(s"multiGetOptimizedNoFill failed for namespace $namespace", error)
       finally dbLock.readLock().unlock()
+
+  /** `multiGetAsList` in which `None` means the key is absent. RocksDB answers null, and throws nothing, both for an
+    * absent key and for one whose read failed (a corrupt block, an I/O error), so each null is read again on its own:
+    * that read throws for a failed one (B-1093). Writes go on meanwhile (see [[dbLock]]), so both reads are made from
+    * one snapshot: the second sees the data the batch saw. The caller holds the lock.
+    */
+  private def multiGetConfirmed(
+      options: ReadOptions,
+      handle: ColumnFamilyHandle,
+      keys: Seq[Array[Byte]]
+  ): Seq[Option[Array[Byte]]] =
+    import scala.jdk.CollectionConverters.*
+    val cfList = java.util.Collections.nCopies(keys.size, handle)
+    val snapshot = db.getSnapshot
+    try
+      withResources(new ReadOptions(options)) { atSnapshot =>
+        atSnapshot.setSnapshot(snapshot)
+        val values = db.multiGetAsList(atSnapshot, cfList, keys.asJava).asScala.toVector
+        betweenBatchAndConfirm()
+        values.lazyZip(keys).map((value, key) => Option(value).orElse(Option(db.get(handle, atSnapshot, key)))).toSeq
+      }
+    finally db.releaseSnapshot(snapshot)
+
+  /** For tests: runs between the two reads of [[multiGetConfirmed]]. */
+  @volatile private[dataSource] var betweenBatchAndConfirm: () => Unit = () => ()
 
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit =
     doWrite(dataSourceUpdates, sync = false)
@@ -330,7 +354,8 @@ class RocksDbDataSource(
     doWrite(dataSourceUpdates, sync = true)
 
   override def deleteRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
-    dbLock.writeLock().lock()
+    // the shared side, as in doWrite
+    dbLock.readLock().lock()
     try
       assureNotClosed()
       // One native range tombstone for the whole interval — O(1) write, lazily reclaimed by
@@ -341,7 +366,7 @@ class RocksDbDataSource(
         throw error
       case NonFatal(error) =>
         throw RocksDbDataSourceException(s"DataSource error while deleting range", error)
-    finally dbLock.writeLock().unlock()
+    finally dbLock.readLock().unlock()
 
   /** Held for reading by every running manual compaction, for writing by `close()`: the native handles outlive any
     * compaction that holds it. It is not `dbLock`: a compaction holds this for its whole length and `dbLock` only to
@@ -488,12 +513,50 @@ class RocksDbDataSource(
         throw RocksDbDataSourceException(s"scanRange failed for namespace $namespace", error)
     finally dbLock.readLock().unlock()
 
-  private def doWrite(dataSourceUpdates: Seq[DataUpdate], sync: Boolean): Unit =
-    dbLock.writeLock().lock()
+  /** One seek, bounded above, so that it stops at the end of the range however many deleted keys lie behind it. The
+    * iterator that finds nothing is asked why: a failed read must not pass for an empty range.
+    */
+  override def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] =
+    dbLock.readLock().lock()
+    try
+      assureNotClosed()
+      // closed in the other order: the iterator reads through the options, and they through the bound
+      withResources(new Slice(toKeyExclusive)) { bound =>
+        withResources(new ReadOptions()) { options =>
+          options.setVerifyChecksums(rocksDbConfig.verifyChecksums).setIterateUpperBound(bound)
+          val it = db.newIterator(handles(namespace), options)
+          try
+            it.seek(fromKey)
+            if it.isValid then Some((it.key(), it.value()))
+            else
+              it.status()
+              None
+          finally it.close()
+        }
+      }
+    catch
+      case error: RocksDbDataSourceClosedException => throw error
+      case NonFatal(error) =>
+        throw RocksDbDataSourceException(s"firstInRange failed for namespace $namespace", error)
+    finally dbLock.readLock().unlock()
+
+  /** [[update]] or [[updateSync]] for a large batch of about `payloadBytes`: its memory is reserved at once, where a
+    * batch that grows doubles, and holds the old copy beside the new one while it does (B-1128).
+    */
+  private[dataSource] def writeReserving(updates: Seq[DataUpdate], sync: Boolean, payloadBytes: Long): Unit =
+    doWrite(updates, sync, payloadBytes.min(Int.MaxValue.toLong).toInt)
+
+  private def doWrite(dataSourceUpdates: Seq[DataUpdate], sync: Boolean, reservedBytes: Int = 0): Unit =
+    // The shared side: `db.write` may wait long for the disk, and nothing else may wait with it (see [[dbLock]]).
+    dbLock.readLock().lock()
     try
       assureNotClosed()
       withResources(new WriteOptions().setSync(sync)) { writeOptions =>
-        withResources(new WriteBatch()) { batch =>
+        withResources(new WriteBatch(reservedBytes)) { batch =>
           dataSourceUpdates.foreach {
             case DataSourceUpdate(namespace, toRemove, toUpsert) =>
               toRemove.foreach { key =>
@@ -506,6 +569,11 @@ class RocksDbDataSource(
                 batch.delete(handles(namespace), key)
               }
               toUpsert.foreach { case (k, v) => batch.put(handles(namespace), k, v) }
+
+            case DataSourceRangeDelete(namespace, fromKey, untilKey) =>
+              // RocksDB takes a range that ends before it begins for corruption when it is applied
+              if java.util.Arrays.compareUnsigned(fromKey, untilKey) < 0 then
+                batch.deleteRange(handles(namespace), fromKey, untilKey)
           }
           db.write(writeOptions, batch)
         }
@@ -515,7 +583,7 @@ class RocksDbDataSource(
         throw error
       case NonFatal(error) =>
         throw RocksDbDataSourceException(s"DataSource not updated", error)
-    finally dbLock.writeLock().unlock()
+    finally dbLock.readLock().unlock()
 
   /** ReadOptions for range scans with fillCache=false to avoid polluting the block cache. Mirrors Besu's
     * BonsaiWorldStateKeyValueStorage tailing iterator behaviour for flat DB walks. Regular point reads use the default
@@ -694,13 +762,10 @@ class RocksDbDataSource(
 
   /** This function closes the DataSource, without deleting the files used by it.
     *
-    * No in-memory LRU cache invalidation is performed here — by design. The overlay caches (`LruCache`, `MapCache`)
-    * live in `db/storage/` (e.g. `CachedNodeStorage`, `CachedReferenceCountedStateStorage`) and are owned by
-    * `DefaultStorages`, one abstraction tier above `RocksDbDataSource`. This class has no reference to those caches:
-    * adding `cache.invalidateAll()` here would invert the layering (DataSource knowing about the storage layer above
-    * it). Cache invalidation on teardown is the responsibility of the component that owns both the cache and the
-    * DataSource — specifically `DefaultStorages` or any test fixture that calls `dataSource.clear()` while holding a
-    * `CachedNodeStorage` over the same source. See M4 note in `storage-rocksdb.md` for the full rationale.
+    * No in-memory cache is invalidated here, by design. The caches over the store (`PathNodeCache`, the code cache of
+    * `EvmCodeStorage`) live in `db/storage/`, one abstraction tier above this class, which has no reference to them: a
+    * data source that knew of them would invert the layering. A component that owns both a cache and the data source, a
+    * test fixture that calls `dataSource.clear()` among them, clears both. See M4 note in `storage-rocksdb.md`.
     */
   override def close(): Unit =
     log.info(s"About to close DataSource in path: ${rocksDbConfig.path}")
@@ -726,7 +791,7 @@ class RocksDbDataSource(
         // 3. Free db options and column families options
         readOptions.close()
         dbOptions.close()
-        cfOptions.close()
+        cfOptions.foreach(_.close())
         // 4. Free the Statistics handle (spec 002 US2), if statistics were enabled.
         statistics.foreach(_.close())
         statistics = None
@@ -807,9 +872,8 @@ trait RocksDbConfig:
   // spec 015: total RocksDB cache budget in bytes (blocks + memtables). `None` = blockCacheSize + dbWriteBufferSize.
   // A `def` (not a `val`) so the default reads the subclass's vals after they are initialised.
   def memoryBudget: Option[Long] = None
-  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: doWrite holds the database's
-  // dbLock exclusively around db.write, so a stall freezes ALL reads of that database (Engine API included) until a
-  // flush completes.
+  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: a stall holds up every
+  // write of that database until a flush completes. Reads go on.
   // Off (default): the WriteBufferManager still triggers flushes at its budget; memtables can overshoot briefly.
   def writeBufferAllowStall: Boolean = false
   // spec 015: opt-in two-level (partitioned) index + partitioned filters for newly written SST files, so index/filter
@@ -1026,7 +1090,7 @@ object RocksDbDataSource extends Logger:
       handles: mutable.Buffer[ColumnFamilyHandle],
       readOptions: ReadOptions,
       dbOptions: DBOptions,
-      cfOptions: ColumnFamilyOptions,
+      cfOptions: Seq[ColumnFamilyOptions],
       statistics: Option[Statistics],
       memory: MemoryResources
   )
@@ -1037,7 +1101,7 @@ object RocksDbDataSource extends Logger:
     * cache is full of pinned entries, and that failure reaches the caller as a `MemoryLimit` error on a read (and on
     * the memtable reservation). Memtables are bounded by the WriteBufferManager stall instead.
     */
-  private def memoryResources(config: RocksDbConfig): (MemoryResources, BlockBasedTableConfig) =
+  private def memoryResources(config: RocksDbConfig): (MemoryResources, BlockBasedTableConfig, BlockBasedTableConfig) =
     val budget = RocksDbMemoryBudget.resolve(config)
     // -1 = let RocksDB pick the shard count; 0.5 = up to half the cache is the high-priority pool, where index and
     // filter blocks live (cacheIndexAndFilterBlocksWithHighPriority) so data blocks cannot evict them first.
@@ -1069,7 +1133,19 @@ object RocksDbDataSource extends Logger:
           .setPinTopLevelIndexAndFilter(true)
           .setMetadataBlockSize(config.metadataBlockSize)
           .setOptimizeFiltersForMemory(true)
-      (new MemoryResources(budget, cache, wbm, filter), tableCfg)
+      // for families that are only read by a seek: no filter, and so no partitioned one either
+      val seekOnlyCfg = new BlockBasedTableConfig()
+        .setBlockSize(config.blockSize)
+        .setBlockCache(cache)
+        .setCacheIndexAndFilterBlocks(true)
+        .setCacheIndexAndFilterBlocksWithHighPriority(true)
+        .setPinL0FilterAndIndexBlocksInCache(true)
+      if config.partitionIndexAndFilters then
+        val _ = seekOnlyCfg
+          .setIndexType(IndexType.kTwoLevelIndexSearch)
+          .setPinTopLevelIndexAndFilter(true)
+          .setMetadataBlockSize(config.metadataBlockSize)
+      (new MemoryResources(budget, cache, wbm, filter), tableCfg, seekOnlyCfg)
     catch
       case NonFatal(error) =>
         closeAllQuietly(acquired, error)
@@ -1118,7 +1194,7 @@ object RocksDbDataSource extends Logger:
       val readOptions = new ReadOptions().setVerifyChecksums(rocksDbConfig.verifyChecksums)
       acquired += readOptions
 
-      val (memory, tableCfg) = memoryResources(rocksDbConfig)
+      val (memory, tableCfg, historyTableCfg) = memoryResources(rocksDbConfig)
       acquired += memory
       log.info(
         s"RocksDB memory budget at $path: cache ${memory.budget.cacheCapacity / (1024 * 1024)} MiB shared by all " +
@@ -1166,9 +1242,35 @@ object RocksDbDataSource extends Logger:
           .setTableFormatConfig(tableCfg)
       acquired += cfOpts
 
+      // The changeset records (spec 018 data-model 4.1) are written once, read at a move of the head and deleted some
+      // hundred blocks later: LZ4 at every level, the bottommost too, where the shared options spend ZSTD.
+      val changesetOpts =
+        new ColumnFamilyOptions()
+          .setCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setBottommostCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setLevelCompactionDynamicLevelBytes(levelCompaction)
+          .setTableFormatConfig(tableCfg)
+      acquired += changesetOpts
+
+      // The state history of an archive (spec 018 data-model 15.10): kept for ever, so ZSTD at the bottommost level is
+      // worth its time, and read by a seek only, which a filter on whole keys does not help. The same block cache.
+      val historyOpts =
+        new ColumnFamilyOptions()
+          .setCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
+          .setLevelCompactionDynamicLevelBytes(levelCompaction)
+          .setTableFormatConfig(historyTableCfg)
+      acquired += historyOpts
+
       val cfDescriptors = List(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOpts)) ++ namespaces.map {
         namespace =>
-          new ColumnFamilyDescriptor(namespace.toArray, cfOpts)
+          val opts =
+            if namespace == Namespaces.StateChangesetNamespace then changesetOpts
+            else if namespace == Namespaces.AccountTrieHistoryNamespace ||
+              namespace == Namespaces.StorageTrieHistoryNamespace
+            then historyOpts
+            else cfOpts
+          new ColumnFamilyDescriptor(namespace.toArray, opts)
       }
 
       val columnFamilyHandleList = mutable.Buffer.empty[ColumnFamilyHandle]
@@ -1178,6 +1280,17 @@ object RocksDbDataSource extends Logger:
       val db =
         try RocksDB.open(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
         catch
+          // The families on disk that this build does not open, and nothing else: a lock held or a corrupt file says
+          // something else, and is told as it is below. It comes before a row can be read, the database's format number
+          // (`DatabaseFormat`) among them. That a later version wrote them holds as long as no release stops opening a
+          // family that an earlier one made: one that has no more use for it drops it as it upgrades the database.
+          case error: RocksDBException if Option(error.getMessage).exists(_.contains("Column families not opened")) =>
+            throw RocksDbDataSourceException(
+              s"RocksDB failed to open database at path: $path - it has column families this build does not know: it " +
+                "was written by a later version of fukuii. Start that version, or a later one, on it " +
+                s"(${error.getMessage})",
+              error
+            )
           case error: RocksDBException =>
             throw RocksDbDataSourceException(
               s"RocksDB failed to open database at path: $path - ${error.getMessage}",
@@ -1191,7 +1304,15 @@ object RocksDbDataSource extends Logger:
 
       log.info(s"Successfully opened RocksDB at path: $path with ${columnFamilyHandleList.size} column family handles")
 
-      OpenedDb(db, columnFamilyHandleList, readOptions, options, cfOpts, statistics, memory)
+      OpenedDb(
+        db,
+        columnFamilyHandleList,
+        readOptions,
+        options,
+        Seq(cfOpts, changesetOpts, historyOpts),
+        statistics,
+        memory
+      )
     catch
       case error: RocksDbDataSourceException =>
         closeAllQuietly(acquired, error)

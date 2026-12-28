@@ -251,7 +251,7 @@ Before setting up your network, you'll need to generate node keys for each node:
 
 ```bash
 # Generate a node key pair for a node
-./bin/fukuii cli generate-key-pairs > node.key
+(umask 077 && ./bin/fukuii cli generate-key-pairs > node.key)
 
 # The output contains:
 # Line 1: Private key (64 hex characters) - this is what Fukuii reads from node.key
@@ -261,7 +261,8 @@ Before setting up your network, you'll need to generate node keys for each node:
 **Where to store node keys:**
 - For source/binary installations: `~/.fukuii/<network>/node.key` (e.g., `~/.fukuii/mynetwork/node.key`)
 - For Docker deployments: Mount the key file to `/app/data/node.key` in the container
-- Ensure proper permissions: `chmod 600 node.key` to protect the private key
+- Permissions: the `umask 077` above creates the file for its owner only (0600). The node restricts a `node.key`
+  that its group or others can read when it starts, and logs that it did
 
 #### Getting Enode URLs
 

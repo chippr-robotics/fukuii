@@ -9,11 +9,10 @@ import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.server.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
+import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
-import cats.effect.Ref
 import cats.effect.unsafe.IORuntime
-import cats.syntax.all.*
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -33,7 +32,10 @@ import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
 import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.*
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
+import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttpServerConfig
 import com.chipprbots.ethereum.tls.IdentityRules
@@ -171,6 +173,8 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
             case None =>
               complete(graphQlDisabled)
         }
+      } ~ (path("mcp") & pathEndOrSingleSlash & caller) { who =>
+        mcpRoute(who)
       } ~ (pathEndOrSingleSlash & post & caller & optionalHeaderValueByName(TxForwarder.ForwardedHeader)) {
         (who, forwarded) =>
           // a request another process forwarded is not forwarded again (B-887)
@@ -192,8 +196,8 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
                 // not a request is answered as one, and a notification not at all. A batch of notifications only is
                 // answered with nothing, never an empty array (section 6).
                 onSuccess(answerBatch(controller, items).unsafeToFuture()) {
-                  case Nil       => complete(noAnswer)
-                  case responses => complete((StatusCodes.OK, responses))
+                  case Vector()  => complete(noAnswer)
+                  case responses => complete(HttpResponse(StatusCodes.OK, entity = JsonRpcBatch.entity(responses)))
                 }
               case single =>
                 JsonRpcRequest.fromJson(single) match
@@ -211,6 +215,91 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
     }
   }
 
+  /** `/mcp`: the Model Context Protocol's Streamable HTTP transport (B-1258, docs/MCP.md), for the `mcp` namespace and
+    * no other method. The node keeps no session and never speaks first, so each POST is answered with one JSON body and
+    * GET (a stream of the server's own messages) and DELETE (the end of a session) are 405, as the transport allows. A
+    * caller not served `mcp` gets a 404. The Origin check the transport asks for is this server's CORS check, which
+    * answers 403.
+    */
+  private def mcpRoute(who: RpcCaller): Route =
+    if !who.controller.enabledApis.contains(McpProtocol.Namespace) then
+      who.label.foreach(l => RpcNamespaceDenials.record(l, McpProtocol.Namespace, "/mcp", "http"))
+      complete(StatusCodes.NotFound)
+    else
+      extractMethod {
+        case HttpMethods.POST =>
+          gated(rpcDraining) {
+            handleRejections(mcpRejections) {
+              extractRequest { http =>
+                def header(name: String) = http.headers.find(_.is(name.toLowerCase)).map(_.value.trim)
+                entity(as[JValue])(mcpMessage(who.controller, _, header))
+              }
+            }
+          }
+        case _ =>
+          complete(HttpResponse(StatusCodes.MethodNotAllowed, headers = List(headers.Allow(HttpMethods.POST))))
+      }
+
+  /** One message, or the batch the 2025-03-26 revision allows. A notification is taken with an empty 202 and runs
+    * nothing: the node keeps no session it could change. A request without an id is no notification in MCP, and is
+    * refused rather than run unseen. A message that is not a JSON-RPC request is a 400 with the error.
+    *
+    * A request of the stateless revision ([[McpStateless]]) is held to that revision's rules: its headers must say what
+    * its body says, it is never in a batch, and a method the node does not have is a 404 with the error.
+    */
+  private def mcpMessage(controller: JsonRpcBaseController, message: JValue, header: String => Option[String]): Route =
+    def accepted = HttpResponse(StatusCodes.Accepted)
+    val version = header(McpProtocol.VersionHeader)
+    message match
+      case JArray(Nil) => complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+      case JArray(_) if version.exists(!McpProtocol.SupportedVersions.contains(_)) =>
+        complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+      case JArray(_) if config.rateLimit.enabled =>
+        complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
+      case JArray(items) =>
+        onSuccess(
+          answerBatch(controller, items, r => McpProtocol.isMethod(r.method) && !r.isNotification).unsafeToFuture()
+        ) {
+          case Vector()  => complete(accepted)
+          case responses => complete(HttpResponse(StatusCodes.OK, entity = JsonRpcBatch.entity(responses)))
+        }
+      case single =>
+        JsonRpcRequest.fromMcpJson(single) match
+          case Left(Some(refusal)) => complete((StatusCodes.BadRequest, refusal))
+          case Left(None)          => complete(accepted)
+          case Right(request) if request.isNotification =>
+            if request.method.startsWith("notifications/") then complete(accepted)
+            else complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+          case Right(request) if McpStateless.applies(request, version) =>
+            McpStateless.checkHeaders(request, header) match
+              case Left(error) => complete(mcpRefusal(error, request.id.getOrElse(JNull)))
+              case Right(_) if !McpStateless.serves(request) =>
+                val notFound =
+                  JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+                complete((StatusCodes.NotFound, notFound))
+              case Right(_) => rateLimit(handleRequest(controller, request))
+          case Right(request) if !McpProtocol.isMethod(request.method) =>
+            complete(
+              (
+                StatusCodes.OK,
+                JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+              )
+            )
+          case Right(request) => rateLimit(handleRequest(controller, request))
+
+  private def mcpRefusal(error: JsonRpcError, id: JValue): (StatusCode, JsonRpcResponse) =
+    (StatusCodes.BadRequest, JsonRpcResponse("2.0", None, Some(error), id))
+
+  /** A body that is not JSON is a 400 here, where the Ethereum API answers it 200; one too large stays a 413. */
+  private def mcpRejections: RejectionHandler =
+    RejectionHandler
+      .newBuilder()
+      .handle {
+        case MalformedRequestContentRejection(_, cause) if !isEntityTooLarge(cause) =>
+          complete(mcpRefusal(JsonRpcError.ParseError, JNull))
+      }
+      .result()
+
   /** What a notification, or a batch of notifications only, is answered with: an empty 200, as go-ethereum's HTTP
     * server writes nothing for it (rpc/http.go).
     */
@@ -221,37 +310,25 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
     */
   protected def batchDeadline: IO[Unit] = IO.sleep(config.batchTimeout)
 
-  /** The answers to a batch's elements, in order, none for a notification (B-1000).
-    *
-    * The calls run one after another, as go-ethereum runs them, under `config.batchTimeout` (rpc/handler.go
-    * `handleBatch`). When the deadline passes, the call in flight is cancelled and it and every call not yet run are
-    * answered -32002 "request timed out" with their own ids; the answers already computed are kept, an element that is
-    * not a request keeps its own refusal, and a notification still has no answer.
+  /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), under `config.batchLimits` and
+    * `config.batchTimeout`, by the caller's controller. A request that is not `served` here is not run, and its method
+    * not found.
     */
-  private[http] def answerBatch(controller: JsonRpcBaseController, items: List[JValue]): IO[List[JsonRpcResponse]] =
-    val parsed = items.map(JsonRpcRequest.fromJson).toVector
-    for
-      // the answer of each call that ran to its end, by position; a call cancelled by the deadline leaves no entry
-      done <- Ref.of[IO, Map[Int, JsonRpcResponse]](Map.empty)
-      run = parsed.zipWithIndex.traverse_ {
-        case (Right(request), i) =>
-          controller.handleRequest(request).flatMap(response => done.update(_.updated(i, response)))
-        case _ => IO.unit
-      }
-      _ <- IO.race(batchDeadline, run)
-      finished <- done.get
-    yield parsed.zipWithIndex.flatMap {
-      case (Left(refusal), _) => refusal
-      case (Right(request), i) =>
-        if request.isNotification then None
-        else
-          Some(
-            finished.getOrElse(
-              i,
-              JsonRpcResponse("2.0", None, Some(JsonRpcError.RequestTimeout), request.id.getOrElse(JNull))
-            )
-          )
-    }.toList
+  private[http] def answerBatch(
+      controller: JsonRpcBaseController,
+      items: List[JValue],
+      served: JsonRpcRequest => Boolean = _ => true
+  ): IO[Vector[ByteString]] =
+    JsonRpcBatch.answers(items, config.batchLimits, batchDeadline, serialization.write(_)) { item =>
+      JsonRpcRequest.fromJson(item) match
+        case Left(refusal) => IO.pure(refusal)
+        case Right(request) if !served(request) =>
+          IO.pure(Option.unless(request.isNotification) {
+            JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+          })
+        case Right(request) =>
+          controller.handleRequest(request).map(answer => Option.unless(request.isNotification)(answer))
+    }
 
   def handleRequest(request: JsonRpcRequest): StandardRoute = handleRequest(jsonRpcController, request)
 
@@ -443,6 +520,11 @@ object JsonRpcHttpServer extends Logger:
       */
     val batchTimeout: FiniteDuration = JsonRpcHttpServerConfig.DefaultBatchTimeout
 
+    /** How many requests a batch may have and how large its answers may be together
+      * (`network.rpc.http.batch-request-limit`, `batch-response-max-size`).
+      */
+    val batchLimits: JsonRpcBatch.Limits = JsonRpcBatch.Limits.Public
+
   object JsonRpcHttpServerConfig:
     /** Under pekko-http's default `request-timeout` of 20 s, after which the request is answered 503 whatever the route
       * is doing; go-ethereum's 29.9 s (WriteTimeout 30 s less 100 ms) would never fire here.
@@ -468,3 +550,14 @@ object JsonRpcHttpServer extends Logger:
         override val batchTimeout: FiniteDuration =
           if rpcHttpConfig.hasPath("batch-timeout") then rpcHttpConfig.getDuration("batch-timeout").toMillis.millis
           else DefaultBatchTimeout
+
+        override val batchLimits: JsonRpcBatch.Limits =
+          val default = JsonRpcBatch.Limits.Public
+          JsonRpcBatch.Limits(
+            maxRequests =
+              if rpcHttpConfig.hasPath("batch-request-limit") then rpcHttpConfig.getInt("batch-request-limit")
+              else default.maxRequests,
+            maxResponseBytes =
+              if rpcHttpConfig.hasPath("batch-response-max-size") then rpcHttpConfig.getLong("batch-response-max-size")
+              else default.maxResponseBytes
+          )

@@ -10,7 +10,6 @@ import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
 import org.json4s.JsonAST.JBool
-import org.json4s.JsonAST.JInt
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
@@ -19,6 +18,8 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Withdrawal
+import com.chipprbots.ethereum.jsonrpc.EthInfoService
+import com.chipprbots.ethereum.jsonrpc.EthJsonMethodsImplicits.eth_syncing
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
@@ -37,12 +38,16 @@ import com.chipprbots.ethereum.utils.Logger
   * @param fence
   *   the node's fence (spec 023 S5b-3): while it is up every `engine_*` method but the two that read no chain state
   *   answers [[JsonRpcError.IngestFenced]] ([[EngineApiController.refusedWhileFenced]])
+  * @param syncingWhileHeld
+  *   what `eth_syncing` answers here while the node waits for its operator, an archive that cannot follow its chain
+  *   (B-1149); none where it does not
   */
 class EngineApiController(
     engineApiService: EngineApiService,
     jsonRpcControllerOpt: Option[com.chipprbots.ethereum.jsonrpc.JsonRpcController] = None,
     blockchainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
-    fence: FenceState = FenceState.Never
+    fence: FenceState = FenceState.Never,
+    syncingWhileHeld: () => Option[EthInfoService.SyncingStatus] = () => None
 ) extends Logger:
 
   private def reqId(request: JsonRpcRequest): JValue = request.id.getOrElse(JNull)
@@ -60,6 +65,21 @@ class EngineApiController(
     else dispatch(request)
 
   private def dispatch(request: JsonRpcRequest): IO[JsonRpcResponse] =
+    EngineApiController.tooManyParams(request) match
+      case Some(most) =>
+        IO.pure(
+          JsonRpcResponse(
+            "2.0",
+            None,
+            Some(JsonRpcError(EngineApiController.InvalidParamsCode, s"too many arguments, want at most $most", None)),
+            reqId(request)
+          )
+        )
+      case None => dispatchMethod(request)
+
+  private def dispatchMethod(request: JsonRpcRequest): IO[JsonRpcResponse] =
+    // read once for a request: a hold that ends meanwhile is answered as it was
+    lazy val heldAt = syncingWhileHeld()
     request.method match
       case "engine_newPayloadV1"        => handleNewPayload(request, version = 1)
       case "engine_newPayloadV2"        => handleNewPayload(request, version = 2)
@@ -92,6 +112,18 @@ class EngineApiController(
         handleGetPayloadBodiesByRange(request, version = 1)
       case "engine_getPayloadBodiesByRangeV2" =>
         handleGetPayloadBodiesByRange(request, version = 2)
+      // B-1149: an archive that waits for its operator. The consensus client's fork choices are what ends that wait, and a
+      // client that finds its execution client failing may send it none: it is told of a node that is syncing, which is
+      // what its fork choices are answered. The public port says why the node does no work.
+      case "eth_syncing" if heldAt.isDefined =>
+        IO(
+          JsonRpcResponse(
+            "2.0",
+            Some(eth_syncing.encodeJson(EthInfoService.SyncingResponse(heldAt))),
+            None,
+            reqId(request)
+          )
+        )
       // CL clients and hive tests send eth_* methods through the authrpc port.
       // Forward to the real JSON-RPC controller for proper responses.
       case method if method.startsWith("eth_") || method.startsWith("net_") || method.startsWith("web3_") =>
@@ -117,110 +149,49 @@ class EngineApiController(
     val params = request.params.map(_.arr).getOrElse(Nil)
     params.headOption match
       case Some(payloadJson: JObject) =>
-        // Per Engine API spec, newPayload* must never raise a JSON-RPC error on a malformed or
-        // deliberately-invalid payload; it must return a PayloadStatus with status=INVALID and
-        // validationError describing the problem. hive's engine-withdrawals and engine-api
-        // modified-payload tests rely on this.
+        // A payload object that does not match its structure is -32602 (B-1198). execution-apis cancun.md,
+        // engine_newPayloadV3 (inherited by V4 and V5): -32602 unless the structure "strictly matches the expected
+        // one". For V1 and V2 the specs say less; there the rule is go-ethereum's, which decodes the object before
+        // any version check and answers -32602 when it does not decode. INVALID is for a well-formed payload that
+        // fails validation, and comes from the service: bytes that are not a transaction, extraData above 32 bytes, a
+        // bloom that is not 256 bytes, an undecodable block access list.
+        //
+        // This answered INVALID "malformed payload" before, on the belief that hive's engine-withdrawals and
+        // modified-payload tests needed it. hive's engine simulator builds every payload from typed structs, so it
+        // cannot send an object that fails to decode, and its INVALID cases are well-formed payloads the service
+        // judges.
         val payloadOpt = scala.util.Try(decodeExecutionPayload(payloadJson)).toEither
         payloadOpt match
           case Left(ex) =>
             val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
-            log.warn("[ENGINE-API] newPayload v{} decode failure: {}", version, msg)
+            log.warn("[ENGINE-API] newPayload v{} payload does not decode: {}", version, msg)
             IO.pure(
               JsonRpcResponse(
                 "2.0",
-                Some(
-                  encodePayloadStatus(
-                    PayloadStatusV1(
-                      PayloadStatus.Invalid,
-                      latestValidHash = None,
-                      validationError = Some(s"malformed payload: $msg")
-                    )
-                  )
-                ),
                 None,
+                Some(JsonRpcError(EngineApiController.InvalidParamsCode, s"invalid argument 0: $msg", None)),
                 reqId(request)
               )
             )
           case Right(decodedPayload) =>
             var payload = decodedPayload
-            val hasWithdrawals = payload.withdrawals.isDefined
             val payloadTimestamp = Timestamp(payload.timestamp)
             val isShanghaiPayload = blockchainConfig.isShanghaiTimestamp(payloadTimestamp)
             val isCancunPayload = blockchainConfig.isCancunTimestamp(payloadTimestamp)
             val isPraguePayload = blockchainConfig.isPragueTimestamp(payloadTimestamp)
             val isAmsterdamPayload = blockchainConfig.isAmsterdamTimestamp(payloadTimestamp)
 
-            // Version enforcement on payload shape (not on method-of-fork — that's -38005).
-            // Hive withdrawals suite expects -32602 (InvalidParamsError) for shape mismatches:
-            //   newPayloadV1: timestamp < shanghai,  withdrawals absent
-            //   newPayloadV2: pre-OR-post-Shanghai,  withdrawals present iff post-Shanghai
-            //   newPayloadV3: timestamp ≥ cancun,    withdrawals present
-            val InvalidParams = -32602
-            // Per engine-api spec and hive's engine-cancun / engine-withdrawals suites:
-            //   -32602 (Invalid params): payload shape is wrong for the RPC version (e.g.
-            //     V3 called pre-Cancun with V1-shape payload missing all Cancun fields)
-            //   -38005 (Unsupported fork): method is wrong for the fork — applies when the
-            //     payload IS shaped for Cancun (all Cancun fields present, even if zero) but
-            //     timestamp is pre-Cancun, OR when V1/V2 is called for a Cancun payload.
-            //
-            // For V3 pre-Cancun we have to distinguish the two cases:
-            //   - payload has all Cancun fields (blobGasUsed + excessBlobGas present) → -38005
-            //     (the CL sent a valid Cancun-shape payload to the wrong fork)
-            //   - at least one Cancun field is nil → -32602 (params shape wrong for method)
-            val hasAllCancunFields =
-              payload.blobGasUsed.isDefined && payload.excessBlobGas.isDefined
+            // What the call must look like for its method, before the payload is looked at: -32602 when a field or
+            // parameter is missing, null, of the wrong type or belongs to a later structure; -38005 when the
+            // timestamp is not in the method's fork window. Each method's rules and their order are in the
+            // companion.
             val versionError: Option[(Int, String)] = version match
               case 5 => EngineApiController.newPayloadV5ParamsError(payload, params, isAmsterdamPayload)
-              // V4 serves Prague, Osaka and the BPOs before Amsterdam (go-ethereum NewPayloadV4: checkFork(Prague,
-              // Osaka, BPO1, BPO2); see getPayloadForkError on BPO3+ without Amsterdam).
-              // The two ExecutionPayloadV4 fields are refused first, as params errors, in go-ethereum's order; EEST
-              // `bal_invalid_engine_payload_field_before_fork` and `invalid_pre_fork_block_with_slot_number` send
-              // each to V4 before Amsterdam and expect -32602. Then the fork window: -38005 from Amsterdam on
-              // (amsterdam.md "Update the methods of previous forks"), and before Prague.
-              case 4 if payload.slotNumber.isDefined =>
-                Some(InvalidParams -> "newPayloadV4: slotNumber not supported pre-Amsterdam, use V5")
-              case 4 if payload.blockAccessList.isDefined =>
-                Some(InvalidParams -> "newPayloadV4: blockAccessList not supported pre-Amsterdam, use V5")
-              case 4 if isAmsterdamPayload =>
-                Some(UnsupportedFork -> "newPayloadV4 cannot be used post-Amsterdam, use V5")
-              case 4 if !isPraguePayload =>
-                Some(UnsupportedFork -> "newPayloadV4 must only be called for Prague/Osaka payloads")
-              case 3 if !isCancunPayload && hasAllCancunFields =>
-                Some(UnsupportedFork -> "newPayloadV3 cannot be used pre-Cancun")
-              case 3 if !isCancunPayload =>
-                Some(InvalidParams -> "newPayloadV3 cannot be used pre-Cancun, use V2")
-              case 3 if !hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV3 requires withdrawals field")
-              case 3 if !hasAllCancunFields =>
-                Some(InvalidParams -> "newPayloadV3 requires blobGasUsed and excessBlobGas")
-              // V3 requires the parentBeaconBlockRoot third param; we parse it after this check but
-              // the expected rejection code for missing is -32602. The test framework's
-              // `NewPayloadV3 After Cancun, Nil Beacon Root` variant exercises this.
-              case 3 if params.lift(2).forall(_ == org.json4s.JNull) =>
-                Some(InvalidParams -> "newPayloadV3 requires parentBeaconBlockRoot")
-              // V3 also requires a non-null expectedBlobVersionedHashes array (params[1]).
-              // Hive 'NewPayloadV3 Versioned Hashes, Nil Hashes' sends null here and expects
-              // -32602 rather than VALID/ACCEPTED.
-              case 3 if params.lift(1).forall(_ == org.json4s.JNull) =>
-                Some(InvalidParams -> "newPayloadV3 requires expectedBlobVersionedHashes")
-              case 2 if isCancunPayload =>
-                Some(UnsupportedFork -> "newPayloadV2 cannot be used post-Cancun, use V3")
-              case 2 if isShanghaiPayload && !hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV2 post-Shanghai payload must include withdrawals")
-              case 2 if !isShanghaiPayload && hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV2 pre-Shanghai payload must not include withdrawals")
-              // go-ethereum NewPayloadV2: a pre-Cancun payload carrying either EIP-4844 header field is a params
-              // error, not an INVALID block (EEST `test_invalid_pre_fork_block_with_blob_fields`, -32602).
-              case 2 if payload.excessBlobGas.isDefined =>
-                Some(InvalidParams -> "newPayloadV2: non-nil excessBlobGas pre-cancun")
-              case 2 if payload.blobGasUsed.isDefined =>
-                Some(InvalidParams -> "newPayloadV2: non-nil blobGasUsed pre-cancun")
-              case 1 if hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV1 must not include withdrawals")
-              case 1 if isShanghaiPayload =>
-                Some(UnsupportedFork -> "newPayloadV1 cannot be used post-Shanghai, use V2")
-              case _ => None
+              case 4 =>
+                EngineApiController.newPayloadV4ParamsError(payload, params, isPraguePayload, isAmsterdamPayload)
+              case 3 => EngineApiController.newPayloadV3ParamsError(payload, params, isCancunPayload, isPraguePayload)
+              case 2 => EngineApiController.newPayloadV2ParamsError(payload, isShanghaiPayload, isCancunPayload)
+              case _ => EngineApiController.newPayloadV1ParamsError(payload, isShanghaiPayload)
 
             if versionError.isDefined then
               val (code, msg) = versionError.get
@@ -273,7 +244,7 @@ class EngineApiController(
                   JsonRpcResponse(
                     "2.0",
                     None,
-                    Some(JsonRpcError(InvalidParams, requestsError.get, None)),
+                    Some(JsonRpcError(EngineApiController.InvalidParamsCode, requestsError.get, None)),
                     reqId(request)
                   )
                 )
@@ -291,9 +262,8 @@ class EngineApiController(
     params.headOption match
       case Some(fcsJson: JObject) =>
         // A forkchoiceState that does not match ForkchoiceStateV1 is -32602 (shanghai.md / cancun.md
-        // engine_forkchoiceUpdatedV2/V3 point 1); nothing is applied. Payload attributes that cannot be
-        // decoded stay -38003 (invalid payload attributes).
-        val decoded: Either[JsonRpcError, (ForkChoiceState, Option[PayloadAttributes])] =
+        // engine_forkchoiceUpdatedV2/V3 point 1), and so is a malformed custodyColumns; nothing is applied.
+        val state: Either[JsonRpcError, ForkChoiceState] =
           for
             fcs <- decodeForkChoiceState(fcsJson).left.map(msg =>
               JsonRpcError.InvalidParams(s"invalid forkchoice state: $msg")
@@ -305,50 +275,70 @@ class EngineApiController(
               .flatten
               .map(JsonRpcError.InvalidParams(_))
               .toLeft(())
-            payloadAttrs <- scala.util
-              .Try(params.lift(1).collect { case obj: JObject => decodePayloadAttributes(obj, version) })
-              .toEither
-              .left
-              .map { ex =>
-                val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
-                JsonRpcError(-38003, s"malformed payload attributes: $msg", None)
-              }
-          yield (fcs, payloadAttrs)
-        decoded match
+          yield fcs
+        state match
           case Left(error) => IO.pure(JsonRpcResponse("2.0", None, Some(error), reqId(request)))
-          case Right((fcs, payloadAttrs)) =>
-            val InvalidAttrs = -38003
-            val versionError: Option[(Int, String)] =
-              payloadAttrs.flatMap(attrs =>
-                EngineApiController.payloadAttributesVersionError(version, attrs, blockchainConfig)
-              )
+          case Right(fcs)  =>
+            // The attributes, or why they are refused. Absent and null are no attributes. Anything that is not the
+            // PayloadAttributes structure (not an object, a field missing, null or not of its type) is -38003
+            // (B-1206); attributes that decode are judged for the method's version and fork.
+            val attributes: Either[(Int, String), Option[PayloadAttributes]] = params.lift(1) match
+              case None | Some(JNull) => Right(None)
+              case Some(obj: JObject) =>
+                scala.util
+                  .Try(decodePayloadAttributes(obj, version))
+                  .toEither
+                  .left
+                  .map { ex =>
+                    val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
+                    EngineApiController.InvalidPayloadAttributesCode -> s"malformed payload attributes: $msg"
+                  }
+                  .flatMap(attrs =>
+                    EngineApiController
+                      .payloadAttributesVersionError(version, attrs, blockchainConfig)
+                      .toLeft(Some(attrs))
+                  )
+              case Some(_) =>
+                Left(
+                  EngineApiController.InvalidPayloadAttributesCode -> "malformed payload attributes: not an object"
+                )
 
-            if versionError.isDefined then
-              val (code, msg) = versionError.get
-              // Per engine-API step ordering (apply forkchoiceState, THEN validate attrs):
-              // InvalidAttrs errors STILL require the forkchoice to be applied first. Hive
-              // 'Invalid PayloadAttributes, Missing BeaconRoot' asserts HeaderByNumber reflects
-              // the new head even on -38003. Forward an attrs-less FCU to the service, then
-              // overlay the version error. UnsupportedFork (-38005) does not apply forkchoice —
-              // the CL called the wrong method entirely.
-              if code == InvalidAttrs then
-                // The attributes error is the answer ONLY when the forkchoice state was applied to a VALID head.
-                // execution-apis processes payload attributes after applying the forkchoice state and only for a
-                // VALID head (paris.md engine_forkchoiceUpdatedV1 point 7, which shanghai.md and cancun.md extend
-                // with these checks); hive spells the order out in suites/engine/payload_attributes.go. Every other
-                // outcome keeps its own answer: SYNCING and INVALID are payload statuses (hive 'Invalid
-                // PayloadAttributes, Missing BeaconRoot, Syncing=True' expects no error), and an inconsistent
-                // forkchoice state is -38002 — which this branch used to report as -38003.
+            attributes match
+              case Right(payloadAttrs) =>
+                engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
+              // The attributes are judged AFTER the forkchoice state is applied, and only on a VALID head
+              // (paris.md engine_forkchoiceUpdatedV1 points 7 and 8, which shanghai.md, cancun.md and amsterdam.md
+              // extend; go-ethereum's forkchoiceUpdated; hive spells the order out in
+              // suites/engine/payload_attributes.go). So the state goes to the service without the attributes, and
+              // the error is the answer only when the head came back VALID. Every other outcome keeps its own
+              // answer: SYNCING and INVALID are payload statuses (hive 'Invalid PayloadAttributes, Missing
+              // BeaconRoot, Syncing=True' expects no error), an inconsistent forkchoice state is -38002.
+              //
+              // -38003 "MUST NOT roll back the forkchoice update": hive 'Invalid PayloadAttributes, Missing
+              // BeaconRoot' reads the new head by number after it. -38005 follows the same order from V2 on
+              // (go-ethereum verifies the fork with the attributes; EEST tests/reorg/test_payload_building_reorg.py
+              // sends V3 at an Amsterdam timestamp and expects -38005 with the head moved). Until B-1206 a
+              // malformed object and -38005 were answered with nothing applied.
+              //
+              // A head the service skipped (a VALID ancestor of the canonical head, not moved back to) is VALID with
+              // a null payloadId and no error: the fork choice state was not applied and no build begins, so there
+              // is nothing the attributes are for (B-1208). paris.md point 2 says so for an ancestor of the latest
+              // known finalized block, and go-ethereum returns `valid(nil)` for it before it verifies the
+              // attributes; point 8 allows -38003 only once the state "has been applied successfully". The other
+              // skips are this node's own (a head an import has taken past the last fork choice, one a commit in
+              // place overtook, every ancestor on the hash layout; go-ethereum's nearest is `!Synced()`), and are
+              // answered the same: point 9 lets a client answer VALID with no payload there.
+              case Left((code, msg)) if EngineApiController.appliesStateFirst(version, code) =>
                 engineApiService.forkchoiceUpdated(fcs, None).map {
-                  case Right(response) if response.payloadStatus.status == PayloadStatus.Valid =>
+                  case Right(response)
+                      if response.payloadStatus.status == PayloadStatus.Valid && !response.updateSkipped =>
                     JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
                   case outcome => forkchoiceUpdatedResponse(outcome, request)
                 }
-              else
-                IO.pure(
-                  JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
-                )
-            else engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
+              // V1's own refusals, with nothing applied: -32602 for a field of a later structure, and -38005 from
+              // Shanghai on, where V1 is the wrong method altogether (see payloadAttributesVersionError).
+              case Left((code, msg)) =>
+                IO.pure(JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request)))
       case _ =>
         IO.pure(
           JsonRpcResponse("2.0", None, Some(JsonRpcError.InvalidParams("missing fork choice state")), reqId(request))
@@ -356,8 +346,9 @@ class EngineApiController(
 
   /** The JSON-RPC answer for what `EngineApiService.forkchoiceUpdated` returned. Both paths of
     * [[handleForkchoiceUpdated]] answer through here, so an error keeps its code whichever path raised it: the service
-    * marks an attributes error with the "ATTR:" prefix (-38003); any other `Left` is an inconsistent forkchoice state
-    * (-38002: an unknown safe or finalized block, or one that is not an ancestor of the head).
+    * marks an attributes error with the "ATTR:" prefix (-38003) and a rewind of the head deeper than this client makes
+    * with [[EngineApiService.TooDeepReorgPrefix]] (-38006, "Too deep reorg"); any other `Left` is an inconsistent
+    * forkchoice state (-38002: an unknown safe or finalized block, or one that is not an ancestor of the head).
     */
   private def forkchoiceUpdatedResponse(
       outcome: Either[String, ForkchoiceUpdatedResponse],
@@ -371,6 +362,21 @@ class EngineApiController(
           "2.0",
           None,
           Some(JsonRpcError(EngineApiController.InvalidPayloadAttributesCode, errorMsg.stripPrefix("ATTR:"), None)),
+          reqId(request)
+        )
+      case Left(errorMsg) if errorMsg.startsWith(EngineApiService.TooDeepReorgPrefix) =>
+        val why = errorMsg.stripPrefix(EngineApiService.TooDeepReorgPrefix)
+        JsonRpcResponse(
+          "2.0",
+          None,
+          // go-ethereum's `engine.TooDeepReorg.With(err)`: the reason is the data's `err`
+          Some(
+            JsonRpcError(
+              EngineApiController.TooDeepReorgCode,
+              "Too deep reorg",
+              Some(JObject("err" -> JString(why)))
+            )
+          ),
           reqId(request)
         )
       case Left(errorMsg) =>
@@ -542,6 +548,9 @@ class EngineApiController(
   private val MaxBlobHashes = 128
   private val TooLargeRequest = -38004
 
+  /** go-ethereum's request bound for engine_getPayloadBodiesByRangeV1 and V2 (eth/catalyst/api.go). */
+  private val MaxPayloadBodies = 1024
+
   /** The versioned hashes a getBlobs request asks for: its one param, a list of 0x-hex strings. Anything else is -32602
     * (it was taken as an empty list and answered `[]`), more than 128 is -38004 (B-477).
     */
@@ -584,36 +593,42 @@ class EngineApiController(
     * `blockAccessList` (EngineApiService.getPayloadBodyV2ByHash).
     */
   private def handleGetPayloadBodiesByHash(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
-    val hashes = request.params
-      .map(_.arr)
-      .getOrElse(Nil)
-      .headOption
-      .collect { case JArray(items) =>
-        items.collect { case JString(hex) => hexToByteString(hex) }
-      }
-      .getOrElse(Nil)
-
-    val bodies = hashes.map { hash =>
-      if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
-      else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
-    }
-    log.debug(
-      "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
-      version,
-      hashes.size,
-      bodies.count(_ != JNull)
-    )
-    IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+    // The one parameter is a list of 32-byte hashes, and nothing else is read as one (B-1215): an entry that was not
+    // a string was left out, so the answer no longer lined up with the request; a hash of another length was looked
+    // up; hex that does not parse threw. go-ethereum's decoding into []common.Hash refuses each with -32602.
+    request.params.map(_.arr).getOrElse(Nil) match
+      case (list @ JArray(items)) :: Nil if EngineApiController.isDataList(list, Some(32)) =>
+        val hashes = items.collect { case JString(hex) => hexToByteString(hex) }
+        val bodies = hashes.map { hash =>
+          if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
+          else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
+        }
+        log.debug(
+          "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
+          version,
+          hashes.size,
+          bodies.count(_ != JNull)
+        )
+        IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+      case _ =>
+        IO.pure(
+          JsonRpcResponse(
+            "2.0",
+            None,
+            Some(
+              com.chipprbots.ethereum.jsonrpc.JsonRpcError
+                .InvalidParams("invalid argument 0: expected a list of 32-byte block hashes")
+            ),
+            reqId(request)
+          )
+        )
 
   /** engine_getPayloadBodiesByRangeV1 (execution-apis shanghai.md) and engine_getPayloadBodiesByRangeV2 (amsterdam.md),
     * which "follows the same specification as engine_getPayloadBodiesByRangeV1". Both keep V1's range rules as
-    * implemented here: `-32602` when `start` or `count` is below 1; the canonical blocks from `start`, at most `count`
-    * and at most 1,024 of them, `null` for one below the tip this node does not hold, and no trailing `null` past the
+    * implemented here: `-32602` when `start` or `count` is below 1; `-38004` when `count` is above 1,024, wherever the
+    * range starts, as go-ethereum answers it (eth/catalyst/api.go `getBodiesByRange`; B-090); the canonical blocks from
+    * `start`, at most `count`, `null` for one below the tip this node does not hold, and no trailing `null` past the
     * tip. V2 answers ExecutionPayloadBodyV2 (EngineApiService.getPayloadBodyV2ByNumber).
-    *
-    * Above 1,024 blocks the range is cut short rather than refused: go-ethereum answers `-38004: Too large request` for
-    * `count > 1024`, which the spec's "MUST return -38004 ... if the requested range is too large" describes. The cut
-    * is V1's behaviour and is kept for V1 and V2 alike.
     */
   private def handleGetPayloadBodiesByRange(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
     val params = request.params.map(_.arr).getOrElse(Nil)
@@ -622,19 +637,20 @@ class EngineApiController(
       case JString(hex) => !HexQuantityGuard.withinBits(hex)
       case _            => false
     }
-    lazy val start = params.headOption
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
-    lazy val count = params
-      .lift(1)
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
+    // Both are QUANTITY, 64 bits (shanghai.md), read as the payload's quantities are (B-1215): a JSON number, hex
+    // without 0x and leading zeros were taken, and a string that is not hex threw out of the handler.
+    lazy val range: Either[String, (BigInt, BigInt)] =
+      val named = Seq("start", "count").zip(params).toMap
+      try
+        Right(
+          (
+            EngineApiController.requiredQuantity(named, "start", EngineApiController.MaxUint64),
+            EngineApiController.requiredQuantity(named, "count", EngineApiController.MaxUint64)
+          )
+        )
+      catch case e: IllegalArgumentException => Left(e.getMessage)
+    lazy val start = range.fold(_ => BigInt(0), _._1)
+    lazy val count = range.fold(_ => BigInt(0), _._2)
 
     if tooWide then
       IO.pure(
@@ -642,6 +658,15 @@ class EngineApiController(
           "2.0",
           None,
           Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(HexQuantityGuard.Message)),
+          reqId(request)
+        )
+      )
+    else if range.isLeft then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(range.left.getOrElse(""))),
           reqId(request)
         )
       )
@@ -655,6 +680,15 @@ class EngineApiController(
           reqId(request)
         )
       )
+    else if count > MaxPayloadBodies then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(JsonRpcError(TooLargeRequest, s"Too large request: $count blocks, at most $MaxPayloadBodies", None)),
+          reqId(request)
+        )
+      )
     else
       // Spec: truncate the response at the latest known canonical block — do NOT emit
       // trailing nulls for numbers past the tip. Hive's GetPayloadBodiesByRange test
@@ -662,7 +696,7 @@ class EngineApiController(
       val latest = engineApiService.getLatestBlockNumber
       if start > latest then IO.pure(JsonRpcResponse("2.0", Some(JArray(Nil)), None, reqId(request)))
       else
-        val effectiveCount = count.min(latest - start + 1).min(1024)
+        val effectiveCount = count.min(latest - start + 1)
         val bodies = (0L until effectiveCount.toLong).map { offset =>
           val number = start + offset
           if version == 1 then engineApiService.getPayloadBodyByNumber(number).map(encodePayloadBody).getOrElse(JNull)
@@ -696,54 +730,50 @@ class EngineApiController(
 
   // --- JSON encoding/decoding helpers ---
 
+  // Either prefix, as go-ethereum's hexutil reads DATA and as `isData` accepts: with `0X` left on, the decoder threw on
+  // a value the parameter checks had called well-formed (B-1188).
   private def hexToByteString(hex: String): ByteString =
-    val clean = hex.stripPrefix("0x")
+    val clean = if hex.startsWith("0X") then hex.drop(2) else hex.stripPrefix("0x")
     if clean.isEmpty then ByteString.empty
     else ByteString(org.bouncycastle.util.encoders.Hex.decode(clean))
 
   private def byteStringToHex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString
 
+  /** The execution payload object of engine_newPayloadV1..V5, read strictly (B-1198, B-1189): every required field
+    * present, hashes of 32 bytes and the fee recipient of 20, canonical QUANTITYs within their type, every array
+    * element of its type. Anything else throws, and the caller answers -32602. See the readers in the companion.
+    *
+    * `logsBloom` and `extraData` are DATA of any length here, as in go-ethereum's `ExecutableData`: their lengths are
+    * the service's to judge (INVALID). The payload attributes of forkchoiceUpdated have their own, older readers.
+    */
   private def decodeExecutionPayload(json: JObject): ExecutionPayload =
+    import EngineApiController.{requiredData, requiredQuantity, optionalQuantity, MaxUint64, MaxUint256}
     val fields = json.obj.toMap
     ExecutionPayload(
-      parentHash = hexToByteString(extractString(fields, "parentHash")),
-      feeRecipient = Address(extractString(fields, "feeRecipient")),
-      stateRoot = hexToByteString(extractString(fields, "stateRoot")),
-      receiptsRoot = hexToByteString(extractString(fields, "receiptsRoot")),
-      logsBloom = hexToByteString(extractString(fields, "logsBloom")),
-      prevRandao = hexToByteString(extractString(fields, "prevRandao")),
-      blockNumber = extractQuantity(fields, "blockNumber"),
-      gasLimit = extractQuantity(fields, "gasLimit"),
-      gasUsed = extractQuantity(fields, "gasUsed"),
-      timestamp = extractQuantity(fields, "timestamp").toLong,
-      extraData = hexToByteString(extractString(fields, "extraData")),
-      baseFeePerGas = extractQuantity(fields, "baseFeePerGas"),
-      blockHash = hexToByteString(extractString(fields, "blockHash")),
-      transactions = fields
-        .get("transactions")
-        .collect { case JArray(items) =>
-          items.collect { case JString(hex) => hexToByteString(hex) }
-        }
-        .getOrElse(Seq.empty),
-      withdrawals = fields.get("withdrawals").collect { case JArray(items) =>
-        items.collect { case obj: JObject => decodeWithdrawal(obj) }
-      },
-      blobGasUsed = fields.get("blobGasUsed").collect { case JString(hex) => BigInt(hex.stripPrefix("0x"), 16) },
-      excessBlobGas = fields.get("excessBlobGas").collect { case JString(hex) => BigInt(hex.stripPrefix("0x"), 16) },
+      parentHash = requiredData(fields, "parentHash", Some(32)),
+      feeRecipient = Address(requiredData(fields, "feeRecipient", Some(20))),
+      stateRoot = requiredData(fields, "stateRoot", Some(32)),
+      receiptsRoot = requiredData(fields, "receiptsRoot", Some(32)),
+      logsBloom = requiredData(fields, "logsBloom"),
+      prevRandao = requiredData(fields, "prevRandao", Some(32)),
+      blockNumber = requiredQuantity(fields, "blockNumber", MaxUint64),
+      gasLimit = requiredQuantity(fields, "gasLimit", MaxUint64),
+      gasUsed = requiredQuantity(fields, "gasUsed", MaxUint64),
+      // go-ethereum's timestamp is a uint64; here it is a signed 64-bit value, and one from 2^63 on would read as
+      // negative, that is, as before every fork. No chain reaches it.
+      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
+      extraData = requiredData(fields, "extraData"),
+      baseFeePerGas = requiredQuantity(fields, "baseFeePerGas", MaxUint256),
+      blockHash = requiredData(fields, "blockHash", Some(32)),
+      transactions = EngineApiController.payloadTransactions(fields),
+      withdrawals = EngineApiController.payloadWithdrawals(fields),
+      blobGasUsed = optionalQuantity(fields, "blobGasUsed", MaxUint64),
+      excessBlobGas = optionalQuantity(fields, "excessBlobGas", MaxUint64),
       // ExecutionPayloadV4 (Amsterdam). Absent and null both read as None, which engine_newPayloadV5 answers -32602.
-      // A present value must be well-formed DATA / QUANTITY; the BAL's RLP is only decoded later, by the service,
-      // so that an undecodable list is an INVALID payload and not a params error.
+      // The BAL's RLP is only decoded later, by the service, so that an undecodable list is an INVALID payload and
+      // not a params error.
       blockAccessList = EngineApiController.optionalData(fields, "blockAccessList"),
-      slotNumber = EngineApiController.optionalUint64(fields, "slotNumber")
-    )
-
-  private def decodeWithdrawal(json: JObject): Withdrawal =
-    val fields = json.obj.toMap
-    Withdrawal(
-      index = extractQuantity(fields, "index"),
-      validatorIndex = extractQuantity(fields, "validatorIndex"),
-      address = Address(extractString(fields, "address")),
-      amount = extractQuantity(fields, "amount")
+      slotNumber = optionalQuantity(fields, "slotNumber", MaxUint64)
     )
 
   /** A ForkchoiceStateV1, or why the JSON is not one: three required fields, each DATA of 32 bytes — a string of `0x`
@@ -767,24 +797,17 @@ class EngineApiController(
       finalized <- hash32("finalizedBlockHash")
     yield ForkChoiceState(headBlockHash = head, safeBlockHash = safe, finalizedBlockHash = finalized)
 
-  /** The attributes of an `engine_forkchoiceUpdatedV{version}` call. The two PayloadAttributesV4 fields are read for V4
-    * only: V1-V3 ignore them exactly as before they existed (go-ethereum V3 does not reject them either), so neither
-    * their payload IDs nor their builds can change.
+  /** The attributes of an `engine_forkchoiceUpdatedV{version}` call, read strictly with the payload's readers (B-1206):
+    * timestamp, prevRandao and suggestedFeeRecipient required; a QUANTITY canonical and within its type; the beacon
+    * root 32 bytes; every withdrawal an object with its four fields. Anything else throws, and the caller answers
+    * -38003. A withdrawal that was not an object used to be dropped, so the block would have been built from another
+    * list than the one the consensus client sent.
+    *
+    * The two PayloadAttributesV4 fields are read for V4 only: V1-V3 ignore them exactly as before they existed
+    * (go-ethereum V3 does not reject them either), so neither their payload IDs nor their builds can change.
     */
   private def decodePayloadAttributes(json: JObject, version: Int): PayloadAttributes =
-    val fields = json.obj.toMap
-    val v4 = version >= 4
-    PayloadAttributes(
-      timestamp = extractQuantity(fields, "timestamp").toLong,
-      prevRandao = hexToByteString(extractString(fields, "prevRandao")),
-      suggestedFeeRecipient = Address(extractString(fields, "suggestedFeeRecipient")),
-      withdrawals = fields.get("withdrawals").collect { case JArray(items) =>
-        items.collect { case obj: JObject => decodeWithdrawal(obj) }
-      },
-      parentBeaconBlockRoot = fields.get("parentBeaconBlockRoot").collect { case JString(hex) => hexToByteString(hex) },
-      slotNumber = if v4 then EngineApiController.optionalUint64(fields, "slotNumber") else None,
-      targetGasLimit = if v4 then EngineApiController.optionalUint64(fields, "targetGasLimit") else None
-    )
+    EngineApiController.strictPayloadAttributes(json.obj.toMap, amsterdamFields = version >= 4)
 
   private def encodePayloadStatus(status: PayloadStatusV1): JValue =
     val fields: List[(String, JValue)] = List(
@@ -800,24 +823,6 @@ class EngineApiController(
       "payloadId" -> response.payloadId.map(id => JString(byteStringToHex(id))).getOrElse(JNull)
     )
     JObject(fields)
-
-  private def extractString(fields: Map[String, JValue], key: String): String =
-    fields
-      .get(key)
-      .collect { case JString(s) => s }
-      .getOrElse(
-        throw new IllegalArgumentException(s"Missing required field: $key")
-      )
-
-  private def extractQuantity(fields: Map[String, JValue], key: String): BigInt =
-    fields
-      .get(key)
-      .collect {
-        case JString(hex) =>
-          HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n) => n
-      }
-      .getOrElse(BigInt(0))
 
 /** Pure Engine-API JSON encoders, shared with the execution-apis `testing_*` namespace.
   *
@@ -852,10 +857,47 @@ object EngineApiController:
   def refusedWhileFenced(method: String): Boolean =
     method.startsWith("engine_") && !AnsweredWhileFenced.contains(method)
 
+  /** The most positional parameters each engine method takes (execution-apis, src/engine). */
+  val MaxParams: Map[String, Int] = Map(
+    "engine_newPayloadV1" -> 1,
+    "engine_newPayloadV2" -> 1,
+    "engine_newPayloadV3" -> 3,
+    "engine_newPayloadV4" -> 4,
+    "engine_newPayloadV5" -> 4,
+    "engine_forkchoiceUpdatedV1" -> 2,
+    "engine_forkchoiceUpdatedV2" -> 2,
+    "engine_forkchoiceUpdatedV3" -> 2,
+    "engine_forkchoiceUpdatedV4" -> 3,
+    "engine_getPayloadV1" -> 1,
+    "engine_getPayloadV2" -> 1,
+    "engine_getPayloadV3" -> 1,
+    "engine_getPayloadV4" -> 1,
+    "engine_getPayloadV5" -> 1,
+    "engine_getPayloadV6" -> 1,
+    "engine_exchangeCapabilities" -> 1,
+    "engine_getClientVersionV1" -> 1,
+    "engine_getBlobsV1" -> 1,
+    "engine_getBlobsV2" -> 1,
+    "engine_getPayloadBodiesByHashV1" -> 1,
+    "engine_getPayloadBodiesByHashV2" -> 1,
+    "engine_getPayloadBodiesByRangeV1" -> 2,
+    "engine_getPayloadBodiesByRangeV2" -> 2
+  )
+
+  /** The most parameters `request`'s method takes, when the request carries more (B-1204). go-ethereum's RPC server
+    * refuses such a call before the method runs: -32602, "too many arguments, want at most N". Reading the known
+    * parameters and ignoring the rest serves a call built for a later version of the method as the earlier one; only
+    * getPayload and getBlobs refused extra parameters before, in their own words. The eth_, net_ and web3_ methods this
+    * port forwards are counted by their own controller.
+    */
+  def tooManyParams(request: JsonRpcRequest): Option[Int] =
+    MaxParams.get(request.method).filter(most => request.params.exists(_.arr.length > most))
+
   private val InvalidParamsCode = -32602
   private val InvalidForkchoiceStateCode = -38002
   private val InvalidPayloadAttributesCode = -38003
   private val UnsupportedForkCode = -38005
+  private val TooDeepReorgCode = -38006
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
 
@@ -868,29 +910,304 @@ object EngineApiController:
     s.length >= 2 && s.length % 2 == 0 && (s.startsWith("0x") || s.startsWith("0X")) &&
       bytes.forall(n => s.length == 2 + 2 * n) && s.drop(2).forall(isHexDigit)
 
+  /** PayloadAttributes read strictly, for `engine_forkchoiceUpdated` (B-1206) and the testing namespace (B-1193):
+    * timestamp, prevRandao and suggestedFeeRecipient required; a QUANTITY canonical and within its type; the beacon
+    * root 32 bytes; every withdrawal an object with its four fields. Anything else throws an IllegalArgumentException
+    * that names the field; each caller answers with its own code.
+    *
+    * @param amsterdamFields
+    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read. When not (V1 to V3), they are ignored
+    *   whatever they hold, a malformed value too: the two fields belong to PayloadAttributesV4 alone (amsterdam.md), so
+    *   on an earlier method they are not part of the structure. go-ethereum differs for a malformed value only: it
+    *   decodes one struct for every version and answers -32602 with nothing applied, which here would contradict the
+    *   order of B-1206 (B-1207: left as it is, on purpose).
+    */
+  private[ethereum] def strictPayloadAttributes(
+      fields: Map[String, JValue],
+      amsterdamFields: Boolean
+  ): PayloadAttributes =
+    PayloadAttributes(
+      // a signed 64-bit value here, as the payload's timestamp: one from 2^63 on would read as negative
+      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
+      prevRandao = requiredData(fields, "prevRandao", Some(32)),
+      suggestedFeeRecipient = Address(requiredData(fields, "suggestedFeeRecipient", Some(20))),
+      withdrawals = payloadWithdrawals(fields),
+      parentBeaconBlockRoot = optionalData(fields, "parentBeaconBlockRoot", Some(32)),
+      slotNumber = if amsterdamFields then optionalQuantity(fields, "slotNumber", MaxUint64) else None,
+      targetGasLimit = if amsterdamFields then optionalQuantity(fields, "targetGasLimit", MaxUint64) else None
+    )
+
   /** An optional DATA field: None when absent or null, the bytes when well-formed; anything else throws, which the
     * decoders turn into a malformed-payload answer. Stricter than the historical `hexToByteString` on purpose: an odd
     * digit count or a stray character must not be decoded into different bytes than the CL hashed.
     */
-  private[engine] def optionalData(fields: Map[String, JValue], key: String): Option[ByteString] =
+  private[engine] def optionalData(
+      fields: Map[String, JValue],
+      key: String,
+      bytes: Option[Int] = None
+  ): Option[ByteString] =
     fields.get(key) match
-      case None | Some(JNull)            => None
-      case Some(JString(s)) if isData(s) => Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
-      case Some(other)                   => throw new IllegalArgumentException(s"$key: not DATA ($other)")
-
-  /** An optional QUANTITY of at most 64 bits (e.g. `slotNumber`): None when absent or null; out of range or not a
-    * quantity throws, as for [[optionalData]].
-    */
-  private[engine] def optionalUint64(fields: Map[String, JValue], key: String): Option[BigInt] =
-    val value = fields.get(key) match
       case None | Some(JNull) => None
-      case Some(JString(s))
-          if (s.startsWith("0x") || s.startsWith("0X")) && s.length > 2 && s.drop(2).forall(isHexDigit) =>
-        Some(BigInt(s.drop(2), 16))
-      case Some(JInt(n)) => Some(n)
-      case Some(other)   => throw new IllegalArgumentException(s"$key: not a QUANTITY ($other)")
-    value.foreach(v => require(v >= 0 && v <= MaxUint64, s"$key: $v does not fit 64 bits"))
-    value
+      case Some(JString(s)) if isData(s, bytes) =>
+        Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
+      // the value is not repeated: a block access list can be megabytes, and this text goes to the log and the caller
+      case Some(_) => throw new IllegalArgumentException(s"$key: not DATA" + bytes.fold("")(n => s" of $n bytes"))
+
+  private val MaxUint256: BigInt = (BigInt(1) << 256) - 1
+
+  /** `s` is a QUANTITY as go-ethereum's hexutil reads one: `0x` (or `0X`), at least one hex digit, and no leading zero
+    * except in zero itself. One difference: go-ethereum reads the empty string as zero (and as empty DATA); here it is
+    * refused, as a value with no prefix.
+    */
+  private def isQuantity(s: String): Boolean =
+    s.length > 2 && (s.startsWith("0x") || s.startsWith("0X")) && s.drop(2).forall(isHexDigit) &&
+      (s.length == 3 || s.charAt(2) != '0')
+
+  private def refuse(what: String): Nothing = throw new IllegalArgumentException(what)
+
+  /** A required DATA field, of `bytes` bytes when given. Absent, null, not a string or not well-formed DATA throws. The
+    * messages name the field and never repeat the value, which is the caller's and of any size.
+    */
+  private[engine] def requiredData(fields: Map[String, JValue], key: String, bytes: Option[Int] = None): ByteString =
+    fields.get(key) match
+      case None | Some(JNull)                   => refuse(s"$key: missing")
+      case Some(JString(s)) if isData(s, bytes) => ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2)))
+      case Some(_)                              => refuse(s"$key: not DATA" + bytes.fold("")(n => s" of $n bytes"))
+
+  private def quantity(key: String, value: JValue, max: BigInt): BigInt = value match
+    case JString(s) if isQuantity(s) =>
+      // the digit count is bounded before the conversion, which is not linear in it (HexQuantityGuard)
+      val parsed = if s.length - 2 > 64 then max + 1 else BigInt(s.drop(2), 16)
+      if parsed > max then refuse(s"$key: does not fit ${max.bitLength} bits") else parsed
+    case _ => refuse(s"$key: not a QUANTITY")
+
+  /** A required QUANTITY of at most `max`: a string in canonical form. A JSON number is not one. */
+  private[engine] def requiredQuantity(fields: Map[String, JValue], key: String, max: BigInt): BigInt =
+    fields.get(key) match
+      case None | Some(JNull) => refuse(s"$key: missing")
+      case Some(value)        => quantity(key, value, max)
+
+  /** An optional QUANTITY of at most `max`: None when absent or null. */
+  private[engine] def optionalQuantity(fields: Map[String, JValue], key: String, max: BigInt): Option[BigInt] =
+    fields.get(key) match
+      case None | Some(JNull) => None
+      case Some(value)        => Some(quantity(key, value, max))
+
+  /** The payload's `transactions`: required, a list of DATA. An element of another type is not dropped (B-1198): the
+    * block hash is computed from this list, and `[null]` read as `[]` would hash as a block with no transactions.
+    */
+  private[engine] def payloadTransactions(fields: Map[String, JValue]): Seq[ByteString] =
+    fields.get("transactions") match
+      case None | Some(JNull) => refuse("transactions: missing")
+      case Some(JArray(items)) =>
+        items.zipWithIndex.map {
+          case (JString(s), _) if isData(s) => ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2)))
+          case (_, i)                       => refuse(s"transactions[$i]: not DATA")
+        }
+      case Some(_) => refuse("transactions: not a list")
+
+  /** The payload's `withdrawals`: None when absent or null (which the version checks then judge), else a list of
+    * WithdrawalV1 objects, each field required and of its type.
+    *
+    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i";
+    * -38003 "withdrawal i is null" for payload attributes), and reads a missing field of a withdrawal as zero. Both
+    * throw here, since the list does not match its structure: -32602 for a payload, -38003 for payload attributes,
+    * which share this reader.
+    */
+  private[engine] def payloadWithdrawals(fields: Map[String, JValue]): Option[Seq[Withdrawal]] =
+    fields.get("withdrawals") match
+      case None | Some(JNull) => None
+      case Some(JArray(items)) =>
+        Some(items.zipWithIndex.map {
+          case (JObject(entries), i) =>
+            val w = entries.toMap
+            val at = s"withdrawals[$i]."
+            def field(name: String): Map[String, JValue] = w.get(name).fold(Map.empty)(v => Map(at + name -> v))
+            Withdrawal(
+              index = requiredQuantity(field("index"), at + "index", MaxUint64),
+              validatorIndex = requiredQuantity(field("validatorIndex"), at + "validatorIndex", MaxUint64),
+              address = Address(requiredData(field("address"), at + "address", Some(20))),
+              amount = requiredQuantity(field("amount"), at + "amount", MaxUint64)
+            )
+          case (_, i) => refuse(s"withdrawals[$i]: not an object")
+        })
+      case Some(_) => refuse("withdrawals: not a list")
+
+  /** Why the positional parameter at `index` is unusable, or None: absent or null is "nil" (execution-apis: "the `null`
+    * value … MUST be treated as if the field or parameter is absent"), a value of another shape "is malformed".
+    */
+  private def paramProblem(params: List[JValue], index: Int, name: String, fork: String)(
+      wellFormed: JValue => Boolean
+  ): Option[String] =
+    params.lift(index) match
+      case None | Some(JNull)               => Some(s"nil $name post-$fork")
+      case Some(value) if wellFormed(value) => None
+      case Some(_)                          => Some(s"$name is malformed")
+
+  /** `value` is a JSON array whose every element is DATA, of `bytes` bytes when given. A null or a number among them
+    * makes the list malformed: dropped, `[null]` would read as the empty list (B-1198).
+    */
+  private def isDataList(value: JValue, bytes: Option[Int]): Boolean = value match
+    case JArray(items) =>
+      items.forall {
+        case JString(s) => isData(s, bytes)
+        case _          => false
+      }
+    case _ => false
+
+  /** `expectedBlobVersionedHashes` (the second parameter, from engine_newPayloadV3 on): a list of 32-byte values. */
+  private[engine] def versionedHashesProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 1, "expectedBlobVersionedHashes", "cancun")(isDataList(_, Some(32)))
+
+  /** `parentBeaconBlockRoot` (the third parameter, from engine_newPayloadV3 on): 32 bytes of DATA. */
+  private[engine] def beaconRootProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 2, "parentBeaconBlockRoot", "cancun") {
+      case JString(s) => isData(s, Some(32))
+      case _          => false
+    }
+
+  /** `executionRequests` (the fourth parameter, from engine_newPayloadV4 on): a list of DATA. What the list must hold
+    * (a type byte each, strictly ascending) is checked after the fork window, as in go-ethereum.
+    */
+  private[engine] def executionRequestsProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 3, "executionRequests", "prague")(isDataList(_, None))
+
+  /** The first field or parameter a Prague-or-later call must carry that it lacks, in go-ethereum's order
+    * (eth/catalyst/api.go `NewPayloadV4` / `NewPayloadV5`): withdrawals, excessBlobGas, blobGasUsed, the versioned
+    * hashes, the beacon root, the execution requests.
+    */
+  private def pragueCallProblem(payload: ExecutionPayload, params: List[JValue]): Option[String] =
+    cancunCallProblem(payload, params).orElse(executionRequestsProblem(params))
+
+  /** The first field or parameter a Cancun-or-later call must carry that it lacks, in go-ethereum's order
+    * (`NewPayloadV3`): withdrawals, excessBlobGas, blobGasUsed, the versioned hashes, the beacon root.
+    */
+  private def cancunCallProblem(payload: ExecutionPayload, params: List[JValue]): Option[String] =
+    if payload.withdrawals.isEmpty then Some("nil withdrawals post-shanghai")
+    else if payload.excessBlobGas.isEmpty then Some("nil excessBlobGas post-cancun")
+    else if payload.blobGasUsed.isEmpty then Some("nil blobGasUsed post-cancun")
+    else versionedHashesProblem(params).orElse(beaconRootProblem(params))
+
+  /** Either ExecutionPayloadV4 field on a method that takes an earlier structure. go-ethereum's `NewPayloadV4` answers
+    * -32602; its V1 to V3 put the field in the header, which the fork's header rules then refuse (INVALID). Here V1 to
+    * V3 answer as V4 does: the field was dropped before (the header was built without it), so such a payload could be
+    * answered VALID.
+    */
+  private def amsterdamFieldProblem(payload: ExecutionPayload): Option[String] =
+    Option
+      .when(payload.slotNumber.isDefined)("slotNumber not supported pre-Amsterdam, use V5")
+      .orElse(Option.when(payload.blockAccessList.isDefined)("blockAccessList not supported pre-Amsterdam, use V5"))
+
+  /** Either EIP-4844 header field on a method that takes a structure without them (V1, V2). go-ethereum's
+    * `NewPayloadV2` answers -32602 (EEST `test_invalid_pre_fork_block_with_blob_fields`); its V1 has no such rule and
+    * the payload fails later. Here V1 answers as V2 does (B-1192): with one of the two fields present the field was
+    * dropped, and the payload judged without it.
+    */
+  private def blobFieldProblem(payload: ExecutionPayload): Option[String] =
+    Option
+      .when(payload.excessBlobGas.isDefined)("non-nil excessBlobGas pre-cancun")
+      .orElse(Option.when(payload.blobGasUsed.isDefined)("non-nil blobGasUsed pre-cancun"))
+
+  /** The JSON-RPC error `engine_newPayloadV1` must answer, or None when the call may go on to the payload itself.
+    *
+    * A payload that is not an ExecutionPayloadV1 is -32602: withdrawals (go-ethereum's `NewPayloadV1`), a blob gas
+    * field, an ExecutionPayloadV4 field. Then the fork window: -38005 from Shanghai on. That window is fukuii's own
+    * rule, older than this function: shanghai.md only obliges the consensus client to use V2 from Shanghai on, and
+    * go-ethereum serves V1 at any timestamp.
+    */
+  def newPayloadV1ParamsError(payload: ExecutionPayload, isShanghai: Boolean): Option[(Int, String)] =
+    Option
+      .when(payload.withdrawals.isDefined)(InvalidParamsCode -> "newPayloadV1 must not include withdrawals")
+      .orElse(
+        blobFieldProblem(payload)
+          .orElse(amsterdamFieldProblem(payload))
+          .map(p => InvalidParamsCode -> s"newPayloadV1: $p")
+      )
+      .orElse(
+        Option.when(isShanghai)(UnsupportedForkCode -> "newPayloadV1 cannot be used post-Shanghai, use V2")
+      )
+
+  /** The JSON-RPC error `engine_newPayloadV2` must answer, or None when the call may go on to the payload itself.
+    *
+    * The order is go-ethereum's `NewPayloadV2`: Cancun or later first, -38005 (cancun.md, "Update the methods of
+    * previous forks"; go-ethereum answers -32602 for it, and no hive case sends V2 at Cancun); withdrawals present
+    * exactly from Shanghai on, -32602 (shanghai.md; hive's engine-withdrawals suite sends both wrong forms through V2);
+    * either blob gas field, -32602. An ExecutionPayloadV4 field is -32602 as well, see [[amsterdamFieldProblem]].
+    */
+  def newPayloadV2ParamsError(
+      payload: ExecutionPayload,
+      isShanghai: Boolean,
+      isCancun: Boolean
+  ): Option[(Int, String)] =
+    if isCancun then Some(UnsupportedForkCode -> "newPayloadV2 cannot be used post-Cancun, use V3")
+    else if isShanghai && payload.withdrawals.isEmpty then
+      Some(InvalidParamsCode -> "newPayloadV2 post-Shanghai payload must include withdrawals")
+    else if !isShanghai && payload.withdrawals.isDefined then
+      Some(InvalidParamsCode -> "newPayloadV2 pre-Shanghai payload must not include withdrawals")
+    else
+      blobFieldProblem(payload)
+        .orElse(amsterdamFieldProblem(payload))
+        .map(p => InvalidParamsCode -> s"newPayloadV2: $p")
+
+  /** The JSON-RPC error `engine_newPayloadV3` must answer, or None when the call may go on to the payload itself
+    * (B-1203).
+    *
+    * go-ethereum's `NewPayloadV3`, in its order: the fields and parameters a Cancun call must carry (see
+    * [[cancunCallProblem]]), each -32602 when missing, null or not of its type, whatever the timestamp; THEN the fork
+    * window, -38005 unless the timestamp is in Cancun (`checkFork(timestamp, forks.Cancun)`): before Cancun
+    * (cancun.md), and from Prague on (prague.md, "Update the methods of previous forks"), where V4 serves.
+    *
+    * This is what hive's engine-cancun suite expects of V3 before Cancun: a call with every Cancun field and parameter
+    * is -38005, a call lacking any of them is -32602 (the `NewPayloadV3 Before Cancun, ...` cases); and at Cancun the
+    * `NewPayloadV3 After Cancun, ... Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` cases are -32602.
+    *
+    * Until B-1203 a V3 call at a Prague timestamp was served: the block was built without a requests hash, so it could
+    * not be VALID, but the answer was a payload status and not -38005. And before Cancun a call with both blob gas
+    * fields and a null parameter was answered -38005.
+    */
+  def newPayloadV3ParamsError(
+      payload: ExecutionPayload,
+      params: List[JValue],
+      isCancun: Boolean,
+      isPrague: Boolean
+  ): Option[(Int, String)] =
+    cancunCallProblem(payload, params)
+      .orElse(amsterdamFieldProblem(payload))
+      .map(p => InvalidParamsCode -> s"newPayloadV3: $p")
+      .orElse(
+        Option.when(!isCancun || isPrague)(
+          UnsupportedForkCode -> "newPayloadV3 must only be called for Cancun payloads"
+        )
+      )
+
+  /** The JSON-RPC error `engine_newPayloadV4` must answer, or None when the call may go on to the payload itself
+    * (B-1188).
+    *
+    * go-ethereum's `NewPayloadV4`, in its order: the fields and parameters a Prague call must carry (see
+    * [[pragueCallProblem]]), each -32602 when missing or null; the two ExecutionPayloadV4 fields, slotNumber and
+    * blockAccessList, -32602 when present (EEST `bal_invalid_engine_payload_field_before_fork` and
+    * `invalid_pre_fork_block_with_slot_number` send each to V4 before Amsterdam); THEN the fork window, -38005: V4
+    * serves Prague, Osaka and the BPOs before Amsterdam (`checkFork(Prague, Osaka, BPO1, BPO2)`; amsterdam.md "Update
+    * the methods of previous forks"; a chain on BPO3 or later without Amsterdam stays in this window, see
+    * [[getPayloadForkError]]). The request-list rules come after this.
+    *
+    * The checks are not a formality. Without them a V4 call with `withdrawals` omitted reached the service, which
+    * hashed a header with the empty withdrawals root over a body with no withdrawals list; a null beacon root became 32
+    * zero bytes; and a null list of versioned hashes skipped the comparison with the payload's blob transactions.
+    */
+  def newPayloadV4ParamsError(
+      payload: ExecutionPayload,
+      params: List[JValue],
+      isPrague: Boolean,
+      isAmsterdam: Boolean
+  ): Option[(Int, String)] =
+    pragueCallProblem(payload, params)
+      .orElse(amsterdamFieldProblem(payload))
+      .map(p => InvalidParamsCode -> s"newPayloadV4: $p")
+      .orElse(Option.when(isAmsterdam)(UnsupportedForkCode -> "newPayloadV4 cannot be used post-Amsterdam, use V5"))
+      .orElse(
+        Option.when(!isPrague)(UnsupportedForkCode -> "newPayloadV4 must only be called for Prague/Osaka payloads")
+      )
 
   /** The JSON-RPC error `engine_newPayloadV5` must answer, or None when the call may go on to the payload itself.
     *
@@ -914,23 +1231,9 @@ object EngineApiController:
       params: List[JValue],
       isAmsterdam: Boolean
   ): Option[(Int, String)] =
-    // Why the positional parameter at `index` is unusable, or None: absent/null is "nil", a wrong shape says so.
-    def param(index: Int, name: String, fork: String)(wellFormed: PartialFunction[JValue, Unit]): Option[String] =
-      params.lift(index) match
-        case None | Some(JNull)                           => Some(s"nil $name post-$fork")
-        case Some(value) if wellFormed.isDefinedAt(value) => None
-        case Some(_)                                      => Some(s"$name is malformed")
-    val problem: Option[String] =
-      if payload.withdrawals.isEmpty then Some("nil withdrawals post-shanghai")
-      else if payload.excessBlobGas.isEmpty then Some("nil excessBlobGas post-cancun")
-      else if payload.blobGasUsed.isEmpty then Some("nil blobGasUsed post-cancun")
-      else
-        param(1, "expectedBlobVersionedHashes", "cancun") { case _: JArray => () }
-          .orElse(param(2, "parentBeaconBlockRoot", "cancun") { case JString(s) if isData(s, Some(32)) => () })
-          .orElse(param(3, "executionRequests", "prague") { case _: JArray => () })
-          .orElse(Option.when(payload.slotNumber.isEmpty)("nil slotNumber post-amsterdam"))
-          .orElse(Option.when(payload.blockAccessList.isEmpty)("nil blockAccessList post-amsterdam"))
-    problem
+    pragueCallProblem(payload, params)
+      .orElse(Option.when(payload.slotNumber.isEmpty)("nil slotNumber post-amsterdam"))
+      .orElse(Option.when(payload.blockAccessList.isEmpty)("nil blockAccessList post-amsterdam"))
       .map(p => InvalidParamsCode -> s"newPayloadV5: $p")
       .orElse(
         Option.when(!isAmsterdam)(UnsupportedForkCode -> "newPayloadV5 must only be called for Amsterdam payloads")
@@ -955,15 +1258,14 @@ object EngineApiController:
     *     any fork other than Paris/Shanghai -> -38005.
     *   - V3: withdrawals missing -> -38003; beacon root missing -> -38003 (at ANY timestamp); a fork outside
     *     Cancun..Amsterdam, BPO forks included (i.e. pre-Cancun, or Amsterdam onwards, which needs V4) -> -38005.
-    *   - V4 (amsterdam.md engine_forkchoiceUpdatedV4, go-ethereum `ForkchoiceUpdatedV4`): the PayloadAttributesV4
+    *   - V4 (amsterdam.md engine_forkchoiceUpdatedV4, go-ethereum `verifyAttributesV4`): the PayloadAttributesV4
     *     structure — withdrawals, beacon root and slotNumber each -38003 when missing — then the Amsterdam window,
-    *     -38005 before it. `targetGasLimit` is NOT required. The spec lists it in PayloadAttributesV4 and says the
-    *     builder "MUST use" it; go-ethereum reads it as optional and never rejects its absence. We follow go-ethereum:
-    *     hive's engine simulator is checked against it, and refusing would cost a CL that omits the field its slot,
-    *     where accepting costs nothing (without a target the build keeps the parent's gas limit, the engine path's
-    *     historical policy). Lighthouse always sends it.
+    *     -38005 before it. `targetGasLimit` is NOT yet required: without one the build moves toward the node's own gas
+    *     ceiling. The spec's structure has the field and go-ethereum's `verifyAttributesV4` now answers "missing target
+    *     gas limit" (it read the field as optional when V4 was added). Requiring it here waits until a live consensus
+    *     client is seen sending it (B-1213): a client that omitted it would get no payload built.
     *
-    * -38003 answers still apply the forkchoice state first (see `handleForkchoiceUpdated`); -32602 and -38005 do not.
+    * What is applied before the answer is [[appliesStateFirst]]'s to say.
     */
   def payloadAttributesVersionError(
       version: Int,
@@ -1010,6 +1312,13 @@ object EngineApiController:
         else if !blockchainConfig.isAmsterdamTimestamp(ts) then
           Some(UnsupportedForkCode -> "forkchoiceUpdatedV4 must only be called for Amsterdam payloads")
         else None
+
+  /** Whether a refusal of payload attributes is answered after the forkchoice state was applied (without the
+    * attributes): every -38003, and -38005 from V2 on. V1's -32602 and -38005 apply nothing: they say the call is not a
+    * V1 call at all (a field of a later structure, or a Shanghai timestamp, whose payload V1 could not serve).
+    */
+  def appliesStateFirst(version: Int, code: Int): Boolean =
+    code == InvalidPayloadAttributesCode || (code == UnsupportedForkCode && version >= 2)
 
   /** Why `custodyColumns`, engine_forkchoiceUpdatedV4's third parameter, is unacceptable, or None when it is fine:
     * absent or null (the CL provides no custody), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit

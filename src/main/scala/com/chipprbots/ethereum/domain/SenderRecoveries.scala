@@ -135,6 +135,16 @@ final private[ethereum] class SenderRecoveries(
     val keys = bodies.flatMap(_.transactionList.map(tx => Key(tx.hash, chainId)))
     synchronized(keys.foreach(key => inFlight.remove(key)))
 
+  /** Drops everything known of the senders of `bodies`, their cells and their recovered senders alike, so that the next
+    * look at them recovers them again: for a test that must see a prewarm make their cells (B-1092). Changes only where
+    * a sender is computed, never what it is.
+    */
+  private[ethereum] def forget(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    val chainId = blockchainConfig.chainId.value
+    val keys = bodies.flatMap(_.transactionList.map(tx => Key(tx.hash, chainId)))
+    synchronized(keys.foreach(key => inFlight.remove(key)))
+    keys.foreach(key => recovered.invalidate(key))
+
   // A worker computes a cell only while it is held: one asked for meanwhile is its caller's, one dropped is no one's.
   private def compute(entry: (Key, Cell)): Unit =
     val (key, cell) = entry

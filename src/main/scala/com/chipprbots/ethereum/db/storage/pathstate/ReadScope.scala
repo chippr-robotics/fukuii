@@ -26,14 +26,19 @@ object ReadScope:
 
   /** What one scope holds: for each store and block it was handed a state of, how that is given back. */
   final class Scope private[ReadScope] ():
+    /** When the scope was opened (`System.nanoTime`): what its reader looked up by a block's number may have been
+      * replaced since, when the head left blocks after it.
+      */
+    private[pathstate] val openedAt: Long = System.nanoTime()
+
     private val held = mutable.LinkedHashMap.empty[(AnyRef, ByteString), () => Unit]
+
+    /** How many leaves of `pool` this scope holds. */
+    private[pathstate] def holds(pool: AnyRef): Int = held.keysIterator.count(_._1 eq pool)
 
     /** Whether this scope holds a leave of `pool` for `block`: the one it has, or one `acquire` gives it now. `acquire`
       * returns how the leave is given back, or `None` when there is none to have.
       */
-    /** How many leaves of `pool` this scope holds. */
-    private[pathstate] def holds(pool: AnyRef): Int = held.keysIterator.count(_._1 eq pool)
-
     private[pathstate] def leave(pool: AnyRef, block: ByteString)(acquire: => Option[() => Unit]): Boolean =
       held.contains((pool, block)) || acquire.exists { giveBack =>
         held.update((pool, block), giveBack)

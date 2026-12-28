@@ -72,7 +72,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def world: InMemoryWorldStateProxy = worldOn(
     InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (number: BigInt) => setup.blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       bogota.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

@@ -70,7 +70,7 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
     // a world for each block built, so that a block is told from the others by its world too (B-659)
     def newWorld(): InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,

@@ -9,7 +9,7 @@ import scala.util.control.NonFatal
 
 import io.micrometer.core.instrument.Timer
 
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
+import com.chipprbots.ethereum.db.storage.StateCommitLock
 import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.utils.Logger
@@ -25,9 +25,7 @@ import com.chipprbots.ethereum.utils.Logger
   *     per [[ImportHoldBudget]] of blocks, each hold asking again that the batch's next block stands on the head;
   *   - the fork choice (`BlockchainWriter.promoteToCanonicalHead`), and `engine_newPayload`'s look at the index and
   *     write of a payload's entry, and its removal of the blocks above an invalid one;
-  *   - the import's rewind of a fork (`BlockImporter.rewindCanonicalChain`) and fast sync's discard of the blocks above
-  *     a common block (`FastSyncBranchResolver.discardBlocksAfter`), and a block's removal
-  *     (`BlockchainImpl.removeBlock`);
+  *   - a block's removal (`BlockchainImpl.removeBlock`);
   *   - an operator's chain import, strict and lenient, and the checkpoint import's last write;
   *   - SNAP's writes of the best block for its pivot (`PivotSelector`, `SnapFinalization`, `PivotAnchor.reanchor`): a
   *     consensus client's fork choice may come while SNAP runs.
@@ -47,7 +45,8 @@ import com.chipprbots.ethereum.utils.Logger
   * Taken before [[com.chipprbots.ethereum.ledger.ChainInsertLock]], the per-block gate and the state's commit lock,
   * never inside any of them: a thread that holds one of them and asks for this lock first is a deadlock waiting for a
   * second thread, and is said as such at once, at ERROR, or thrown where `fukuii.head-lock.order-check` is `fail`, as
-  * the tests run.
+  * the tests run. A thread that takes the fork choice's own lock too (`ForkChoiceManager.exclusively`) takes that one
+  * before this one.
   *
   * On the unified layout the head moves with the state, under the state's own lock, and the import and the fork choice
   * do not take this one. The rewind, fast sync's discard and SNAP's writes take it on both layouts: there it is held by
@@ -94,7 +93,7 @@ object CanonicalHeadLock extends Logger:
   private def heldInsideTheHeadsLock: Option[String] =
     val held =
       Option.when(ChainInsertLock.heldByCurrentThread)("the chain insert lock") ++
-        Option.when(ReferenceCountedStateStorage.commitLockHeldByCurrentThread)("the state's commit lock")
+        Option.when(StateCommitLock.heldByCurrentThread)("the state's commit lock")
     Option.when(held.nonEmpty)(held.mkString(" and "))
 
   private def wrongOrder(message: String): Unit =

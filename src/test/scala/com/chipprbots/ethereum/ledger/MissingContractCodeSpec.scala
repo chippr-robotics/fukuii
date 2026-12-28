@@ -30,7 +30,7 @@ class MissingContractCodeSpec extends AnyFlatSpec with Matchers:
   private class Setup extends EphemBlockchainTestSetup:
     val emptyWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

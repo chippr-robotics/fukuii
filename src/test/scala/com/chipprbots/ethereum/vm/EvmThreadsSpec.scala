@@ -84,6 +84,26 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
       }
   }
 
+  // Why: a tracer sends every frame through the watched loop of `VM.exec`, so the test above says nothing of the stack
+  // the unwatched loop needs, which is the one a block import runs (B-1167).
+  it should "execute 1,025 untraced frames of every kind from there, to the result of the traced ones" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    for kind <- DeepCalls.Kind.values do
+      withClue(s"$kind: ") {
+        val untraced =
+          onThread(SmallStack)(new VM[MockWorldState, MockStorage](None).run(DeepCalls.context(kind)))
+        untraced.left.toOption shouldBe None
+        // nothing watches the untraced depth: the traced run reports it, and the gas left shows both went as deep
+        val tracer = new DeepCalls.DepthTracer
+        val traced = DeepCalls.run(kind, tracer)
+        tracer.deepest shouldBe EvmConfig.MaxCallDepth
+        traced.error shouldBe None
+        untraced.toOption.get shouldBe traced
+      }
+  }
+
   it should "give the result an execution on the caller's own stack gives, byte for byte" taggedAs (
     UnitTest,
     VMTest

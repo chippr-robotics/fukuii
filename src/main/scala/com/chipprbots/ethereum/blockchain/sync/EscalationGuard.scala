@@ -43,20 +43,12 @@ final class EscalationGuard(
     * out from the number index, which the sync after an escalation rewrites.
     */
   def decide(kind: EscalationKind, branch: Option[EscalationWatch.Branch], nowMillis: Long): Decision =
-    val wasGivenUp: Either[String, Boolean] = branch match
+    val before: Either[String, Boolean] = branch match
       case None => Right(false)
       case Some(refused) =>
-        try
-          val listed = givenUp()
-          if listed.isEmpty then Right(false)
-          else
-            val lowest = listed.iterator.map(_.number).min
-            Right(
-              listed.contains(refused.first) ||
-                refused.lineage().takeWhile(_.number >= lowest).exists(listed.contains)
-            )
+        try Right(wasGivenUp(refused, givenUp()))
         catch case NonFatal(unreadable) => Left(unreadable.getMessage)
-    wasGivenUp match
+    before match
       case Left(why)   => Decision.Unreadable(why)
       case Right(true) => Decision.GivenUp
       case Right(false) =>
@@ -72,6 +64,13 @@ final class EscalationGuard(
         )
 
 object EscalationGuard:
+
+  /** Whether a branch is one of those the state was given up for, `listed`: any block of it is on the list. */
+  def wasGivenUp(refused: EscalationWatch.Branch, listed: Set[GivenUpBranch]): Boolean =
+    listed.nonEmpty && {
+      val lowest = listed.iterator.map(_.number).min
+      listed.contains(refused.first) || refused.lineage().takeWhile(_.number >= lowest).exists(listed.contains)
+    }
 
   enum Decision:
     /** The state is given up: cleared, and synced again. `givenUpFor` is recorded with the clear. */

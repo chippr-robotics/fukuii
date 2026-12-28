@@ -11,10 +11,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
+import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 import com.chipprbots.ethereum.vm.CallTracer
@@ -463,12 +464,10 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     val header: BlockHeader =
       preparedBlock.block.header.copy(number = BlockNumber(1), stateRoot = TrieRoot(preparedBlock.stateRootHash))
 
-    /** All operations in `ledger.prepareBlock` are performed on ReadOnlyWorldStateProxy so there are no updates in
-      * underlying storages, but StateRootHash returned by it `expect` this updates to be in storages. It leads to
-      * MPTexception.RootNotFound
+    /** `prepareBlock` keeps what it executes in its world: the node holds no state for the block it prepared, and says
+      * so when asked for it. In a scope of reads, as every RPC asks: outside one any block but the head is refused.
       */
-
-    assertThrows[MPTException](stxLedger.simulateTransaction(stxFromAddress, header, stxLedger.worldAt(header)))
+    intercept[StateUnavailable](StateRead.scoped(stxLedger.worldAt(header))).askAgain shouldBe false
 
     /** Solution is to return this ReadOnlyWorldStateProxy from `ledger.prepareBlock` along side with preparedBlock and
       * perform simulateTransaction on this world.
@@ -605,7 +604,7 @@ trait ScenarioSetup extends EphemBlockchainTestSetup:
   val emptyWorld: InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -670,11 +669,16 @@ trait ScenarioSetup extends EphemBlockchainTestSetup:
   val genesisWeight: ChainWeight = ChainWeight.zero.increase(genesisHeader)
   val lastBlockGasLimit: GasAmount = genesisBlock.header.gasLimit
 
-  blockchainWriter
-    .storeBlock(genesisBlock)
-    .and(blockchainWriter.storeReceipts(BlockHash(genesisHash), Nil))
-    .and(blockchainWriter.storeChainWeight(BlockHash(genesisHash), genesisWeight))
-    .commit()
+  /** The block whose state the node holds. A state is asked for by its block, so it is the block the calls run on. */
+  def heldBlock: Block = genesisBlock
+
+  if heldBlock != genesisBlock then
+    blockchainWriter
+      .storeBlock(genesisBlock)
+      .and(blockchainWriter.storeReceipts(BlockHash(genesisHash), Nil))
+      .and(blockchainWriter.storeChainWeight(BlockHash(genesisHash), genesisWeight))
+      .commit()
+  holdState(heldBlock, genesisWeight)
 
 /** Reproduces the fork state of hive's OWN `ethereum/graphql` simulator fixture chain — NOT the shared `execution-apis`
   * chain that `rpc-compat` uses (that was the initial, WRONG assumption investigating this defect; see the
@@ -707,8 +711,9 @@ trait HiveGraphQLScenarioSetup extends ScenarioSetup:
     * the fixture's own block-32 timestamp (irrelevant to gas cost here since no timestamp-gated fork exists this early
     * anyway, but kept faithful to the source chain for anyone re-deriving other numbers from this fixture later).
     */
-  val block32Header: BlockHeader = genesisHeader.copy(
+  lazy val block32Header: BlockHeader = genesisHeader.copy(
     number = BlockNumber(32),
     unixTimestamp = Timestamp(1444660029L),
     extraFields = BlockHeader.HeaderExtraFields.HefEmpty
   )
+  override def heldBlock: Block = genesisBlock.copy(header = block32Header)

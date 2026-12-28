@@ -15,6 +15,7 @@ import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
 import com.chipprbots.ethereum.blockchain.sync.HeadChainWeight
+import com.chipprbots.ethereum.blockchain.sync.MissingAncestorProbe
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -23,13 +24,11 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.Progress
 import com.chipprbots.ethereum.blockchain.sync.WormToBrainBar
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.InternalLastBlockImport
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.validators.BlockValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
-import com.chipprbots.ethereum.domain.Blockchain
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -55,6 +54,16 @@ object RegularSync:
   // child's Terminated signal is processed; appending the epoch avoids InvalidActorNameException when re-spawning right
   // after ctx.stop. The epoch also tells which pipeline a PipelineComponentStopped is about.
   private val spawnEpoch = new java.util.concurrent.atomic.AtomicInteger(0)
+
+  /** Whether this node has executed `header`'s block, a head the consensus layer named, and stands on it or could: what
+    * lets the fetcher go on from there (B-589).
+    *
+    * The head is told of once its move is decided, a move that was refused included. A block executed beside the chain
+    * has receipts too, and its state is not the one held, so only a head on this node's own chain counts (B-1107).
+    */
+  private[regular] def executedHead(header: BlockHeader, reader: BlockchainReader): Boolean =
+    reader.getBestBlockNumber >= header.number.value &&
+      reader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash)
 
   /** Type alias so callers using `RegularSync.ProgressProtocol` keep working without import changes. */
   type ProgressProtocol = SyncProtocol.ProgressProtocol
@@ -100,10 +109,8 @@ object RegularSync:
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       peerEventBus: TypedActorRef[PeerEventBusCommand],
       consensus: ConsensusAdapter,
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
-      stateStorage: StateStorage,
       evmCodeStorage: EvmCodeStorage,
       branchResolution: BranchResolution,
       blockValidator: BlockValidator,
@@ -120,7 +127,6 @@ object RegularSync:
       importLock: ImportLock,
       // The node's held range of history, read by the broadcaster at each BlockRangeUpdate (spec 018 C9 d8).
       historyRange: () => com.chipprbots.ethereum.db.storage.history.HistoryRange,
-      reorgState: ReorgStateHandler = ReorgStateHandler.NoOp,
       // Called whenever progress reaches SyncDone (imported up to the best block peers announced), or a block is mined:
       // go-ethereum's downloader success callback / core-geth's StartMining, both `enableSyncedFeatures()`.
       onCaughtUp: () => Unit = () => (),
@@ -211,7 +217,6 @@ object RegularSync:
               consensus,
               blockchainReader,
               blockchainWriter,
-              stateStorage,
               evmCodeStorage,
               branchResolution,
               syncConfig,
@@ -222,11 +227,9 @@ object RegularSync:
               ctx.self,
               peerEventBus,
               networkPeerManager,
-              blockchain,
               blacklist,
               configBuilder,
               Some(peersClient),
-              reorgState,
               exhausts = exhausts,
               importLock = importLock,
               txPoolHead = txPoolHead,
@@ -257,6 +260,7 @@ object RegularSync:
                 numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
                 onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
+        val executed: BlockHeader => Boolean = executedHead(_, blockchainReader)
         new Logic(
           ctx,
           timers,
@@ -267,7 +271,15 @@ object RegularSync:
           onCaughtUp,
           peerAhead,
           headHash,
-          atHead
+          atHead,
+          executed,
+          header =>
+            MissingAncestorProbe.lowestToImport(header, blockchainReader).map { lowest =>
+              // one import batch that ends at `lowest`: the importer takes a branch only whole, from its first block on
+              // this node's chain up to one the named head descends from. Not below the pivot, where no block is held
+              val floor = blockchainReader.getSnapSyncPivotBlock.getOrElse(BigInt(0)) + 1
+              (lowest, (lowest - syncConfig.blocksBatchSize + 1).max(floor).min(lowest))
+            }
         )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
@@ -299,7 +311,11 @@ object RegularSync:
       // B-682: the hash of this node's head
       headHash: () => Option[BlockHash],
       // B-931: the progress measured now, by this node's head and the consensus layer's (after the merge only)
-      atHead: ProgressState => ProgressState
+      atHead: ProgressState => ProgressState,
+      // B-589: whether this node has executed the block of that header
+      executed: BlockHeader => Boolean,
+      // B-589: the lowest block to import to reach a head this node has not executed, and the block to fetch from
+      unexecutedFrom: BlockHeader => Option[(BigInt, BigInt)]
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -435,8 +451,26 @@ object RegularSync:
           // already-connected eth peers so downloaders that handshaked before the FCU learn about our
           // advanced head (fixes Hive "fukuii as sync server" bug). On PoW chains (ETC/Mordor) this
           // message is never emitted — clPivotEnabled=false means BeaconHead is never published.
-          broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
-          next(progress.copy(consensusHead = Some(BlockHash(hash))))
+          // The CL names the same head every slot: it is announced once. The fetcher is told each time, once the
+          // head is executed: it ignores a head at or below its last block, and one that comes while it has blocks queued.
+          val head = BlockHash(hash)
+          if !progress.announcedHead.contains(head) then
+            broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
+          val named = progress.copy(consensusHead = Some(head), announcedHead = Some(head))
+          // B-589: a head this node has executed is one regular sync need not fetch. The Engine API stored it without
+          // the fetcher, which would ask peers from where it stood
+          if executed(header) then
+            val number = header.number.value
+            pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadImported(number, header.stateRoot))
+            // no ImportedBlock comes for a block the fetcher no longer fetches, so it is counted here
+            val newState = named.copy(currentBlock = named.currentBlock.max(number))
+            if newState.toStatus == Status.SyncDone then onCaughtUp()
+            next(newState)
+          else
+            unexecutedFrom(header).foreach { (lowest, from) =>
+              pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadNotExecuted(lowest, from))
+            }
+            next(named)
 
         case SyncProtocol.NewCanonicalHead(hash, None) =>
           // Header was not yet in storage at FCU time. The next forkchoiceUpdated will retry with a
@@ -504,7 +538,9 @@ object RegularSync:
       // B-682: the parents of the blocks announced whole (NewBlock) at `bestKnownNetworkBlock`, empty when none was
       topParents: Set[BlockHash] = Set.empty,
       // B-931: the head the consensus layer named last (after the merge), empty before the first
-      consensusHead: Option[BlockHash] = None
+      consensusHead: Option[BlockHash] = None,
+      // the consensus layer's head last announced to peers
+      announcedHead: Option[BlockHash] = None
   ):
     /** This progress with the two numbers that decide the status read now, on a chain that follows a consensus layer
       * (B-931). `currentBlock` counts what regular sync imports, and stands still while `engine_newPayload` brings the

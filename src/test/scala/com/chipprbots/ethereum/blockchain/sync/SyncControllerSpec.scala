@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.*
@@ -46,6 +47,7 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.p2p.messages.Capability
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config.SyncConfig
@@ -61,6 +63,9 @@ class SyncControllerSpec
 
   // ── T6-T9: runningRecovery state machine ──────────────────────────────────────────────────────
   // These tests drive SyncController through the post-SNAP recovery path.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
   // A scan of a readable trie with nothing missing is a pass with no gaps, and goes straight to regular sync. One that
   // cannot run settles nothing (spec 022 T050a): see "settle nothing when the scan could not run" below.
 
@@ -79,19 +84,30 @@ class SyncControllerSpec
       appState.putSnapSyncStateRoot(recoveryFakeStateRoot).commit()
       appState.putSnapSyncPivotBlock(BigInt(100)).commit()
 
-  /** As [[seedSnapDoneWithRecovery]], over a real trie: one account, nothing missing under it. */
+  /** As [[seedSnapDoneWithRecovery]], over a real trie: one account, nothing missing under it. `held`: it is the state
+    * the node holds, at block 100, as a scan needs it; else it is beside the node, for the audits `GuardPositions`
+    * feeds.
+    */
   private def seedSnapDoneWithScannableRoot(
       testSetup: TestSetup,
       needBytecode: Boolean = true,
-      needStorage: Boolean = true
+      needStorage: Boolean = true,
+      held: Boolean = false
   ): Unit =
     import testSetup.*
     import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
     val appState = storagesInstance.storages.appStateStorage
     val root = com.chipprbots.ethereum.mpt
-      .MerklePatriciaTrie[Array[Byte], Array[Byte]](blockchain.getBackingMptStorage(100))
+      .MerklePatriciaTrie[Array[Byte], Array[Byte]](trieStore)
       .put(Array.fill[Byte](32)(0x11), Account(nonce = UInt256(1)).toBytes)
       .getRootHash
+    if held then
+      holdState(
+        Block(
+          Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(100), stateRoot = TrieRoot(ByteString(root))),
+          BlockBody.empty
+        )
+      )
     seedSnapDoneWithRecovery(appState, needBytecode, needStorage, withStateRoot = false)
     appState.putSnapSyncStateRoot(ByteString(root)).and(appState.putSnapSyncPivotBlock(BigInt(100))).commit()
 
@@ -100,7 +116,7 @@ class SyncControllerSpec
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
     import testSetup.*
-    seedSnapDoneWithScannableRoot(testSetup)
+    seedSnapDoneWithScannableRoot(testSetup, held = true)
 
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
@@ -194,7 +210,7 @@ class SyncControllerSpec
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
     import testSetup.*
-    seedSnapDoneWithScannableRoot(testSetup, needStorage = false)
+    seedSnapDoneWithScannableRoot(testSetup, needStorage = false, held = true)
 
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
@@ -210,7 +226,7 @@ class SyncControllerSpec
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
     import testSetup.*
-    seedSnapDoneWithScannableRoot(testSetup, needBytecode = false)
+    seedSnapDoneWithScannableRoot(testSetup, needBytecode = false, held = true)
 
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
@@ -272,6 +288,39 @@ class SyncControllerSpec
     }
   }
 
+  // B-589: the consensus layer may name a head before engine_newPayload has brought it, and then names it again
+  it should "tell regular sync of a CL head named again once its payload is stored, and announce it once" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withPosRegularSyncSetup(terminalTotalDifficulty = Some(BigInt(0))) { testSetup =>
+    import testSetup.*
+    answerPeerPollsWith(snapPeerAt(0))
+    startRegularSyncAndWait()
+
+    val head = com.chipprbots.ethereum.BlockHelpers.generateChain(1, com.chipprbots.ethereum.BlockHelpers.genesis).head
+    def nameIt(): Unit = forkChoiceManager.notifyBeaconHead(
+      com.chipprbots.ethereum.consensus.engine.ForkChoiceState(head.hash.value, zero32, zero32)
+    )
+    def isItsAnnouncement(m: Any): Boolean = m.asMatchable match
+      case NetworkPeerManagerActor.SendMessageCmd(message, _) =>
+        message.underlyingMsg.asMatchable match
+          case ETHPackets.NewBlockHashes.NewBlockHashes(hashes) => hashes.exists(_.hash == head.hash.value)
+          case _                                                => false
+      case _ => false
+
+    nameIt() // before its payload: nothing to announce
+    blockchainWriter.storeBlock(head).commit()
+    blockchainWriter.storeReceipts(head.header.hash, Nil).commit()
+    nameIt()
+    eventually {
+      someTimePasses()
+      assert(networkPeerManager.receiveWhile(200.millis) { case m => m }.exists(isItsAnnouncement))
+    }
+
+    nameIt()
+    networkPeerManager.receiveWhile(1.second) { case m => m }.filter(isItsAnnouncement) shouldBe empty
+  }
+
   it should "never probe on a chain with no terminal total difficulty — the ETC/Mordor shape" taggedAs (
     UnitTest,
     SyncTest
@@ -299,7 +348,7 @@ class SyncControllerSpec
       testSetup: TestSetup,
       hashes: ByteString*
   ): Unit =
-    testSetup.storagesInstance.storages.nodeStorage.update(
+    new NodeStorage(testSetup.storagesInstance.dataSource).update(
       Seq.empty,
       hashes.map(h => (h, validMptNodeRlp(h)))
     )
@@ -1181,6 +1230,9 @@ class SyncControllerSpec
       cleared.add((record, givenUpFor, counted.isEmpty))
       clears
     def escalated(kind: EscalationKind): Unit = counted.add(kind)
+    // why an archive waits for its operator, while it does (B-1149)
+    @volatile var waits: Option[String] = None
+    override def held: Option[String] = waits
     val regularSyncStarts = new java.util.concurrent.atomic.AtomicInteger(0)
     def regularSyncStarted(): Unit =
       regularSyncStarts.incrementAndGet(); ()
@@ -1244,6 +1296,43 @@ class SyncControllerSpec
     someTimePasses()
     port.asked.get() shouldBe 1
     port.cleared.size() shouldBe 1
+  }
+
+  // T358 (B-1149): the work a node hands out waits on this answer (the miner, eth_getWork, the pending block, stratum)
+  it should "say it stopped, and drop what was mined, while an archive waits for its operator, and no longer" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
+    val port = new EscalationPort()
+    stateEscalation = Some(port)
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val child = regularSyncChild(testSetup)
+    def status(): SyncProtocol.Status =
+      val asker = TestProbe()
+      syncController ! SyncController.WrappedSyncProtocol(
+        SyncProtocol.GetStatus(asker.ref.toTyped[SyncProtocol.Status])
+      )
+      asker.expectMsgType[SyncProtocol.Status]
+    def dropped: Double = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedHeld)
+    val mined = SyncController.WrappedSyncProtocol(SyncProtocol.MinedBlock(Fixtures.Blocks.ValidBlock.block))
+    val before = dropped
+    status() should not be a[SyncProtocol.Status.Stopped]
+
+    port.waits = Some("this archive waits for its operator")
+    status() shouldBe SyncProtocol.Status.Stopped("this archive waits for its operator")
+    syncController ! mined
+    dropped shouldBe before + 1
+    // its regular sync goes on: it is how the node sees that it can follow the chain again
+    regularSyncChild(testSetup) shouldBe child
+
+    port.waits = None
+    status() should not be a[SyncProtocol.Status.Stopped]
+    syncController ! mined
+    dropped shouldBe before + 1
+    port.cleared.size() shouldBe 0
   }
 
   // B-307 (c): the sync after an escalation for a branch found another chain's headers under its pivot
@@ -1493,7 +1582,7 @@ class SyncControllerSpec
   it should "stop regular sync and the audit when the clear has ended, and start SNAP no lower than the branch (B-311)" taggedAs (
     UnitTest,
     SyncTest
-  ) in withAuditOn() { testSetup =>
+  ) in withGuardAudit(Some(new GuardPositions)) { testSetup =>
     import testSetup.*
     import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
     import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
@@ -1507,6 +1596,7 @@ class SyncControllerSpec
     port.holdTheClear = Some(release)
     stateEscalation = Some(port)
     seedSnapDoneWithScannableRoot(testSetup)
+    anchorOnThePivotRoot(fresh = false)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     val running = regularSyncChild(testSetup)
     val audit = auditName(testSetup).getOrElse(fail("the audit is not running"))
@@ -1778,7 +1868,7 @@ class SyncControllerSpec
   ) in withRecoveryTestSetup() { testSetup =>
     import testSetup.*
     pathLiveSync = Some(new GuardPort(SyncController.SnapStartOnGuard.Begin(clearedGenesis = false)))
-    // a recovery flag down: on the hash layout the start runs the scan (the case above)
+    // a recovery flag down: with no `pathLiveSync` the start runs the scan
     seedSnapDoneWithScannableRoot(testSetup)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     val running = regularSyncChild(testSetup)
@@ -2362,9 +2452,6 @@ class SyncControllerSpec
         }
       }
       lines.count(_.contains("[STATE-CLEAR] The genesis state is cleared")) shouldBe 1
-      withClue("SNAP writes the path scheme on the unified layout, and says so once: ") {
-        lines.count(_.contains("[STATE-PATH-LIVE] SNAP writes the path scheme")) shouldBe 1
-      }
     }
 
   it should "say nothing of a clear when the genesis state was not cleared" taggedAs (UnitTest, SyncTest) in
@@ -3515,17 +3602,18 @@ class SyncControllerSpec
   // A SNAP-synced node can lack thousands of contracts' code. One fetch per contract is one full re-execution of the
   // block each (devnet-8: ~20 s each, ~11 h for one chain). The first miss must instead run ONE recovery scan and fetch
   // every gap in batched GetByteCodes, then resume regular sync.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
   /** N contracts whose accounts are in a real state trie and whose code is NOT stored, plus a network that serves it.
-    * `bestRootInTrie`: the trie is written under the best block (pivot's root then names nothing); otherwise under the
-    * pivot (best block's root names nothing: a pruned best root).
+    * The state is the one the node holds, the best block's at 900; the pivot's root, at 100, names nothing, as on a
+    * node that went on past its pivot. `unreadable`: the root node of the held state is gone, so no scan can read it.
     */
   private class BulkScenario(
       testSetup: TestSetup,
       n: Int = 200,
-      trieAtBest: Boolean = false,
-      prunedEverywhere: Boolean = false,
-      pivotReadableWithNoGaps: Boolean = false
+      unreadable: Boolean = false
   ):
     import testSetup.*
     import java.util.concurrent.ConcurrentLinkedQueue
@@ -3538,7 +3626,7 @@ class SyncControllerSpec
 
     private val world0 = com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy(
       evmCodes,
-      blockchain.getBackingMptStorage(100),
+      trieStore,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -3551,7 +3639,15 @@ class SyncControllerSpec
         Account(nonce = UInt256(1), codeHash = CodeHash(h))
       )
     }
-    val trieRoot: ByteString = com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy.persistState(world).stateRootHash
+    private val withStorage = Address(ByteString(Array.fill[Byte](20)(0x08)))
+
+    /** The one account with a storage trie: its owner, in the store's terms. */
+    val contractWithStorage: ByteString = com.chipprbots.ethereum.crypto.kec256(withStorage.bytes)
+    val trieRoot: ByteString =
+      val slot = world.getStorage(withStorage).store(BigInt(1), BigInt(7))
+      com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+        .persistState(world.saveAccount(withStorage, Account(nonce = UInt256(1))).saveStorage(withStorage, slot))
+        .stateRootHash
     private val nowhere: ByteString = ByteString(Array.fill[Byte](32)(0x5a))
     codeHashes.foreach(h => evmCodes.get(h) shouldBe None)
 
@@ -3559,22 +3655,20 @@ class SyncControllerSpec
       .persistState(world0.saveAccount(Address(ByteString(Array.fill[Byte](20)(0x09))), Account(nonce = UInt256(1))))
       .stateRootHash
 
-    private val pivotRoot =
-      if pivotReadableWithNoGaps then cleanRoot else if trieAtBest || prunedEverywhere then nowhere else trieRoot
-    private val bestRoot = if trieAtBest && !prunedEverywhere then trieRoot else nowhere
     private val pivotHeader =
-      Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(100), stateRoot = TrieRoot(pivotRoot))
+      Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(100), stateRoot = TrieRoot(nowhere))
     private val bestHeader =
-      Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(900), stateRoot = TrieRoot(bestRoot))
+      Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(900), stateRoot = TrieRoot(trieRoot))
     blockchainWriter.storeBlock(Block(pivotHeader, BlockBody.empty)).commit()
-    blockchainWriter.storeBlock(Block(bestHeader, BlockBody.empty)).commit()
+    holdState(Block(bestHeader, BlockBody.empty))
+    private val rows = new com.chipprbots.ethereum.db.storage.PathNodeStorage(storagesInstance.dataSource)
+    if unreadable then rows.deleteAccountNode(Array.emptyByteArray)
     appState
       .snapSyncDone()
       .and(appState.bytecodeRecoveryDone())
       .and(appState.storageRecoveryDone())
-      .and(appState.putSnapSyncStateRoot(pivotRoot))
+      .and(appState.putSnapSyncStateRoot(nowhere))
       .and(appState.putSnapSyncPivotBlock(BigInt(100)))
-      .and(appState.putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(bestHeader.hash.value, 900)))
       .commit()
 
     val requests = new ConcurrentLinkedQueue[Seq[ByteString]]()
@@ -3633,14 +3727,13 @@ class SyncControllerSpec
 
     /** The node at first nibble `n` of the trie the codes are in is gone: a hole. */
     def dropChildOfTrieRoot(n: Int): Unit =
-      val hole = blockchain
-        .getBackingMptStorage(100)
-        .get(trieRoot.toArray)
-        .asInstanceOf[com.chipprbots.ethereum.mpt.BranchNode]
-        .children(n)
-        .asInstanceOf[com.chipprbots.ethereum.mpt.HashNode]
-      storagesInstance.storages.nodeStorage.update(Seq(ByteString(hole.hash)), Nil)
-      ()
+      rows.readAccountNode(Array[Byte](n.toByte)) shouldBe defined
+      rows.deleteAccountNode(Array[Byte](n.toByte))
+
+    /** The storage trie of [[contractWithStorage]] is gone: a gap a scan finds and nothing here downloads. */
+    def dropStorageOfContract(): Unit =
+      rows.readStorageNode(contractWithStorage, Array.emptyByteArray) shouldBe defined
+      rows.deleteStorageNode(contractWithStorage, Array.emptyByteArray)
 
     def runEscalation(codeHash: ByteString = codeHashes.head): Unit =
       val first = startRegularSync()
@@ -3649,7 +3742,7 @@ class SyncControllerSpec
       // The repeat checks that a trigger arriving while a scan runs is dropped. With no readable root the scan cannot
       // run: it ends in about a millisecond and regular sync resumes, where a repeat is a new request and a second
       // failure (#1566). So send it only where the scan is still running.
-      if !prunedEverywhere then syncController ! SyncController.WrappedSyncProtocol(trigger)
+      if !unreadable then syncController ! SyncController.WrappedSyncProtocol(trigger)
       eventually {
         someTimePasses()
         assert(
@@ -3666,7 +3759,7 @@ class SyncControllerSpec
       UnitTest,
       SyncTest
     ) in withRecoveryTestSetup() { testSetup =>
-      val sc = new BulkScenario(testSetup, trieAtBest = false)
+      val sc = new BulkScenario(testSetup)
       sc.runEscalation()
       import scala.jdk.CollectionConverters.*
       val requested = sc.requests.asScala.toVector
@@ -3686,7 +3779,7 @@ class SyncControllerSpec
       UnitTest,
       SyncTest
     ) in withRecoveryTestSetup() { testSetup =>
-      val sc = new BulkScenario(testSetup, trieAtBest = true)
+      val sc = new BulkScenario(testSetup)
       sc.appState
         .putRecoveryProgress(
           com.chipprbots.ethereum.db.storage.RecoveryProgress(sc.cleanRoot, 1, Set.empty, Vector.empty, Vector.empty)
@@ -3703,7 +3796,7 @@ class SyncControllerSpec
     "scan the best block's root, so a pruned SNAP pivot root does not hide the gaps" taggedAs (UnitTest, SyncTest) in
     withRecoveryTestSetup() { testSetup =>
       // The pivot's root names nothing (pruned); only the best block's root is readable.
-      val sc = new BulkScenario(testSetup, trieAtBest = true)
+      val sc = new BulkScenario(testSetup)
       sc.runEscalation()
       sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe defined)
       sc.appState.isBytecodeRecoveryDone() shouldBe true
@@ -3715,7 +3808,7 @@ class SyncControllerSpec
       SyncTest
     ) in withRecoveryTestSetup() { testSetup =>
       // Neither the best root nor the pivot root is readable: the scan sees nothing and nothing is fetched.
-      val sc = new BulkScenario(testSetup, prunedEverywhere = true)
+      val sc = new BulkScenario(testSetup, unreadable = true)
       sc.runEscalation()
       sc.codeHashes.exists(h => sc.evmCodes.get(h).isDefined) shouldBe false
       sc.appState.isBytecodeRecoveryDone() shouldBe false // so the next start scans again...
@@ -3771,7 +3864,7 @@ class SyncControllerSpec
       UnitTest,
       SyncTest
     ) in withRecoveryTestSetup() { testSetup =>
-      val sc = new BulkScenario(testSetup, prunedEverywhere = true)
+      val sc = new BulkScenario(testSetup, unreadable = true)
       sc.appState.putBulkBytecodeRecoveryFailures(SyncController.MaxBulkBytecodeRecoveryFailures - 1).commit()
       sc.runEscalation()
       sc.appState.bulkBytecodeRecoveryFailures() shouldBe SyncController.MaxBulkBytecodeRecoveryFailures
@@ -3782,12 +3875,15 @@ class SyncControllerSpec
   // Measured, Mordor, 2026-10-31: on a clean Hash datadir under the default pruning a node stopped about 3 minutes after
   // its hand-off had imported 87 blocks past its pivot, and the next start's scan found the pivot root gone and read that
   // as no gaps, so the flag went true over nothing.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
-  it should "scan the best block's root at a start, with the pivot's pruned, and find a gap planted under it" taggedAs (
+  it should "scan the best block's root at a start, with the pivot's gone, and find a gap planted under it" taggedAs (
     UnitTest,
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup, trieAtBest = true)
+    val sc = new BulkScenario(testSetup)
     sc.owesTheScan()
     sc.startRegularSync()
     sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe defined)
@@ -3802,42 +3898,34 @@ class SyncControllerSpec
     testSetup.unpausable.running shouldBe Nil
   }
 
-  it should "scan the best block's root at a start even with the pivot's still readable" taggedAs (
+  it should "resume a scan under way on the state it started with" taggedAs (
     UnitTest,
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup, trieAtBest = true, pivotReadableWithNoGaps = true)
-    sc.owesTheScan()
-    sc.startRegularSync()
-    withClue("the pivot's trie has no gaps, so only a scan of the best root asks for these: ") {
-      sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe defined)
-    }
-  }
-
-  it should "resume a scan under way on the root it started with, though the best block has moved" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup, trieAtBest = true)
+    val sc = new BulkScenario(testSetup)
+    val shards = 16 // one per child of the root: the shard depth is 1
     sc.owesTheScan()
     sc.appState
       .putRecoveryProgress(
-        com.chipprbots.ethereum.db.storage.RecoveryProgress(sc.cleanRoot, 1, Set.empty, Vector.empty, Vector.empty)
+        com.chipprbots.ethereum.db.storage
+          .RecoveryProgress(sc.trieRoot, shards, (0 until shards).toSet, Vector.empty, Vector.empty)
       )
       .commit()
     sc.startRegularSync()
-    withClue("the checkpoint's root has no gaps, so only a scan of the best root asks for these: ") {
+    withClue(
+      "every shard of the state was scanned before, and found nothing: only a scan from the start asks for these: "
+    ) {
       sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe None)
     }
     sc.appState.isBytecodeRecoveryDone() shouldBe true
     sc.appState.getRecoveryProgress() shouldBe None
   }
 
-  it should "scan the best block's root when the root of a scan under way has been pruned" taggedAs (
+  it should "scan the state the node holds when a scan under way was of another" taggedAs (
     UnitTest,
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup, trieAtBest = true)
+    val sc = new BulkScenario(testSetup)
     sc.owesTheScan()
     sc.appState
       .putRecoveryProgress(
@@ -3850,22 +3938,11 @@ class SyncControllerSpec
     sc.appState.isBytecodeRecoveryDone() shouldBe true
   }
 
-  it should "fall back to the pivot's root at a start when the best block's cannot be read" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup)
-    sc.owesTheScan()
-    sc.startRegularSync()
-    sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe defined)
-    sc.appState.isBytecodeRecoveryDone() shouldBe true
-  }
-
   it should "settle nothing when the scan could not run: no flag, the scan's progress kept, regular sync started" taggedAs (
     UnitTest,
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
-    val sc = new BulkScenario(testSetup, prunedEverywhere = true)
+    val sc = new BulkScenario(testSetup, unreadable = true)
     sc.owesTheScan()
     val progress = com.chipprbots.ethereum.db.storage.RecoveryProgress(
       ByteString(Array.fill[Byte](32)(0x44)),
@@ -3906,6 +3983,39 @@ class SyncControllerSpec
     warnings.exists(w => w.contains("could not read 1 subtree(s)") && w.contains("a pass ran")) shouldBe true
   }
 
+  it should "leave a storage gap the scan found to regular sync: say so, settle no storage flag, still fetch the code" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    val sc = new BulkScenario(testSetup)
+    sc.owesTheScan()
+    sc.dropStorageOfContract()
+
+    val errors = syncControllerErrorsDuring { sc.startRegularSync(); () }
+
+    sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe defined)
+    sc.appState.isBytecodeRecoveryDone() shouldBe true
+    sc.appState.isStorageRecoveryDone() shouldBe false
+    sc.appState.getRecoveryProgress() shouldBe None
+    errors.exists(e => e.contains("Storage recovery did not run") && e.contains("next start scans again")) shouldBe true
+  }
+
+  it should "start regular sync at once when a storage gap is all the scan found" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    val sc = new BulkScenario(testSetup, n = 0)
+    sc.owesTheScan()
+    sc.dropStorageOfContract()
+
+    val errors = syncControllerErrorsDuring { sc.startRegularSync(); () }
+
+    sc.appState.isBytecodeRecoveryDone() shouldBe true
+    sc.appState.isStorageRecoveryDone() shouldBe false
+    sc.requests.isEmpty shouldBe true
+    errors.count(_.contains("Storage recovery did not run")) shouldBe 1
+  }
+
   // ---- spec 022 T053, decisions 9 and 14: the background audit --------------------------------------------------------
 
   private def auditName(testSetup: TestSetup): Option[String] =
@@ -3917,14 +4027,16 @@ class SyncControllerSpec
       assert(!testSetup.syncController.children.exists(_.path.name == name))
     }
 
-  /** The best block on the scannable root, stamped now, so the audit's throttle has no reason to hold off. */
-  private def freshBestOnPivotRoot(testSetup: TestSetup): Unit =
+  /** The best block on the scannable root, stamped now, so the audit's throttle has no reason to hold off; or, not
+    * `fresh`, stamped long ago, so that it does.
+    */
+  private def freshBestOnPivotRoot(testSetup: TestSetup, fresh: Boolean): Unit =
     import testSetup.*
     val appState = storagesInstance.storages.appStateStorage
     val header = Fixtures.Blocks.Genesis.header.copy(
       number = BlockNumber(100),
       stateRoot = TrieRoot(appState.getSnapSyncStateRoot().get),
-      unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(System.currentTimeMillis() / 1000)
+      unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(if fresh then System.currentTimeMillis() / 1000 else 1)
     )
     blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
     appState.putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(header.hash.value, 100)).commit()
@@ -3958,9 +4070,9 @@ class SyncControllerSpec
     ): com.chipprbots.ethereum.db.storage.BadEntryDelete = com.chipprbots.ethereum.db.storage.BadEntryDelete.NoLongerBad
 
   /** A guard (`pathLiveSync` set) with the audit on, whose writer holds `positions` or none. */
-  private class GuardAuditSetup(val positions: Option[GuardPositions]) extends TestSetup():
+  private class GuardAuditSetup(val positions: Option[GuardPositions], doSnapSync: Boolean = true) extends TestSetup():
     override def auditEnabled: Boolean = true
-    override def defaultSyncConfig: SyncConfig = super.defaultSyncConfig.copy(doSnapSync = true)
+    override def defaultSyncConfig: SyncConfig = super.defaultSyncConfig.copy(doSnapSync = doSnapSync)
     pathLiveSync = Some(new GuardPort(SyncController.SnapStartOnGuard.Begin(clearedGenesis = false)))
     override lazy val blockchainWriter: BlockchainWriter =
       val s = storagesInstance.storages
@@ -3976,21 +4088,25 @@ class SyncControllerSpec
       ):
         override def positionRepairs = positions
 
-    /** The anchor is block 100 on the pivot's root, which the rows then give from the hash store the seed wrote. */
-    def anchorOnThePivotRoot(): Unit =
+    /** The anchor is block 100 on the pivot's root, which the rows then give from the trie the seed built. Not `fresh`:
+      * the block is an old one, and an audit that has started waits for the head and is there to look at.
+      */
+    def anchorOnThePivotRoot(fresh: Boolean = true): Unit =
       positions.foreach { p =>
         val appState = storagesInstance.storages.appStateStorage
-        freshBestOnPivotRoot(this)
+        freshBestOnPivotRoot(this, fresh)
         p.held = Some(
           com.chipprbots.ethereum.db.storage.pathstate
             .BlockRef(appState.getBestBlockInfo().hash, 100, appState.getSnapSyncStateRoot().get)
         )
-        val store = storagesInstance.storages.stateStorage.getReadOnlyStorage
+        val store = trieStore
         p.rows = requests => store.rawNodes(requests.map(_._2))
       }
 
-  private def withGuardAudit(positions: Option[GuardPositions])(test: GuardAuditSetup => Any): Unit =
-    val testSetup = new GuardAuditSetup(positions)
+  private def withGuardAudit(positions: Option[GuardPositions], doSnapSync: Boolean = true)(
+      test: GuardAuditSetup => Any
+  ): Unit =
+    val testSetup = new GuardAuditSetup(positions, doSnapSync)
     try test(testSetup)
     finally testSetup.cleanup()
 
@@ -4069,43 +4185,21 @@ class SyncControllerSpec
     said.exists(_.contains("background audit pays this debt")) shouldBe true
   }
 
-  it should "pay it: a finished pass sets both flags" taggedAs (UnitTest, SyncTest) in withAuditOn() { testSetup =>
-    import testSetup.*
-    seedSnapDoneWithScannableRoot(testSetup)
-    freshBestOnPivotRoot(testSetup)
-    val appState = storagesInstance.storages.appStateStorage
-
-    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
-
-    eventually {
-      someTimePasses()
-      appState.isBytecodeRecoveryDone() shouldBe true
-      appState.isStorageRecoveryDone() shouldBe true
-    }
-    appState.getSnapAuditCleanAnchor() shouldBe Some("100")
-    withClue("nothing was owed after that, and the audit stopped: ") {
-      eventually {
-        someTimePasses()
-        auditName(testSetup) shouldBe None
-      }
-    }
-  }
-
   it should "reach the audit with do-snap-sync off too, where no start ever ran the scan" taggedAs (
     UnitTest,
     SyncTest
-  ) in withAuditOn(
-    doSnapSync = false
-  ) { testSetup =>
+  ) in withGuardAudit(Some(new GuardPositions), doSnapSync = false) { testSetup =>
     import testSetup.*
     seedSnapDoneWithScannableRoot(testSetup)
+    anchorOnThePivotRoot(fresh = false)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     assert(childNamed(testSetup, "regular-sync"))
     assert(auditName(testSetup).isDefined)
     assert(!childNamed(testSetup, "combined-recovery-scan"))
   }
 
-  it should "run no audit on a node that never finished SNAP" taggedAs (UnitTest, SyncTest) in withAuditOn(
+  it should "run no audit on a node that never finished SNAP" taggedAs (UnitTest, SyncTest) in withGuardAudit(
+    Some(new GuardPositions),
     doSnapSync = false
   ) { testSetup =>
     import testSetup.*
@@ -4119,7 +4213,7 @@ class SyncControllerSpec
     SyncTest
   ) in withRecoveryTestSetup() { testSetup =>
     import testSetup.*
-    seedSnapDoneWithScannableRoot(testSetup)
+    seedSnapDoneWithScannableRoot(testSetup, held = true)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     assert(childNamed(testSetup, "combined-recovery-scan"))
     assert(!childNamed(testSetup, "regular-sync"))
@@ -4148,36 +4242,41 @@ class SyncControllerSpec
     said.count(_.contains("[HEAL-AUDIT] Off")) shouldBe 1
   }
 
-  "The audit" should "stop when regular sync stops for a SNAP re-sync" taggedAs (UnitTest, SyncTest) in withAuditOn() {
-    testSetup =>
-      import testSetup.*
-      seedSnapDoneWithScannableRoot(testSetup)
-      syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
-      val running = auditName(testSetup).get
-      syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
-      childIsGone(testSetup, running)
-      assert(childNamed(testSetup, "snap-sync"))
-      auditName(testSetup) shouldBe None
-  }
-
-  it should "stop when regular sync stops for a bulk bytecode recovery" taggedAs (UnitTest, SyncTest) in withAuditOn() {
-    testSetup =>
-      import testSetup.*
-      seedSnapDoneWithScannableRoot(testSetup)
-      syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
-      val running = auditName(testSetup).get
-      syncController ! SyncController.WrappedExternal(
-        SyncProtocol.MissingCodeNeedsBulkRecovery(BigInt(500), ByteString(Array.fill[Byte](32)(0x44)))
-      )
-      childIsGone(testSetup, running)
-  }
-
-  it should "start afresh when regular sync restarts, and leave none of the old one" taggedAs (
+  "The audit" should "stop when regular sync stops for a SNAP re-sync" taggedAs (
     UnitTest,
     SyncTest
   ) in withAuditOn() { testSetup =>
     import testSetup.*
     seedSnapDoneWithScannableRoot(testSetup)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val running = auditName(testSetup).get
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
+    childIsGone(testSetup, running)
+    assert(childNamed(testSetup, "snap-sync"))
+    auditName(testSetup) shouldBe None
+  }
+
+  it should "stop when regular sync stops for a bulk bytecode recovery" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withAuditOn() { testSetup =>
+    import testSetup.*
+    seedSnapDoneWithScannableRoot(testSetup)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val running = auditName(testSetup).get
+    syncController ! SyncController.WrappedExternal(
+      SyncProtocol.MissingCodeNeedsBulkRecovery(BigInt(500), ByteString(Array.fill[Byte](32)(0x44)))
+    )
+    childIsGone(testSetup, running)
+  }
+
+  it should "start afresh when regular sync restarts, and leave none of the old one" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withGuardAudit(Some(new GuardPositions)) { testSetup =>
+    import testSetup.*
+    seedSnapDoneWithScannableRoot(testSetup)
+    anchorOnThePivotRoot(fresh = false)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     val running = auditName(testSetup).get
     system.stop(syncController.children.find(_.path.name.startsWith("regular-sync")).get)
@@ -4331,6 +4430,15 @@ class SyncControllerSpec
       )
     // the importer's trust is built from the genesis header, which a node always holds
     testSetup.blockchainWriter.storeBlockHeader(testSetup.baseBlockHeader).commit()
+    val genesis = testSetup.baseBlockHeader
+    testSetup.pathLiveSync = Some(
+      new GuardPort(SyncController.SnapStartOnGuard.Begin(clearedGenesis = false)):
+        override def checkpointTarget: com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.UnifiedTarget =
+          com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.targetOver(
+            testSetup.storagesInstance,
+            com.chipprbots.ethereum.db.storage.pathstate.BlockRef(genesis.hash.value, 0, genesis.stateRoot.value)
+          )
+    )
     try test(testSetup)
     finally
       testSetup.cleanup()
@@ -4342,6 +4450,11 @@ class SyncControllerSpec
     // B-435: the import runs off the actor's thread, so its lines come before SNAP starts, not before Start returns
     val lines = syncControllerLogsAtLeast(ch.qos.logback.classic.Level.WARN) {
       syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+      // the check before SNAP is asked off the actor's thread, and SNAP begins once its wait for snap peers has ended
+      eventually {
+        someTimePasses()
+        assert(snapChildren(testSetup).nonEmpty)
+      }
       awaitSnapStarted(syncController)
     }
     lines.filter(_.contains("[CHECKPOINT IMPORT]"))
@@ -4449,8 +4562,13 @@ class SyncControllerSpec
 
     // + cake overrides
 
+    /** Where a test builds the trie a recovery scan or an audit walks: beside the node. [[holdState]] makes it the
+      * state the node holds, and `GuardPositions` serves it to an audit as it is.
+      */
+    def trieStore: com.chipprbots.ethereum.db.storage.MptStorage = scratchState
+
     /** Off, so these scenarios keep the start's recovery scan: with the audit on the scan does not run (spec 022
-      * decision 14). `withAuditOn` is the other case.
+      * decision 14). `withGuardAudit` and `withAuditOn` are the other case.
       */
     def auditEnabled: Boolean = false
 
@@ -4490,12 +4608,10 @@ class SyncControllerSpec
     lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,
@@ -4568,12 +4684,10 @@ class SyncControllerSpec
     def restartedSyncController(): TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,
@@ -4692,12 +4806,10 @@ class SyncControllerSpec
     override lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,
@@ -4732,6 +4844,10 @@ class SyncControllerSpec
     try test(testSetup)
     finally testSetup.cleanup()
 
+  /** The audit on, with no `pathLiveSync`: the two ways off regular sync that a node with the port refuses
+    * (`SyncController.onTheGuard`: a SNAP re-sync for a stuck import, a bulk bytecode recovery). The state the audit is
+    * to walk is not held, so it waits for its head and is there to look at.
+    */
   def withAuditOn(doSnapSync: Boolean = true)(test: TestSetup => Any): Unit =
     val testSetup = new TestSetup():
       override def auditEnabled: Boolean = true
@@ -4759,12 +4875,10 @@ class SyncControllerSpec
     override lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,
@@ -4792,6 +4906,10 @@ class SyncControllerSpec
     try test(testSetup)
     finally testSetup.cleanup()
 
+  /** SNAP on, with no `pathLiveSync`: the recovery scan and the bulk bytecode recovery run, over the state the node
+    * holds. A node always has the port, and `SyncController` starts neither there (`onTheGuard`) until B-396 wires the
+    * code recovery on it.
+    */
   def withRecoveryTestSetup()(test: TestSetup => Any): Unit =
     val testSetup = new TestSetup():
       override def defaultSyncConfig: SyncConfig = super.defaultSyncConfig.copy(doSnapSync = true)

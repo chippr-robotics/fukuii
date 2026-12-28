@@ -19,6 +19,7 @@ import org.json4s.native.JsonMethods.render
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -31,8 +32,8 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.
 import com.chipprbots.ethereum.keystore.KeyStore
 import com.chipprbots.ethereum.keystore.KeyStore.KeyStoreError
 import com.chipprbots.ethereum.keystore.Wallet
-import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
+import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
@@ -65,35 +66,8 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
 
   /** Loads the genesis and imports every block of chain.rlp; returns the imported head. */
   def importChain(): Block =
-    new GenesisDataLoader(
-      blockchainReader,
-      blockchainWriter,
-      storagesInstance.storages.evmCodeStorage,
-      storagesInstance.storages.stateStorage
-    ).loadGenesisData()
-    val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
-    val blockExecution = new BlockExecution(
-      blockchain,
-      blockchainReader,
-      blockchainWriter,
-      storagesInstance.storages.evmCodeStorage,
-      mining.blockPreparator,
-      blockValidation
-    )
-    for block <- RpcCompatNode.blocks do
-      val imported = for
-        executed <- blockExecution.executeBlockNoValidationWithRequests(block).left.map(_.describe)
-        (receipts, gasUsed, stateRoot, requests, accessList) = executed
-        _ <- blockValidation.validateBlockAfterExecution(block, stateRoot, receipts, gasUsed).left.map(_.toString)
-        _ <- blockExecution.validateRequestsHash(block, requests).left.map(_.describe)
-        _ <- blockExecution.validateBlockAccessList(block, accessList).left.map(_.describe)
-      yield (receipts, accessList)
-      imported match
-        case Left(error) => throw new IllegalStateException(s"block ${block.header.number} not imported: $error")
-        case Right((receipts, accessList)) =>
-          val parentWeight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
-          blockchainWriter.save(block, receipts, parentWeight.increase(block.header), saveAsBestBlock = true)
-          accessList.foreach(bal => blockchainWriter.storeBlockAccessList(block.header.hash, bal).commit())
+    loadGenesis()
+    importBlocks()
     // hive's rpc-compat sends tests/headfcu.json (engine_forkchoiceUpdatedV4) once the chain is in; it names the
     // head, safe and finalized blocks the "safe"/"finalized" vectors read.
     val forkchoice = (parse(RpcCompatNode.resource("headfcu.json")) \ "params")(0)
@@ -102,6 +76,33 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
       .applyForkChoiceState(ForkChoiceState(hash("headBlockHash"), hash("safeBlockHash"), hash("finalizedBlockHash")))
       .fold(e => throw new IllegalStateException(s"headfcu.json: $e"), identity)
     blockchainReader.getBestBlock.get
+
+  /** The genesis, by the node's loader. The reference with every state readable ([[EveryStateReadable]]) takes it from
+    * a node of its own that loaded it.
+    */
+  def loadGenesis(): Unit = this match
+    case reference: EveryStateReadable =>
+      val loaded = new RpcCompatNode
+      loaded.loadGenesis()
+      reference.startFrom(loaded)
+    case _ =>
+      GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+
+  /** Each block as the node imports a block: executed on the head, checked, and committed with its state. */
+  private def importBlocks(): Unit =
+    val execution = new HeaderTrustingBlockExecution(
+      blockchain,
+      blockchainReader,
+      blockchainWriter,
+      storagesInstance.storages.evmCodeStorage,
+      mining.blockPreparator,
+      new BlockValidation(mining, blockchainReader, blockQueue)
+    )
+    for block <- RpcCompatNode.blocks do
+      val parentWeight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
+      execution.executeAndValidateBlocks(List(block), parentWeight, adoptEachBlock = true) match
+        case (_, Some(error)) => throw new IllegalStateException(s"block ${block.header.number} not imported: $error")
+        case _                => ()
 
   lazy val forkChoiceManager: ForkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
 
@@ -125,7 +126,7 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
         testKit
           .spawn(Topic[NewPendingTransaction]("pending-tx-topic"), s"rpc-compat-topic-${java.util.UUID.randomUUID()}"),
         blockchainReader = blockchainReader,
-        stateStorage = storagesInstance.storages.stateStorage,
+        readsState = true,
         chainConfig = blockchainConfig
       ),
       s"rpc-compat-ptm-${java.util.UUID.randomUUID()}"
@@ -252,13 +253,15 @@ object RpcCompatNode:
 
   val Resources = "rpc-compat/tests/"
 
-  def resource(name: String): String =
-    val source = Source.fromResource(Resources + name)
+  def resource(name: String): String = resourceIn(Resources, name)
+
+  private def resourceIn(directory: String, name: String): String =
+    val source = Source.fromResource(directory + name)
     try source.mkString
     finally source.close()
 
-  private def resourceBytes(name: String): Array[Byte] =
-    val in = getClass.getClassLoader.getResourceAsStream(Resources + name)
+  private def resourceBytes(directory: String, name: String): Array[Byte] =
+    val in = getClass.getClassLoader.getResourceAsStream(directory + name)
     try in.readAllBytes()
     finally in.close()
 
@@ -268,8 +271,10 @@ object RpcCompatNode:
     case other      => throw new IllegalArgumentException(s"not a string or integer: $other")
 
   /** The genesis as `hive/fukuii/mapper.jq` rewrites execution-apis' geth-format `genesis.json` for fukuii. */
-  lazy val genesisJson: String =
-    val geth = parse(resource("genesis.json"))
+  lazy val genesisJson: String = genesisJsonIn(Resources)
+
+  private def genesisJsonIn(directory: String): String =
+    val geth = parse(resourceIn(directory, "genesis.json"))
     def field(name: String, default: Option[String] = None): Option[JField] =
       (geth \ name).toOption.collect { case JString(s) => s }.orElse(default).map(name -> JString(_))
     val zero32 = "0x" + "00" * 32
@@ -297,9 +302,12 @@ object RpcCompatNode:
     compact(render(JObject(fields)))
 
   /** `hive-chain.conf` with the overrides `hive/fukuii/fukuii.sh` sets from `tests/forkenv.json`. */
-  lazy val chainConfig: BlockchainConfig =
+  lazy val chainConfig: BlockchainConfig = chainConfigIn(Resources)
+
+  /** The same, from the `forkenv.json` and the `genesis.json` of another directory of the test resources. */
+  private[conformance] def chainConfigIn(directory: String): BlockchainConfig =
     val env: Map[String, String] =
-      parse(resource("forkenv.json")).asInstanceOf[JObject].obj.map { case (k, v) => k -> str(v) }.toMap
+      parse(resourceIn(directory, "forkenv.json")).asInstanceOf[JObject].obj.map { case (k, v) => k -> str(v) }.toMap
     def e(key: String): String = env(key)
     val overrides = Map(
       "chain-id" -> e("HIVE_CHAIN_ID"),
@@ -345,11 +353,13 @@ object RpcCompatNode:
         c.withValue(k, ConfigValueFactory.fromAnyRef(v))
       }
       .resolve()
-    BlockchainConfig.fromRawConfig(raw).copy(customGenesisJsonOpt = Some(genesisJson))
+    BlockchainConfig.fromRawConfig(raw).copy(customGenesisJsonOpt = Some(genesisJsonIn(directory)))
 
   /** chain.rlp: concatenated RLP blocks, decoded as `ChainImporter.decodeBlocks` does. */
-  lazy val blocks: Seq[Block] =
-    val bytes = resourceBytes("chain.rlp")
+  lazy val blocks: Seq[Block] = blocksIn(Resources)
+
+  private[conformance] def blocksIn(directory: String): Seq[Block] =
+    val bytes = resourceBytes(directory, "chain.rlp")
     Iterator
       .unfold(0)(pos => Option.when(pos < bytes.length)(nextElementIndex(bytes, pos)).map(next => ((pos, next), next)))
       .map { case (from, until) => bytes.slice(from, until).toBlock }

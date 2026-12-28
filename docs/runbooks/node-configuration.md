@@ -93,7 +93,7 @@ Later sources override earlier ones:
 
 1. **`conf/base/*.conf`** — every default, pulled in by `application.conf` / `conf/app.conf`
 2. **Network preset** (`conf/<network>.conf`) — includes `application.conf`, sets `fukuii.blockchains.network` and
-   the network's own overrides (the ETH-family presets turn the Engine API on and SNAP off, for example)
+   the network's own overrides (the ETH-family presets turn the Engine API on, for example)
 3. **Your file** — the file named by `-Dconfig.file`, when it includes a preset and sets keys after it
 4. **JVM system properties** — `-Dfukuii.<key>=<value>`, highest priority
 
@@ -570,8 +570,8 @@ The [Mining Operations](mining-operations.md) runbook covers external miners and
 fukuii {
   sync {
     # SNAP sync when true; otherwise import every block from genesis
-    # (fast sync was removed; do-fast-sync is ignored with a warning). The ETH-family presets set false:
-    # those chains follow the consensus client.
+    # (fast sync was removed; do-fast-sync is ignored with a warning). True on every live network;
+    # false on ephemery, gorgoroth and hive, whose chains a node may have to build from block 1.
     do-snap-sync = true
 
     # How often to refresh the list of peers to sync from
@@ -585,7 +585,7 @@ fukuii {
     snap-sync.pivot-block-offset = 64
   }
 
-  # State pruning: basic (default), archive, inmemory. Changing it needs a fresh database.
+  # State kept: basic (default, the last blocks) or archive (every block from where its history begins).
   pruning.mode = "basic"
 
   # History expiry: which bodies and receipts to keep ("none" keeps everything). A prune is one-way.
@@ -785,15 +785,27 @@ Fukuii includes CLI utilities accessible via the `cli` subcommand. For help on a
 ```
 Generates a new random private key for use with Ethereum accounts.
 
+**Secrets: from a file or standard input, not the command line.** A private key or a passphrase typed as an
+argument stays in the shell's history, and every user of the machine can read it in the process list while the command
+runs. `derive-address` and `encrypt-key` read the key from `--key-file <path>`, and `encrypt-key` reads the passphrase
+from `--passphrase-file <path>`; in both, the path `-` means standard input, and the first line of the file is the
+secret. An empty first line is refused: leave `--passphrase-file` out for a key with no passphrase. The argument forms (`<private-key-hex>`, `--passphrase`, `generate-allocs --key`) still work and print a
+warning on standard error.
+
+Every command prints its result on standard output and nothing else, so it can be redirected to a file or piped. A
+usage error goes to standard error with exit code 2.
+
 **Derive Address from Private Key**:
 ```bash
-./bin/fukuii cli derive-address <private-key-hex>
+./bin/fukuii cli derive-address --key-file <path>
 ```
-Derives the Ethereum address from a given private key (without 0x prefix).
+Derives the Ethereum address from a private key (hex, without 0x prefix).
 
 Example:
 ```bash
-./bin/fukuii cli derive-address 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0
+./bin/fukuii cli derive-address --key-file ./account.key
+# or, with the key from another program:
+some-secret-store get account-key | ./bin/fukuii cli derive-address --key-file -
 ```
 
 **Generate Key Pairs**:
@@ -809,13 +821,14 @@ Example:
 
 **Encrypt Private Key**:
 ```bash
-./bin/fukuii cli encrypt-key <private-key-hex> [--passphrase <passphrase>]
+./bin/fukuii cli encrypt-key --key-file <path> [--passphrase-file <path>]
 ```
-Encrypts a private key with an optional passphrase, producing JSON keystore format.
+Encrypts a private key with an optional passphrase, producing JSON keystore format (Web3 Secret Storage version 3,
+the only version the keystore reads).
 
 Example:
 ```bash
-./bin/fukuii cli encrypt-key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --passphrase mypassword
+(umask 077 && ./bin/fukuii cli encrypt-key --key-file ./account.key --passphrase-file ./account.pass > ./account.json)
 ```
 
 **Generate Genesis Allocs**:
@@ -823,10 +836,11 @@ Example:
 ./bin/fukuii cli generate-allocs [--key <private-key>]... [--address <address>]... --balance <amount>
 ```
 Generates genesis allocation JSON for creating private networks. You can specify multiple keys and addresses.
+Prefer `--address`: an allocation needs only the address, and `--key` puts a private key on the command line.
 
 Example:
 ```bash
-./bin/fukuii cli generate-allocs --key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --balance 1000000000000000000000
+./bin/fukuii cli generate-allocs --address c28e15ebdcbb0bdcb281d9d5084182c9c66d5d12 --balance 1000000000000000000000
 ```
 
 **State Fault Injection** (test nodes only, node stopped):
@@ -1066,8 +1080,8 @@ validators and consensus (`conf/testmode.conf`).
 | Engine API | `fukuii.network.engine-api.enabled` / `.port` | ETH presets: `true` / `8551` | Consensus client endpoint |
 | Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum outgoing peers |
 | Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum outgoing peers |
-| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (ETH presets: `false`) | Initial sync strategy |
-| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive`, `inmemory` |
+| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (Ephemery, Gorgoroth: `false`) | Initial sync strategy |
+| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive` |
 | Metrics | `fukuii.metrics.enabled` / `.port` | `false` / `13798` | Prometheus endpoint |
 | Log Level | `logging.logs-level` | `ERROR` | `ERROR`, `WARN`, `INFO`, `DEBUG` |
 | Mining Enabled | `fukuii.mining.mining-enabled` | `false` | Enable mining (ETC) |

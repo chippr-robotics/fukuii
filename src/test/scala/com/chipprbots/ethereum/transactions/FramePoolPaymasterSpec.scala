@@ -20,7 +20,6 @@ import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
@@ -138,14 +137,14 @@ class FramePoolPaymasterSpec
       unpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds
   ):
     given BlockchainConfig = bogota
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
 
     private def blockOver(s: State, number: BigInt, ts: Long): Block =
       s.values.foreach { case (account, c) => c.foreach(codeStorage.put(account.codeHash.value, _).commit()) }
       val root = s
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+          MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
             Account.accountSerializer
           )
@@ -158,7 +157,7 @@ class FramePoolPaymasterSpec
       )
 
     @volatile private var best: Block = blockOver(state, ethHead.number.value, headTs)
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
     val simulator = new FramePrefixSimulator(reader, codeStorage)
@@ -172,7 +171,7 @@ class FramePoolPaymasterSpec
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
-        stateStorage = stateStorage,
+        readsState = true,
         chainConfig = bogota,
         metrics = metrics,
         codeByHash = hash => codeStorage.get(hash.value),

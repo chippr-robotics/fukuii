@@ -25,7 +25,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.*
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.mpt.HexPrefix
@@ -33,10 +32,8 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
-/** Regression coverage for SNAP state healing under the Path storage scheme: after a re-peg, only the nodes whose
-  * content changed may be re-fetched.
+/** Regression coverage for SNAP state healing: after a re-peg, only the nodes whose content changed may be re-fetched.
   *
   * Bug (live Platåberget soak): `TrieNodeHealingCoordinator.isNodeInStorage` could verify only the walk ROOT under the
   * Path scheme (it always read the empty account path), and the inline child discovery / frontier-rebuild walk looked
@@ -50,9 +47,8 @@ import com.chipprbots.ethereum.testing.TestMptStorage
   *
   * Method: spawn a REAL coordinator over a REAL `PathNodeStorage` (temp RocksDB) and let a serving fake peer answer its
   * `GetTrieNodes` from the new trie, recording every request. The requested pathset is the only external signal for
-  * "was this node treated as present or absent", and it is asserted on exactly. The pre-fix code fails the Path tests
-  * below on the round that follows the root (it asks for every child, changed or not); the Hash-scheme parity test
-  * passes before and after.
+  * "was this node treated as present or absent", and it is asserted on exactly. The pre-fix code fails the tests below
+  * on the round that follows the root (it asks for every child, changed or not).
   */
 class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike with Matchers:
 
@@ -104,9 +100,7 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   private def healAgainst(
       served: Map[Seq[ByteString], ByteString],
       initialRoot: ByteString,
-      storageScheme: StorageScheme,
-      pathNodeStorage: Option[PathNodeStorage],
-      mptStorage: MptStorage
+      pathNodeStorage: PathNodeStorage
   )(trigger: ActorRef[TrieNodeHealingCoordinator.Command] => Unit): List[Seq[Seq[ByteString]]] =
     val pool = Executors.newSingleThreadExecutor()
     val ec = ExecutionContext.fromExecutorService(pool)
@@ -131,12 +125,10 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       stateRoot = initialRoot,
       networkPeerManager = peerManager,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = mptStorage,
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ec),
-      storageScheme = storageScheme,
-      pathNodeStorageOpt = pathNodeStorage,
+      pathNodeStorageOpt = Some(pathNodeStorage),
       movingRootDeltaHeal = true
     )
     coordinatorRef.set(coordinator)
@@ -154,9 +146,7 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
   private def pathsets(nodes: Seq[Placed]): Set[Seq[ByteString]] = nodes.map(_.pathset).toSet
 
-  // ── Path scheme ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-  "SNAP state healing under the Path storage scheme" should
+  "SNAP state healing" should
     "re-fetch only the changed spine after a re-peg, never a node the old root already placed correctly" taggedAs UnitTest in {
       val oldTrie = accountTrieOld()
       val newTrie = accountTrieNew()
@@ -168,9 +158,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
         seedPath(pns, oldTrie.nodes) // every node healed against the OLD root, each at its own path
 
         val requests =
-          healAgainst(newTrie.served, oldTrie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-            coordinator =>
-              coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash) // the re-peg
+          healAgainst(newTrie.served, oldTrie.root.hash, pns) { coordinator =>
+            coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash) // the re-peg
           }
 
         // Round by round, top-down along the changed spine — one request each, containing ONLY the changed node. The
@@ -204,8 +193,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       readAtPath(pns, newTrie("leafX2")) shouldBe None
 
       val requests =
-        healAgainst(newTrie.served, oldTrie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-          coordinator => coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
+        healAgainst(newTrie.served, oldTrie.root.hash, pns) { coordinator =>
+          coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
         }
 
       requests.map(_.toSet) shouldBe List(
@@ -235,8 +224,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       seedPath(pns, oldTrie.nodes)
 
       val requests =
-        healAgainst(newTrie.served, oldTrie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-          coordinator => coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
+        healAgainst(newTrie.served, oldTrie.root.hash, pns) { coordinator =>
+          coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
         }
 
       requests.map(_.toSet) shouldBe List(
@@ -259,8 +248,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
       // FIX-BUG2-PIVOT branch: new root present ⇒ verification walk over the local trie. Path-keyed, it finds every node.
       val requests =
-        healAgainst(newTrie.served, oldTrie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-          coordinator => coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
+        healAgainst(newTrie.served, oldTrie.root.hash, pns) { coordinator =>
+          coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
         }
 
       requests shouldBe empty
@@ -274,8 +263,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       seedPath(pns, trie.nodes)
 
       // HEAL-RESTART: root present ⇒ frontier-rebuild walk. It must read the trie path-keyed and find nothing missing.
-      val requests = healAgainst(trie.served, trie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-        coordinator => coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
+      val requests = healAgainst(trie.served, trie.root.hash, pns) { coordinator =>
+        coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       }
 
       requests shouldBe empty
@@ -289,8 +278,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       seedPath(pns, trie.nodes)
       pns.deleteAccountNode(trie("leafX2").nibbles) // one hole, deep in the trie, behind an extension
 
-      val requests = healAgainst(trie.served, trie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-        coordinator => coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
+      val requests = healAgainst(trie.served, trie.root.hash, pns) { coordinator =>
+        coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       }
 
       requests.map(_.toSet) shouldBe List(Set(trie("leafX2").pathset))
@@ -308,8 +297,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
       // A walk that de-dups by hash marks S seen at (A0, []) and never looks at (A1, []): it finds nothing missing and
       // declares the trie complete over a hole. Keyed by location, it finds exactly the missing copy.
-      val requests = healAgainst(trie.served, trie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-        coordinator => coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
+      val requests = healAgainst(trie.served, trie.root.hash, pns) { coordinator =>
+        coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       }
 
       requests.map(_.toSet) shouldBe List(Set(trie("s1").pathset))
@@ -323,8 +312,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       // BOTH accounts' copies of the identical storage root are missing: one hash, two locations.
       seedPath(pns, trie.nodes.filterNot(n => n.label == "s0" || n.label == "s1"))
 
-      val requests = healAgainst(trie.served, trie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-        coordinator => coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
+      val requests = healAgainst(trie.served, trie.root.hash, pns) { coordinator =>
+        coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       }
 
       // The queue dedups by hash, so one location is requested and the node is written at both (path aliases).
@@ -339,8 +328,8 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     withPathStorage { pns =>
       seedPath(pns, trie.nodes.filterNot(n => n.label == "s0" || n.label == "s1"))
 
-      val requests = healAgainst(trie.served, trie.root.hash, StorageScheme.Path, Some(pns), new TestMptStorage()) {
-        coordinator => coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
+      val requests = healAgainst(trie.served, trie.root.hash, pns) { coordinator =>
+        coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       }
 
       // The queue dedups by hash, so exactly ONE location is requested; the node is written at BOTH. Without the
@@ -359,32 +348,11 @@ class PathHealPresenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
         stateRoot = trie.root.hash,
         networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = new TestMptStorage(),
         batchSize = 16,
         snapSyncController = controller.ref,
-        storageScheme = StorageScheme.Path,
         pathNodeStorageOpt = Some(pns)
       )
       coordinator ! TrieNodeHealingCoordinator.HealingForceComplete
       controller.expectMessage(SNAPSyncController.StateHealingAbandoned)
     }
   }
-
-  // ── Hash scheme (ETC): unchanged ─────────────────────────────────────────────────────────────────────────────────
-
-  "SNAP state healing under the Hash storage scheme" should
-    "still fetch only the changed nodes after a re-peg (behaviour unchanged by the Path fix)" taggedAs UnitTest in {
-      val oldTrie = accountTrieOld()
-      val newTrie = accountTrieNew()
-      val storage = new TestMptStorage()
-      seedHash(storage, oldTrie.nodes) // content-addressed: position is irrelevant
-
-      val requests = healAgainst(newTrie.served, oldTrie.root.hash, StorageScheme.Hash, None, storage) { coordinator =>
-        coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
-      }
-
-      // Hash-scheme healing buffers its writes and flushes them asynchronously, so a node can legitimately be requested
-      // a second time if a verification pass starts before its flush lands. That is independent of presence checking;
-      // what must hold — and held before the Path fix — is that the SET of requested paths is exactly the changed nodes.
-      requests.flatten.toSet shouldBe pathsets(newTrie.changedFrom(oldTrie))
-    }

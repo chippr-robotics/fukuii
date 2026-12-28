@@ -1,0 +1,147 @@
+{
+  "config": {
+    "chainId": 1149,
+    "homesteadBlock": 0,
+    "eip150Block": 0,
+    "eip155Block": 0,
+    "eip158Block": 0,
+    "byzantiumBlock": 0,
+    "constantinopleBlock": 0,
+    "petersburgBlock": 0,
+    "istanbulBlock": 0,
+    "muirGlacierBlock": 0,
+    "berlinBlock": 0,
+    "londonBlock": 1000000000000,
+    "arrowGlacierBlock": 1000000000000,
+    "grayGlacierBlock": 1000000000000,
+    "mergeNetsplitBlock": 1000000000000,
+    "shanghaiTime": 1000000000000,
+    "cancunTime": 1000000000000,
+    "pragueTime": 1000000000000,
+    "osakaTime": 1000000000000,
+    "bpo1Time": 1000000000000,
+    "bpo2Time": 1000000000000,
+    "amsterdamTime": 1000000000000,
+    "terminalTotalDifficulty": 1000000000000000000000000,
+    "depositContractAddress": "0x0000000000000000000000000000000000000000",
+    "ethash": {},
+    "blobSchedule": {
+      "cancun": {
+        "target": 3,
+        "max": 6,
+        "baseFeeUpdateFraction": 3338477
+      },
+      "prague": {
+        "target": 6,
+        "max": 9,
+        "baseFeeUpdateFraction": 5007716
+      },
+      "bpo1": {
+        "target": 10,
+        "max": 15,
+        "baseFeeUpdateFraction": 8346193
+      },
+      "bpo2": {
+        "target": 14,
+        "max": 21,
+        "baseFeeUpdateFraction": 11684671
+      }
+    }
+  },
+  "nonce": "0x0",
+  "timestamp": "0x0",
+  "extraData": "0x68697665636861696e",
+  "gasLimit": "0x5f5e100",
+  "difficulty": "0x20000",
+  "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "coinbase": "0x0000000000000000000000000000000000000000",
+  "alloc": {
+    "4e59b44847b379578588920ca78fbf26c0b4956c": {
+      "code": "0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3",
+      "balance": "0x0",
+      "nonce": "0x1"
+    },
+    "d7a681378321f472adffb9fdded2712f677e0ba9": {
+      "balance": "0xc097ce7bc90715b34b9f1000000000"
+    },
+    "acc0000000000000000000000000000001000003": {
+      "balance": "0x3e9"
+    },
+    "acc0000000000000000000000000000002000006": {
+      "balance": "0x3ea"
+    },
+    "acc0000000000000000000000000000003000009": {
+      "balance": "0x3eb"
+    },
+    "acc000000000000000000000000000000400000c": {
+      "balance": "0x3ec"
+    },
+    "acc000000000000000000000000000000500000f": {
+      "balance": "0x3ed"
+    },
+    "acc0000000000000000000000000000006000012": {
+      "balance": "0x3ee"
+    },
+    "acc0000000000000000000000000000007000015": {
+      "balance": "0x3ef"
+    },
+    "acc0000000000000000000000000000008000018": {
+      "balance": "0x3f0"
+    },
+    "acc000000000000000000000000000000900001b": {
+      "balance": "0x3f1"
+    },
+    "acc000000000000000000000000000000a00001e": {
+      "balance": "0x3f2"
+    },
+    "acc000000000000000000000000000000b000021": {
+      "balance": "0x3f3"
+    },
+    "acc000000000000000000000000000000c000024": {
+      "balance": "0x3f4"
+    },
+    "acc000000000000000000000000000000d000027": {
+      "balance": "0x3f5"
+    },
+    "acc000000000000000000000000000000e00002a": {
+      "balance": "0x3f6"
+    },
+    "acc000000000000000000000000000000f00002d": {
+      "balance": "0x3f7"
+    },
+    "acc0000000000000000000000000000010000030": {
+      "balance": "0x3f8"
+    },
+    "acc0000000000000000000000000000011000033": {
+      "balance": "0x3f9"
+    },
+    "acc0000000000000000000000000000012000036": {
+      "balance": "0x3fa"
+    },
+    "acc0000000000000000000000000000013000039": {
+      "balance": "0x3fb"
+    },
+    "acc000000000000000000000000000001400003c": {
+      "balance": "0x3fc"
+    },
+    "acc000000000000000000000000000001500003f": {
+      "balance": "0x3fd"
+    },
+    "acc0000000000000000000000000000016000042": {
+      "balance": "0x3fe"
+    },
+    "acc0000000000000000000000000000017000045": {
+      "balance": "0x3ff"
+    },
+    "acc0000000000000000000000000000018000048": {
+      "balance": "0x400"
+    }
+  },
+  "number": "0x0",
+  "gasUsed": "0x0",
+  "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "baseFeePerGas": null,
+  "excessBlobGas": null,
+  "blobGasUsed": null,
+  "slotNumber": null
+}

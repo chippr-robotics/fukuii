@@ -345,6 +345,11 @@ object SignedTransaction:
   def releaseSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
     recoveries.release(bodies)
 
+  /** Forgets the senders of `bodies`, prewarmed or recovered: for a test that must see them recovered again (B-1092).
+    */
+  private[ethereum] def forgetSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.forget(bodies)
+
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
     * Extract pre-eip 155 payload to sign for legacy transaction
@@ -763,8 +768,9 @@ object SignedTransactionWithSender:
     * rule.
     *
     * Known limitation, deliberately not changed here because it is pre-Amsterdam behaviour: a block's transactions are
-    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet today) a pre-Prague
-    * block's transaction below EIP-7623's floor is dropped from the replay.
+    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet until B-1089
+    * scheduled it; no shipped chain now) a pre-Prague block's transaction below EIP-7623's floor is dropped from the
+    * replay.
     */
   private[domain] def latestConfiguredForkRules(implicit blockchainConfig: BlockchainConfig): StatelessRules =
     if blockchainConfig.networkType == NetworkType.ETH then

@@ -105,7 +105,7 @@ class AmsterdamStateGasReservoirSpec extends AnyFlatSpec with Matchers with Amst
       // reservoir it was built with; overriding one without the other would leave the frame with a
       // baseline of 0 and make every rollback assertion below measure the wrong thing.
       .copy(stateGasReservoir = reservoir, startGas = gas, stateGasBaselineOverride = Some(reservoir))
-    ProgramState(new VMImpl, ctx, ExecEnv(ctx, EmitCode, Emit)).copy(gas = gas)
+    ProgramState(new VMImpl, ctx, ExecEnv(ctx, EmitCode, Emit)).copy(gas = ProgramState.frameGas(gas))
 
   "a state charge" should "draw from the reservoir first and leave gas_left untouched" taggedAs (VMTest) in {
     val charged = frame(reservoir = 100000, gas = 50000).chargeStateGas(97920)

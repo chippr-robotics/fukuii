@@ -14,21 +14,21 @@ import scala.collection.mutable
   * the write has returned). A parent's count goes down when a child's whole subtree is committed, never when the child
   * merely arrives (forge N5): a held child keeps its parent held.
   *
-  * '''Identity.''' An entry is one node at one place: under the Hash scheme the node hash (its request key), under the
-  * Path scheme its position key followed by its hash ([[idOf]]). Parent edges, in the request book and here, name the
-  * parent by this id, so an edge from a node that has since been dropped (a position filled again with another node,
-  * beacon N7) names no live entry and decrements nothing. [[heldAt]] finds the node held at a position.
+  * '''Identity.''' An entry is one node at one place: its position key followed by its hash ([[idOf]]). Parent edges,
+  * in the request book and here, name the parent by this id, so an edge from a node that has since been dropped (a
+  * position filled again with another node, beacon N7) names no live entry and decrements nothing. [[heldAt]] finds the
+  * node held at a position.
   *
   * '''Two phases, nothing lost on a failed write (#1549).''' [[planCommit]] works out what to write without changing
   * anything; [[applyCommit]] releases the committed entries and applies the decrements, and is called only after the
   * write has returned. A write that throws leaves every entry, and the pending deletes, exactly as they were: the next
   * commit retries them.
   *
-  * '''Pending deletes (Path, FR-008).''' Positions found stale while discovering children (a child position holding
-  * another node's bytes, the positions inside an extension's key, a parentless node's own position) are deleted in the
-  * next commit write, before any later write at those positions can land, as geth's `syncMemBatch` orders a `delNode`
-  * before the node later written there. They are not deferred to the parent's commit: by then the child has been
-  * written at its position, and the delete would remove it.
+  * '''Pending deletes (FR-008).''' Positions found stale while discovering children (a child position holding another
+  * node's bytes, the positions inside an extension's key, a parentless node's own position) are deleted in the next
+  * commit write, before any later write at those positions can land, as geth's `syncMemBatch` orders a `delNode` before
+  * the node later written there. They are not deferred to the parent's commit: by then the child has been written at
+  * its position, and the delete would remove it.
   *
   * '''Code (spec 022 D4, geth `AddCodeEntry`).''' An account leaf whose bytecode is not in the code store waits on it:
   * one more outstanding count, closed by [[codeArrived]] only once the bytecode coordinator has written it. So a leaf
@@ -69,7 +69,7 @@ final class HeldNodeSet:
 
   def contains(id: ByteString): Boolean = entries.contains(id)
 
-  /** The entry held at `request`'s key (a position under Path, the node under Hash), whatever node it is. */
+  /** The entry held at `request`'s key (a position), whatever node it is. */
   def heldAt(key: ByteString): Option[Entry] = byKey.get(key).flatMap(entries.get)
 
   /** Hold `request`'s node, `node`, waiting on `outstanding` child edges, and on `code` when its bytecode is missing,
@@ -255,11 +255,8 @@ object HeldNodeSet:
   def pausesNewSubtrees(held: Boolean, bytes: Long, limit: Long, canFree: Boolean): Boolean =
     held && bytes >= limit && canFree
 
-  /** The id of `request`'s node: its key under the Hash scheme (the node hash), its position key followed by its hash
-    * under the Path scheme.
-    */
-  def idOf(request: HealRequest): ByteString =
-    if request.positional then request.key ++ request.hash else request.key
+  /** The id of `request`'s node: its position key followed by its hash. */
+  def idOf(request: HealRequest): ByteString = request.key ++ request.hash
 
   /** What a held account leaf waits on besides its children: the bytecode `codeHash` of `account` (empty when the
     * leaf's position does not give a full 64-nibble account hash).

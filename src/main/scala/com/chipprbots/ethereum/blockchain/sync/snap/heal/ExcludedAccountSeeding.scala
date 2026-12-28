@@ -29,13 +29,11 @@ import com.chipprbots.ethereum.mpt.NullNode
   *   - the lookup hits a node that is not stored: that node is a seed. On a datadir that keeps the invariant it is
   *     already being healed (the seed joins its request); on one that does not, it is what no discovery would reach;
   *   - the account's storage root or code is absent: a seed, or a code hash to fetch;
-  *   - both are present: the entry leaves the set (under Path "present" means right hash at the right position, and by
-  *     the invariant a present node's subtree is complete; under Hash with `pruning.mode = inmemory` a node read as
-  *     present may be only in the node cache, so a crash can take it back after the entry is gone: one of the reasons
-  *     the walk stays there, T051 and T052).
+  *   - both are present: the entry leaves the set ("present" means right hash at the right position, and by the
+  *     invariant a present node's subtree is complete).
   *
-  * A dormant entry a later root brings back counts again, with its seeds, but gets no Path position delete: those run
-  * only at heal start ([[deleteAccountPositions]]). That costs the structural guarantee for that account, not the
+  * A dormant entry a later root brings back counts again, with its seeds, but gets no position delete: those run only
+  * at heal start ([[deleteAccountPositions]]). That costs the structural guarantee for that account, not the
   * resolution.
   *
   * A code-only entry has no account to look up (the bytecode download knows only the hash): it leaves when the code is

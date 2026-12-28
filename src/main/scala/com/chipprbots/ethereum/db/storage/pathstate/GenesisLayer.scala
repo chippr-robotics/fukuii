@@ -19,4 +19,4 @@ final class GenesisLayer private[pathstate] ():
   private[pathstate] val changes = new StagedChanges
 
   /** The storage the genesis tries are built on. */
-  val storage: MptStorage = PathMptStorage.staged(StateView.ofNothing, changes)
+  val storage: MptStorage = PathMptStorage.staged(StateView.ofNothing, changes, None)

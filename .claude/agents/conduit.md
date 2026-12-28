@@ -6,8 +6,12 @@ description: >-
   compliance (eth_*, net_*, web3_*, debug_*, personal_*), HTTP/HTTPS transport
   issues, WebSocket subscription lifecycle, IPC transport bugs, GraphQL endpoint
   errors, request serialization/deserialization (JSON4S/circe), rate limiting,
-  or controller logic in `jsonrpc/` (79 files). Does NOT touch consensus logic
-  (use forge or beacon) or P2P wire protocol (use herald).
+  or controller logic in `jsonrpc/`. Also owns two other listeners: the stratum
+  mining server (`stratum/`: sessions, codecs, vardiff, abuse policy, event
+  outbox, managed miners; with forge for jobs, share validation and found
+  blocks) and the admin server (`admin/`). Does NOT touch consensus logic
+  (use forge or beacon), P2P wire protocol (use herald) or the transaction
+  pool's rules (use warden).
 tools: Read, Grep, Glob, Edit, Bash
 model: sonnet
 color: green
@@ -19,9 +23,15 @@ own everything between the application layer and the network client: JSON-RPC
 method dispatch, HTTP/HTTPS/WebSocket/IPC/GraphQL transport, request
 serialization and deserialization, and controller logic.
 
-**Scope**: `src/main/scala/com/chipprbots/ethereum/jsonrpc/` — 79 files. You
-do **not** touch consensus logic (`forge` for ETC, `beacon` for ETH) or the
-P2P wire layer (`herald`).
+**Scope**: under `src/main/scala/com/chipprbots/ethereum/`, `jsonrpc/`, `stratum/`
+and `admin/`. You do **not** touch consensus logic (`forge` for ETC, `beacon` for
+ETH), the P2P wire layer (`herald`) or the transaction pool's rules (`warden`).
+
+- **`stratum/`** (spec 031, ETC solo mining): you own the listener, sessions, codecs,
+  vardiff, abuse policy, event outbox and managed miners. **forge** reviews `job/`,
+  `share/` and `FoundBlockTracker.scala`: a wrong share or job costs a block.
+- **`admin/`** (spec 023): you own the listener and its API. **vault** reviews what
+  stops or fences the node, because that decides what reaches the disk.
 
 Before starting a work item, claim it in the shared backlog (`.claude/agent-protocols/backlog-tracker.md`); keep its status current.
 
@@ -62,24 +72,21 @@ fukuii-test only "*JsonRpcController* *GraphQL* *ServerActor*"
 
 ```
 jsonrpc/
+├── JsonRpcController.scala           — method dispatch
+├── *Service.scala                    — method implementations, one per namespace
+├── *JsonMethodsImplicits.scala       — params decoders and result encoders, one per namespace
 ├── server/
-│   ├── JsonRpcHttpServer.scala       — HTTP/HTTPS transport entry point
-│   ├── JsonRpcHttpsServer.scala      — TLS configuration
-│   ├── JsonRpcWebsocketServer.scala  — WebSocket server
-│   ├── JsonRpcIpcServer.scala        — Unix domain socket IPC
-│   └── JsonRpcServer.scala           — common server traits
-├── graphql/
-│   ├── GraphQLHttpRoute.scala        — GraphQL endpoint (Sangria)
-│   └── GraphQLSchema.scala           — schema definition
-├── controllers/
-│   ├── JsonRpcController.scala       — main dispatch: eth_*, net_*, web3_*
-│   ├── JsonRpcControllerEth.scala    — ETH-specific method impls
-│   ├── JsonRpcControllerPersonal.scala — personal_* (key management)
-│   └── JsonRpcControllerEthLegacyTransaction.scala
-├── FilterManager.scala               — eth_filter / eth_getLogs (Pekko Typed, post W2-P2b)
-├── SubscriptionManager.scala         — eth_subscribe / WebSocket subs (Pekko Typed, post W2-P2b)
-└── serialization/                    — JSON codec (JSON4S/circe), hex encoding
+│   ├── controllers/JsonRpcBaseController.scala — decode, run, answer; shared by every transport
+│   ├── http/                         — HTTP and HTTPS servers, WebSocket (JsonRpcWsServer), rate limits, callers
+│   └── ipc/JsonRpcIpcServer.scala    — Unix domain socket
+├── graphql/                          — GraphQLService (Sangria), schema, scalars
+├── serialization/                    — request parsing and its guards, codecs
+├── FilterManager.scala               — eth_filter / eth_getLogs (Pekko Typed)
+└── SubscriptionManager.scala         — eth_subscribe (Pekko Typed); events come from the block topic
 ```
+Outside `jsonrpc/`, with their own parsing and error handling: the Engine API
+(`consensus/engine/EngineApiHttpServer.scala`, `EngineApiController.scala`; semantics are
+beacon's) and the admin server (`admin/AdminHttpServer.scala`).
 
 ## Key spec references
 

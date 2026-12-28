@@ -131,6 +131,11 @@ object JobManager:
   /** A job for a coinbase the watcher watches. */
   final case class JobIssued(job: Job) extends JobEvent
 
+  /** The jobs sent are no work any more, and none follows for now: this node waits for its operator on a chain that is
+    * not the one to follow (B-1149). A share for one is answered stale. The next [[JobIssued]] says that it is over.
+    */
+  case object Withdrawn extends JobEvent
+
   /** The watch of `coinbase` is refused: the cap of solo coinbases on this head is reached. */
   final case class Refused(coinbase: Address, reason: String) extends JobEvent
 
@@ -191,6 +196,9 @@ object JobManager:
     *   the clock of a job's issue time
     * @param onIssued
     *   told of every job issued, on the actor's thread: `pool_status`' current job (S7). Must not block
+    * @param held
+    *   whether this node waits for its operator on a chain that is not the one to follow (an archive, B-1149): read at
+    *   each tick, and before a job is built, issued or found for a share. Cheap
     */
   def apply(
       settings: Settings,
@@ -206,7 +214,8 @@ object JobManager:
       now: () => Instant = () => Instant.now(),
       newPool: Option[() => ExecutorService] = None,
       restartBackoff: FiniteDuration = 1.second,
-      onIssued: Job => Unit = _ => ()
+      onIssued: Job => Unit = _ => (),
+      held: () => Boolean = () => false
   ): Behavior[Command] =
     val makePool = newPool.getOrElse(() => buildPool(settings.config.buildParallelism))
     Behaviors.setup[Command] { _ =>
@@ -233,7 +242,8 @@ object JobManager:
               runtime,
               nanoTime,
               now,
-              onIssued
+              onIssued,
+              held
             ).start()
           }
         })
@@ -258,6 +268,9 @@ object JobManager:
     var firstGeneration: Option[Long] = None
 
   private val RecommitKey = "recommit"
+
+  // why no template is built while the node is held (B-1149)
+  private val Held = "this archive waits for its operator"
 
   /** The fixed pool the templates are built on: `threads` daemon threads, apart from the compute pool block import
     * shares (B-660) and from the blocking pool, so that no number of coinbases builds more than `threads` at once. The
@@ -289,7 +302,8 @@ final private class JobManager(
     runtime: IORuntime,
     nanoTime: () => Long,
     now: () => Instant,
-    onIssued: Job => Unit
+    onIssued: Job => Unit,
+    held: () => Boolean
 ):
   import JobManager.*
 
@@ -410,6 +424,7 @@ final private class JobManager(
           txSeq += 1
           Behaviors.same
         case RecommitTick =>
+          withdrawIfHeld(): Unit
           // while the node syncs, the head waits for its inputs, not for each block the sync imports
           (if head.exists(_.refused) then None else missedHead()) match
             case Some(best) => newHead(best)
@@ -473,6 +488,24 @@ final private class JobManager(
 
   // ── heads and rounds ──────────────────────────────────────────────────────
 
+  // the jobs issued on a head are withdrawn while the node is held; each round begun meanwhile is refused as the node
+  // syncing is, and tried again at every tick, so the jobs come back with the first tick after it, on the same head too
+  private var withdrawn = false
+
+  private def withdrawIfHeld(): Boolean =
+    val now = held()
+    if now && !withdrawn then
+      log.warn("Stratum jobs withdrawn: this archive waits for its operator, see [STATE-HOLD]")
+      registry.clear()
+      watchers.values.flatten.toSet.foreach((ref: ActorRef[JobEvent]) => ref ! Withdrawn)
+      withdrawn = true
+      // a new generation: what is being built for the last one is dropped as it comes
+      head.foreach(state => newHead(state.block))
+    else if !now && withdrawn then
+      withdrawn = false
+      log.info("Stratum jobs are built again: this archive waits for its operator no longer")
+    now
+
   private def newHead(block: Block): Unit =
     head.foreach(state => overtaken(state, block))
     head.foreach(cancelBuilds)
@@ -519,9 +552,11 @@ final private class JobManager(
     ()
 
   private def inputsReady(generation: Long, round: Int, mark: Long, result: Try[Either[String, RoundInputs]]): Unit =
+    // the sync status the source reads may be a second old: a round is not begun on it while the node is held
+    val read = if withdrawIfHeld() then Success(Left(Held)) else result
     current(generation, round).foreach { state =>
       state.reading = false
-      result match
+      read match
         case Success(Right(inputs)) =>
           state.refused = false
           state.inputs = Some(inputs)
@@ -575,6 +610,7 @@ final private class JobManager(
         state.inFlight.update(coinbase, cancel)
 
   private def buildDone(generation: Long, coinbase: Address, result: Try[Either[String, BuiltTemplate]]): Unit =
+    withdrawIfHeld(): Unit // which begins a new generation
     head.filter(_.generation == generation).foreach { state =>
       state.inFlight.remove(coinbase)
       val pool = poolCoinbase().contains(coinbase)
@@ -667,6 +703,7 @@ final private class JobManager(
     )
 
   private def lookup(id: JobId): LookupResult =
+    withdrawIfHeld(): Unit
     registry.get(id) match
       case Some(job) => Found(job)
       case None =>
@@ -677,6 +714,7 @@ final private class JobManager(
   // ── watchers ──────────────────────────────────────────────────────────────
 
   private def watch(coinbase: Address, replyTo: ActorRef[JobEvent]): Unit =
+    withdrawIfHeld(): Unit
     if !watchers.values.exists(_.contains(replyTo)) then ctx.watchWith(replyTo, WatcherGone(replyTo))
     watchers.update(coinbase, watchers.getOrElse(coinbase, Set.empty) + replyTo)
     cache.latest(coinbase) match

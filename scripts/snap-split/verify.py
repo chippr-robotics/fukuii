@@ -1265,8 +1265,7 @@ TOTAL_KEY = "storage_refs.total"
 
 # The actor and protocol types on staging whose names contain `Storage`/`Store` but are not stores (enumerated
 # 2026-10-11 from the class/object/trait definitions in src/main). Nothing else is exempt: a `FooStorageWorker` or an
-# `ImmutableStorageActor` is flagged by Rule 1 and counted by STORAGE_REF_RE. `StorageRecoveryActor` (blockchain/sync)
-# is deliberately not listed: it does storage recovery, and no module file references it today. Adding a name here is a
+# `ImmutableStorageActor` is flagged by Rule 1 and counted by STORAGE_REF_RE. Adding a name here is a
 # reviewed tooling change.
 STORAGE_NAME_ALLOW = frozenset({
     "StorageRangeCoordinator",     # actors/: the storage-ranges phase coordinator (its `.Command` protocol)
@@ -1328,7 +1327,7 @@ STORAGE_NAME_ALLOW_V2 = STORAGE_NAME_ALLOW | frozenset({
     "maxConcurrentStorageAccounts",  # SNAPSyncConfig / coordinator `Int` settings
     "maxPendingStorageTasks",
     "evaluateStorageTail",         # StagnationPolicy pure decision
-    "sampledStorageRoots",         # PathToHashExporter result field (an Int)
+    "sampledStorageRoots",         # PathHandoffSample result field (an Int; the exporter had it before spec 018 C8a)
 })
 STORAGE_REF_RE_V2 = re.compile(STORAGE_REF_RE.pattern + r"|\bstorageDone\b")
 
@@ -2598,7 +2597,7 @@ def member_blocks(text: str, trait: str, name: str) -> list[tuple[set[int], str]
 #     # adopts: StateIngest <Unit>
 # on a refactor/snap-016-* commit selects this check. <Unit> is a coordinator (ByteCodeCoordinator, AccountRange...,
 # StorageRange..., TrieNodeHealing...) or `RecoveryActors` (user decision D-T060-2: SyncController builds one
-# `StateIngest` and hands it to BytecodeRecoveryActor and StorageRecoveryActor). The commit is either the slice's
+# `StateIngest` and hands it to BytecodeRecoveryActor). The commit is either the slice's
 # narrowing commit (step 6 then runs inside this check, see below) or a standalone commit (no move, no narrowing).
 #
 # Every changed src/main .scala file must belong to the unit, and changes only as follows (token level: comments,
@@ -2631,8 +2630,7 @@ def member_blocks(text: str, trait: str, name: str) -> list[tuple[set[int], str]
 
 SYNC_PKG = "src/main/scala/com/chipprbots/ethereum/blockchain/sync"
 SYNC_CONTROLLER = f"{SYNC_PKG}/SyncController.scala"
-RECOVERY_FILES = {f"{SYNC_PKG}/BytecodeRecoveryActor.scala": "BytecodeRecoveryActor",
-                  f"{SYNC_PKG}/StorageRecoveryActor.scala": "StorageRecoveryActor"}
+RECOVERY_FILES = {f"{SYNC_PKG}/BytecodeRecoveryActor.scala": "BytecodeRecoveryActor"}
 CHILD_FACTORIES = f"{SNAP}/controller/ChildFactories.scala"
 SPAWN_FILES = (f"{SNAP}/controller/DownloadSupervisor.scala", f"{SNAP}/controller/HealingOrchestrator.scala")
 ADOPT_COORDINATORS = {"ByteCodeCoordinator": "bytecode", "AccountRangeCoordinator": "account",
@@ -3582,10 +3580,21 @@ class Adoption:
         self.info(f"{f}: visibility widened on {n} line(s)")
 
 
+# G8's one exception (spec 018 C8a, B-069). The Hash storage scheme is deleted, and with it the two parameters that
+# carried it into the coordinators, ChildFactories and the recovery actors: `mptStorage` (the pivot's hash-keyed trie
+# store) and `storageScheme`. That is no adoption: nothing replaces them, the coordinators already read the position
+# store through StateIngest. So G8 lets these two names, and no other, be dropped, and only in a commit that deletes
+# snap/StorageScheme.scala. That file can be deleted once, so the exception cannot apply again. Every other storage
+# parameter dropped in that commit still fails, and so does taking a StateIngest.
+RETIRED_WITH_STORAGE_SCHEME = frozenset({"mptStorage", "storageScheme"})
+STORAGE_SCHEME_FILE = f"{SNAP}/StorageScheme.scala"
+
+
 def adoption_guard(v: "Verifier", c: str, p: str, changed: dict[str, str]):
     """G8: outside an `# adopts:` commit, no coordinator, ChildFactories or recovery-actor declaration may drop a
     storage-typed parameter or take a `StateIngest`, and the capability's visibility may not change."""
     g = v.g
+    retired_names = RETIRED_WITH_STORAGE_SCHEME if changed.get(STORAGE_SCHEME_FILE) == "D" else frozenset()
     checks = []
     for x in ADOPT_COORDINATORS:
         cf = coordinator_file(x)
@@ -3612,6 +3621,11 @@ def adoption_guard(v: "Verifier", c: str, p: str, changed: dict[str, str]):
             for O, N in zip(sides["old"], sides["new"]):
                 nn, on = {q[0] for q in N}, {q[0] for q in O}
                 dropped = [q[0] for q in O if q[0] not in nn and storage_typed(" ".join(q[1]))]
+                retired = [d for d in dropped if d in retired_names]
+                if retired:
+                    v.info(c, f"[adopts] {f}: `{key[1]}` drops {', '.join(retired)}, retired with StorageScheme "
+                              "(spec 018 C8a): not an adoption")
+                    dropped = [d for d in dropped if d not in retired_names]
                 took = [q[0] for q in N if q[0] not in on and ADOPT_CAP in q[1]]
                 if dropped or took:
                     v.err(c, "adopts", f"{f}: `{key[1]}` " + (f"drops storage parameter(s) {', '.join(dropped)}" if dropped else

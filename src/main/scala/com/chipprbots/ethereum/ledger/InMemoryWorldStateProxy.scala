@@ -96,7 +96,7 @@ object InMemoryWorldStateProxy:
           throw (e match
             case _: MerklePatriciaTrie.Unplaced =>
               new MissingStorageNodeException(ByteString(nodeId), address.bytes) with MerklePatriciaTrie.Unplaced
-            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes)
+            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes, e.location)
           )
 
     // A write that finds a node of this account's storage missing or corrupt (the wrapper of a node it replaces does
@@ -136,8 +136,15 @@ object InMemoryWorldStateProxy:
         )
       }
 
+    // The world keeps every storage trie it wrote in the block, and is persisted after each transaction: only the tries
+    // changed since the last persist have anything to write (B-1257). One that did not change is at the root its
+    // account names: whatever gives an account another storage root ([[deleteAccount]], [[initialiseAccount]]) also
+    // drops the trie held for it, and [[saveAccount]] is given a copy of the account as the world has it, never one
+    // read before a persist: that would put an old storage root back, which nothing here corrects. Writing them all
+    // again made the persists of a block cost the square of its transactions.
     def persistContractStorage(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
-      worldState.contractStorages.foldLeft(worldState) { case (updatedWorldState, (address, storageTrie)) =>
+      val changed = worldState.contractStorages.iterator.filter { case (_, storageTrie) => storageTrie.cache.nonEmpty }
+      changed.foldLeft(worldState) { case (updatedWorldState, (address, storageTrie)) =>
         val persistedStorage = storageTrie.persist()
         val newStorageRootHash = persistedStorage.inner.getRootHash
 
@@ -248,7 +255,12 @@ class InMemoryWorldStateProxyStorage(
             // 3. Fall back to MPT traversal (handles pre-sync data, missing flat entries)
             ImportProfile.storageRead(wrapped.get(addr)).getOrElse(0)
 
-  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value) */
+  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value)
+    *
+    * A hit is taken without a check against the storage root, so a caller that passes `flatSlotStorage` has to keep it
+    * in step with the state. No production caller passes one. The rows an older version's SNAP download left in a
+    * datadir are not in step: a contract whose storage root moved has slots of the old root there.
+    */
   private def flatLookup(addr: BigInt): Option[BigInt] =
     (flatSlotStorage, accountHash) match
       case (Some(flat), Some(acctHash)) =>
@@ -281,7 +293,7 @@ class InMemoryWorldStateProxy(
     val touchedAccounts: Set[Address],
     val noEmptyAccountsCond: Boolean,
     val ethCompatibleStorage: Boolean,
-    // Optional flat slot storage for O(1) SLOAD lookups (populated by SNAP sync).
+    // Optional flat slot storage for O(1) SLOAD lookups (nothing in production populates one).
     // When present, storage reads check flat storage before MPT traversal.
     val flatSlotStorage: Option[FlatSlotStorage] = None,
     // Memos of reads of the persisted base tries, shared by every copy of this world (see [[TrieReadMemo]]).

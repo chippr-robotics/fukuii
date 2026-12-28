@@ -42,7 +42,7 @@ class StateRecoveryQuiesceSpec extends AnyFlatSpec with Matchers:
   private def head(n: Int): ByteString = ByteString(Array.fill(32)(n.toByte))
 
   /** A reader with no store behind it: it answers no header, and holds the walk of `held` until `release` opens. */
-  final private class HoldingReader extends BlockchainReader(null, null, null, null, null, null, null, null):
+  final private class HoldingReader extends BlockchainReader(null, null, null, null, null, null, null):
     val entered = new CountDownLatch(1)
     val release = new CountDownLatch(1)
     override def getBlockHeaderByHash(hash: BlockHash): Option[BlockHeader] =

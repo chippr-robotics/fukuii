@@ -45,20 +45,22 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.InvalidateBl
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
+import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RepairOutcome
-import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
+import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.*
-import com.chipprbots.ethereum.mpt.BranchNode
-import com.chipprbots.ethereum.mpt.HashNode
 import com.chipprbots.ethereum.mpt.HexPrefix
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingAccountNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
@@ -88,6 +90,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewBlockHashes.Ne
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetByteCodes
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetTrieNodes
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.TrieNodes
+import com.chipprbots.ethereum.ommers.OmmersPool
 import com.chipprbots.ethereum.testing.LogCapture.Capture
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -124,14 +127,13 @@ class RegularSyncSpec
       refusal: Option[ReorgTooDeep] = None,
       // false: the recovery is left to the importer, which starts one when an import has failed often enough
       recoveryStarted: Boolean = true,
-      // false: the same importer on the hash layout
-      unified: Boolean = true,
       // the block whose import started the recovery
       failedAt: BigInt = BigInt(15),
       // how many blocks the fetcher holds ready, where not the default (B-300 g)
       readyBlocks: Option[Int] = None,
       // false: this node has no header at the common block
-      lcaHeaderStored: Boolean = true
+      lcaHeaderStored: Boolean = true,
+      deepBranchPeers: BlockImporter.DeepBranchPeers = new BlockImporter.DeepBranchPeers
   ) extends Fixture:
     // the branches told to the escalation as out of reach, by an adapter that records them, and who held the import
     // lock as each was (B-300 g)
@@ -159,14 +161,8 @@ class RegularSyncSpec
     testBlocks.filter(b => b.number.value > lca).foreach { b =>
       (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(b.number.value).returns(Some(b.hash))
     }
-    val abandoned: java.util.concurrent.ConcurrentLinkedQueue[(BigInt, ByteString)] =
-      new java.util.concurrent.ConcurrentLinkedQueue()
-    private val recordingReorgState = new com.chipprbots.ethereum.consensus.ReorgStateHandler:
-      override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = blocks.foreach(abandoned.add(_))
-      override def readoptBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = ()
-
     override lazy val blockchainWriter: BlockchainWriter = stub[BlockchainWriter]
-    (() => blockchainWriter.holdsStateInPlace).when().returns(unified)
+    (() => blockchainWriter.holdsStateInPlace).when().returns(true)
     (blockchainWriter.refusalOfMoveBackTo(_: BlockHeader, _: BlockchainReader)).when(*, *).returns(refusal)
 
     /** Stubs a subclass adds to the readers and writers above. Run here, before the importer is spawned: a subclass's
@@ -190,7 +186,6 @@ class RegularSyncSpec
         consensusAdapter,
         blockchainReader,
         blockchainWriter,
-        stateStorage,
         evmCodeStorage,
         branchResolution,
         syncConfig,
@@ -201,13 +196,12 @@ class RegularSyncSpec
         importerSupervisor.ref,
         peerEventBus.ref,
         networkPeerManager.ref,
-        blockchain,
         blacklist,
         this,
         None,
-        recordingReorgState,
         exhausts = exhausts,
-        importLock = importLock
+        importLock = importLock,
+        deepBranchPeers = deepBranchPeers
       ),
       s"$name-fork-recovery-importer"
     )
@@ -228,16 +222,34 @@ class RegularSyncSpec
       m
     }
 
-    /** Neither the index, nor the best block, nor a block's reference counts. */
+    /** Neither the index nor the best block. */
     def nothingMoved(): Unit =
       (blockchainWriter
-        .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-        .verify(*, *, *)
+        .saveBestKnownBlocks(_: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
+        .verify(*, *)
         .never()
-      abandoned.isEmpty shouldBe true
+      (blockchainWriter
+        .moveHeadInPlace(
+          _: BlockHeader,
+          _: BlockchainReader,
+          _: HeadMovePlan.Chunk => Option[String],
+          _: Option[FinalizedBlock],
+          _: HeadMovePlan => Option[String],
+          _: Boolean
+        ))
+        .verify(*, *, *, *, *, *)
+        .never()
 
     /** An adapter that records the branches told to it as out of reach, and imports nothing. */
     def recordingOutOfReach(): ConsensusAdapter = new ConsensusAdapter(null, null, null, null, null):
+      // it has no validators: nothing is found against a header
+      override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
+
       override def branchOutOfReach(
           headers: List[BlockHeader],
           fault: StateFault
@@ -289,53 +301,6 @@ class RegularSyncSpec
       import scala.jdk.CollectionConverters.*
       outOfReach.asScala.toList
 
-  /** The fork recovery of [[ForkRecoveryOnTheUnifiedLayout]] on the hash layout, where the recovery rewinds the index
-    * (B-012): every block of the chain indexed, and the import lock's holder recorded as the rewind writes the head.
-    */
-  abstract class SyncForkRewindUnderTheImportLock(
-      name: String,
-      // true: a chain that follows a consensus layer, where a failed resolution still rewinds blind (B-347)
-      followsConsensusLayer: Boolean = false,
-      lcaHeaderStored: Boolean = true
-  ) extends ForkRecoveryOnTheUnifiedLayout(name, unified = false, lcaHeaderStored = lcaHeaderStored):
-    override lazy val branchResolution: BranchResolution =
-      if followsConsensusLayer then new FollowingAConsensusLayer(blockchainReader)
-      else new BranchResolution(blockchainReader)
-    // lazy: the stubs below are given before this class's constructor runs (see `stubsBeforeTheImporter`)
-    private lazy val holders = new java.util.concurrent.ConcurrentLinkedQueue[Option[String]]()
-
-    override protected def stubsBeforeTheImporter(): Unit =
-      (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(BigInt(0)).returns(Some(BlockHelpers.genesis.hash))
-      testBlocks.filter(b => b.number.value <= lca).foreach { b =>
-        (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(b.number.value).returns(Some(b.hash))
-      }
-      (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(capturedBest + 1).returns(None)
-      (blockchainWriter
-        .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-        .when(*, *, *)
-        .onCall((_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt) =>
-          holders.add(importLock.heldBy): Unit
-        )
-
-    /** Who held the import lock as each rewind wrote the head. */
-    def heldAtTheWrite(): List[Option[String]] =
-      import scala.jdk.CollectionConverters.*
-      holders.asScala.toList
-
-    /** The import lock, held as an import holds it until `release` is counted down; returns once it is held. */
-    def holdTheImportLock(release: java.util.concurrent.CountDownLatch): Unit =
-      val held = new java.util.concurrent.CountDownLatch(1)
-      importLock
-        .guard(IO.blocking { held.countDown(); release.await() })
-        .unsafeRunAndForget()(using IORuntime.global)
-      held.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-
-    /** Whether something waits for the import lock, within ten seconds. */
-    def waitsForTheImportLock(): Boolean =
-      val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
-      while importLock.waiting == 0 && System.nanoTime() < deadline do Thread.onSpinWait()
-      importLock.waiting > 0
-
   /** Regular sync on a chain that follows a consensus layer (`merged`; proof of work otherwise), told by a peer of
     * block 5, with no import of its own: the blocks reach the store as `engine_newPayload` and the fork choice bring
     * them.
@@ -354,6 +319,17 @@ class RegularSyncSpec
       regularSync ! SyncProtocol.NewCanonicalHead(block.hash.value, Option.when(held)(block.header))
 
     def status(): SyncProtocol.Status = getSyncStatus.unsafeRunSync()(using IORuntime.global)
+
+    /** The first block of every header request peers get within `time`. The status tick's probe for the block after the
+      * head is one of them.
+      */
+    def headersAskedFrom(time: FiniteDuration): Seq[BigInt] =
+      peersClient
+        .receiveWhile(max = time) {
+          case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, _, _, _) => msg.block.left.toOption
+          case _                                                             => None
+        }
+        .flatten
 
   /** A node at the head, block 20 imported, stored as its best block and the best block told (B-682). Every peer it
     * would sync from is heavier than its head by far, as the peer that announces a block 21 is; and the import of any
@@ -417,8 +393,20 @@ class RegularSyncSpec
   /** An importer on the unified state layout whose every import of block 15 fails as an invalid block: the importer
     * starts the fork recovery itself (B-300).
     */
-  abstract class ImportThatKeepsFailingOnTheUnifiedLayout(name: String)
-      extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false):
+  abstract class ImportThatKeepsFailingOnTheUnifiedLayout(
+      name: String,
+      refusal: Option[ReorgTooDeep] = None,
+      readyBlocks: Option[Int] = None,
+      lcaHeaderStored: Boolean = true,
+      deepBranchPeers: BlockImporter.DeepBranchPeers = new BlockImporter.DeepBranchPeers
+  ) extends ForkRecoveryOnTheUnifiedLayout(
+        name,
+        refusal,
+        recoveryStarted = false,
+        readyBlocks = readyBlocks,
+        lcaHeaderStored = lcaHeaderStored,
+        deepBranchPeers = deepBranchPeers
+      ):
     // a block of another chain at height 15: one of this node's own is dropped from a batch before it is imported
     val failing: Block =
       val own = testBlocks.find(_.number.value == 15).get
@@ -458,6 +446,14 @@ class RegularSyncSpec
       val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
       while imports.get() <= before && System.nanoTime() < deadline do Thread.onSpinWait()
       imports.get() shouldBe before + 1
+
+    /** As often as a fork recovery is started at, each import ended before the next, and the last maybe not. */
+    def failUntilARecovery(): Unit =
+      (1 to 4).foreach { _ =>
+        failOnce()
+        toTheFetcher()
+      }
+      failOnce()
 
   /** What the importer's on-demand fetch writes through, on the unified layout (spec 018 C5b): it records every call
     * and answers `outcome`. The rules that make a write safe (state lock, anchor compare-and-set, the reach of the
@@ -546,7 +542,6 @@ class RegularSyncSpec
         consensusAdapter,
         blockchainReader,
         blockchainWriter,
-        stateStorage,
         evmCodeStorage,
         branchResolution,
         syncConfig,
@@ -557,7 +552,6 @@ class RegularSyncSpec
         importerSupervisor.ref,
         peerEventBus.ref,
         networkPeerManager.ref,
-        blockchain,
         blacklist,
         this,
         exhausts = exhausts,
@@ -659,19 +653,17 @@ class RegularSyncSpec
       toPeers.expectNoMessage(1.second)
       newHeads.expectNoMessage(200.millis)
 
-  /** An importer whose import of block 15 meets a missing trie node, until the node is written: the importer on the
-    * unified layout (`unified`) or on the hash layout, and following a consensus layer (Ethereum,
-    * `followsConsensusLayer`) or not (the proof-of-work importer, Classic). The two differ in the branch resolution and
-    * in the adapter's refusal of a branch that hangs from a refused one; the missing-node machinery is the same code
-    * (spec 018 T212).
+  /** An importer whose import of block 15 meets a missing trie node, until the node is written: the importer following
+    * a consensus layer (Ethereum, `followsConsensusLayer`) or not (the proof-of-work importer, Classic). The two differ
+    * in the branch resolution and in the adapter's refusal of a branch that hangs from a refused one; the missing-node
+    * machinery is the same code (spec 018 T212).
     */
   abstract class MissingNodeOnTheUnifiedLayout(
       name: String,
-      unified: Boolean,
       followsConsensusLayer: Boolean,
       // what one repair of the position store answers
       outcome: () => RepairOutcome = () => RepairOutcome.Written
-  ) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false, unified = unified):
+  ) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false):
     // a block of another chain at height 15: this node's own is dropped from a batch before it is imported (PoW)
     val failing: Block =
       val own = testBlocks.find(_.number.value == 15).get
@@ -681,32 +673,6 @@ class RegularSyncSpec
     val address: ByteString = ByteString(Array.fill[Byte](20)(7))
     val locationOf: ByteString = ByteString(HexPrefix.encode(Array[Byte](1, 2, 3), isLeaf = false))
     def missing: MissingNodeException
-
-    /** The hash-keyed store, which only the hash layout writes: it records what it is asked, and answers `Written`. */
-    final class RecordingStateStorage extends StateStorage:
-      val repaired = new java.util.concurrent.ConcurrentLinkedQueue[(ByteString, ByteString, BigInt)]()
-      val deleted = new java.util.concurrent.ConcurrentLinkedQueue[ByteString]()
-      override def getBackingStorage(bn: BigInt): com.chipprbots.ethereum.db.storage.MptStorage = ???
-      override def getReadOnlyStorage: com.chipprbots.ethereum.db.storage.MptStorage = ???
-      override def onBlockSave(bn: BigInt, currentBestSavedBlock: BigInt)(f: () => Unit): Unit = ()
-      override def onBlockRollback(bn: BigInt, currentBestSavedBlock: BigInt)(f: () => Unit): Unit = ()
-      override def saveNode(nodeHash: ByteString, nodeEncoded: Array[Byte], bn: BigInt): Unit = ???
-      override def canRepairNodes: Boolean = true
-      override def repairNode(nodeHash: ByteString, nodeEncoded: Array[Byte], bn: BigInt): RepairOutcome =
-        repaired.add((nodeHash, ByteString(nodeEncoded), bn))
-        nodeIsWritten = true
-        RepairOutcome.Written
-      override def deleteBadNode(
-          nodeHash: ByteString,
-          stillReached: () => Boolean
-      ): com.chipprbots.ethereum.db.storage.BadEntryDelete =
-        deleted.add(nodeHash)
-        com.chipprbots.ethereum.db.storage.BadEntryDelete.NoLongerBad
-      override def getNode(nodeHash: ByteString): Option[com.chipprbots.ethereum.mpt.MptNode] = None
-      override def forcePersist(reason: StateStorage.FlushSituation): Boolean = true
-
-    override lazy val stateStorage: StateStorage = new RecordingStateStorage
-    def hashStore: RecordingStateStorage = stateStorage.asInstanceOf[RecordingStateStorage]
 
     val repairs = new RecordingPositionRepairs(() =>
       val answered = outcome()
@@ -774,7 +740,6 @@ class RegularSyncSpec
     */
   abstract class BranchNotTakenFixture(
       name: String,
-      unified: Boolean,
       takenAt: Int = 17,
       // a chain that follows a consensus layer: the consensus client names the head, and no branch is weighed here
       followsConsensusLayer: Boolean = false,
@@ -783,7 +748,12 @@ class RegularSyncSpec
       forkWeightStored: Boolean = true,
       // true: a block of this node's chain above the SNAP pivot is not stored, and leaves the branch unweighed (B-407)
       gapInOwnChain: Boolean = false
-  ) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false, unified = unified, readyBlocks = readyBlocks):
+  ) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false, readyBlocks = readyBlocks):
+    // a branch that is not taken is not stored: no block of it is found by its hash
+    (blockchainReader
+      .getBlockHeaderByHash(_: com.chipprbots.ethereum.domain.BlockHash))
+      .when(*)
+      .returns(None)
     val imports = new java.util.concurrent.atomic.AtomicInteger(0)
     val resolved = new java.util.concurrent.atomic.AtomicInteger(0)
     // the branches told to the escalation as ones whose fork weight is not stored (B-385)
@@ -824,6 +794,12 @@ class RegularSyncSpec
           blockchainConfig: BlockchainConfig
       ): IO[BlockImportResult] =
         IO { imports.incrementAndGet(); BlockImportedToTop(Nil) }
+      override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
       override def branchOutOfReach(
           headers: List[BlockHeader],
           fault: StateFault
@@ -867,12 +843,11 @@ class RegularSyncSpec
       while resolved.get() <= before && System.nanoTime() < deadline do Thread.onSpinWait()
       resolved.get() shouldBe before + 1
 
-  /** An importer whose branch resolution answers every batch `NoChainSwitch`, on the unified layout (`unified`) or on
-    * the hash layout, with what it offers the ommer pool recorded (B-299). This node's chain is the test blocks, its
-    * head block 20; a side branch leaves it at block 14 or at block 16.
+  /** An importer whose branch resolution answers every batch `NoChainSwitch`, with what it offers the ommer pool
+    * recorded (B-299). This node's chain is the test blocks, its head block 20; a side branch leaves it at block 14 or
+    * at block 16.
     */
-  abstract class OmmerOfferFixture(name: String, unified: Boolean)
-      extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false, unified = unified):
+  abstract class OmmerOfferFixture(name: String) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false):
     val resolved = new java.util.concurrent.atomic.AtomicInteger(0)
 
     def own(number: Int): Block = testBlocks.find(_.number.value == number).get
@@ -1230,7 +1205,6 @@ class RegularSyncSpec
                   consensusAdapter,
                   blockchainReader,
                   blockchainWriter,
-                  stateStorage,
                   evmCodeStorage,
                   branchResolution,
                   syncConfig,
@@ -1242,7 +1216,6 @@ class RegularSyncSpec
                   importerSupervisor.ref,
                   peerEventBus.ref,
                   networkPeerManager.ref,
-                  blockchain,
                   blacklist,
                   this,
                   exhausts = exhausts,
@@ -1266,419 +1239,6 @@ class RegularSyncSpec
             importerFetcher.expectNoMessage(200.millis)
       )
 
-      // §9b divergence path: after repeated UnknownParent strikes BlockImporter escalates to
-      // StartForkRecovery, spawns FastSyncBranchResolverActor, and transitions to `resolvingFork`.
-      // When the resolver replies BranchResolvedSuccessful(lca), the importer must rewind the
-      // canonical chain to the resolver's LCA (NOT the blind 128-block rewind) and invalidate
-      // the fetcher's blocks from lca + 1. We drive the importer directly into resolvingFork and
-      // inject the resolver reply via the public StartForkRecovery + private[regular] BranchResolverMsg
-      // commands, bypassing the heavy peer-driven binary search inside the real resolver.
-      "rewind canonical chain to resolver LCA on BranchResolvedSuccessful (divergence path)" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          val capturedBest: BigInt = testBlocks.last.number.value // 20
-          val lca: BigInt = BigInt(10)
-          val lcaHeader: BlockHeader = testBlocks.find(_.number.value == lca).get.header
-          val masterPeer: Peer = defaultPeer
-
-          override lazy val blockchainReader: BlockchainReader = stub[BlockchainReader]
-          (() => blockchainReader.getBestBlockNumber).when().returns(capturedBest)
-          (() => blockchainReader.getSnapSyncPivotBlock).when().returns(None)
-          (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(lca).returns(Some(lcaHeader))
-          // the canonical index above the LCA, which the rewind must read BEFORE it deletes it
-          // (and at the LCA, which the rewind checks is still the block it rewinds to, and the first height above the
-          // best, where the index ends: B-511)
-          testBlocks.filter(b => b.number.value >= lca).foreach { b =>
-            (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(b.number.value).returns(Some(b.hash))
-          }
-          (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(capturedBest + 1).returns(None)
-          val abandonedByRewind: java.util.concurrent.ConcurrentLinkedQueue[(BigInt, ByteString)] =
-            new java.util.concurrent.ConcurrentLinkedQueue()
-          val recordingReorgState: com.chipprbots.ethereum.consensus.ReorgStateHandler =
-            new com.chipprbots.ethereum.consensus.ReorgStateHandler:
-              override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit =
-                blocks.foreach(abandonedByRewind.add(_))
-              override def readoptBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = ()
-
-          override lazy val blockchainWriter: BlockchainWriter = stub[BlockchainWriter]
-
-          val importerFetcher: TestProbe = TestProbe("forkImporterFetcher")
-          val importerSupervisor: TestProbe = TestProbe("forkImporterSupervisor")
-          val importerBroadcaster: TestProbe = TestProbe("forkImporterBroadcaster")
-
-          val forkBlockTopic: org.apache.pekko.actor.typed.ActorRef[
-            org.apache.pekko.actor.typed.pubsub.Topic.Command[com.chipprbots.ethereum.jsonrpc.NewBlockImported]
-          ] = testKit.spawn(
-            org.apache.pekko.actor.typed.pubsub.Topic[com.chipprbots.ethereum.jsonrpc.NewBlockImported](
-              "fork-block-imported-topic"
-            ),
-            "fork-block-imported-topic"
-          )
-
-          // testKit.spawn keeps the Typed ref so testKit.stop can terminate it safely (Classic
-          // system.stop on a testKit-guardian child crashes the guardian — 8a-retro batch 4).
-          val importer: TypedActorRef[BlockImporter.Command] = testKit
-            .spawn(
-              BlockImporter.apply(
-                importerFetcher.ref.toTyped[BlockFetcher.FetchCommand],
-                consensusAdapter,
-                blockchainReader,
-                blockchainWriter,
-                stateStorage,
-                evmCodeStorage,
-                branchResolution,
-                syncConfig,
-                ommersPool.ref.toTyped[com.chipprbots.ethereum.ommers.OmmersPool.Command],
-                importerBroadcaster.ref,
-                pendingTransactionsManager.ref
-                  .toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
-                forkBlockTopic,
-                importerSupervisor.ref,
-                peerEventBus.ref,
-                networkPeerManager.ref,
-                blockchain,
-                blacklist,
-                this,
-                None,
-                recordingReorgState,
-                exhausts = exhausts,
-                importLock = importLock
-              ),
-              "test-fork-recovery-importer"
-            )
-
-          // Started as it is spawned (#1705).
-          importerFetcher.expectMsgClass(3.seconds, classOf[BlockFetcher.Start])
-          importerSupervisor.expectMsgClass(3.seconds, classOf[RegularSync.ProgressProtocol.StartingFrom])
-
-          // Escalate to fork recovery — spawns FastSyncBranchResolverActor and enters resolvingFork.
-          importer ! BlockImporter.StartForkRecovery(BigInt(15))
-
-          // Inject the resolver's success reply directly (simulating BranchResolvedSuccessful).
-          importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, masterPeer)()
-          )
-
-          // The importer must invalidate the fetcher's blocks from lca + 1 (resolver-driven rollback).
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          assert(
-            invalidate.fromBlock == lca + 1,
-            s"expected InvalidateBlocksFrom(${lca + 1}), got ${invalidate.fromBlock}"
-          )
-
-          // The canonical chain head must be rewound to the resolver's LCA, not a blind 128-block rewind.
-          (blockchainWriter
-            .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-            .verify(lca, lcaHeader.hash, capturedBest)
-            .once()
-
-          // ... and the blocks the rewind un-canonicalised have their reference-count changes undone (#76).
-          import scala.jdk.CollectionConverters.*
-          abandonedByRewind.asScala.toList shouldBe
-            testBlocks.filter(_.number.value > lca).map(b => (b.number.value, b.hash.value))
-
-          testKit.stop(importer)
-      )
-
-      // B-012: the hash layout's SYNC-FORK rewind moves the best block and the index down. It is made under the import
-      // lock, as every import is, so it never lands between an import's weighing of its batch against the head and
-      // that import's commits. An import that holds the lock as the resolver answers is waited for, off the actor's
-      // thread: the importer picks nothing and sends the fetcher nowhere until the rewind has landed.
-      "make the rewind to the resolver's common block under the import lock, after an import that holds it (B-012)" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new SyncForkRewindUnderTheImportLock("rewind-lock"):
-          val release = new java.util.concurrent.CountDownLatch(1)
-          holdTheImportLock(release)
-          try
-            importer ! BlockImporter.BranchResolverMsg(
-              FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
-            )
-            withClue("the rewind waits for the import lock: ")(waitsForTheImportLock() shouldBe true)
-            // the end of the import that started the recovery, and a pick, while the rewind waits: neither starts
-            // anything before it has landed
-            importer ! BlockImporter.ImportDone(BlockImporter.Running, BlockImporter.DefaultBlockImport)
-            importer ! BlockImporter.PickBlocks
-            // nothing written yet: no head moved, no reference count undone. Read as recorded: a stub's `verify` is
-            // checked at the end of the test
-            heldAtTheWrite() shouldBe empty
-            abandoned.isEmpty shouldBe true
-            toTheFetcher().collect {
-              case m: BlockFetcher.InvalidateBlocksFrom => m
-              case m: BlockFetcher.PickBlocks           => m
-            } shouldBe empty
-          finally release.countDown()
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          invalidate.fromBlock shouldBe lca + 1
-          invalidate.toBlacklist shouldBe None
-          heldAtTheWrite() shouldBe List(Some(s"the SYNC-FORK rewind to block $lca"))
-          abandoned.isEmpty shouldBe false
-          // the importer runs again once the rewind has landed
-          importer ! BlockImporter.PickBlocks
-          importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
-          testKit.stop(importer)
-      )
-
-      // On a chain that follows a consensus layer: where a failed resolution still rewinds blind (B-347)
-      "make the blind rewind under the import lock when no common block was found, on the hash layout (B-012)" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new SyncForkRewindUnderTheImportLock("blind-rewind-lock", followsConsensusLayer = true):
-          importer ! BlockImporter.BranchResolverMsg(FastSyncBranchResolverActor.BranchResolutionFailed.noCommonBlock)
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          // the floor: 128 blocks below the head of 20, and never below genesis
-          invalidate.fromBlock shouldBe BigInt(1)
-          heldAtTheWrite() shouldBe List(Some("the SYNC-FORK rewind to block 0"))
-          testKit.stop(importer)
-      )
-
-      // B-347: on the hash layout of a proof-of-work chain, a resolution that ends with no branch weighed takes nothing
-      // off this chain, as core-geth's downloader sets no head back when its search for the common block fails. Each
-      // of these fell back to the blind rewind, here down to the genesis, for a branch no one weighed
-      for ((kind, answer), i) <- Seq(
-          "no common block" -> FastSyncBranchResolverActor.BranchResolutionFailed.noCommonBlock,
-          "a header this node does not hold" ->
-            FastSyncBranchResolverActor.BranchResolutionFailed.blockHeaderNotFound(BigInt(12)),
-          "a refusal for a header this node does not hold" -> FastSyncBranchResolverActor.BranchResolutionFailed(
-            FastSyncBranchResolverActor.BranchResolutionFailed.HeaderNotStored(BigInt(12))
-          )
-        ).zipWithIndex
-      do
-        s"rewind nothing and fetch on from the head when the resolution ends with $kind, on the hash layout (B-347)" taggedAs (
-          UnitTest,
-          SyncTest
-        ) in sync(
-          new SyncForkRewindUnderTheImportLock(s"unweighed-$i"):
-            importer ! BlockImporter.BranchResolverMsg(answer)
-            val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(willArrive) {
-              case m: BlockFetcher.InvalidateBlocksFrom => m
-            }
-            invalidate.fromBlock shouldBe capturedBest + 1
-            invalidate.toBlacklist shouldBe None
-            // no rewind was asked for: nothing waited for the import lock, and nothing was written
-            heldAtTheWrite() shouldBe empty
-            abandoned.isEmpty shouldBe true
-            toTheSupervisor().collect { case stuck: SyncProtocol.RegularSyncStuck => stuck } shouldBe Nil
-            // the importer runs again at once
-            importer ! BlockImporter.PickBlocks
-            importerFetcher.fishForSpecificMessage(willArrive) { case m: BlockFetcher.PickBlocks => m }
-            testKit.stop(importer)
-        )
-
-      // B-347: the resolver found the common block, weighed the branch and discarded this node's blocks above it, and
-      // the importer finds no header there. The head is at the common block already: nothing below it is taken for a
-      // branch no one weighed. It fell back to the blind rewind
-      "rewind nothing and fetch on from the head when the common block has no header here, on the hash layout (B-347)" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new SyncForkRewindUnderTheImportLock("no-lca-header", lcaHeaderStored = false):
-          importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
-          )
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(willArrive) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          invalidate.fromBlock shouldBe capturedBest + 1
-          heldAtTheWrite() shouldBe empty
-          testKit.stop(importer)
-      )
-
-      // B-298: the resolver refused the master peer's chain on the hash layout (too deep, or not the heavier). Nothing
-      // is rewound: no blind rewind, no head moved, and the fetcher goes on from the head
-      "rewind nothing and fetch on from the head when the resolver refuses the peer's chain, on the hash layout" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          val capturedBest: BigInt = testBlocks.last.number.value // 20
-
-          override lazy val blockchainReader: BlockchainReader = stub[BlockchainReader]
-          (() => blockchainReader.getBestBlockNumber).when().returns(capturedBest)
-          (() => blockchainReader.getSnapSyncPivotBlock).when().returns(None)
-          override lazy val blockchainWriter: BlockchainWriter = stub[BlockchainWriter]
-
-          val importerFetcher: TestProbe = TestProbe("refusedForkImporterFetcher")
-          val importerSupervisor: TestProbe = TestProbe("refusedForkImporterSupervisor")
-
-          val forkBlockTopic: org.apache.pekko.actor.typed.ActorRef[
-            org.apache.pekko.actor.typed.pubsub.Topic.Command[com.chipprbots.ethereum.jsonrpc.NewBlockImported]
-          ] = testKit.spawn(
-            org.apache.pekko.actor.typed.pubsub.Topic[com.chipprbots.ethereum.jsonrpc.NewBlockImported](
-              "refused-fork-block-imported-topic"
-            ),
-            "refused-fork-block-imported-topic"
-          )
-
-          val importer: TypedActorRef[BlockImporter.Command] = testKit.spawn(
-            BlockImporter.apply(
-              importerFetcher.ref.toTyped[BlockFetcher.FetchCommand],
-              consensusAdapter,
-              blockchainReader,
-              blockchainWriter,
-              stateStorage,
-              evmCodeStorage,
-              branchResolution,
-              syncConfig,
-              ommersPool.ref.toTyped[com.chipprbots.ethereum.ommers.OmmersPool.Command],
-              TestProbe("refusedForkImporterBroadcaster").ref,
-              pendingTransactionsManager.ref
-                .toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
-              forkBlockTopic,
-              importerSupervisor.ref,
-              peerEventBus.ref,
-              networkPeerManager.ref,
-              blockchain,
-              blacklist,
-              this,
-              None,
-              exhausts = exhausts,
-              importLock = importLock
-            ),
-            "test-refused-fork-recovery-importer"
-          )
-
-          importerFetcher.expectMsgClass(3.seconds, classOf[BlockFetcher.Start])
-          importerSupervisor.expectMsgClass(3.seconds, classOf[RegularSync.ProgressProtocol.StartingFrom])
-
-          importer ! BlockImporter.StartForkRecovery(BigInt(15))
-          importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolutionFailed(
-              FastSyncBranchResolverActor.BranchResolutionFailed.BranchNotHeavier(BigInt(10))
-            )
-          )
-
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          invalidate.fromBlock shouldBe capturedBest + 1
-          invalidate.toBlacklist shouldBe None
-
-          // neither the resolver's common block nor the blind rewind's floor: the head is not moved
-          (blockchainWriter
-            .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-            .verify(*, *, *)
-            .never()
-
-          testKit.stop(importer)
-      )
-
-      // B-346 (the user's decision of 2026-11-18): a heavier chain leaves this one below the floor on the hash layout.
-      // Nothing is rewound: the state is given up for a SNAP re-sync through RegularSyncStuck, once for the fork; a
-      // second recovery that finds the same fork does not ask again
-      "escalate once to a SNAP re-sync, rewinding nothing, when the resolver finds a heavier chain below the floor" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          val capturedBest: BigInt = testBlocks.last.number.value // 20
-
-          override lazy val blockchainReader: BlockchainReader = stub[BlockchainReader]
-          (() => blockchainReader.getBestBlockNumber).when().returns(capturedBest)
-          (() => blockchainReader.getSnapSyncPivotBlock).when().returns(None)
-          override lazy val blockchainWriter: BlockchainWriter = stub[BlockchainWriter]
-
-          val importerFetcher: TestProbe = TestProbe("heavierForkImporterFetcher")
-          val importerSupervisor: TestProbe = TestProbe("heavierForkImporterSupervisor")
-
-          val forkBlockTopic: org.apache.pekko.actor.typed.ActorRef[
-            org.apache.pekko.actor.typed.pubsub.Topic.Command[com.chipprbots.ethereum.jsonrpc.NewBlockImported]
-          ] = testKit.spawn(
-            org.apache.pekko.actor.typed.pubsub.Topic[com.chipprbots.ethereum.jsonrpc.NewBlockImported](
-              "heavier-fork-block-imported-topic"
-            ),
-            "heavier-fork-block-imported-topic"
-          )
-
-          val importer: TypedActorRef[BlockImporter.Command] = testKit.spawn(
-            BlockImporter.apply(
-              importerFetcher.ref.toTyped[BlockFetcher.FetchCommand],
-              consensusAdapter,
-              blockchainReader,
-              blockchainWriter,
-              stateStorage,
-              evmCodeStorage,
-              branchResolution,
-              syncConfig,
-              ommersPool.ref.toTyped[com.chipprbots.ethereum.ommers.OmmersPool.Command],
-              TestProbe("heavierForkImporterBroadcaster").ref,
-              pendingTransactionsManager.ref
-                .toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
-              forkBlockTopic,
-              importerSupervisor.ref,
-              peerEventBus.ref,
-              networkPeerManager.ref,
-              blockchain,
-              blacklist,
-              this,
-              None,
-              exhausts = exhausts,
-              importLock = importLock
-            ),
-            "test-heavier-fork-recovery-importer"
-          )
-
-          importerFetcher.expectMsgClass(3.seconds, classOf[BlockFetcher.Start])
-          importerSupervisor.expectMsgClass(3.seconds, classOf[RegularSync.ProgressProtocol.StartingFrom])
-
-          val commonHash: ByteString = testBlocks.head.hash.value
-          // the heavier branch's first block, above the common block 1: another chain's block 2
-          val firstOfBranch: BlockHeader = testBlocks(1).header.copy(extraData = ByteString("the heavier chain"))
-          def heavierFound(): Unit =
-            importer ! BlockImporter.StartForkRecovery(BigInt(15))
-            importer ! BlockImporter.BranchResolverMsg(
-              FastSyncBranchResolverActor.BranchHeavierBeyondReach(
-                BigInt(1),
-                commonHash,
-                defaultPeer,
-                weighed = 40,
-                firstOfBranch = Some(firstOfBranch)
-              )
-            )
-
-          heavierFound()
-          val stuck: SyncProtocol.RegularSyncStuck = importerSupervisor.fishForSpecificMessage(5.seconds) {
-            case m: SyncProtocol.RegularSyncStuck => m
-          }
-          stuck.blockNumber shouldBe BigInt(1)
-          // B-351: the re-SNAP is held to the heavier branch, by its first block
-          stuck.branch shouldBe Some(
-            com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch(BigInt(2), firstOfBranch.hash.value)
-          )
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          invalidate.fromBlock shouldBe capturedBest + 1
-          invalidate.toBlacklist shouldBe None
-
-          // the same fork again: the fetcher is told as before, and the escalation is not asked for a second time. The
-          // importer tells the supervisor before the fetcher, so once the fetcher has heard, a second request would be
-          // in the supervisor's queue already
-          heavierFound()
-          importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
-          importerSupervisor.receiveWhile(100.millis) { case m => m }.collect { case m: SyncProtocol.RegularSyncStuck =>
-            m
-          } shouldBe empty
-
-          // nothing is rewound: neither to the common block nor to the blind rewind's floor
-          (blockchainWriter
-            .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-            .verify(*, *, *)
-            .never()
-
-          testKit.stop(importer)
-      )
-
       // Spec 018 C4e part 6 (the user's decision of 2026-11-15): on the unified state layout fork recovery moves no
       // state. The head stays, the fetcher is sent back to the common block, and the peer's branch is judged by weight
       // when it arrives. As the case above, driven by the resolver's answer.
@@ -1688,7 +1248,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("lca"):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -1712,7 +1272,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("above-the-head", failedAt = BigInt(30)):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val pick: BlockFetcher.StrictPickBlocks = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.StrictPickBlocks => m
@@ -1747,7 +1307,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("announced"):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.StrictPickBlocks => m }
           val own = testBlocks.last
@@ -1776,39 +1336,13 @@ class RegularSyncSpec
           testKit.stop(importer)
       )
 
-      "end the resolution of a branch when a mined block's import ends, on the hash layout, as it always has" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new ForkRecoveryOnTheUnifiedLayout("hash-mined", recoveryStarted = false, unified = false):
-          // a batch whose parent this node does not know: the importer goes back and resolves the branch
-          override lazy val branchResolution: BranchResolution = new BranchResolution(blockchainReader):
-            override def resolveBranch(headers: NonEmptyList[BlockHeader]): BranchResolutionResult = UnknownBranch
-          val own = testBlocks.last
-          importer ! BlockImporter.FetcherResponse(BlockFetcher.PickedBlocks(NonEmptyList.one(own)))
-          importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.StrictPickBlocks => m }
-          val mined: Block = own.copy(header = own.header.copy(extraData = ByteString("mined")))
-          importer ! BlockImporter.MinedBlock(mined)
-          val imported: Long = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
-          while !importedBlocksSet.contains(mined) && System.nanoTime() < imported do Thread.onSpinWait()
-          importedBlocksSet.contains(mined) shouldBe true
-          // the pick that follows the mined block's import is a plain one
-          val picks: Seq[Any] = toTheFetcher().collect {
-            case m: BlockFetcher.PickBlocks       => m
-            case m: BlockFetcher.StrictPickBlocks => m
-          }
-          picks should not be empty
-          picks.collect { case m: BlockFetcher.StrictPickBlocks => m } shouldBe Nil
-          testKit.stop(importer)
-      )
-
       // B-300 (f) (forge): a lighter branch was fetched again and again: nothing of it is stored, so the batch that
       // follows it hung from an unknown block, the fetcher went 64 blocks back, and the same answer came again
       "go on above a branch that is not taken, and fetch it whole once it has become the heavier, on the unified state layout" taggedAs (
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("not-taken", unified = true):
+        new BranchNotTakenFixture("not-taken"):
           // the branch's first block: weighed, and not taken
           deliver(side(15))
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m } shouldBe Nil
@@ -1837,27 +1371,26 @@ class RegularSyncSpec
       // B-299 (forge): a batch that is not taken offered its first block to the ommer pool as an ommer, though after a
       // fetcher reset from the common block that block is this node's own. Only the branch's first block off this
       // node's chain is offered, as core-geth offers only side blocks as uncles
-      for (layout, unified) <- Seq("the unified state layout" -> true, "the hash layout" -> false) do
-        s"offer the ommer pool no block of this node's own chain from a branch not taken, on $layout" taggedAs (
-          UnitTest,
-          SyncTest
-        ) in sync(
-          new OmmerOfferFixture(s"ommer-offer-$unified", unified):
-            // as the fetcher serves after a reset from the common block: this node's own blocks, the chain whole
-            deliver(List(own(15), own(16), own(17)))
-            // this node's own blocks, then a branch that leaves its chain at block 16
-            val leavesAt16: List[Block] = sideOf(16, 2)
-            deliver(List(own(15), own(16)) ++ leavesAt16)
-            // a branch whole, from block 14
-            val leavesAt14: List[Block] = sideOf(14, 2)
-            deliver(leavesAt14)
-            val headers: Seq[BlockHeader] = offered()
-            withClue(headers.map(h => s"${h.number} ${h.hashAsHexString}").mkString("\n")) {
-              headers.map(_.hash).toSet shouldBe Set(leavesAt16.head.hash, leavesAt14.head.hash)
-              headers.exists(h => testBlocks.exists(_.hash == h.hash)) shouldBe false
-            }
-            testKit.stop(importer)
-        )
+      "offer the ommer pool no block of this node's own chain from a branch not taken" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new OmmerOfferFixture("ommer-offer"):
+          // as the fetcher serves after a reset from the common block: this node's own blocks, the chain whole
+          deliver(List(own(15), own(16), own(17)))
+          // this node's own blocks, then a branch that leaves its chain at block 16
+          val leavesAt16: List[Block] = sideOf(16, 2)
+          deliver(List(own(15), own(16)) ++ leavesAt16)
+          // a branch whole, from block 14
+          val leavesAt14: List[Block] = sideOf(14, 2)
+          deliver(leavesAt14)
+          val headers: Seq[BlockHeader] = offered()
+          withClue(headers.map(h => s"${h.number} ${h.hashAsHexString}").mkString("\n")) {
+            headers.map(_.hash).toSet shouldBe Set(leavesAt16.head.hash, leavesAt14.head.hash)
+            headers.exists(h => testBlocks.exists(_.hash == h.hash)) shouldBe false
+          }
+          testKit.stop(importer)
+      )
 
       // B-385: where the chain weight of the block a branch stands on is not stored, the fork choice answers
       // NoChainSwitch with an error and nothing else ends the wait for it: told to the escalation's feed
@@ -1865,7 +1398,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("unweighed", unified = true, forkWeightStored = false):
+        new BranchNotTakenFixture("unweighed", forkWeightStored = false):
           deliver(side(15))
           awaitCond(!unweighed.isEmpty, 5.seconds)
           unweighed.peek() shouldBe List(side(15).header)
@@ -1880,21 +1413,9 @@ class RegularSyncSpec
       ) in sync(
         new BranchNotTakenFixture(
           "unweighed-pos",
-          unified = true,
           followsConsensusLayer = true,
           forkWeightStored = false
         ):
-          deliver(side(15))
-          toTheFetcher()
-          unweighed.isEmpty shouldBe true
-          testKit.stop(importer)
-      )
-
-      "tell the escalation nothing of a branch whose fork weight is not stored on the hash layout" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new BranchNotTakenFixture("unweighed-hash", unified = false, forkWeightStored = false):
           deliver(side(15))
           toTheFetcher()
           unweighed.isEmpty shouldBe true
@@ -1908,7 +1429,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("over-a-gap", unified = true, forkWeightStored = false, gapInOwnChain = true):
+        new BranchNotTakenFixture("over-a-gap", forkWeightStored = false, gapInOwnChain = true):
           deliver(side(15))
           awaitCond(!overAGap.isEmpty, 5.seconds)
           overAGap.peek() shouldBe ChainGap(BigInt(16), bodyOnly = false, NonEmptyList.one(side(15).header))
@@ -1924,21 +1445,9 @@ class RegularSyncSpec
       ) in sync(
         new BranchNotTakenFixture(
           "over-a-gap-pos",
-          unified = true,
           followsConsensusLayer = true,
           gapInOwnChain = true
         ):
-          deliver(side(15))
-          toTheFetcher()
-          overAGap.isEmpty shouldBe true
-          testKit.stop(importer)
-      )
-
-      "tell the escalation nothing of a branch a gap leaves unweighed on the hash layout" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new BranchNotTakenFixture("over-a-gap-hash", unified = false, gapInOwnChain = true):
           deliver(side(15))
           toTheFetcher()
           overAGap.isEmpty shouldBe true
@@ -1951,7 +1460,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("not-taken-above", unified = true, takenAt = 22):
+        new BranchNotTakenFixture("not-taken-above", takenAt = 22):
           deliver(side(15))
           (16 to 21).foreach(number => deliver(side(number)))
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m } shouldBe Nil
@@ -1971,7 +1480,7 @@ class RegularSyncSpec
         SyncTest
       ) in sync(
         // 17 - 14 = 3 blocks above the block the branch leaves this chain at: one more than the fetcher holds
-        new BranchNotTakenFixture("taken-beyond", unified = true, readyBlocks = Some(2)):
+        new BranchNotTakenFixture("taken-beyond", readyBlocks = Some(2)):
           val commonHeader: BlockHeader = testBlocks.find(_.number.value == 14).get.header
           (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(BigInt(14)).returns(Some(commonHeader))
           deliver(side(15))
@@ -1985,7 +1494,7 @@ class RegularSyncSpec
           } shouldBe Nil
           // the recovery it started is answered with the block the branch leaves this chain at
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)
           )
           val branch: Vector[BlockHeader] = (15 to 22).map(side(_).header).toVector
           answerFrom(branch, BigInt(14)).head.block shouldBe Left(BigInt(15))
@@ -2006,7 +1515,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("taken-tip", unified = true, takenAt = 22, readyBlocks = Some(7)):
+        new BranchNotTakenFixture("taken-tip", takenAt = 22, readyBlocks = Some(7)):
           val commonHeader: BlockHeader = testBlocks.find(_.number.value == 14).get.header
           (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(BigInt(14)).returns(Some(commonHeader))
           (15 to 21).foreach(number => deliver(side(number)))
@@ -2018,7 +1527,7 @@ class RegularSyncSpec
             case m: BlockFetcher.StrictPickBlocks     => m
           } shouldBe Nil
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)
           )
           // refused there too, and escalated: its headers are asked for from the block above the common block
           headersAsked()._1.block shouldBe Left(BigInt(15))
@@ -2034,7 +1543,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("taken-elsewhere", unified = true, takenAt = 22, readyBlocks = Some(3)):
+        new BranchNotTakenFixture("taken-elsewhere", takenAt = 22, readyBlocks = Some(3)):
           val otherCommon: BlockHeader = testBlocks.find(_.number.value == 18).get.header
           (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(BigInt(18)).returns(Some(otherCommon))
           (15 to 21).foreach(number => deliver(side(number)))
@@ -2042,7 +1551,7 @@ class RegularSyncSpec
           deliver(side(22))
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m } shouldBe Nil
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(18), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(18), defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -2063,7 +1572,7 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("taken-at-the-cap", unified = true, readyBlocks = Some(3)):
+        new BranchNotTakenFixture("taken-at-the-cap", readyBlocks = Some(3)):
           deliver(side(15))
           deliver(side(16))
           toTheFetcher()
@@ -2084,25 +1593,12 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new BranchNotTakenFixture("not-taken-pos", unified = true, followsConsensusLayer = true):
+        new BranchNotTakenFixture("not-taken-pos", followsConsensusLayer = true):
           deliver(side(15))
           toTheFetcher()
           deliver(side(16))
           // nothing was remembered: the batch is an unknown branch, and the fetcher goes back for it
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
-          testKit.stop(importer)
-      )
-
-      "go back for an unknown branch as it always has, on the hash layout" taggedAs (UnitTest, SyncTest) in sync(
-        new BranchNotTakenFixture("not-taken-hash", unified = false):
-          deliver(side(15))
-          toTheFetcher()
-          deliver(side(16))
-          // 16 - branch-resolution-request-size, no lower than the genesis
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
-            case m: BlockFetcher.InvalidateBlocksFrom => m
-          }
-          invalidate.fromBlock shouldBe (BigInt(16) - syncConfig.branchResolutionRequestSize).max(0)
           testKit.stop(importer)
       )
 
@@ -2130,7 +1626,7 @@ class RegularSyncSpec
             if failure == 5 then
               // the fifth failure started the recovery: the resolver's answer is given here
               importer ! BlockImporter.BranchResolverMsg(
-                FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+                FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
               )
               val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
                 case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == lca + 1 => m
@@ -2152,6 +1648,98 @@ class RegularSyncSpec
           testKit.stop(importer)
       )
 
+      // herald (#2500): the latch above is for a recovery that was made. Where every peer is passed over none is, and
+      // the fork was then not looked at again, not even once the peers were to be asked again
+      "resolve the same fork once a peer is no longer passed over, where every one was as it was first met, on the unified state layout" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val clock = new java.util.concurrent.atomic.AtomicReference[FiniteDuration](1.hour)
+        val peers = new BlockImporter.DeepBranchPeers(now = () => clock.get)
+        sync(
+          new ImportThatKeepsFailingOnTheUnifiedLayout("passed-over", deepBranchPeers = peers):
+            private val higher = handshakedPeers.map((peer, info) => peer -> info.copy(maxBlockNumber = BigInt(100)))
+            higher.keys.foreach(peers.passOver(_, 1.second, BlockImporter.PeerPassedOverFor))
+            networkPeerManager.setAutoPilot(
+              new AutoPilot:
+                def run(sender: ActorRef, msg: Any): AutoPilot = msg match
+                  case cmd: GetHandshakedPeersCmd =>
+                    cmd.replyTo ! HandshakedPeers(higher)
+                    this
+                  case _ => this
+            )
+            def goesOnFromTheHead(): Unit =
+              val _ = importerFetcher.fishForSpecificMessage(willArrive) {
+                case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == capturedBest + 1 => m
+              }
+
+            // the resolver is the node's own: it finds no peer to ask, twice
+            (1 to 2).foreach { _ =>
+              failUntilARecovery()
+              goesOnFromTheHead()
+            }
+            // the peers are to be asked again: the same block starts a recovery that asks one
+            clock.updateAndGet(_ + BlockImporter.PeerPassedOverFor + 1.second)
+            while networkPeerManager.msgAvailable do networkPeerManager.receiveOne(Duration.Zero)
+            failUntilARecovery()
+            networkPeerManager.fishForSpecificMessage(willArrive) {
+              case NetworkPeerManagerActor.SendMessageCmd(message, to) if higher.keys.exists(_.id == to) =>
+                message.underlyingMsg
+            } shouldBe a[ETHPackets.GetBlockHeaders]
+            importer ! BlockImporter.BranchResolverMsg(
+              FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
+            )
+            importerFetcher.fishForSpecificMessage(willArrive) {
+              case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == lca + 1 => m
+            }
+            nothingMoved()
+            testKit.stop(importer)
+        )
+      }
+
+      // The other ends of a recovery that weigh no branch: the block that fails again starts another
+      for (what, found, refusal, readyBlocks, lcaHeaderStored) <- Seq[
+          (String, Boolean, Option[ReorgTooDeep], Option[Int], Boolean)
+        ](
+          ("no common block was found", false, None, None, true),
+          ("this node has no header at the common block", true, None, None, false),
+          // its headers are asked of a peer that does not answer
+          ("the branch is longer than the fetcher holds ready", true, None, Some(4), true),
+          (
+            "the branch leaves the chain below the records",
+            true,
+            Some(new ReorgTooDeep(ReorgRefusal.Deep, "below what the records reach")),
+            None,
+            true
+          )
+        )
+      do
+        s"make another fork recovery for a block that fails again where $what, on the unified state layout" taggedAs (
+          UnitTest,
+          SyncTest
+        ) in sync(
+          new ImportThatKeepsFailingOnTheUnifiedLayout(
+            s"not-judged-${what.hashCode.toHexString}",
+            refusal,
+            readyBlocks,
+            lcaHeaderStored
+          ):
+            private val noCommonBlock = FastSyncBranchResolverActor.BranchResolutionFailed.noCommonBlock
+            private val resolved = FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
+            failUntilARecovery()
+            toTheFetcher()
+            importer ! BlockImporter.BranchResolverMsg(if found then resolved else noCommonBlock)
+            failUntilARecovery()
+            toTheFetcher()
+            // only a recovery that runs acts on a resolver's answer
+            importer ! BlockImporter.BranchResolverMsg(noCommonBlock)
+            importerFetcher
+              .fishForSpecificMessage(willArrive) { case m: BlockFetcher.InvalidateBlocksFrom => m }
+              .fromBlock shouldBe BigInt(1)
+            nothingMoved()
+            testKit.stop(importer)
+        )
+
       // B-300 (forge): the import that starts a recovery sends the fetcher back to the block that failed as it ends,
       // and its end clears the branch being resolved; an answer acted on before that would be undone by both
       "hold the resolver's answer until the import under way has ended, on the unified state layout" taggedAs (
@@ -2168,7 +1756,7 @@ class RegularSyncSpec
           // a recovery is started while that import runs, and the resolver answers at once
           importer ! BlockImporter.StartForkRecovery(BigInt(15))
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // nothing is done about the answer while the import runs
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m.fromBlock } shouldBe Nil
@@ -2205,7 +1793,7 @@ class RegularSyncSpec
           )
         ):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // it goes on picking from where it was: no block is fetched again from the common block
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
@@ -2226,7 +1814,7 @@ class RegularSyncSpec
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 12)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val asked: Seq[ETHGetBlockHeaders] = answerFrom(branch, lca)
           // asked of the master peer, from the block above the common block, a request at a time
@@ -2255,11 +1843,20 @@ class RegularSyncSpec
         SyncTest
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("beyond-wanted", readyBlocks = Some(9)):
+          // no branch of that length is followed (T362): its headers are for the escalation alone
+          override lazy val syncConfig: SyncConfig = defaultSyncConfig.copy(
+            blockHeadersPerRequest = 2,
+            blockBodiesPerRequest = 2,
+            blockFetcherTickInterval = 60.seconds,
+            peerResponseTimeout = 1.second,
+            maxReadyBlocksQueueSize = 9,
+            maxDeepBranchBytes = 0
+          )
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           // the peer has more than is asked for
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 40)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // (20 - 10) + 2 * 2 headers, two at a time; the last request answered whole ends the fetch
           (1 to 7).foreach { _ =>
@@ -2302,7 +1899,7 @@ class RegularSyncSpec
               )
             }
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val asked: Seq[ETHGetBlockHeaders] = (1 to 2).map { _ =>
             val (request, peer, answerTo) = headersAsked()
@@ -2332,7 +1929,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("at-the-cap", readyBlocks = Some(10)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -2367,7 +1964,7 @@ class RegularSyncSpec
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 12)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           answerFrom(branch, lca).head.block shouldBe Left(lca + 1)
           val told: List[(List[BlockHeader], StateFault, Option[String])] = toldOutOfReach(1)
@@ -2387,7 +1984,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("no-header", readyBlocks = Some(9), lcaHeaderStored = false):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           importer ! BlockImporter.PickBlocks
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
@@ -2407,7 +2004,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("timeout", readyBlocks = Some(9)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val (request, peer, answerTo) = headersAsked()
           // not answered: the request gives up after the peer response timeout, and stops listening for the answer
@@ -2437,13 +2034,13 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("one-fetch", readyBlocks = Some(9)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           headersAsked()._1.block shouldBe Left(lca + 1)
           // not answered: a second recovery is refused the same way while the first fetch waits
           importer ! BlockImporter.StartForkRecovery(BigInt(15))
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           networkPeerManager
             .receiveWhile(max = 700.millis, idle = 300.millis) { case m => m }
@@ -2626,51 +2223,16 @@ class RegularSyncSpec
           val requests: Seq[Any] = peersClient.receiveWhile(3.seconds) { case request => request }
           withClue("the sync went on asking peers for blocks: ")(requests should not be empty)
           requests.collect { case r @ PeersClient.Request(_: GetTrieNodes, _, _, _) => r } shouldBe empty
-          storagesInstance.storages.nodeStorage.get(missingHash) shouldBe None
-      )
-
-      // Devnet-8 block 318074: an account the node held had a codeHash and no bytecode, execution ran the call as a
-      // call to an EOA, and the block was reported INVALID. Missing code is now a missing-data condition: the importer
-      // asks a snap peer for it and retries the block.
-      "request missing contract code over SNAP GetByteCodes once bulk recovery has been tried" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          // The bulk recovery is requested once per process; this is every miss after it, on a node where it is allowed.
-          BlockImporter.resetBulkCodeRecoveryForTests()
-          storagesInstance.storages.appStateStorage.snapSyncDone().commit() // a SNAP-synced node
-          (1 to BlockImporter.BulkCodeRecoveryAfterMisses).foreach(i =>
-            BlockImporter.claimBulkCodeRecovery(ByteString(s"spent the claim $i"))
-          )
-          val failingBlock: Block = testBlocksChunked.head.head
-          val codeHash: ByteString = kec256(ByteString("contract code this node never stored"))
-          setImportResult(
-            failingBlock,
-            IO.pure(
-              BlockImportFailedDueToMissingNode(
-                new MissingCodeException(codeHash, ByteString(Array.fill[Byte](20)(0x16)))
-              )
-            )
-          )
-
-          peersClient.setAutoPilot(new PeersClientAutoPilot)
-
-          regularSync ! SyncProtocol.Start
-
-          peersClient.fishForSpecificMessage(max = 10.seconds) {
-            case PeersClient.Request(GetByteCodes(_, hashes, _), _, _, _) if hashes == Seq(codeHash) => true
-          }
+          new NodeStorage(storagesInstance.dataSource).get(missingHash) shouldBe None
       )
 
       // #1694: the scan stops regular sync for as long as reading the whole state takes, estimated at hours on Sepolia, and
       // one missing contract does not earn that. A fetch took 100 ms on Ephemery.
-      "fetch the first missing contract code alone on a SNAP-synced node, with no bulk recovery" taggedAs (
+      "fetch missing contract code alone over SNAP GetByteCodes, asking for no bulk recovery" taggedAs (
         UnitTest,
         SyncTest
       ) in sync(
         new Fixture:
-          BlockImporter.resetBulkCodeRecoveryForTests()
           storagesInstance.storages.appStateStorage.snapSyncDone().commit() // a SNAP-synced node
           val failingBlock: Block = testBlocksChunked.head.head
           val codeHash: ByteString = kec256(ByteString("contract code this node never stored"))
@@ -2689,7 +2251,6 @@ class RegularSyncSpec
           peersClient.fishForSpecificMessage(max = 10.seconds) {
             case PeersClient.Request(GetByteCodes(_, hashes, _), _, _, _) if hashes == Seq(codeHash) => true
           }
-          BlockImporter.distinctMissingCodesForTests shouldBe 1
           val toSupervisor: Seq[Object] = supervisor.receiveWhile(1.second) { case m => m }
           toSupervisor.collect {
             case com.chipprbots.ethereum.blockchain.sync.SyncController.WrappedSyncProtocol(
@@ -2699,123 +2260,20 @@ class RegularSyncSpec
           } shouldBe empty
       )
 
-      // Several distinct misses show there are many to find, as on a datadir from before healing waited on code, and one
-      // fetch per contract is one full re-execution of the block each. The miss that shows it asks for the bulk recovery
-      // instead, and does not fetch that hash on its own.
-      "ask SyncController for a bulk bytecode recovery once enough distinct contract codes have been missing" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          BlockImporter.resetBulkCodeRecoveryForTests()
-          storagesInstance.storages.appStateStorage.snapSyncDone().commit() // a SNAP-synced node
-          (1 until BlockImporter.BulkCodeRecoveryAfterMisses).foreach(i =>
-            BlockImporter.claimBulkCodeRecovery(ByteString(s"an earlier miss $i")) shouldBe false
-          )
-          val failingBlock: Block = testBlocksChunked.head.head
-          val codeHash: ByteString = kec256(ByteString("contract code this node never stored"))
-          setImportResult(
-            failingBlock,
-            IO.pure(
-              BlockImportFailedDueToMissingNode(
-                new MissingCodeException(codeHash, ByteString(Array.fill[Byte](20)(0x16)))
-              )
-            )
-          )
-          peersClient.setAutoPilot(new PeersClientAutoPilot)
-
-          regularSync ! SyncProtocol.Start
-
-          supervisor.fishForSpecificMessage(max = 10.seconds) {
-            case com.chipprbots.ethereum.blockchain.sync.SyncController.WrappedSyncProtocol(
-                  SyncProtocol.MissingCodeNeedsBulkRecovery(number, hash)
-                ) if number == failingBlock.number.value && hash == codeHash =>
-              true
-          }
-          // ...and it did NOT also start a single-hash fetch.
-          val seen: Seq[Object] = peersClient.receiveWhile(1.second) { case m => m }
-          seen.collect { case PeersClient.Request(_: GetByteCodes, _, _, _) => 1 } shouldBe empty
-      )
-
-      "count a code met again once, and ask for a bulk recovery at most once a process" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in {
-        BlockImporter.resetBulkCodeRecoveryForTests()
-        val same = ByteString("the same code, met again")
-        (1 to BlockImporter.BulkCodeRecoveryAfterMisses * 2).foreach(_ =>
-          BlockImporter.claimBulkCodeRecovery(same) shouldBe false
-        )
-        BlockImporter.distinctMissingCodesForTests shouldBe 1
-        val claims = (1 to BlockImporter.BulkCodeRecoveryAfterMisses * 2).map(i =>
-          BlockImporter.claimBulkCodeRecovery(ByteString(s"miss $i"))
-        )
-        claims.count(identity) shouldBe 1
-        withClue("what it keeps is bounded: ") {
-          BlockImporter.distinctMissingCodesForTests shouldBe BlockImporter.BulkCodeRecoveryAfterMisses
-        }
-        BlockImporter.resetBulkCodeRecoveryForTests()
-        scala.concurrent.Future.successful(succeed)
-      }
-
-      "fetch missing contract code alone, without asking for a bulk recovery, on a node that did not SNAP-sync" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          BlockImporter.resetBulkCodeRecoveryForTests()
-          storagesInstance.storages.appStateStorage.clearSnapSyncDone().commit()
-          val failingBlock: Block = testBlocksChunked.head.head
-          val codeHash: ByteString = kec256(ByteString("contract code of a node that executed its way here"))
-          setImportResult(
-            failingBlock,
-            IO.pure(
-              BlockImportFailedDueToMissingNode(
-                new MissingCodeException(codeHash, ByteString(Array.fill[Byte](20)(0x16)))
-              )
-            )
-          )
-          peersClient.setAutoPilot(new PeersClientAutoPilot)
-
-          regularSync ! SyncProtocol.Start
-
-          peersClient.fishForSpecificMessage(max = 10.seconds) {
-            case PeersClient.Request(GetByteCodes(_, hashes, _), _, _, _) if hashes == Seq(codeHash) => true
-          }
-          // The refused escalation counted nothing towards a bulk recovery.
-          BlockImporter.distinctMissingCodesForTests shouldBe 0
-      )
-
-      // #1694: a storage hole met writing carries no position. It is found from the parent's root, not guessed as the
-      // storage root, which drew an honest reply of the wrong node and a blacklisting.
-      abstract class LocationlessStorageHoleFixture extends Fixture:
+      // #1694: a storage hole is asked for at its own position. One with no position is asked of nobody: guessed as the
+      // storage root, it drew an honest reply of the wrong node and a blacklisting.
+      abstract class StorageHoleFixture extends Fixture:
         val failingBlock: Block = testBlocksChunked.head.head
         val holder: Address = Address(ByteString(Array.fill[Byte](20)(0x2b)))
-        private val store = storagesInstance.storages.stateStorage.getBackingStorage(0)
-        // 64 slots: a storage root whose children are all referenced by hash.
-        val storageRoot: ByteString =
-          import MerklePatriciaTrie.defaultByteArraySerializable
-          val trie = (0 until 64).foldLeft(MerklePatriciaTrie[Array[Byte], Array[Byte]](store)) { (t, i) =>
-            t.put(kec256(BigInt(i).toByteArray), Array.fill[Byte](32)(i.toByte))
-          }
-          store.persist()
-          ByteString(trie.getRootHash)
-        val (holeSlot, hole) = store.get(storageRoot.toArray) match
-          case branch: BranchNode =>
-            branch.children.zipWithIndex.collectFirst { case (HashNode(h), i) => (i, ByteString(h)) }.get
-          case other => fail(s"the storage root is no branch: $other")
-        val stateRoot: ByteString =
-          val accounts =
-            MerklePatriciaTrie[Address, Account](store).put(holder, Account(storageRoot = TrieRoot(storageRoot)))
-          store.persist()
-          ByteString(accounts.getRootHash)
+        val hole: ByteString = kec256(ByteString("a storage node that is not stored"))
+        val position: ByteString = ByteString(HexPrefix.encode(Array[Byte](5), isLeaf = false))
+        val stateRoot: ByteString = kec256(ByteString("the state the failing block is executed on"))
         private val parent = failingBlock.header.copy(stateRoot = TrieRoot(stateRoot))
 
         override lazy val blockchainReader: BlockchainReader = new BlockchainReader(
           storagesInstance.storages.blockHeadersStorage,
           storagesInstance.storages.blockBodiesStorage,
           storagesInstance.storages.blockNumberMappingStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.receiptStorage,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.chainWeightStorage,
@@ -2829,8 +2287,6 @@ class RegularSyncSpec
             if hash == failingBlock.header.parentHash then Some(parent) else super.getBlockHeaderByHash(hash)
 
         override lazy val blockchain: BlockchainImpl = BlockchainImpl(storagesInstance.storages, blockchainReader)
-        // The importer walks the storage trie through this; the fixture's own is a stub that reads nothing.
-        override lazy val stateStorage: StateStorage = storagesInstance.storages.stateStorage
         // These tests are about a storage hole, not about branch resolution. The reader above answers the genesis hash
         // with the parent header below, which no real chain does, so real resolution reads the first batch as an unknown
         // branch; what imported it was the pivot floor's direct import, which now takes only a batch that continues the
@@ -2838,23 +2294,24 @@ class RegularSyncSpec
         override lazy val branchResolution: BranchResolution = stub[BranchResolution]
         branchResolution.resolveBranch.when(*).returns(NewBetterBranch(Nil))
 
-        def holeAt(hash: ByteString): Unit =
+        /** The failing block meets a storage hole, `at` its position or at none anybody can say. */
+        def holeAt(at: Option[ByteString]): Unit =
           setImportResult(
             failingBlock,
-            IO.pure(BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hash, holder.bytes, None)))
+            IO.pure(BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, at)))
           )
 
-      "ask for a storage hole with no position at the position found under the parent's root" taggedAs (
+      "ask for a storage hole at its position, under the parent's root" taggedAs (
         UnitTest,
         SyncTest
-      ) in sync(new LocationlessStorageHoleFixture:
-        holeAt(hole)
+      ) in sync(new StorageHoleFixture:
+        holeAt(Some(position))
         peersClient.setAutoPilot(new PeersClientAutoPilot)
 
         regularSync ! SyncProtocol.Start
 
         val expected: Seq[Seq[ByteString]] =
-          Seq(Seq(kec256(holder.bytes), ByteString(HexPrefix.encode(Array(holeSlot.toByte), isLeaf = false))))
+          Seq(Seq(kec256(holder.bytes), position))
         peersClient.fishForSpecificMessage(max = 10.seconds) {
           case PeersClient.Request(GetTrieNodes(_, root, paths, _), _, _, _)
               if root == stateRoot && paths == expected =>
@@ -2868,8 +2325,8 @@ class RegularSyncSpec
       "ask no peer for a storage hole that cannot be located, and back off as after an exhausted fetch" taggedAs (
         UnitTest,
         SyncTest
-      ) in sync(new LocationlessStorageHoleFixture:
-        holeAt(kec256(ByteString("referred to by nothing present")))
+      ) in sync(new StorageHoleFixture:
+        holeAt(None)
         peersClient.setAutoPilot(
           new PeersClientAutoPilot:
             // Left unanswered so a request, if one is sent, stays on the probe: the default answer looks the hash up as
@@ -2891,10 +2348,10 @@ class RegularSyncSpec
       // forge, beacon: a retry tick counted as an exhaust made the first real exhaust the third, so a hole no peer served
       // for about 150 s cost a re-SNAP. The user's decision of 2026-11-02: only exhausts count.
       "not count its retries towards the re-SNAP, only exhausted fetches" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           BlockImporter.resolvingRetryInterval = 100.millis
           try
-            holeAt(hole)
+            holeAt(Some(position))
             peersClient.setAutoPilot(
               new PeersClientAutoPilot:
                 override def overrides(sender: ActorRef): PartialFunction[Any, Option[AutoPilot]] = {
@@ -2915,13 +2372,13 @@ class RegularSyncSpec
       // forge, #1694: an exhaust landing while a retry of the blocked import ran was dropped, and the re-import started
       // the fetch again from its first try. With only exhausts counting, that could hold the re-SNAP off.
       "count an exhausted fetch that lands while a retry of the import runs" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           // Slow, so the exhaust below lands inside the retry's import rather than between imports.
           setImportResult(
             failingBlock,
             IO.sleep(2.seconds) *>
               IO.pure(
-                BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, None))
+                BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, Some(position)))
               )
           )
           BlockImporter.resolvingRetryInterval = 100.millis
@@ -2950,30 +2407,31 @@ class RegularSyncSpec
       )
 
       // Only exhausts count now, so the escalation must still come from them alone.
-      "still ask for a SNAP re-sync after three exhausted fetches of one block" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+      "tell the escalation of the hole after three exhausted fetches of one block" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new StorageHoleFixture:
           BlockImporter.exhaustBackoff = 200.millis
           try
-            holeAt(kec256(ByteString("referred to by nothing present"))) // exhausts at once, each try
+            holeAt(None) // exhausts at once, each try
             peersClient.setAutoPilot(new PeersClientAutoPilot)
 
             regularSync ! SyncProtocol.Start
 
-            supervisor.fishForSpecificMessage(max = 15.seconds) {
-              case SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(number, _, _))
-                  if number == failingBlock.number.value =>
-                true
-            }
-            exhausts.get shouldBe 0
+            // told of the failing block at the third exhaust, not before it
+            awaitCond(!unrepairedHolesTold.isEmpty, 15.seconds)
+            exhausts.get should be >= BlockImporter.StuckEscapeThreshold
+            unrepairedHolesTold.peek()._1.head.hash shouldBe failingBlock.hash
           finally BlockImporter.exhaustBackoff = 5.minutes
       )
 
       // forge, #1694: the counter outlived a block imported, so holes the audit filled days apart added up to a re-SNAP.
       "clear its exhausts once a block is imported" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           BlockImporter.exhaustBackoff = 1.second
           try
-            holeAt(kec256(ByteString("referred to by nothing present")))
+            holeAt(None)
             peersClient.setAutoPilot(new PeersClientAutoPilot)
 
             regularSync ! SyncProtocol.Start
@@ -2995,65 +2453,11 @@ class RegularSyncSpec
           finally BlockImporter.exhaustBackoff = 5.minutes
       )
 
-      // spec 022 T062: on Mordor a corrupt account leaf blacklisted the honest provider on every import attempt, and a
-      // fetched node saved later could not clear it under basic pruning's upsert. A stored entry that is not its node now
-      // reads as a missing node; the importer deletes the entry, then fetches, and blames nobody.
-      "delete a stored entry that is not its node before fetching it, and blacklist no peer" taggedAs (
-        UnitTest,
-        SyncTest
-      ) in sync(
-        new Fixture:
-          val failingBlock: Block = testBlocksChunked.head.head
-          // Archive pruning, which can delete a bad entry; the fixture's own state storage is a stub.
-          override lazy val stateStorage: StateStorage = storagesInstance.storages.stateStorage
-          val corrupt: ByteString = kec256(ByteString("a trie node this node holds junk for"))
-          storagesInstance.storages.nodeStorage.put(corrupt, Array(0x01.toByte))
-          // What execution raises for it: the world state rewraps the corrupt node as a missing account node.
-          setImportResult(
-            failingBlock,
-            IO.pure(
-              BlockImportFailedDueToMissingNode(
-                new MissingAccountNodeException(corrupt, ByteString(Array.fill[Byte](20)(0x2b)))
-              )
-            )
-          )
-          peersClient.setAutoPilot(new PeersClientAutoPilot) // GetTrieNodes is left unanswered
-
-          regularSync ! SyncProtocol.Start
-
-          peersClient.fishForSpecificMessage(max = 10.seconds) {
-            case b: PeersClient.BlacklistPeer                  => fail(s"a peer was blamed for a local fault: $b")
-            case PeersClient.Request(_: GetTrieNodes, _, _, _) => true
-          }
-          withClue("the entry was deleted before the fetch went out: ") {
-            storagesInstance.storages.nodeStorage.get(corrupt) shouldBe None
-          }
-          peersClient.receiveWhile(1.second) { case m => m }.collect { case b: PeersClient.BlacklistPeer => b } shouldBe
-            empty
-      )
-
-      "leave a good stored node alone when a missing node is met under its hash" taggedAs (UnitTest, SyncTest) in sync(
-        new Fixture:
-          val failingBlock: Block = testBlocksChunked.head.head
-          override lazy val stateStorage: StateStorage = storagesInstance.storages.stateStorage
-          val node: Array[Byte] = MerklePatriciaTrie.EmptyEncoded
-          val hash: ByteString = ByteString(MerklePatriciaTrie.EmptyRootHash)
-          storagesInstance.storages.nodeStorage.put(hash, node)
-          setImportResult(failingBlock, IO.pure(BlockImportFailedDueToMissingNode(new MissingNodeException(hash))))
-          peersClient.setAutoPilot(new PeersClientAutoPilot)
-
-          regularSync ! SyncProtocol.Start
-
-          // no position, so no peer is asked and the fetch is exhausted at once, after the importer looked at the node
-          awaitCond(exhausts.get >= 1, 10.seconds)
-          storagesInstance.storages.nodeStorage.get(hash).map(_.toSeq) shouldBe Some(node.toSeq)
-      )
-
       // spec 022 T062: a trie error that is not a missing node reached the importer as a string and took the invalid-block
       // path: the honest provider blacklisted each attempt, evicted at three strikes, fork detection at five, and never
       // an escalation (1,986 blacklistings in 45 minutes on Mordor). It is this node's fault: no peer is blamed, and it
       // escalates like exhausted fetches.
-      "treat a trie error that is not a missing node as its own fault: no peer blamed, a re-SNAP at the third" taggedAs (
+      "treat a trie error that is not a missing node as its own fault: no peer blamed, the escalation told at the third" taggedAs (
         UnitTest,
         SyncTest
       ) in sync(
@@ -3069,12 +2473,10 @@ class RegularSyncSpec
 
             regularSync ! SyncProtocol.Start
 
-            supervisor.fishForSpecificMessage(max = 15.seconds) {
-              case SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(number, _, _))
-                  if number == failingBlock.number.value =>
-                true
-            }
-            exhausts.get shouldBe 0
+            // told of the failing block at the third exhaust, not before it
+            awaitCond(!unrepairedHolesTold.isEmpty, 15.seconds)
+            exhausts.get should be >= BlockImporter.StuckEscapeThreshold
+            unrepairedHolesTold.peek()._1.head.hash shouldBe failingBlock.hash
             withClue("neither blacklisted nor evicted: ") {
               peersClient.receiveWhile(500.millis) { case m => m }.collect { case b: PeersClient.BlacklistPeer =>
                 b
@@ -3119,12 +2521,9 @@ class RegularSyncSpec
 
             regularSync ! SyncProtocol.Start
 
-            supervisor.fishForSpecificMessage(max = 15.seconds) {
-              case SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(number, _, _))
-                  if number == failingBlock.number.value =>
-                true
-              case SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(number, _, _)) =>
-                fail(s"escalated block $number, not the failing block ${failingBlock.number}")
+            awaitCond(!unrepairedHolesTold.isEmpty, 15.seconds)
+            withClue("the failing block is escalated, not the batch's first: ") {
+              unrepairedHolesTold.peek()._1.head.hash shouldBe failingBlock.hash
             }
             withClue("neither blacklisted nor evicted: ") {
               peersClient.receiveWhile(500.millis) { case m => m }.collect { case b: PeersClient.BlacklistPeer =>
@@ -3538,7 +2937,6 @@ class RegularSyncSpec
           storagesInstance.storages.blockHeadersStorage,
           storagesInstance.storages.blockBodiesStorage,
           storagesInstance.storages.blockNumberMappingStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.receiptStorage,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.chainWeightStorage,
@@ -3557,7 +2955,7 @@ class RegularSyncSpec
 
         // A node with a position: the fetcher asks for it by SNAP GetTrieNodes (a hash alone is no request).
         private def missing: MissingNodeException =
-          new MissingNodeException(failingBlock.hash.value).withLocation(ByteString(Array(0x00.toByte)))
+          new MissingNodeException(kec256(nodeData.head)).withLocation(ByteString(Array(0x00.toByte)))
 
         override lazy val consensusAdapter: ConsensusAdapter = new ConsensusAdapter(null, null, null, null, null):
           override def evaluateBranchBlock(block: Block)(implicit
@@ -3590,27 +2988,24 @@ class RegularSyncSpec
 
         @volatile var reimportedAfterSave: Boolean = false
         @volatile var repairNodeWasCalled: Boolean = false
-        @volatile var saveNodeWasCalled: Boolean = false
         val nodeData: List[ByteString] = List(ByteString(failingBlock.header.toBytes: Array[Byte]))
-
-        override lazy val stateStorage: StateStorage = new StateStorage:
-          override def getBackingStorage(bn: BigInt): com.chipprbots.ethereum.db.storage.MptStorage = ???
-          override def getReadOnlyStorage: com.chipprbots.ethereum.db.storage.MptStorage = ???
-          override def onBlockSave(bn: BigInt, currentBestSavedBlock: BigInt)(f: () => Unit): Unit = ()
-          override def onBlockRollback(bn: BigInt, currentBestSavedBlock: BigInt)(f: () => Unit): Unit = ()
-          // #1692: the importer repairs the node (never lowering a count it finds); a blind saveNode is the old path.
-          override def saveNode(nodeHash: ByteString, nodeEncoded: Array[Byte], bn: BigInt): Unit =
-            saveNodeWasCalled = true
-          override def canRepairNodes: Boolean = true
-          override def repairNode(nodeHash: ByteString, nodeEncoded: Array[Byte], bn: BigInt): RepairOutcome =
-            val expectedNode = nodeData.head
-            nodeHash should be(kec256(expectedNode))
-            nodeEncoded should be(expectedNode.toArray)
-            bn should be(failingBlock.number)
-            repairNodeWasCalled = true
-            RepairOutcome.Written
-          override def getNode(nodeHash: ByteString): Option[com.chipprbots.ethereum.mpt.MptNode] = None
-          override def forcePersist(reason: StateStorage.FlushSituation): Boolean = true
+        val repairs = new RecordingPositionRepairs(() =>
+          repairNodeWasCalled = true
+          RepairOutcome.Written
+        )
+        override lazy val blockchainWriter: BlockchainWriter = new BlockchainWriter(
+          storagesInstance.storages.blockHeadersStorage,
+          storagesInstance.storages.blockBodiesStorage,
+          storagesInstance.storages.blockNumberMappingStorage,
+          storagesInstance.storages.transactionMappingStorage,
+          storagesInstance.storages.receiptStorage,
+          storagesInstance.storages.chainWeightStorage,
+          storagesInstance.storages.appStateStorage,
+          storagesInstance.storages.blockAccessListStorage,
+          pathState = storagesInstance.storages.pathStateStorage
+        ):
+          override def positionRepairs: Option[com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs] =
+            Some(repairs)
 
         regularSync ! SyncProtocol.Start
 
@@ -3618,7 +3013,14 @@ class RegularSyncSpec
         // testkit's default 3 s did not always cover on a loaded runner (B-352). Nothing here is timed: the wait ends
         // when the repair is seen, and the bound only stops a hang.
         awaitCond(repairNodeWasCalled, 30.seconds)
-        saveNodeWasCalled shouldBe false
+        // at the position the import named, the bytes the peer sent
+        repairs.repaired.peek() shouldBe (
+          (
+            com.chipprbots.ethereum.db.storage.pathstate.PositionKey(None, ByteString(Array(0x00.toByte))),
+            kec256(nodeData.head),
+            nodeData.head
+          )
+        )
         // The importer must resume the import as soon as the node arrives, not wait out the 30 s ResolvingMissingNode
         // SyncRetryTick (which stays only as a fallback). The bound is far below that tick.
         awaitCond(reimportedAfterSave, 10.seconds)
@@ -3628,7 +3030,7 @@ class RegularSyncSpec
     "fetch a missing node by its position and write it there, on the unified layout (spec 018 C5b, T212)" should {
       for (chain, follows) <- List("Classic (proof-of-work importer)" -> false, "Ethereum (consensus layer)" -> true) do
         s"fill a hole in the account trie by repairNodeAt, on $chain" taggedAs (UnitTest, SyncTest) in sync(
-          new MissingNodeOnTheUnifiedLayout(s"acct-$follows", unified = true, followsConsensusLayer = follows):
+          new MissingNodeOnTheUnifiedLayout(s"acct-$follows", followsConsensusLayer = follows):
             override def missing: MissingNodeException =
               new MissingAccountNodeException(hash, address, Some(locationOf))
             val at: com.chipprbots.ethereum.db.storage.pathstate.PositionKey =
@@ -3646,8 +3048,11 @@ class RegularSyncSpec
             evaluated(2)
             repairs.repaired.peek() shouldBe ((at, hash, node))
             repairs.repaired.size shouldBe 1
-            // never the hash-keyed store, which this layout does not read
-            hashStore.repaired shouldBe empty
+            // a fault of this node's own store: no peer is blamed for it (spec 022 T062)
+            toTheFetcher().collect {
+              case m: BlockFetcher.BlockImportFailed                               => m
+              case m: BlockFetcher.InvalidateBlocksFrom if m.toBlacklist.isDefined => m
+            } shouldBe empty
         )
 
         // B-408: the import sends its fetch from inside its own IO, before its ImportDone moves the importer into the
@@ -3658,7 +3063,7 @@ class RegularSyncSpec
           UnitTest,
           SyncTest
         ) in sync(
-          new MissingNodeOnTheUnifiedLayout(s"gap-$follows", unified = true, followsConsensusLayer = follows):
+          new MissingNodeOnTheUnifiedLayout(s"gap-$follows", followsConsensusLayer = follows):
             override def missing: MissingNodeException =
               new MissingAccountNodeException(hash, address, Some(locationOf))
             val held = new java.util.concurrent.CountDownLatch(1)
@@ -3675,8 +3080,6 @@ class RegularSyncSpec
             repairs.repaired.peek() shouldBe (
               (com.chipprbots.ethereum.db.storage.pathstate.PositionKey(None, locationOf), hash, node)
             )
-            // not saved as a late arrival at the head and then again by the wait
-            hashStore.repaired shouldBe empty
         )
 
         // The held nodes are capped (forge, B-408 review): a fetcher that answers more than the one request it was given
@@ -3686,7 +3089,7 @@ class RegularSyncSpec
           UnitTest,
           SyncTest
         ) in sync(
-          new MissingNodeOnTheUnifiedLayout(s"cap-$follows", unified = true, followsConsensusLayer = follows):
+          new MissingNodeOnTheUnifiedLayout(s"cap-$follows", followsConsensusLayer = follows):
             override def missing: MissingNodeException =
               new MissingAccountNodeException(hash, address, Some(locationOf))
             val held = new java.util.concurrent.CountDownLatch(1)
@@ -3714,7 +3117,7 @@ class RegularSyncSpec
           UnitTest,
           SyncTest
         ) in sync(
-          new MissingNodeOnTheUnifiedLayout(s"stor-$follows", unified = true, followsConsensusLayer = follows):
+          new MissingNodeOnTheUnifiedLayout(s"stor-$follows", followsConsensusLayer = follows):
             override def missing: MissingNodeException =
               new MissingStorageNodeException(hash, address, Some(locationOf))
 
@@ -3737,7 +3140,6 @@ class RegularSyncSpec
       ) in sync(
         new MissingNodeOnTheUnifiedLayout(
           "declines",
-          unified = true,
           followsConsensusLayer = false,
           outcome = () => RepairOutcome.NotReached
         ):
@@ -3774,7 +3176,6 @@ class RegularSyncSpec
       ) in sync(
         new MissingNodeOnTheUnifiedLayout(
           "declined-for-good",
-          unified = true,
           followsConsensusLayer = false,
           outcome = () => RepairOutcome.NotReached
         ):
@@ -3822,7 +3223,6 @@ class RegularSyncSpec
         val answers = new java.util.concurrent.atomic.AtomicInteger(0)
         new MissingNodeOnTheUnifiedLayout(
           "declined-once",
-          unified = true,
           followsConsensusLayer = true,
           outcome = () => if answers.getAndIncrement() == 0 then RepairOutcome.NotReached else RepairOutcome.Written
         ):
@@ -3837,7 +3237,7 @@ class RegularSyncSpec
       }
 
       "write nothing for a hole that names no position" taggedAs (UnitTest, SyncTest) in sync(
-        new MissingNodeOnTheUnifiedLayout("no-position", unified = true, followsConsensusLayer = false):
+        new MissingNodeOnTheUnifiedLayout("no-position", followsConsensusLayer = false):
           override def missing: MissingNodeException = new MissingAccountNodeException(hash, address, None)
 
           importFailing()
@@ -3846,30 +3246,7 @@ class RegularSyncSpec
           // nothing names where it goes: the importer asks again rather than write by hash
           repairs.repaired shouldBe empty
           repairs.deleted shouldBe empty
-          hashStore.repaired shouldBe empty
       )
-    }
-
-    "keep to the hash store, as before, with the unified layout off (spec 018 C5b, T212)" should {
-      for (chain, follows) <- List("Classic" -> false, "Ethereum" -> true) do
-        s"repairNode and deleteBadNode by hash on $chain, and never touch the position store" taggedAs (
-          UnitTest,
-          SyncTest
-        ) in sync(
-          new MissingNodeOnTheUnifiedLayout(s"hash-$follows", unified = false, followsConsensusLayer = follows):
-            override def missing: MissingNodeException =
-              new MissingAccountNodeException(hash, address, Some(locationOf))
-            importFailing()
-            fetchAsked()
-            deliverUntil(evaluations.get() >= 2)
-            import scala.jdk.CollectionConverters.*
-            hashStore.deleted.asScala.toSet shouldBe Set(hash)
-            // by hash, as before; a node delivered again after the import is a late arrival, written at the best block
-            hashStore.repaired.asScala.map((h, bytes, _) => (h, bytes)).toSet shouldBe Set((hash, node))
-            hashStore.repaired.asScala.map(_._3).toSet.subsetOf(Set(BigInt(15), BigInt(20))) shouldBe true
-            repairs.repaired shouldBe empty
-            repairs.deleted shouldBe empty
-        )
     }
 
     "catching the top" should {
@@ -5080,6 +4457,111 @@ class RegularSyncSpec
           storeAsHead(testBlocks(4))
           name(testBlocks(7), held = false)
           status() shouldBe Status.Syncing(0, Progress(5, 6), None)
+      )
+
+      // B-589: the Engine API stored blocks 1 to 5 while the request from block 1 waited for a peer
+      "stop asking peers for blocks up to a head this node has executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status() // answered after the head is taken in
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      "go on asking when the head named is one this node has not executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = true) // its header is stored, the node's head is still genesis
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+      )
+
+      // the consensus layer names a head before its payload comes, and names it again once the node has executed it
+      "stop asking when a head named before is named again, executed since (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = false)
+          name(testBlocks(4), held = true) // stored, not executed
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // with blocks queued the fetcher keeps to them, so the head must be told again once they are imported
+      "stop asking when the head is named again after the blocks queued below it are taken up (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val headers: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          headers.replyTo ! PeersClient.Response(defaultPeer, BlockHeaders(BigInt(0), testBlocks.take(2).headers))
+          // the two are sent by different actors, in either order
+          val (bodies, fromBlock3) =
+            peersClient.expectMsgAllOfEq(blockBodiesRequest(testBlocks.take(2)), blockHeadersRequest(3))
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status()
+          bodies.replyTo ! PeersClient.Response(defaultPeer, BlockBodies(BigInt(0), testBlocks.take(2).bodies))
+          // the importer has them: a branch that is not followed is offered as ommers
+          ommersPool.fishForSpecificMessage(10.seconds) { case OmmersPool.AddOmmers(ommers) =>
+            ommers.map(_.number.value) shouldBe List(BigInt(1))
+          }
+          name(testBlocks(4), held = true)
+          status()
+          fromBlock3.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // hive "Invalid Missing Ancestor Syncing ReOrg, CanonicalReOrg=True": the consensus layer drives the node to block
+      // 15, then names block 15 of another branch, stored without its ancestors. The peers' chain ends one below it.
+      "import the ancestors of an unexecuted branch no higher than the head it moved to (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          // a batch holds the whole branch, as in production
+          override lazy val syncConfig: SyncConfig =
+            defaultSyncConfig.copy(blockHeadersPerRequest = 50, blockBodiesPerRequest = 50, blocksBatchSize = 12)
+          lazy val branch: List[Block] = BlockHelpers.generateChain(10, testBlocks(4))
+          override lazy val branchResolution: BranchResolution =
+            new BranchResolution(blockchainReader, Some(DesignatedHead(() => Some(branch.last.hash.value))))
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersRequest(1))
+          testBlocks.take(15).foreach { block =>
+            storeAsHead(block)
+            name(block, held = true)
+          }
+          branch.last.number.value shouldBe 15
+          blockchainWriter.storeBlockByHashOnly(branch.last).commit()
+          peersClient.setAutoPilot(new PeersClientAutoPilot(testBlocks.take(5) ++ branch.init))
+          request.replyTo ! PeersClient.NoSuitablePeer
+          // named every second, as the consensus layer does until the branch is there
+          awaitCond(
+            {
+              name(branch.last, held = true)
+              didTryToImportBlock(branch.head)
+            },
+            15.seconds,
+            1.second
+          )
       )
 
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(

@@ -5,7 +5,6 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierRebuilt
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.AuditCodeFilter
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.AuditFrame
@@ -68,9 +67,8 @@ class BackgroundAuditExpansionSpec extends AnyFlatSpec with Matchers:
   /** What the frontier walk reports missing: pathset and hash. */
   private def frontierWalk(store: TestMptStorage): Seq[(Seq[ByteString], ByteString)] =
     val s = new StubFrontierRebuildState(
-      new CountingMptStorage(store),
+      store,
       new InMemoryBfsQueueStorage(),
-      StorageScheme.Hash,
       1000
     ) with FrontierRebuildBfs
     s.startFrontierBFS(ByteString(root.hash), emptyPath, isStor = false, (_: Long, _: Long) => ())
@@ -84,7 +82,7 @@ class BackgroundAuditExpansionSpec extends AnyFlatSpec with Matchers:
   private def auditWalk(store: TestMptStorage): Seq[(Seq[ByteString], ByteString)] =
     val head = AuditHead(1, ByteString(root.hash), 0)
     val reader = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = store.rawNodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = store.rawNodes(requests.map(_._2))
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = hashes.map(_ => None)
       def head(): Option[AuditHead] = Some(AuditHead(1, ByteString(root.hash), 0))
     var stack = Vector(AuditFrame(AuditPosition.AccountRoot, Some(ByteString(root.hash))))

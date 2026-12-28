@@ -57,6 +57,20 @@ enum UnavailableCause:
     */
   case IndexBytes(reached: Long, limit: Long)
 
+  /** The node is an archive, and the block is below `first`, the lowest block whose state its history serves. */
+  case BeforeHistory(first: BigInt)
+
+  /** The node is an archive, and the block is not one the head stands on: it is not below the block the disk holds, or
+    * the state at its height is another block's. What a reader is told of it depends on whether the head was moved
+    * meanwhile ([[PathStateStorage.readOnlyInScope]]).
+    */
+  case NotOnTheChain
+
+  /** The node is an archive and the block is canonical, and what the disk holds as the root of its state is not the
+    * node its header names, with the disk at rest: the data directory is damaged.
+    */
+  case RootDamaged
+
 /** A write of the head was refused, with nothing written, because another thread's adoption holds the head (spec 018
   * C4e part 4, B-294, B-462): it moves the head to a branch and commits the branch in place, and may move it back. It
   * is no fault of this node's state and no verdict on any block: the writer asks again once the adoption has ended. So
@@ -133,9 +147,10 @@ final class LayerInconsistent(val block: BlockRef, detail: String)
   */
 final class ReexecutionDiverged(detail: String) extends StateFault(s"A block executed before fails now: $detail")
 
-/** A node of the state this node holds is not stored, on the unified layout (spec 018 C5a part 10). Nothing fetches it:
-  * the fetch of a node by hash writes the hash-keyed store, which this layout never reads. It is a fault of this node,
-  * counted towards the escalation, which gives the state up for a sync from scratch if it does not pass.
+/** A node of the state this node holds is not stored, on the unified layout (spec 018 C5a part 10), and it is not to be
+  * had by a fetch: it names no position to write it to (one that does is fetched, B-1184), or the fetch did not bring
+  * it. It is a fault of this node, counted towards the escalation, which gives the state up for a sync from scratch if
+  * it does not pass.
   */
 final class HeldStateIncomplete(val missing: com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException)
     extends StateFault(s"A node of the state this node holds is not stored: ${missing.getMessage}")
@@ -163,14 +178,20 @@ enum ReorgRefusal:
   case Corrupt
 
   /** The branch reaches further above the block it leaves the chain at than the blocks the fetcher holds ready
-    * (`sync.max-ready-blocks-queue-size`), so it is never fetched whole and weighed (B-300 g; the user's decision of
-    * 2026-11-16). Said by regular sync on the unified layout before anything is asked of the state, and answered as
-    * `Deep` is: a sync of the state again. Never said by a move of the head itself.
+    * (`sync.max-ready-blocks-queue-size`), and it was not followed as a deep branch either
+    * (`sync.max-deep-branch-bytes`; T362): its headers did not show it valid and the heavier, its blocks take more
+    * bytes than that, or no peer served them. Said by regular sync on the unified layout before anything is asked of
+    * the state, and answered as `Deep` is: a sync of the state again. Never said by a move of the head itself.
     */
   case BeyondTheFetch
 
-/** A move of the head that was refused before anything was changed. */
-final class ReorgTooDeep(val reason: ReorgRefusal, detail: String)
+/** A move of the head that was refused before anything was changed.
+  *
+  * @param reach
+  *   with [[ReorgRefusal.BeyondTheFetch]], how many blocks the branch reaches above the block it leaves the chain at:
+  *   what `sync.max-ready-blocks-queue-size` is to be, at the least, for the branch to be followed
+  */
+final class ReorgTooDeep(val reason: ReorgRefusal, detail: String, val reach: Option[BigInt] = None)
     extends StateFault(s"Head move refused ($reason): $detail")
 
 /** The consensus layer's branch was refused for a reason no attempt changes while the head is where it is (spec 018
