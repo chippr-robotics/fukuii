@@ -26,6 +26,8 @@ not set up yet.
 - A result of 1 to 4 means the precompile rejects the input. Anything else but 0 is a fault in the library: the caller
   runs the JVM code and must not reject the input.
 - A panic never crosses into the JVM (`catch_unwind`, `panic = "unwind"`).
+- Some faults stop the process, as they would in any native library: an allocation failure, a stack overflow, and
+  libsecp256k1's own error callbacks (an internal consistency failure). They never give a wrong result.
 - Downcalls are ordinary, not `Linker.Option.critical`: a critical call holds off garbage collection while it runs.
 - The portable build uses no ADX or BMI2 code, since arkworks picks that when it is compiled, not when it runs.
 

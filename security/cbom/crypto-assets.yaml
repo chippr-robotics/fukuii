@@ -157,7 +157,8 @@ assets:
       Deterministic ECDSA (RFC 6979) over secp256k1 with a recovery id, over a 32-byte digest (Keccak-256; SHA-256
       for the discv5 id-signature). Signing produces low-s; recovery accepts any s (precompile 0x01, pre-Homestead
       transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification. Public-key recovery runs
-      on bitcoin-core libsecp256k1, compiled into fukuii's native library (native/crypto), where that loads and
+      on bitcoin-core libsecp256k1, compiled into fukuii's native library (native/crypto; Rust crate secp256k1-sys 0.11.0,
+      upstream revision 0cdc758a56360bf58a851fe91085a327ec97685a), where that loads and
       the input is one it accepts (v 27/28, a 32-byte hash, 0 < r, s < n; B-1064), else on BouncyCastle's custom
       secp256k1 curve (CustomNamedCurves, B-1058); signing and key generation on the generic one (SECNamedCurves); all
       are the same group.

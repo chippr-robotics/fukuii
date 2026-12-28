@@ -130,7 +130,7 @@ jobs:
           fi
           out gt2 "$main/(domain/UInt256|vm/Stack\.scala$|rlp/UInt256RLP)|$test/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|$test/vm/WordStack|^scripts/spec021/"
           out memory "$main/(domain/UInt256|vm/Memory\.scala$)|$test/vm/(MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/"
-          out ecdsa '^modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature\.scala$|^modules/crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'
+          out ecdsa '^modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/(ECDSASignature|Secp256k1Backend|NativeCrypto)\.scala$|^native/crypto/|^modules/crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'
           cat "$GITHUB_OUTPUT"
 
       - name: Read the Tier 1 shards (project/tier1-shards.txt)
@@ -171,6 +171,11 @@ jobs:
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
+
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
+        with:
+          test: 'true'
 
       - name: Check Scala 3 import syntax
         run: |
@@ -413,6 +418,9 @@ jobs:
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
 
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
+
       # `testEssentialShard-<shard>` (build.sbt, project/Tier1Shards.scala): testEssential's suites for the shard's
       # members, with testEssential's tag exclusions. It compiles only what those members need.
       - name: Run Essential Tests (Tier 1, ${{ matrix.shard }})
@@ -486,6 +494,9 @@ jobs:
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
 
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
+
       - name: Run Standard Tests (Tier 2, uninstrumented)
         run: |
           set -o pipefail
@@ -552,6 +563,9 @@ jobs:
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
+
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
 
       - name: Run the SyncTest suites
         run: |
@@ -718,6 +732,9 @@ jobs:
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
+
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
 
       - name: secp256k1 recovery full differential (B-870)
         run: |

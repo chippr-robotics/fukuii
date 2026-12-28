@@ -278,17 +278,13 @@ lazy val crypto = {
         val arch = if (sys.props("os.arch") == "amd64") "x86_64" else sys.props("os.arch")
         val file = System.mapLibraryName("fukuii_crypto")
         val host = Seq((native / "target" / "release" / file) -> s"$os-$arch/$file")
-        val dist =
-          ((native / "dist") ** "*fukuii_crypto.*").get.map(f => f -> s"${f.getParentFile.getName}/${f.getName}")
-        (dist ++ host)
-          .filter(_._1.isFile)
-          .toMap
-          .map { case (from, to) =>
-            IO.copyFile(from, target / to)
-            target / to
-          }
-          .toSeq
-          .distinct
+        val dist = ((native / "dist") ** "*fukuii_crypto.*").get
+          .map(f => s"${f.getParentFile.getName}/${f.getName}" -> f)
+        // by path in the jar: this host's own build wins over one in dist
+        (dist ++ host.map(_.swap)).filter(_._2.isFile).toMap.toSeq.map { case (to, from) =>
+          IO.copyFile(from, target / to)
+          target / to
+        }
       }.taskValue
     )
 

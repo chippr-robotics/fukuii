@@ -66,7 +66,7 @@ object Secp256k1Backend:
             FunctionDescriptor.of(ValueLayout.JAVA_INT, address, address)
           )
         )
-      catch case NonFatal(e) => Left(s"the native library has no secp256k1 recovery: $e")
+      catch case e @ (NonFatal(_) | (_: LinkageError)) => Left(s"the native library has no secp256k1 recovery: $e")
     }
 
   /** `Right(())` when [[recoverRaw]] can be called. */
@@ -155,7 +155,14 @@ object Secp256k1Backend:
         Resolution(native = false, s"$JvmName ($PropertyName = jvm)", None)
       case Right(Choice.Native) =>
         library match
-          case Left(reason) => Resolution(native = false, s"$JvmName ($reason)", None)
+          case Left(reason) =>
+            // No build in the jar is normal; a file the operator named and that does not load is not.
+            val named = sys.props.get(NativeCrypto.PropertyName).exists(_.trim.nonEmpty)
+            Resolution(
+              native = false,
+              s"$JvmName ($reason)",
+              Option.when(named)(s"${NativeCrypto.PropertyName} is set, but $reason. Recovering on the JVM")
+            )
           case Right(()) =>
             val check =
               try knownAnswerCheck()
