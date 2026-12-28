@@ -6459,8 +6459,10 @@ upgrade in place. The full detail is in the
   and never answered wrongly. One that executed the chain from genesis has no such holes.</li>
 <li><strong>The history begins where the node starts.</strong> A node that executes the chain from its genesis has the state of every
   block. One that syncs by SNAP has it from the block the sync hands off at, and one that starts from a checkpoint
-  from the checkpoint's block, and neither ever of an earlier one. Set the mode before the first sync, with
-  <code>do-snap-sync = false</code> for a full history.</li>
+  from the checkpoint's block, and neither ever of an earlier one. <strong>For a history from genesis, set <code>pruning.mode =
+  "archive"</code> and <code>fukuii.sync.do-snap-sync = false</code> before the first start.</strong> An archive on Ethereum mainnet, Sepolia
+  or Hoodi needed only the first of the two before. A first start with SNAP on clears the genesis state, and the data
+  directory then has to be deleted.</li>
 <li><strong>How deep a reorganisation it follows.</strong> On proof of work a branch of up to 512 blocks is followed by itself, as on
   any node. A longer one is followed by itself too, once its headers are found valid and heavier than the head, while
   its blocks and the node's own above the fork take no more than 128 MiB (<code>sync.max-deep-branch-bytes</code>), and as far
