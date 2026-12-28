@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.PendingSource
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProofKey
+import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -241,7 +242,7 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
           withClue(s"before transaction $upTo of block ${traced.header.number.value}: ") {
             val onPositions = replayOnPositions.stxLedger.advanceWorldToTx(traced.header, stxs, upTo, parent)
             val onHashes = replayOnHashes.stxLedger.advanceWorldToTx(traced.header, stxs, upTo, parent)
-            onPositions.stateRootHash shouldBe onHashes.stateRootHash
+            onPositions.rootOnceSaved shouldBe onHashes.rootOnceSaved
             stxs.map(_.senderAddress).distinct.foreach { sender =>
               onPositions.getAccount(sender) shouldBe onHashes.getAccount(sender)
             }

@@ -233,8 +233,8 @@ class Eip4788BeaconRootStorageSpec extends AnyFlatSpec with Matchers:
         precompileRelocations = Map.empty
       )
       withClue(s"timestamp ${java.lang.Long.toUnsignedString(ts)}: ") {
-        called.stateRootHash shouldBe direct.stateRootHash
-        called.stateRootHash should not be InMemoryWorldStateProxy.persistState(deployedWorld).stateRootHash
+        called.rootOnceSaved shouldBe direct.rootOnceSaved
+        called.rootOnceSaved should not be InMemoryWorldStateProxy.persistState(deployedWorld).stateRootHash
       }
     }
 

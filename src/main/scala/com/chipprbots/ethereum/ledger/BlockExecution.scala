@@ -1041,7 +1041,7 @@ object BlockExecution:
             case Some(err) =>
               failure = Some(s"SYSTEM_CONTRACT_CALL_FAILED: system call to $queueAddr failed: $err")
             case None =>
-              w = InMemoryWorldStateProxy.persistState(result.world)
+              w = InMemoryWorldStateProxy.settleCode(result.world)
               // EIP-7685 request bytes = single-byte type prefix || raw system-call returndata.
               // Empty returndata (no queued requests) means no bytes are emitted for this type.
               if result.returnData.nonEmpty then outputs += ByteString(Array(requestType.toByte)) ++ result.returnData
@@ -1513,7 +1513,7 @@ object BlockExecution:
       val context = systemCallContext(header, world, target, input, evmConfig, accessRecorder, precompileRelocations)
       val result =
         new com.chipprbots.ethereum.vm.VM[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage].run(context)
-      if result.error.isDefined then world else InMemoryWorldStateProxy.persistState(result.world)
+      if result.error.isDefined then world else InMemoryWorldStateProxy.settleCode(result.world)
 
   /** EIP-6110 `DepositEvent` ABI layout: (offset, size) of pubkey, withdrawal_credentials, amount, signature, index. */
   private val DepositEventLength = 576

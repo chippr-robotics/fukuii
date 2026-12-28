@@ -475,9 +475,10 @@ class DebugTracingService(
               val rootBuf = scala.collection.mutable.ArrayBuffer[ByteString]()
               stxs.foreach { stx =>
                 val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, tracer = None)
-                // stateRootHash computes the MPT root of the in-memory trie (equivalent to IntermediateRoot)
-                rootBuf += txResult.worldState.stateRootHash
-                currentWorld = txResult.worldState
+                // The next transaction runs on the persisted world: a storage that stages its writes takes one line of
+                // worlds, never two from the same one.
+                currentWorld = InMemoryWorldStateProxy.persistState(txResult.worldState)
+                rootBuf += currentWorld.stateRootHash
               }
               rootBuf.toSeq
         yield IntermediateRootsResponse(roots)

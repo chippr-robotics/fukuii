@@ -211,8 +211,8 @@ object ImportProfile:
   /** One whole transaction (validation, execution, refund, delete, persist); the persist is also in [[txPersist]]. */
   inline def tx[A](inline body: => A): A = timed(txNs)(body)
 
-  /** The per-transaction `persistState`: code, storage tries and the account trie are hashed and written to the node
-    * storage after every transaction.
+  /** What follows every transaction: `persistState` before Byzantium and Atlantis, where the receipt carries the state
+    * root; from there on the code hashes alone, and the tries are hashed in [[finalPersist]].
     */
   inline def txPersist[A](inline body: => A): A = timed(txPersistNs)(body)
 

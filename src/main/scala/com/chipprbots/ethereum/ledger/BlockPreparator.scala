@@ -682,13 +682,19 @@ class BlockPreparator(
       if amsterdamActive then clearSelfDestructedAccounts(resultWithErrorHandling.addressesToDelete)
       else deleteAccounts(resultWithErrorHandling.addressesToDelete)
     val deleteTouchedAccountsFn = deleteEmptyTouchedAccounts
-    val persistStateFn = InMemoryWorldStateProxy.persistState
+    val traced = DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex)
+    // The state root is needed after every transaction only where the receipt carries it, or the trace below prints it;
+    // otherwise once, at the end of the block (B-1270).
+    val persistStateFn =
+      if traced || BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+        InMemoryWorldStateProxy.persistState
+      else InMemoryWorldStateProxy.settleCode
 
     val world2 = deleteAccountsFn
       .andThen(deleteTouchedAccountsFn)
       .andThen(w => ImportProfile.txPersist(persistStateFn(w)))(worldAfterBlobGas)
 
-    if DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex) then
+    if traced then
       val tx = stx.tx
       val accessList = Transaction.accessList(tx)
       val authListSize = tx match
@@ -1035,10 +1041,10 @@ class BlockPreparator(
 
                 // spec: https://github.com/ethereum/EIPs/blob/master/EIPS/eip-658.md
                 val transactionOutcome =
-                  if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.byzantiumBlockNumber ||
-                    blockHeader.number.value >= blockchainConfig.forkBlockNumbers.atlantisBlockNumber
-                  then if vmError.isDefined then FailureOutcome else SuccessOutcome
-                  else HashOutcome(newWorld.stateRootHash)
+                  if BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+                    HashOutcome(newWorld.stateRootHash)
+                  else if vmError.isDefined then FailureOutcome
+                  else SuccessOutcome
 
                 val legacyReceipt = LegacyReceipt(
                   postTransactionStateHash = transactionOutcome,
@@ -1432,6 +1438,13 @@ private[ledger] enum AuthorizationCharge:
   case State(amount: BigInt)
 
 object BlockPreparator:
+
+  /** Whether a receipt of block `number` carries the state root its transaction left: before EIP-658, which is
+    * Byzantium on ETH and Atlantis on ETC. The one place that says so, for the receipt and for the hashing it needs.
+    */
+  private[ledger] def receiptCarriesStateRoot(number: BigInt)(implicit blockchainConfig: BlockchainConfig): Boolean =
+    number < blockchainConfig.forkBlockNumbers.byzantiumBlockNumber &&
+      number < blockchainConfig.forkBlockNumbers.atlantisBlockNumber
 
   /** The EIP-7702 existing-authority refund added to a frame's refund counter, before the EIP-3529 cap. The identity
     * when there is none.

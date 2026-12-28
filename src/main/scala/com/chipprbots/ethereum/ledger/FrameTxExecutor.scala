@@ -580,7 +580,7 @@ private[ledger] object FrameTxExecutor:
     val world2 = preparator
       .clearSelfDestructedAccounts(s.toDelete)
       .andThen(preparator.deleteEmptyTouchedAccounts)
-      .andThen(InMemoryWorldStateProxy.persistState)(paid)
+      .andThen(InMemoryWorldStateProxy.settleCode)(paid)
     val logs = s.receipts.flatMap(_.logs)
     Right(
       Outcome(
