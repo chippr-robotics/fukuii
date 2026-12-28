@@ -271,7 +271,7 @@ object McpNodeReads:
             case SuccessOutcome => Some(true)
             case FailureOutcome => Some(false)
             case HashOutcome(_) => None
-            // before EIP-658 a receipt carries a state root, not a status
+          // before EIP-658 a receipt carries a state root, not a status
         ),
         logs = receipt.map(_.logs.size)
       )
