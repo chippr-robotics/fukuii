@@ -157,7 +157,7 @@ assets:
       Deterministic ECDSA (RFC 6979) over secp256k1 with a recovery id, over a 32-byte digest (Keccak-256; SHA-256
       for the discv5 id-signature). Signing produces low-s; recovery accepts any s (precompile 0x01, pre-Homestead
       transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification. Public-key recovery runs
-      on bitcoin-core libsecp256k1 through Besu's JNA binding where it loads (Linux and macOS, x86-64 and aarch64) and
+      on bitcoin-core libsecp256k1, compiled into fukuii's native library (native/crypto), where that loads and
       the input is one it accepts (v 27/28, a 32-byte hash, 0 < r, s < n; B-1064), else on BouncyCastle's custom
       secp256k1 curve (CustomNamedCurves, B-1058); signing and key generation on the generic one (SECNamedCurves); all
       are the same group.
@@ -174,7 +174,6 @@ assets:
     oid: 1.3.132.0.10
     implementedBy:
       - org.bouncycastle:bcprov-jdk18on
-      - org.hyperledger.besu:secp256k1
       - com.chipprbots:fukuii-crypto_3
       - com.chipprbots:fukuii_3
     uses: >-
@@ -190,7 +189,7 @@ assets:
       - import:org.bouncycastle.asn1.x9.X9IntegerConverter
       - import:org.bouncycastle.asn1.sec.SECNamedCurves
       - import:org.bouncycastle.crypto.ec.CustomNamedCurves
-      - import:org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/NativeCrypto.scala
       - import:org.bouncycastle.asn1.x9.X9ECParameters
       - import:org.bouncycastle.crypto.params.ECDomainParameters
       - import:org.bouncycastle.crypto.params.ECPublicKeyParameters

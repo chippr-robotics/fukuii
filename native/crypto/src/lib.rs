@@ -68,7 +68,6 @@ pub unsafe extern "C" fn fukuii_bn254_pairing(input: *const u8, len: u64, out: *
 /// # Safety
 /// `input` points to 97 readable bytes, hash(32) r(32) s(32) recovery id(1), and `out` to 64 writable ones, which take
 /// the key as x(32) y(32). They do not overlap.
-#[cfg(feature = "secp256k1")]
 #[no_mangle]
 pub unsafe extern "C" fn fukuii_secp256k1_recover(input: *const u8, out: *mut u8) -> i32 {
     use secp256k1::{

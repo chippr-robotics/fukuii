@@ -263,7 +263,33 @@ lazy val crypto = {
       libraryDependencies ++=
         Dependencies.pekkoUtil ++
           Dependencies.crypto ++
-          Dependencies.testing
+          Dependencies.testing,
+      // B-1069, B-872: the native library in the jar, at fukuii-native/<os>-<arch>/ (NativeCrypto.platform). This host's
+      // build comes from `cargo build --release` in native/crypto; the other platforms' from native/crypto/dist, where a
+      // release puts them. Without either the jar has none, and the JVM code runs.
+      Compile / resourceGenerators += Def.task {
+        val native = (LocalRootProject / baseDirectory).value / "native" / "crypto"
+        val target = (Compile / resourceManaged).value / "fukuii-native"
+        val os = sys.props("os.name").toLowerCase match {
+          case n if n.startsWith("linux") => "linux"
+          case n if n.startsWith("mac")   => "macos"
+          case _                          => "windows"
+        }
+        val arch = if (sys.props("os.arch") == "amd64") "x86_64" else sys.props("os.arch")
+        val file = System.mapLibraryName("fukuii_crypto")
+        val host = Seq((native / "target" / "release" / file) -> s"$os-$arch/$file")
+        val dist =
+          ((native / "dist") ** "*fukuii_crypto.*").get.map(f => f -> s"${f.getParentFile.getName}/${f.getName}")
+        (dist ++ host)
+          .filter(_._1.isFile)
+          .toMap
+          .map { case (from, to) =>
+            IO.copyFile(from, target / to)
+            target / to
+          }
+          .toSeq
+          .distinct
+      }.taskValue
     )
 
   crypto

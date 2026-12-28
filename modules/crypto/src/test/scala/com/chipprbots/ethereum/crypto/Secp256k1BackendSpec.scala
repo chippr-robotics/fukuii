@@ -19,9 +19,10 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
   // JVM path refuses too.
   private val AboveN: BigInt = Iterator.iterate(N + 1)(_ + 1).find(hasPoint).get
 
-  private val osName = sys.props.getOrElse("os.name", "")
-  private val osArch = sys.props.getOrElse("os.arch", "")
-  private val shipped = Secp256k1Backend.platformShipped(osName, osArch)
+  /** Set in CI, which builds native/crypto before the tests: a library that is missing there fails instead of comparing
+    * BouncyCastle with BouncyCastle.
+    */
+  private val required = sys.env.get("FUKUII_NATIVE_CRYPTO_REQUIRED").contains("1")
   private val choiceSet =
     sys.props.contains(Secp256k1Backend.PropertyName) || sys.env.contains(Secp256k1Backend.EnvironmentVariable)
 
@@ -32,51 +33,41 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
   private def raw(r: BigInt, s: BigInt, recId: Int, hash: Array[Byte]) =
     Secp256k1Backend.recoverRaw(hash, ECDSASignature.compactSignature(r, s), recId).map(Hex.toHexString)
 
-  "Secp256k1Backend" should "load libsecp256k1 on Linux and macOS, x86-64 and aarch64" taggedAs (
-    UnitTest,
-    CryptoTest
-  ) in {
-    info(s"$osName $osArch: ${Secp256k1Backend.libraryStatus}; recovery runs on ${Secp256k1Backend.description}")
-    // A run where the library silently failed to load would compare BouncyCastle with BouncyCastle: fail it here.
-    if shipped then Secp256k1Backend.libraryStatus shouldBe Right(())
-    else Secp256k1Backend.libraryStatus.isLeft shouldBe true
-    // Besu's signing-context randomisation (SecureRandom.getInstanceStrong, /dev/random) is off unless set outside.
-    if shipped then sys.props.get(Secp256k1Backend.RandomizeProperty) shouldBe Some("false")
+  "Secp256k1Backend" should "load the native library where there is a build" taggedAs (UnitTest, CryptoTest) in {
+    info(s"${Secp256k1Backend.libraryStatus}; recovery runs on ${Secp256k1Backend.description}")
+    if !required then
+      assume(Secp256k1Backend.libraryStatus.isRight, "run cargo build --release in native/crypto to test the library")
+    Secp256k1Backend.libraryStatus shouldBe Right(())
+    Secp256k1Backend.knownAnswerCheck() shouldBe Right(())
   }
 
-  it should "recover on the JVM by default, and on libsecp256k1 when chosen and loaded" taggedAs (
+  it should "recover on libsecp256k1 by default when it loads, and on the JVM when it does not" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
     assume(!choiceSet, s"${Secp256k1Backend.PropertyName} or ${Secp256k1Backend.EnvironmentVariable} is set")
-    Secp256k1Backend.resolution.native shouldBe false
+    Secp256k1Backend.resolution.native shouldBe Secp256k1Backend.libraryStatus.isRight
     Secp256k1Backend.warning shouldBe None
-    val chosen = Secp256k1Backend.resolve(Right(Secp256k1Backend.Choice.Native), Secp256k1Backend.libraryStatus)
-    chosen.native shouldBe shipped
-    chosen.warning shouldBe None
-    if shipped then Secp256k1Backend.knownAnswerCheck() shouldBe Right(())
   }
 
-  it should "know the platforms the jar carries builds for" taggedAs (UnitTest, CryptoTest) in {
-    Secp256k1Backend.platformShipped("Linux", "amd64") shouldBe true
-    Secp256k1Backend.platformShipped("Linux", "aarch64") shouldBe true
-    Secp256k1Backend.platformShipped("Mac OS X", "aarch64") shouldBe true
-    Secp256k1Backend.platformShipped("Mac OS X", "x86_64") shouldBe true
-    Secp256k1Backend.platformShipped("Windows 11", "amd64") shouldBe false
-    Secp256k1Backend.platformShipped("Linux", "riscv64") shouldBe false
-    Secp256k1Backend.platformShipped("Linux", "arm") shouldBe false
-  }
-
-  it should "parse the choice, defaulting to jvm" taggedAs (UnitTest, CryptoTest) in {
+  it should "parse the choice, defaulting to native" taggedAs (UnitTest, CryptoTest) in {
     import Secp256k1Backend.Choice
-    Secp256k1Backend.parseChoice(None) shouldBe Right(Choice.Jvm)
-    Secp256k1Backend.parseChoice(Some("  ")) shouldBe Right(Choice.Jvm)
+    Secp256k1Backend.parseChoice(None) shouldBe Right(Choice.Native)
+    Secp256k1Backend.parseChoice(Some("  ")) shouldBe Right(Choice.Native)
     Secp256k1Backend.parseChoice(Some(" JVM ")) shouldBe Right(Choice.Jvm)
     Secp256k1Backend.parseChoice(Some("native")) shouldBe Right(Choice.Native)
     Secp256k1Backend.parseChoice(Some("auto")).isLeft shouldBe true
   }
 
-  it should "recover on the JVM when told to, when the choice is invalid, and when the library does not load" taggedAs (
+  "NativeCrypto" should "name the platform directories the build writes" taggedAs (UnitTest, CryptoTest) in {
+    NativeCrypto.platform("Linux", "amd64") shouldBe "linux-x86_64"
+    NativeCrypto.platform("Linux", "aarch64") shouldBe "linux-aarch64"
+    NativeCrypto.platform("Mac OS X", "x86_64") shouldBe "macos-x86_64"
+    NativeCrypto.platform("Mac OS X", "aarch64") shouldBe "macos-aarch64"
+    NativeCrypto.platform("Windows 11", "amd64") shouldBe "windows-x86_64"
+  }
+
+  "Secp256k1Backend" should "recover on the JVM when told to, when the choice is invalid, and when the library does not load" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
