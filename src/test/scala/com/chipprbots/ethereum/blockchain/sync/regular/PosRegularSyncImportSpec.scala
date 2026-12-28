@@ -127,6 +127,52 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.map(_.number.value)
     stop()
 
+  // B-1243: a payload's block is left for the fork choice when a peer sends it too
+  it should "leave a held block to the fork choice, and import the next batch once the fork choice made it the head" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new ImporterFixture():
+    clHead = Some(head.hash.value)
+    holdPayload(ahead.head)
+    start()
+    requestPick()
+    servePick(ahead.take(1))
+    val next: PickBlocks = fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    executedNumbers shouldBe empty
+    blockchainReader.getBestBlockNumber shouldBe head.number.value
+
+    commitExecuted(ahead.head, blockchainReader.getChainWeightByHash(head.hash).get.increase(ahead.head.header))
+    clHead = Some(ahead.head.hash.value)
+    next.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.slice(1, 3)))
+    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    blockchainReader.getBestBlockNumber shouldBe head.number.value + 3
+    stop()
+
+  it should "fetch a held block again with the batch on it, not 64 blocks back, when the fork choice does not come" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new ImporterFixture():
+    clHead = Some(head.hash.value)
+    holdPayload(ahead.head)
+    start()
+    requestPick()
+    servePick(ahead.take(1))
+    servePick(ahead.slice(1, 3))
+
+    val rewind: BlockFetcher.InvalidateBlocksFrom =
+      fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout)
+    rewind.fromBlock shouldBe head.number.value + 1
+    rewind.toBlacklist shouldBe None
+    val both: BlockFetcher.StrictPickBlocks = fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout)
+    both.from shouldBe head.number.value + 1
+    both.atLEastWith shouldBe head.number.value + 2 // never the held block alone: it would be left again
+    both.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.take(3)))
+    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    blockchainReader.getBestBlockNumber shouldBe head.number.value + 3
+    stop()
+
   it should "not resolve a batch that arrives while the previous import is still executing (#1432)" taggedAs (
     UnitTest,
     SyncTest,
@@ -479,7 +525,19 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       hold = Some((firstBlock, started, release))
       (started, release)
 
+    @volatile private var held: Set[ByteString] = Set.empty
+
+    /** `block` came as a payload: it is stored by its hash, and its state is held beside the head's. */
+    def holdPayload(block: Block): Unit =
+      blockchainWriter.storeBlockByHashOnly(block).commit()
+      held = held + block.hash.value
+
     private val execution: BlockExecution = stub[BlockExecution]
+    (execution
+      .isHeldApart(_: Block))
+      .when(*)
+      .anyNumberOfTimes()
+      .onCall((block: Block) => held.contains(block.hash.value))
     private def execute(
         blocks: List[Block],
         weight: ChainWeight,

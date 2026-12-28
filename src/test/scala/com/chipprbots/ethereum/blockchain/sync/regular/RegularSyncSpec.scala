@@ -749,6 +749,11 @@ class RegularSyncSpec
       // true: a block of this node's chain above the SNAP pivot is not stored, and leaves the branch unweighed (B-407)
       gapInOwnChain: Boolean = false
   ) extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false, readyBlocks = readyBlocks):
+    // a branch that is not taken is not stored: no block of it is found by its hash
+    (blockchainReader
+      .getBlockHeaderByHash(_: com.chipprbots.ethereum.domain.BlockHash))
+      .when(*)
+      .returns(None)
     val imports = new java.util.concurrent.atomic.AtomicInteger(0)
     val resolved = new java.util.concurrent.atomic.AtomicInteger(0)
     // the branches told to the escalation as ones whose fork weight is not stored (B-385)
