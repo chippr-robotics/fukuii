@@ -501,9 +501,9 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     * address cold, and charges only the CREATE base cost).
     *
     * Unconditional, as in go-ethereum, core-geth and Besu: no fork gate. `context.world` already carries the creator's
-    * bumped nonce (CreateOp.exec and the tx-level upfront step both increment before calling create), so overflow shows
-    * up as a bumped nonce above 2^64 - 1. At tx level it cannot: StdSignedTransactionValidator rejects tx nonces >=
-    * 2^64 - 1, so the bumped sender nonce is at most 2^64 - 1.
+    * bumped nonce (CreateOp and the tx-level upfront step both increment before calling create), so overflow shows up
+    * as a bumped nonce above 2^64 - 1. At tx level it cannot: StdSignedTransactionValidator rejects tx nonces >= 2^64 -
+    * 1, so the bumped sender nonce is at most 2^64 - 1.
     */
   private def creatorNonceOverflowed(context: PC): Boolean =
     context.world.getAccount(context.callerAddr).exists(_.nonce.toBigInt > CreateOp.MaxNonce)

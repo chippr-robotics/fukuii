@@ -141,10 +141,10 @@ object PrecompiledContracts:
   /** The result a precompile frame hands back to its caller.
     *
     * EIP-8037: a precompile charges execution gas only and never touches state gas. Like any other frame it is handed
-    * the caller's reservoir in full, and the caller then ADOPTS the child's counters (`mergeSuccessfulChildStateGas` /
-    * `absorbFailedChildStateGas`), so the frame must hand them back. A result left at the defaults (0) wipes the
-    * caller's unspent reservoir and the transaction's state gas already charged — which moves the header's `gasUsed` by
-    * more than 2^24 on any Amsterdam transaction above TX_MAX_GAS_LIMIT that calls a precompile (#1437).
+    * the caller's reservoir in full, and the caller then ADOPTS the child's counters (`afterSuccessfulChild` /
+    * `afterFailedChild`), so the frame must hand them back. A result left at the defaults (0) wipes the caller's
+    * unspent reservoir and the transaction's state gas already charged — which moves the header's `gasUsed` by more
+    * than 2^24 on any Amsterdam transaction above TX_MAX_GAS_LIMIT that calls a precompile (#1437).
     *
     * The shape is what `ProgramState(vm, context, env).toResult` gives a frame that ran no opcode: the context's
     * counters on success and, on failure, the restore-to-baseline every failed frame applies (execution-specs
@@ -156,14 +156,14 @@ object PrecompiledContracts:
     * fork before Amsterdam and on every ETC fork.
     *
     * EIP-1153 transient storage is handed back for the same reason: a successful CALL-family frame ADOPTS the child's
-    * transient storage (`CallOp.exec`: `copy(transientStorage = result.transientStorage)`), and a precompile neither
-    * reads nor writes it. Left at the default (empty), a successful precompile call wiped every TSTORE the transaction
-    * had made so far — TSTORE(k, 42); CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access
-    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact. The one exception is EIP-8151's
-    * ECRECOVER (Bogotá), which warms the address it recovers: it hands back the accessed set it started with plus that
-    * address. A CALL-family caller merges it into a set that already holds the rest, and so does the EIP-8141 frame
-    * loop for a frame that targets a precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's
-    * empty sets do not cool, or drop the deletions of, anything earlier in the transaction.
+    * transient storage (`ProgramState.afterSuccessfulChild`), and a precompile neither reads nor writes it. Left at the
+    * default (empty), a successful precompile call wiped every TSTORE the transaction had made so far — TSTORE(k, 42);
+    * CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access sets, logs and deletions stay empty:
+    * the caller MERGES those, so empty is exact. The one exception is EIP-8151's ECRECOVER (Bogotá), which warms the
+    * address it recovers: it hands back the accessed set it started with plus that address. A CALL-family caller merges
+    * it into a set that already holds the rest, and so does the EIP-8141 frame loop for a frame that targets a
+    * precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's empty sets do not cool, or drop
+    * the deletions of, anything earlier in the transaction.
     */
   private def frameResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       context: ProgramContext[W, S],

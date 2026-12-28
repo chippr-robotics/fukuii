@@ -303,38 +303,6 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       stateGasReservoir = stateGasBaseline
     )
 
-  /** Absorb a SUCCESSFUL child frame's state-gas counters, then move state gas back to `gas` up to the amount this
-    * frame still has outstanding (EIP-8037's merge step).
-    *
-    * The move matters because a refill can happen in a different frame from the matching charge — `original value` in
-    * the SSTORE table is the value at transaction start, not frame entry, so a frame may clear a slot an earlier frame
-    * allocated. Without the merge, that credit would be stranded in the reservoir instead of returning to the gas the
-    * charge actually drew from.
-    */
-  def mergeSuccessfulChildStateGas(
-      childReservoir: BigInt,
-      childEvmStateGasUsed: BigInt,
-      childStateGasFromGasLeft: BigInt
-  ): ProgramState[W, S] =
-    val merged = copy(
-      stateGasReservoir = childReservoir,
-      evmStateGasUsed = childEvmStateGasUsed,
-      stateGasFromGasLeft = stateGasFromGasLeft + childStateGasFromGasLeft
-    )
-    val d = merged.stateGasReservoir.min(merged.stateGasFromGasLeft)
-    merged.copy(
-      gas = merged.gas + ProgramState.frameGas(d),
-      stateGasReservoir = merged.stateGasReservoir - d,
-      stateGasFromGasLeft = merged.stateGasFromGasLeft - d
-    )
-
-  /** Absorb a FAILED child frame's state-gas counters. The child already restored itself to the baseline this frame
-    * handed it, so there is nothing to merge and no gas to move — only the transaction-level total and the reservoir
-    * (now back at the value passed in) come back.
-    */
-  def absorbFailedChildStateGas(childReservoir: BigInt, childEvmStateGasUsed: BigInt): ProgramState[W, S] =
-    copy(stateGasReservoir = childReservoir, evmStateGasUsed = childEvmStateGasUsed)
-
   def refundGas(amount: BigInt): ProgramState[W, S] =
     copy(gasRefund = gasRefund + amount)
 
@@ -391,21 +359,11 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def withAddressToDelete(addr: Address): ProgramState[W, S] =
     copy(addressesToDelete = addressesToDelete + addr)
 
-  def withAddressesToDelete(addresses: Set[Address]): ProgramState[W, S] =
-    copy(addressesToDelete = addressesToDelete ++ addresses)
-
-  /** EIP-6780: record addresses created by CREATE/CREATE2 in this transaction. */
-  def withCreatedAddresses(addresses: Set[Address]): ProgramState[W, S] =
-    copy(createdAddresses = createdAddresses ++ addresses)
-
   def withLog(log: TxLogEntry): ProgramState[W, S] =
     copy(logs = logs :+ log)
 
   def withLogs(log: Seq[TxLogEntry]): ProgramState[W, S] =
     copy(logs = logs ++ log)
-
-  def withInternalTxs(txs: Seq[InternalTransaction]): ProgramState[W, S] =
-    if config.traceInternalTransactions then copy(internalTxs = internalTxs ++ txs) else this
 
   def halt: ProgramState[W, S] =
     copy(halted = true)
@@ -423,9 +381,12 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     )
 
   /** The caller's state after a CALL or CREATE whose child failed, in one copy (B-1268): the instruction's `cost` is
-    * charged and what the child `handedBack` is credited (negative when CREATE's child spent gas), the state-gas
-    * counters are taken as in [[absorbFailedChildStateGas]] and `stateGasRefill` returned as in [[refillStateGas]], and
-    * the `pc` moves on.
+    * charged and what the child `handedBack` is credited (negative when CREATE's child spent gas), and the `pc` moves
+    * on.
+    *
+    * State gas: the child already restored itself to the baseline this frame handed it, so its reservoir and the
+    * transaction-level total are taken as they are, and `stateGasRefill`, the account-creation charge made for it, is
+    * returned as in [[refillStateGas]].
     *
     * Plain 64-bit arithmetic, as in [[spendGas]]: whatever the order, a sum that wraps on the way is exact at the end.
     */
@@ -456,8 +417,13 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
 
   /** The caller's state after a CALL or CREATE whose child succeeded, in one copy (B-1268): the child's world, storage
     * and journals are the caller's now, its warm sets, logs and deletions are added to the caller's (a precompile's
-    * result has none of them, so the sets are unions), the state gas is merged as in [[mergeSuccessfulChildStateGas]],
-    * and `cost`, `handedBack` and the `pc` are as in [[afterFailedChild]].
+    * result has none of them, so the sets are unions), and `cost`, `handedBack` and the `pc` are as in
+    * [[afterFailedChild]].
+    *
+    * State gas is merged, then moved back to `gas` up to the amount the two frames have outstanding (EIP-8037's merge
+    * step). A refill can happen in a different frame from the matching charge: `original value` in the SSTORE table is
+    * the value at transaction start, not frame entry, so a frame may clear a slot an earlier frame allocated. Without
+    * the move that credit would be stranded in the reservoir.
     */
   private[vm] def afterSuccessfulChild(
       child: ProgramResult[W, S],
@@ -500,12 +466,6 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def addAccessedStorageKey(addr: Address, key: StorageKey): ProgramState[W, S] =
     val slot = (addr, key)
     if accessedStorageKeys.contains(slot) then this else copy(accessedStorageKeys = accessedStorageKeys + slot)
-
-  def addAccessedAddresses(addresses: Set[Address]): ProgramState[W, S] =
-    copy(accessedAddresses = accessedAddresses ++ addresses)
-
-  def addAccessedStorageKeys(storageKeys: Set[(Address, StorageKey)]): ProgramState[W, S] =
-    copy(accessedStorageKeys = accessedStorageKeys ++ storageKeys)
 
   def toResult: ProgramResult[W, S] =
     // EIP-8037: a frame's state changes are rolled back on BOTH reverts and exceptional halts, and in both

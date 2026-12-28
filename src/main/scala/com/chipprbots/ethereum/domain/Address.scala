@@ -44,7 +44,17 @@ class Address private (val bytes: ByteString):
 
   def toArray: Array[Byte] = bytes.toArray
 
-  def toUInt256: UInt256 = UInt256(bytes)
+  // Kept after the first use: ORIGIN, CALLER and ADDRESS push the same address over and over. Two threads may each
+  // make it; both make the same immutable value.
+  private var word: UInt256 | Null = null
+
+  def toUInt256: UInt256 =
+    val known = word
+    if known != null then known.asInstanceOf[UInt256]
+    else
+      val made = UInt256(bytes)
+      word = made
+      made
 
   override def equals(that: Any): Boolean =
     that match // §3h: FORGE-confirmed — java.lang.Object.equals signature is fixed by JVM

@@ -372,7 +372,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
       // under execution-specs' ordering before that part ran out. Asked only while an Amsterdam block executes.
       if state.env.accessRecorder.isDefined then recordReadsBeforeOutOfGas(state)
       // The cost goes on the halted state for a tracer's gasCost (go-ethereum logs the op's cost, not the gas left;
-      // B-026). opcodeGasCost is otherwise read only by CreateOp.exec, which a halted state never reaches.
+      // B-026). It is read by tracers alone.
       state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
     else
       // EIP-8037: state gas is metered at the END of a state-mutating opcode. The DECISION, though, is
