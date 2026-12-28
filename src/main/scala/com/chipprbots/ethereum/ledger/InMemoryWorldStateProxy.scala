@@ -137,9 +137,11 @@ object InMemoryWorldStateProxy:
       }
 
     // The world keeps every storage trie it wrote in the block, and is persisted after each transaction: only the tries
-    // changed since the last persist have anything to write (B-1257). One that did not change is at the root its account
-    // names: whatever gives an account another storage root ([[deleteAccount]], [[initialiseAccount]]) also drops the
-    // trie held for it. Writing them all again made the persists of a block cost the square of its transactions.
+    // changed since the last persist have anything to write (B-1257). One that did not change is at the root its
+    // account names: whatever gives an account another storage root ([[deleteAccount]], [[initialiseAccount]]) also
+    // drops the trie held for it, and [[saveAccount]] is given a copy of the account as the world has it, never one
+    // read before a persist: that would put an old storage root back, which nothing here corrects. Writing them all
+    // again made the persists of a block cost the square of its transactions.
     def persistContractStorage(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
       val changed = worldState.contractStorages.iterator.filter { case (_, storageTrie) => storageTrie.cache.nonEmpty }
       changed.foldLeft(worldState) { case (updatedWorldState, (address, storageTrie)) =>
