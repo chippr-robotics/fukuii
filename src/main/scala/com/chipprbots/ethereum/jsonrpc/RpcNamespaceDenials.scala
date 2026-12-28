@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 import io.micrometer.core.instrument.Counter
 import org.slf4j.LoggerFactory
 
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
 import com.chipprbots.ethereum.metrics.MetricsContainer
 
 /** Calls refused because the caller's identity is not granted the namespace (spec 030 FR-024, FR-028):
@@ -47,5 +48,6 @@ object RpcNamespaceDenials extends MetricsContainer:
     )
     if due then log.info(s"RPC denied $method to $identityRule on $listener")
 
-  /** The namespace of a method name: the part before the first `_`. */
-  def namespaceOf(method: String): String = method.takeWhile(_ != '_')
+  /** The namespace of a method name: the part before the first `_`, or `mcp` for MCP's own methods, which have none. */
+  def namespaceOf(method: String): String =
+    if McpProtocol.isMethod(method) then McpProtocol.Namespace else method.takeWhile(_ != '_')

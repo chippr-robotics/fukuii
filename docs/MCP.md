@@ -1,29 +1,20 @@
 # Fukuii MCP Server
 
-## Overview
+Fukuii has a [Model Context Protocol](https://modelcontextprotocol.io) server inside the node: an AI assistant or an
+agent that speaks MCP connects to a running node, reads its state and its chain, and gets guided prompts for common
+checks. There is no second process to install. It serves tools, resources and prompts, over HTTP and over the node's IPC
+socket.
 
-Fukuii includes Model Context Protocol (MCP) support integrated into its existing JSON-RPC infrastructure. The MCP methods are available via the standard JSON-RPC endpoints (HTTP on port 8546 and WebSocket on port 8552 by default, and the IPC socket), alongside traditional Ethereum JSON-RPC methods.
+| | |
+|---|---|
+| Endpoint | `http://localhost:8546/mcp` (the JSON-RPC HTTP port, path `/mcp`), or the IPC socket for stdio clients |
+| Transport | Streamable HTTP, stateless, JSON answers; newline-delimited JSON on the IPC socket |
+| Protocol revisions | `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
+| Off by default | add `mcp` to the transport's `apis` |
 
-This integration enables AI assistants and other intelligent agents to interact with, monitor, and manage the Fukuii node through a standardized protocol using the same robust, production-tested infrastructure that powers the Ethereum JSON-RPC API.
+## Enable it
 
-## What is MCP?
-
-The Model Context Protocol (MCP) is an open standard that enables AI assistants to securely connect to external data sources and tools. It provides a unified way for AI systems to:
-
-- **Execute Tools**: Perform actions like querying node status or managing peers
-- **Access Resources**: Read node state, configuration, and blockchain data
-- **Use Prompts**: Access pre-defined conversation templates for common operations
-
-For more information, visit the [Model Context Protocol specification](https://github.com/modelcontextprotocol).
-
-## Enabling MCP Support
-
-MCP methods are exposed through the JSON-RPC API. To enable them, add "mcp" to the enabled APIs of the transport you
-use. HTTP and WebSocket serve `eth`, `net`, `web3` and `fukuii` by default, so the list below is the default plus `mcp`:
-
-### Configuration
-
-Add to your `application.conf` or `fukuii.conf`:
+HTTP serves `eth`, `net`, `web3` and `fukuii` by default. Add `mcp`:
 
 ```hocon
 fukuii.network.rpc {
@@ -31,23 +22,122 @@ fukuii.network.rpc {
 }
 ```
 
-(`ws.apis` and `ipc.apis` work the same way; `fukuii.network.rpc.apis` sets one list for every transport. The value
-is a comma-separated string.)
+or on the command line:
 
-Or via command-line parameter:
 ```bash
 fukuii -Dfukuii.network.rpc.http.apis=eth,net,web3,fukuii,mcp
 ```
 
-The MCP tools answer from the node's own state; they do not need `personal`, `debug` or `admin`. Every tool is
-read-only except the five managed-miner write tools (`stratum_miner_*`, below), which are refused unless
-`fukuii.network.rpc.mcp.miner-writes = true`.
+`ws.apis` and `ipc.apis` work the same way, and `fukuii.network.rpc.apis` sets one list for every transport. The MCP tools
+answer from the node's own state: they do not need `personal`, `debug` or `admin`.
 
-With stratum enabled (an ETC or Mordor node), the stratum tools make `mcp` carry what the `pool` namespace carries:
-miner login addresses, worker names and the managed miners' pool URLs and users. Serve `mcp` on loopback or IPC, or
-with client certificates, as you would `pool`; a non-loopback HTTP or WebSocket endpoint serving `mcp` logs a warning
-at startup. With `miner-writes = true`, every start logs an INFO line saying so, and a WARN for each non-loopback HTTP
-or WebSocket endpoint that serves `mcp`.
+Check it with any HTTP client:
+
+```bash
+curl -s http://localhost:8546/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp_node_status"}}'
+```
+
+A 404 from `/mcp` means that the listener does not serve `mcp`.
+
+## Connect a client
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http fukuii http://localhost:8546/mcp
+```
+
+**A client configured with a JSON file and that speaks HTTP** (the key names differ a little between clients; VS Code's
+`.vscode/mcp.json` calls the outer key `servers`):
+
+```json
+{
+  "mcpServers": {
+    "fukuii": { "type": "http", "url": "http://localhost:8546/mcp" }
+  }
+}
+```
+
+**A client that only starts a command (stdio).** The IPC socket carries one JSON message a line, which is what MCP's stdio
+transport is, so a command that joins the two is enough. Enable the socket with `mcp`:
+
+```hocon
+fukuii.network.rpc.ipc {
+  enabled = true
+  apis = "mcp"
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "fukuii": {
+      "command": "socat",
+      "args": ["-", "UNIX-CONNECT:/path/to/datadir/fukuii.ipc"]
+    }
+  }
+}
+```
+
+The socket is readable and writable only by the user the node runs as. Setting `ipc.apis` replaces the socket's default
+namespaces: list the others you use beside `mcp`.
+
+**A node on another host.** Prefer an SSH tunnel to the loopback listener (`ssh -L 8546:localhost:8546 host`). To serve it
+over the network, use TLS with client certificates; see [Security](#security).
+
+## Tools
+
+`tools/list` returns the tools of the node's chain, each with its input schema and annotations. On Ethereum chains the
+proof-of-work tools are not listed, and calling one is an unknown tool.
+
+| Tool | Arguments | What it answers |
+|---|---|---|
+| `mcp_node_status` | | Sync state and progress, best block and its age, peer count. Start here |
+| `mcp_node_info` | | Version, build, network, consensus, chain id |
+| `mcp_sync_status` | | Current, target and remaining blocks; state nodes during SNAP; the reason if sync stopped |
+| `mcp_peer_list` | | Each peer's address, direction and status; its client, eth protocol, SNAP support and head |
+| `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
+| `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
+| `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending; forks not scheduled |
+| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions` | The header, and on request up to 200 transaction hashes |
+| `get_transaction` | `hash` | A mined transaction: block, sender, recipient, value, nonce, gas, status, log count |
+| `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
+| `check_chain_links` | `depth`: 1 to 1000, default 20 | Whether recent canonical blocks are all present and linked |
+| `convert_units` | `value`, `from_unit`, `to_unit` | Exact conversion between wei, gwei and whole coins |
+
+ETC and Mordor only:
+
+| Tool | What it answers or does |
+|---|---|
+| `get_etc_emission` | ECIP-1017 era, block reward, and when the next era starts |
+| `mcp_mining_rpc_summary`, `mcp_etherbase_info` | The mining JSON-RPC methods; how to set the coinbase |
+| `stratum_status` | `pool_status`, plus the workers' hashrate estimate and the quiet re-send and fresh-job counters |
+| `stratum_workers` | `pool_workers`; arguments `login`, `limit`, `offset` as the RPC takes them |
+| `stratum_found_blocks` | `pool_foundBlocks`; arguments `fromHeight`, `limit` |
+| `stratum_bans` | `pool_bans`; arguments `limit`, `offset` |
+| `stratum_miners` | The managed miners as their last poll found them, with active pool and point-here record |
+| `stratum_miner` | One managed miner (`name`): pools, devices, temperatures, fans, point-here record |
+| `stratum_miner_point_here` | Write: point miner `name` at this node's plaintext `ethproxy` listener as `<coinbase>.<name>` (`expect_url`, `expect_user`: its active pool as `stratum_miner` showed it). It takes no URL or user: for another pool, use the TUI's `miner` action |
+| `stratum_miner_restore` | Write: switch `name` back to the pool point-here recorded, and remove this node's pool where point-here added it |
+| `stratum_miner_restart` | Write: restart `name`'s cgminer |
+| `stratum_miner_enable_pool`, `stratum_miner_disable_pool` | Write: enable or disable pool `pool` of `name` (`expect_url`, `expect_user`: that pool as shown) |
+
+`check_chain_links` finds a damaged or incomplete chain. It cannot find past reorganizations: a reorganization leaves
+the canonical chain consistent, and the node keeps no record of it for these tools.
+
+Every tool is read-only except the five miner writes, which are refused unless you opt in (below). The tools do not read
+the node's logs, metrics, transaction pool or contract state, and send no transactions.
+
+An argument a tool does not take is refused, not ignored. A tool that cannot answer (a bad argument, state not synced yet, an actor that did not reply) returns `isError: true`
+with the reason. A block or transaction the node does not have is an ordinary answer that says so.
+
+The stratum reads go through the `pool` namespace's own service and encoders, so they answer what `pool_*` answers.
+Where stratum is off, the chain is not ETC, the node's role does not run stratum (only `ingest` does), or no managed
+miner is registered, each read answers that in text and does not fail. A pool URL is never shown with a
+`user:password@` written into it. The MCP tools have no stratum service writes (ban, unban, kick, drain, resume): those
+are `admin_stratum*` methods. Of the TUI's miner actions, `addpool`, `switchpool`, `removepool` and `restore forget`
+are not MCP tools.
 
 ### Miner write opt-in
 
@@ -79,353 +169,87 @@ idempotent.
 Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
 Text from a miner, the config or the caller is shown with control characters as `?` and long fields cut.
 
-## Using the MCP API
+## Resources
 
-### JSON-RPC Integration
+Each resource is a JSON document.
 
-MCP methods follow the same JSON-RPC 2.0 protocol as standard Ethereum methods. You can call them via:
-
-**HTTP/HTTPS** (`network.rpc.http.port`, default 8546):
-```bash
-curl -X POST http://localhost:8546 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "mcp_initialize",
-    "params": [{}]
-  }'
-```
-
-**WebSocket** (`network.rpc.ws.port`, default 8552; the WebSocket listener is off until `network.rpc.ws.enabled = true`):
-```javascript
-const ws = new WebSocket('ws://localhost:8552');
-ws.send(JSON.stringify({
-  jsonrpc: "2.0",
-  id: 1,
-  method: "tools/list",
-  params: []
-}));
-```
-
-### Integration with AI Assistants
-
-For AI assistants like Claude Desktop, you can create a simple proxy script that converts stdio to HTTP JSON-RPC:
-
-```bash
-#!/bin/bash
-# mcp-proxy.sh
-while IFS= read -r line; do
-  curl -s -X POST http://localhost:8546 \
-    -H "Content-Type: application/json" \
-    -d "$line"
-done
-```
-
-Then configure Claude Desktop:
-```json
-{
-  "mcpServers": {
-    "fukuii": {
-      "command": "/path/to/mcp-proxy.sh"
-    }
-  }
-}
-```
-
-## Available MCP Methods
-
-### Initialize
-
-**Method:** `mcp_initialize`
-
-Initialize the MCP session and retrieve server capabilities.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "mcp_initialize",
-  "params": [{}]
-}
-```
-
-Response:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "protocolVersion": "2025-11-25",
-    "capabilities": {
-      "tools": {},
-      "resources": {},
-      "prompts": {}
-    },
-    "serverInfo": {
-      "name": "Fukuii ETC Node MCP Server",
-      "version": "1.0.0"
-    }
-  }
-}
-```
-
-### Tools
-
-#### List Tools
-
-**Method:** `tools/list`
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/list",
-  "params": []
-}
-```
-
-#### Call Tool
-
-**Method:** `tools/call`
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "method": "tools/call",
-  "params": [{
-    "name": "mcp_node_status",
-    "arguments": {}
-  }]
-}
-```
-
-Available tools (`tools/list` returns each with its `inputSchema` and `annotations`: `readOnlyHint`, and for the
-miner writes `destructiveHint: true`):
-
-| Tool | What it does |
+| URI | Content |
 |---|---|
-| `mcp_node_status` | Node status: sync state, peers, best block |
-| `mcp_node_info` | Version, network, build |
-| `mcp_blockchain_info` | Best block, total difficulty, genesis |
-| `mcp_sync_status` | Sync mode and progress |
-| `mcp_peer_list` | Connected peers |
-| `mcp_etherbase_info`, `mcp_mining_rpc_summary` | How to set the coinbase; the mining RPC methods |
-| `get_block`, `get_transaction`, `get_account` | Block header, transaction location, account state |
-| `detect_reorg`, `convert_units`, `get_etc_emission`, `get_etc_forks`, `get_chain_config` | ETC chain helpers |
-| `stratum_status` | `pool_status`, plus the workers' hashrate estimate and the quiet re-send and fresh-job counters |
-| `stratum_workers` | `pool_workers`; arguments `login`, `limit`, `offset` as the RPC takes them |
-| `stratum_found_blocks` | `pool_foundBlocks`; arguments `fromHeight`, `limit` |
-| `stratum_bans` | `pool_bans`; arguments `limit`, `offset` |
-| `stratum_miners` | The managed miners as their last poll found them, with active pool and point-here record |
-| `stratum_miner` | One managed miner (`name`): pools, devices, temperatures, fans, point-here record |
-| `stratum_miner_point_here` | Write: point miner `name` at this node's plaintext `ethproxy` listener as `<coinbase>.<name>` (`expect_url`, `expect_user`: its active pool as `stratum_miner` showed it). It takes no URL or user: for another pool, use the TUI's `miner` action |
-| `stratum_miner_restore` | Write: switch `name` back to the pool point-here recorded, and remove this node's pool where point-here added it |
-| `stratum_miner_restart` | Write: restart `name`'s cgminer |
-| `stratum_miner_enable_pool`, `stratum_miner_disable_pool` | Write: enable or disable pool `pool` of `name` (`expect_url`, `expect_user`: that pool as shown) |
+| `fukuii://node/status` | Sync state, best block and age, peer counts |
+| `fukuii://node/config` | Version, network, consensus, chain ids, monetary policy (ETC) |
+| `fukuii://sync/status` | Sync state and progress |
+| `fukuii://peers/connected` | The peers, as `mcp_peer_list` has them |
+| `fukuii://blockchain/latest` | The best block's header |
+| `fukuii://chain/forks` | The fork schedule |
+| `fukuii://mining/rpc` | The mining JSON-RPC methods (ETC and Mordor only) |
 
-The stratum reads go through the `pool` namespace's own service and encoders, so they answer what `pool_*` answers.
-Where stratum is off, the chain is not ETC, the node's role does not run stratum (only `ingest` does), or no managed
-miner is registered, each read answers that in text and does not fail. A pool URL is never shown with a
-`user:password@` written into it. The MCP tools have no stratum service writes (ban, unban, kick, drain, resume): those
-are `admin_stratum*` methods. Of the TUI's miner actions, `addpool`, `switchpool`, `removepool` and `restore forget`
-are not MCP tools.
+Templates (`resources/templates/list`):
 
-### Resources
+| URI template | Content |
+|---|---|
+| `fukuii://block/{block}` | A header by number, hash, `latest` or `earliest` |
+| `fukuii://tx/{hash}` | A mined transaction |
+| `fukuii://account/{address}` | An account at the best block |
 
-#### List Resources
+A URI with nothing behind it answers error `-32002`. The server has no subscriptions: read a resource again to refresh it.
 
-**Method:** `resources/list`
+## Prompts
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "method": "resources/list",
-  "params": []
-}
-```
+| Prompt | What it guides |
+|---|---|
+| `mcp_node_health_check` | A health verdict from sync, head age, peers, chain links and pending forks |
+| `mcp_sync_troubleshooting` | Why the node is not synced, or slow |
+| `mcp_peer_management` | A review of the peers and the node's connectivity |
+| `mcp_mining_operations` | Whether the node is ready to mine (ETC and Mordor only) |
+| `mcp_stratum_health_check` | The stratum service and its managed miners, read-only (ETC and Mordor only) |
+| `mcp_stratum_miner_window` | Pointing a managed miner here for a bounded window and restoring it, each write confirmed (ETC and Mordor only) |
 
-#### Read Resource
+The prompts take no arguments. Each names the tools to call and says what the tools cannot see.
 
-**Method:** `resources/read`
+## Protocol details
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "method": "resources/read",
-  "params": [{
-    "uri": "fukuii://node/status"
-  }]
-}
-```
+- **Lifecycle.** `initialize` answers the client's protocol revision if it is one of the four above, else `2025-11-25`. The
+  node keeps no session: there is no `Mcp-Session-Id`, and `initialize` is not required before other calls.
+- **Later revisions.** The stateless `2026-07-28` revision is not implemented. A client that speaks both revisions falls
+  back to `initialize` by itself; one pinned to `2026-07-28` cannot connect.
+- **`/mcp`** answers POST only; GET and DELETE are 405. A notification is answered 202, and a
+  request without an `id` is refused, not run. A body that is not JSON-RPC, and an
+  `MCP-Protocol-Version` header with a revision the node does not speak, are 400. It serves MCP methods only; an
+  Ethereum method there is `-32601`.
+- **Other endpoints.** The MCP methods are also answered on the root JSON-RPC path (`/`), on WebSocket and on IPC, beside
+  the Ethereum methods. `mcp_initialize`, the name `initialize` had before, is still answered.
+- **Errors.** An unknown tool, prompt or argument shape is `-32602`; an unknown resource is `-32002`; a resource the node
+  cannot read now is `-32603` with the reason.
 
-Available resources:
-- `fukuii://node/status` - Node status as JSON
-- `fukuii://node/config` - Node configuration
-- `fukuii://blockchain/latest` - Latest block information
-- `fukuii://peers/connected` - Connected peers
-- `fukuii://sync/status` - Sync status
+## Security
 
-### Prompts
+`mcp` shows peer addresses, and with stratum enabled what the `pool` namespace shows: miner login addresses, worker
+names, and the managed miners' pool URLs and users. Treat it as you treat `pool`.
 
-#### List Prompts
+- **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
+  `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs
+  an INFO line saying so, and a WARN for each non-loopback HTTP or WebSocket endpoint that serves `mcp`.
+- **Who may call.** There is no password, API key or OAuth. Use client certificates: with
+  `fukuii.network.rpc.http.tls.client-auth = "need"` only holders of a certificate from the profile's truststore connect,
+  and a rule in `fukuii.network.rpc.client-identities` can grant `mcp` to one certificate. See the
+  [TLS operations runbook](runbooks/tls-operations.md).
+- **Browsers.** A request whose `Origin` is not in `fukuii.network.rpc.http.cors-allowed-origins` is answered 403.
+- **Rate limit.** `fukuii.network.rpc.http.rate-limit` (off by default) allows each address one request per interval. MCP
+  clients send several requests within a second of connecting, so with the limit on they fail: serve `mcp` on IPC or on a
+  listener without it.
+- **Text from others.** Peer client names, miner names and block extra data come from other parties. The server shows
+  control characters as `?` and cuts long fields, but the text still reaches the model: do not give an agent that reads
+  it unattended access to anything destructive.
 
-**Method:** `prompts/list`
+## Source
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 6,
-  "method": "prompts/list",
-  "params": []
-}
-```
-
-#### Get Prompt
-
-**Method:** `prompts/get`
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 7,
-  "method": "prompts/get",
-  "params": [{
-    "name": "mcp_node_health_check",
-    "arguments": {}
-  }]
-}
-```
-
-Available prompts:
-- `mcp_node_health_check` - Comprehensive node health check
-- `mcp_sync_troubleshooting` - Troubleshoot sync issues
-- `mcp_peer_management` - Manage peer connections
-- `mcp_mining_operations` - Validate the mining RPC endpoints
-- `mcp_stratum_health_check` - Check the stratum service and its managed miners with the read-only tools
-- `mcp_stratum_miner_window` - Point a managed miner at this node for a bounded window and restore it, confirming each
-  write
-
-## Security Considerations
-
-Since MCP methods are integrated into the JSON-RPC API, they benefit from all existing security features:
-
-- **Authentication**: client certificates (mutual TLS). With `fukuii.network.rpc.http.tls.client-auth = "need"` (or
-  `ws.tls`), only clients holding a certificate from the profile's truststore connect; an identity rule in
-  `fukuii.network.rpc.client-identities` can grant `mcp` to one certificate only. There is no password or API-key
-  authentication
-- **CORS**: Configure CORS settings in `fukuii.network.rpc.http.cors-allowed-origins`
-- **Rate Limiting**: Per-IP rate limiting via `fukuii.network.rpc.http.rate-limit` (off by default: `enabled = false`)
-- **HTTPS**: `fukuii.network.rpc.http.tls { enabled = true, profile = "<name>" }` with a profile under
-  `fukuii.tls.profiles` (the deprecated `mode = "https"` with a `certificate` block is removed in 0.13.0)
-- **API Control**: `mcp` is opt-in per transport (`fukuii.network.rpc.http.apis`, `ws.apis`, `ipc.apis`)
-
-**Production Recommendations:**
-1. Keep the listener on `localhost` (the default), or enable TLS for all external access: a non-loopback listener
-   without TLS refuses to start unless its `allow-insecure-bind = true` is set
-2. Use client certificates (`client-auth = "need"`) for callers on other hosts
-3. Configure appropriate CORS restrictions
-4. Enable only required APIs
-5. Monitor rate limits and adjust as needed
-
-See the [TLS Operations runbook](runbooks/tls-operations.md) for profiles, mutual TLS and identity rules.
-
-## Example Interactions
-
-### Check Node Health
-
-```bash
-curl -X POST http://localhost:8546 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/call",
-    "params": [{
-      "name": "mcp_node_status",
-      "arguments": {}
-    }]
-  }'
-```
-
-### Read Node Configuration
-
-```bash
-curl -X POST http://localhost:8546 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "resources/read",
-    "params": [{
-      "uri": "fukuii://node/config"
-    }]
-  }'
-```
-
-### Get Troubleshooting Prompt
-
-```bash
-curl -X POST http://localhost:8546 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "prompts/get",
-    "params": [{
-      "name": "mcp_sync_troubleshooting"
-    }]
-  }'
-```
-
-## Architecture
-
-The MCP implementation leverages Fukuii's existing infrastructure:
-
-- **McpService**: Service class that handles MCP operations
-- **JsonRpcController**: Routes MCP methods alongside eth/web3 methods
-- **Actor Integration**: Queries PeerManagerActor and SyncController for real node state
-- **JSON Encoding**: Uses the same json4s encoders/decoders as other JSON-RPC methods
-
-Benefits of this approach:
-- Reuses battle-tested JSON-RPC infrastructure
-- Automatic authentication, rate limiting, and security
-- HTTP and WebSocket support out of the box
-- Consistent with existing Ethereum JSON-RPC patterns
-- Easy to extend with new MCP methods
-
-## Future Enhancements
-
-Planned improvements include:
-
-1. **Real Node State Integration**: Connect to actual actor refs for live data
-2. **Write Operations**: Tools for configuration changes and peer management (the managed-miner writes, opt-in, are
-   the first)
-3. **Event Subscriptions**: WebSocket notifications for blockchain events
-4. **Enhanced Authentication**: OAuth/JWT integration for AI assistants
-5. **Advanced Diagnostics**: More detailed debugging and profiling tools
-6. **Batch Operations**: Execute multiple MCP operations efficiently
-
-## Contributing
-
-We welcome contributions to enhance the MCP integration! Areas for improvement include:
-
-- Integration with actual node state via actors
-- Additional tools for node management
-- More comprehensive resource providers
-- Additional prompts for common scenarios
-- Performance optimizations
-- Documentation improvements
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on contributing to Fukuii.
+`src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
+`McpProtocol.scala` (method names and revisions), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
+`McpPrompts.scala` and `McpNodeReads.scala` (the reads they share). The `/mcp` route is in
+`server/http/JsonRpcHttpServer.scala`.
 
 ## References
 
-- [Model Context Protocol Specification](https://github.com/modelcontextprotocol)
-- [MCP Introduction](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro)
-- [JSON-RPC 2.0 Specification](https://www.jsonrpc.org/specification)
-- [Fukuii Documentation](https://docs.fukuii.com/)
-
+- [MCP specification, 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25)
+- [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
+- [JSON-RPC API reference](api/JSON_RPC_API_REFERENCE.md)

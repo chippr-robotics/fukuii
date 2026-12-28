@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
 import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.*
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
@@ -171,6 +172,8 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
             case None =>
               complete(graphQlDisabled)
         }
+      } ~ (path("mcp") & pathEndOrSingleSlash & caller) { who =>
+        mcpRoute(who)
       } ~ (pathEndOrSingleSlash & post & caller & optionalHeaderValueByName(TxForwarder.ForwardedHeader)) {
         (who, forwarded) =>
           // a request another process forwarded is not forwarded again (B-887)
@@ -211,6 +214,79 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
     }
   }
 
+  /** `/mcp`: the Model Context Protocol's Streamable HTTP transport (B-1258, docs/MCP.md), for the `mcp` namespace and
+    * no other method. The node keeps no session and never speaks first, so each POST is answered with one JSON body and
+    * GET (a stream of the server's own messages) and DELETE (the end of a session) are 405, as the transport allows. A
+    * caller not served `mcp` gets a 404. The Origin check the transport asks for is this server's CORS check, which
+    * answers 403.
+    */
+  private def mcpRoute(who: RpcCaller): Route =
+    if !who.controller.enabledApis.contains(McpProtocol.Namespace) then
+      who.label.foreach(l => RpcNamespaceDenials.record(l, McpProtocol.Namespace, "/mcp", "http"))
+      complete(StatusCodes.NotFound)
+    else
+      extractMethod {
+        case HttpMethods.POST =>
+          optionalHeaderValueByName(McpProtocol.VersionHeader) {
+            case Some(version) if !McpProtocol.SupportedVersions.contains(version) =>
+              complete(mcpRefusal(McpProtocol.unsupportedVersion, JNull))
+            case _ =>
+              gated(rpcDraining) {
+                handleRejections(mcpRejections) {
+                  entity(as[JValue])(mcpMessage(who.controller, _))
+                }
+              }
+          }
+        case _ =>
+          complete(HttpResponse(StatusCodes.MethodNotAllowed, headers = List(headers.Allow(HttpMethods.POST))))
+      }
+
+  /** One message, or the batch the 2025-03-26 revision allows. A notification is taken with an empty 202 and runs
+    * nothing: the node keeps no session it could change. A request without an id is no notification in MCP, and is
+    * refused rather than run unseen. A message that is not a JSON-RPC request is a 400 with the error.
+    */
+  private def mcpMessage(controller: JsonRpcBaseController, message: JValue): Route =
+    def accepted = HttpResponse(StatusCodes.Accepted)
+    message match
+      case JArray(Nil) => complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+      case JArray(_) if config.rateLimit.enabled =>
+        complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
+      case JArray(items) =>
+        onSuccess(
+          answerBatch(controller, items, r => McpProtocol.isMethod(r.method) && !r.isNotification).unsafeToFuture()
+        ) {
+          case Vector()  => complete(accepted)
+          case responses => complete(HttpResponse(StatusCodes.OK, entity = JsonRpcBatch.entity(responses)))
+        }
+      case single =>
+        JsonRpcRequest.fromJson(single) match
+          case Left(Some(refusal)) => complete((StatusCodes.BadRequest, refusal))
+          case Left(None)          => complete(accepted)
+          case Right(request) if request.isNotification =>
+            if request.method.startsWith("notifications/") then complete(accepted)
+            else complete(mcpRefusal(JsonRpcError.InvalidRequest, JNull))
+          case Right(request) if !McpProtocol.isMethod(request.method) =>
+            complete(
+              (
+                StatusCodes.OK,
+                JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+              )
+            )
+          case Right(request) => rateLimit(handleRequest(controller, request))
+
+  private def mcpRefusal(error: JsonRpcError, id: JValue): (StatusCode, JsonRpcResponse) =
+    (StatusCodes.BadRequest, JsonRpcResponse("2.0", None, Some(error), id))
+
+  /** A body that is not JSON is a 400 here, where the Ethereum API answers it 200; one too large stays a 413. */
+  private def mcpRejections: RejectionHandler =
+    RejectionHandler
+      .newBuilder()
+      .handle {
+        case MalformedRequestContentRejection(_, cause) if !isEntityTooLarge(cause) =>
+          complete(mcpRefusal(JsonRpcError.ParseError, JNull))
+      }
+      .result()
+
   /** What a notification, or a batch of notifications only, is answered with: an empty 200, as go-ethereum's HTTP
     * server writes nothing for it (rpc/http.go).
     */
@@ -222,12 +298,21 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   protected def batchDeadline: IO[Unit] = IO.sleep(config.batchTimeout)
 
   /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), under `config.batchLimits` and
-    * `config.batchTimeout`, by the caller's controller.
+    * `config.batchTimeout`, by the caller's controller. A request that is not `served` here is not run, and its method
+    * not found.
     */
-  private[http] def answerBatch(controller: JsonRpcBaseController, items: List[JValue]): IO[Vector[ByteString]] =
+  private[http] def answerBatch(
+      controller: JsonRpcBaseController,
+      items: List[JValue],
+      served: JsonRpcRequest => Boolean = _ => true
+  ): IO[Vector[ByteString]] =
     JsonRpcBatch.answers(items, config.batchLimits, batchDeadline, serialization.write(_)) { item =>
       JsonRpcRequest.fromJson(item) match
         case Left(refusal) => IO.pure(refusal)
+        case Right(request) if !served(request) =>
+          IO.pure(Option.unless(request.isNotification) {
+            JsonRpcResponse("2.0", None, Some(JsonRpcError.MethodNotFound), request.id.getOrElse(JNull))
+          })
         case Right(request) =>
           controller.handleRequest(request).map(answer => Option.unless(request.isNotification)(answer))
     }

@@ -200,6 +200,7 @@ nav:
     - Admin API: api/admin-api.md
     - RPC Coverage Analysis: api/JSON_RPC_COVERAGE_ANALYSIS.md
     - Insomnia Workspace: api/INSOMNIA_WORKSPACE_GUIDE.md
+    - MCP Server: MCP.md
     - MCP Integration: api/MCP_INTEGRATION_GUIDE.md
   
   - Reference:

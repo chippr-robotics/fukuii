@@ -260,10 +260,10 @@ class JsonRpcControllerFixture(implicit
     TestProbe().ref.toTyped[PeerManagerActor.Command],
     TestProbe().ref,
     null,
-    null,
+    blockchainConfig,
     new java.util.concurrent.atomic.AtomicReference[com.chipprbots.ethereum.utils.NodeStatus](),
     null
-  )(using scala.concurrent.ExecutionContext.global, summon)
+  )(using scheduler)
 
   def jsonRpcController: JsonRpcController =
     JsonRpcController(

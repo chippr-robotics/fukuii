@@ -516,7 +516,7 @@ graph TB
 - **Txpool Service**: `txpool_status`, `txpool_content`, `txpool_inspect` mempool views
 - **Admin Service**: Peer manipulation (`addPeer`, `removePeer`), datadir query, log-level control, chain import/export
 - **Engine Service**: post-Merge CL/EL interface (see "Engine API / Consensus Layer Integration" below)
-- **MCP Service**: Model Context Protocol 2025-11-25 — 15 tools, 9 resources, guided prompts for agentic AI clients
+- **MCP Service**: Model Context Protocol (up to 2025-11-25) at `/mcp` on the HTTP port and over IPC: read-only tools for the node and its chain, stratum tools on ETC, JSON resources and guided prompts ([MCP](../MCP.md))
 - **Personal Service**: Account management
 - **Test Service**: Testing utilities (test mode only)
 

@@ -8,7 +8,10 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.IORuntime
 
+import org.json4s.JsonAST.JInt
 import org.json4s.JsonAST.JString
+import org.json4s.JsonAST.JValue
+import org.json4s.jvalue2monadic
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -19,6 +22,7 @@ import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.TestService.*
 import com.chipprbots.ethereum.jsonrpc.mcp.GetTransactionTool
+import com.chipprbots.ethereum.jsonrpc.mcp.McpNotFound
 import com.chipprbots.ethereum.jsonrpc.mcp.TransactionByHashResource
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.testmode.TestModeComponentsProvider
@@ -75,7 +79,7 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
 
     def tool(): String =
       GetTransactionTool.execute(Some(JObjectHash(hashHex)), mcp).unsafeRunSync()(using IORuntime.global)
-    def resource(): String = TransactionByHashResource.read(hashHex, mcp).unsafeRunSync()(using IORuntime.global)
+    def resource(): JValue = TransactionByHashResource.read(hashHex, mcp).unsafeRunSync()(using IORuntime.global)
     def logHash(): ByteString =
       testService.getLogHash(GetLogHashRequest(txHash)).unsafeRunSync()(using IORuntime.global).toOption.get.logHash
 
@@ -110,7 +114,8 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
   "fukuii://tx/{hash}" should "find a transaction whose block is canonical" taggedAs (UnitTest, RPCTest) in {
     val s = new Setup
     s.storeCanonicalWithLookup()
-    s.resource() should include("\"transactionIndex\": 0")
+    val found = s.resource()
+    (found \ "transactionIndex") shouldBe JInt(0)
   }
 
   it should "report not found when the lookup names a block that is no longer canonical" taggedAs (
@@ -120,7 +125,7 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     val s = new Setup
     s.storeCanonicalWithLookup()
     s.reorgAway()
-    s.resource() should include("Transaction not found")
+    the[McpNotFound].thrownBy(s.resource()).getMessage shouldBe s"Transaction not found: 0x${s.hashHex}"
   }
 
   "test_getLogHash" should "hash the logs of a transaction whose block is canonical" taggedAs (UnitTest, RPCTest) in {

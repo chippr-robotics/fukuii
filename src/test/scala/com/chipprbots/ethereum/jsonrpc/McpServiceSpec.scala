@@ -13,13 +13,17 @@ import cats.effect.unsafe.implicits.global
 
 import scala.concurrent.duration.*
 
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonAST.JString
+import org.json4s.native.JsonMethods
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
-import com.chipprbots.ethereum.domain.ChainId
 import com.chipprbots.ethereum.jsonrpc.McpService.*
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+import com.chipprbots.ethereum.jsonrpc.mcp.McpTestConfigs
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.*
 
@@ -33,33 +37,27 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
   val peerManagerProbe: TestProbe = TestProbe()
   val syncControllerProbe: TestProbe = TestProbe()
 
-  val testBlockchainConfig: BlockchainConfig = BlockchainConfig(
-    chainId = ChainId(61),
-    networkId = 1,
-    maxCodeSize = None,
-    forkBlockNumbers = ForkBlockNumbers.Empty,
-    customGenesisFileOpt = None,
-    customGenesisJsonOpt = None,
-    accountStartNonce = com.chipprbots.ethereum.domain.UInt256.Zero,
-    monetaryPolicyConfig =
-      MonetaryPolicyConfig(5000000, 0.2, BigInt("5000000000000000000"), BigInt("4000000000000000000")),
-    daoForkConfig = None,
-    bootstrapNodes = Set(),
-    ethCompatibleStorage = true
-  )
-
   // Use null for dependencies not exercised in basic tests
   val service = new McpService(
     peerManagerProbe.ref.toTyped[PeerManagerActor.Command],
     syncControllerProbe.ref,
     null.asInstanceOf[BlockchainReader],
-    testBlockchainConfig,
+    McpTestConfigs.etc,
     new AtomicReference[NodeStatus](),
     null.asInstanceOf[TransactionMappingStorage]
   )
 
-  private val McpToolRegistryNames: Set[String] =
-    com.chipprbots.ethereum.jsonrpc.mcp.McpToolRegistry.getAllTools().map(_.name).toSet
+  private def onEth: McpService = new McpService(
+    peerManagerProbe.ref.toTyped[PeerManagerActor.Command],
+    syncControllerProbe.ref,
+    null.asInstanceOf[BlockchainReader],
+    McpTestConfigs.eth,
+    new AtomicReference[NodeStatus](),
+    null.asInstanceOf[TransactionMappingStorage]
+  )
+
+  private def toolNames(s: McpService): Set[String] =
+    s.toolsList(McpToolsListRequest()).unsafeRunSync().toOption.get.tools.map(_.name).toSet
 
   "McpService" should {
 
@@ -70,10 +68,47 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
       result.protocolVersion shouldBe "2025-11-25"
-      result.serverInfo.name shouldBe "Fukuii ETC Node MCP Server"
+      result.serverInfo.name shouldBe "fukuii"
+      result.instructions.get should include("Ethereum Classic (chain id 61)")
       result.capabilities.tools shouldBe defined
       result.capabilities.resources shouldBe defined
       result.capabilities.prompts shouldBe defined
+    }
+
+    "answer the client's protocol version where it speaks it, and its own latest otherwise" in {
+      def negotiated(version: String): String =
+        service
+          .initialize(McpInitializeRequest(Some(JObject("protocolVersion" -> JString(version)))))
+          .unsafeRunSync()
+          .toOption
+          .get
+          .protocolVersion
+      McpProtocol.SupportedVersions.foreach(v => negotiated(v) shouldBe v)
+      negotiated("2026-07-28") shouldBe "2025-11-25"
+      negotiated("nonsense") shouldBe "2025-11-25"
+    }
+
+    "list no proof-of-work tool, resource or prompt on an Ethereum chain, and answer none" in {
+      val tools = toolNames(onEth)
+      tools should contain("mcp_node_status")
+      tools.filter(n => n.startsWith("stratum_") || n.contains("etc_") || n.contains("mining")) shouldBe empty
+      onEth.toolsCall(McpToolsCallRequest("get_etc_emission", None)).unsafeRunSync().left.map(_.code) shouldBe
+        Left(-32602)
+      onEth
+        .resourcesList(McpResourcesListRequest())
+        .unsafeRunSync()
+        .toOption
+        .get
+        .resources
+        .map(_.uri) should not contain "fukuii://mining/rpc"
+      onEth.promptsList(McpPromptsListRequest()).unsafeRunSync().toOption.get.prompts.map(_.name) shouldBe List(
+        "mcp_node_health_check",
+        "mcp_sync_troubleshooting",
+        "mcp_peer_management"
+      )
+      onEth.initialize(McpInitializeRequest(None)).unsafeRunSync().toOption.get.instructions.get should include(
+        "Sepolia (chain id 11155111)"
+      )
     }
 
     "list all available tools" in {
@@ -126,11 +161,8 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
     "return error for unknown tool" in {
       val request = McpToolsCallRequest("unknown_tool", None)
-      val response = service.toolsCall(request).unsafeRunSync()
-
-      response.isRight shouldBe true
-      val result = response.getOrElse(throw new Exception("Expected Right"))
-      result.content.head.text should include("Unknown tool")
+      service.toolsCall(request).unsafeRunSync() shouldBe
+        Left(JsonRpcError.InvalidParams("Unknown tool: unknown_tool"))
     }
 
     "list all available resources" in {
@@ -139,7 +171,9 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
-      result.resources.length should be >= 5
+      result.resources.length shouldBe 7
+      // a template is not a resource a client can read
+      result.resources.filter(_.uri.contains("{")) shouldBe empty
       (result.resources.map(_.uri) should contain).allOf(
         "fukuii://node/status",
         "fukuii://node/config",
@@ -151,9 +185,19 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
     "return error for unknown resource URI" in {
       val request = McpResourcesReadRequest("fukuii://unknown/resource")
-      val response = service.resourcesRead(request).unsafeRunSync()
+      val refused = service.resourcesRead(request).unsafeRunSync().swap.toOption.get
+      refused.code shouldBe -32002
+      refused.data shouldBe Some(JObject("uri" -> JString("fukuii://unknown/resource")))
+    }
 
-      response.isLeft shouldBe true
+    "list the resource templates" in {
+      service
+        .resourceTemplatesList(McpResourceTemplatesListRequest())
+        .unsafeRunSync()
+        .toOption
+        .get
+        .resourceTemplates
+        .map(_.uriTemplate) shouldBe List("fukuii://block/{block}", "fukuii://tx/{hash}", "fukuii://account/{address}")
     }
 
     "list all available prompts" in {
@@ -183,25 +227,27 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       result.messages should not be empty
     }
 
-    "get the stratum prompts, which name only tools that exist" in {
-      val tools = McpToolRegistryNames
-      Seq("mcp_stratum_health_check", "mcp_stratum_miner_window").foreach { name =>
-        val result = service.promptsGet(McpPromptsGetRequest(name, None)).unsafeRunSync().toOption.get
-        result.messages should not be empty
-        val text = org.json4s.native.JsonMethods.compact(org.json4s.native.JsonMethods.render(result.messages.head))
-        val named = "stratum_[a-z_]+".r.findAllIn(text).toSet
-        named should not be empty
-        named.diff(tools) shouldBe empty
-      }
+    // a prompt that names a tool its node does not have sends the model to an error
+    "name in every prompt only tools the chain has, and at least one" in {
+      val every = toolNames(service)
+      for s <- Seq(service, onEth) do
+        val tools = toolNames(s)
+        s.promptsList(McpPromptsListRequest()).unsafeRunSync().toOption.get.prompts.foreach { p =>
+          val text = JsonMethods.compact(
+            JsonMethods.render(
+              s.promptsGet(McpPromptsGetRequest(p.name, None)).unsafeRunSync().toOption.get.messages.head
+            )
+          )
+          val named = "\\b(?:mcp|stratum|get|check|convert)_[a-z_]+".r.findAllIn(text).toSet
+          withClue(p.name)(named should not be empty)
+          withClue(p.name)(named.diff(tools) shouldBe empty)
+          withClue(p.name)(named.subsetOf(every) shouldBe true)
+        }
     }
 
     "return error for unknown prompt" in {
       val request = McpPromptsGetRequest("unknown_prompt", None)
-      val response = service.promptsGet(request).unsafeRunSync()
-
-      response.isRight shouldBe true
-      val result = response.getOrElse(throw new Exception("Expected Right"))
-      result.description shouldBe defined
-      result.description.get should include("Unknown prompt")
+      service.promptsGet(request).unsafeRunSync() shouldBe
+        Left(JsonRpcError.InvalidParams("Unknown prompt: unknown_prompt"))
     }
   }

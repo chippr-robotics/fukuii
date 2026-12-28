@@ -15,6 +15,7 @@ import scala.jdk.CollectionConverters.*
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger as LogbackLogger
 import org.json4s.DefaultFormats
+import org.json4s.Extraction
 import org.json4s.Formats
 import org.json4s.JArray
 import org.json4s.JInt
@@ -22,6 +23,8 @@ import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
+import org.json4s.jvalue2monadic
+import org.json4s.native.JsonMethods.parse
 import org.scalatest.concurrent.Eventually
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -120,6 +123,37 @@ class JsonRpcControllerSpec
       decoder.decodeJson(Some(JArray(JString(addr) :: Nil))) shouldBe Left(PersonalService.InvalidAddress)
     val valid: String = "0x" + "11" * 20
     decoder.decodeJson(Some(JArray(JString(valid) :: Nil))).map(_.address.toString) shouldBe Right(valid)
+
+  it should "take an MCP client from its handshake to a tool's answer" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val mcp: JsonRpcController = jsonRpcController.forApis(Seq("mcp"))
+    def send(message: String): JsonRpcResponse =
+      JsonRpcRequest
+        .fromJson(parse(message))
+        .fold(refused => fail(s"not read: $refused"), mcp.handleRequest(_).unsafeRunSync())
+    def result(method: String, params: String): JValue =
+      val answer = send(s"""{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""")
+      answer.error shouldBe None
+      Extraction.decompose(answer.result)
+
+    val opened: JValue =
+      result(
+        "initialize",
+        """{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}"""
+      )
+    opened \ "protocolVersion" shouldBe JString("2025-06-18")
+    opened \ "serverInfo" \ "name" shouldBe JString("fukuii")
+    result("ping", "{}") shouldBe JObject()
+    send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""").error shouldBe None
+    // a name the client makes up is not served: each served name is a metric's tag, kept for the node's life
+    send("""{"jsonrpc":"2.0","method":"notifications/made-up"}""").error shouldBe Some(JsonRpcError.MethodNotFound)
+    (result("resources/templates/list", "{}") \ "resourceTemplates").children.size shouldBe 3
+    val called: JValue = result("tools/call", """{"name":"mcp_node_info","arguments":{}}""")
+    (called \ "content")(0) \ "text" match
+      case JString(text) => text should startWith("Fukuii Node Information:")
+      case other         => fail(s"no text: $other")
 
   it should "handle clientVersion request" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val rpcRequest: JsonRpcRequest = newJsonRpcRequest("web3_clientVersion")

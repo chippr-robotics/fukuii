@@ -4,7 +4,7 @@ This document provides a comprehensive reference for all JSON-RPC endpoints supp
 
 **Version**: 1.1.0  
 **Last Updated**: 2025-12-09  
-**MCP Ready**: This documentation is structured for Model Context Protocol (MCP) server integration
+**AI agents**: the node has a built-in [MCP server](../MCP.md). The "MCP Context" notes below say what a method is useful for to an agent
 
 ## Table of Contents
 
@@ -47,7 +47,7 @@ A method answers only when its namespace is enabled for the transport the reques
 The value is a comma-separated string (`"eth,net,web3"`). The `rpc` namespace (`rpc_modules`, which lists what the
 transport serves) is always on. Namespaces that are **opt-in** on HTTP and WebSocket: `personal`, `debug`, `admin`,
 `miner`, `qa`, `txpool`, `trace`, `test`, `testing`, `mcp` and `pool` (stratum, spec 031; ETC proof-of-work only). A method's namespace is the prefix of its name
-(`miner_start` needs `miner`), except `eth_setEtherbase`, a deprecated alias of `miner_setEtherbase` that is served only
+(`miner_start` needs `miner`), except MCP's own methods (`initialize`, `ping`, `tools/list`, ...), which are in `mcp`, and `eth_setEtherbase`, a deprecated alias of `miner_setEtherbase` that is served only
 where `miner` is enabled. `eth_mining`, `eth_hashrate`, `eth_coinbase`, `eth_getWork`, `eth_submitWork` and
 `eth_submitHashrate` are in `eth`. `net` serves only `net_version`, `net_listening` and `net_peerCount`: the
 non-standard peer methods named `net_*` (see below) are served with `admin`. On WebSocket, `eth_subscribe` and
@@ -2392,33 +2392,29 @@ Fukuii uses standard JSON-RPC error codes plus Ethereum-specific codes:
 
 ## Best Practices
 
-### For MCP Server Integration
+### For AI Agents
 
-1. **Authentication & Authorization**
-   - Implement API key authentication for MCP access
-   - Rate limit based on API key
-   - Disable sensitive methods (personal_*) in production
+The node has its own MCP server: connect an agent to it (see [Fukuii MCP Server](../MCP.md)) instead of wrapping these
+methods in another one.
 
-2. **Caching Strategy**
+### For Client Applications
+
+1. **Access**
+   - Serve only the namespaces a client needs; keep `personal`, `admin` and `debug` off public listeners
+   - Use TLS, with client certificates for callers on other hosts: there is no API-key authentication
+
+2. **Caching**
    - Cache immutable data (old blocks, receipts)
-   - Use ETags for conditional requests
-   - Implement TTL for mutable data (latest block, pending txs)
+   - Expire mutable data (latest block, pending transactions)
 
 3. **Error Handling**
-   - Always check `error` field in responses
-   - Implement exponential backoff for retries
-   - Log errors with context for debugging
+   - Always check the `error` field in responses
+   - Back off exponentially between retries
 
 4. **Performance**
    - Use batch requests when fetching multiple items
    - Prefer `eth_getLogs` over filter polling for one-time queries
    - Use `eth_getBlockReceipts` when fetching all receipts for a block
-
-5. **Security**
-   - Never expose personal_* methods publicly
-   - Validate all user inputs
-   - Use HTTPS/TLS for all connections
-   - Implement IP whitelisting for admin methods
 
 ### Configuration for Production
 

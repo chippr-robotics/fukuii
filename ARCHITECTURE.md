@@ -159,7 +159,7 @@ jsonrpc/
 ├── server/
 │   ├── http/JsonRpcHttpServer.scala  # Pekko HTTP server
 │   └── controllers/                  # RPC method handlers (eth_, net_, personal_, debug_)
-├── mcp/McpService.scala              # Model Context Protocol integration
+├── McpService.scala                  # Model Context Protocol server (tools, resources, prompts in mcp/)
 └── client/                           # JSON-RPC client (for testing)
 ```
 

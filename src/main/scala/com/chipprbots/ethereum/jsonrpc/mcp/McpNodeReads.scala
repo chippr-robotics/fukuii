@@ -1,0 +1,329 @@
+package com.chipprbots.ethereum.jsonrpc.mcp
+
+import java.time.Instant
+
+import org.apache.pekko.actor.typed
+import org.apache.pekko.util.ByteString
+import org.apache.pekko.util.Timeout
+
+import cats.effect.IO
+
+import scala.util.Try
+
+import org.bouncycastle.util.encoders.Hex
+import org.json4s.JsonAST.*
+import org.json4s.jvalue2monadic
+import org.slf4j.LoggerFactory
+
+import com.chipprbots.ethereum.blockchain.sync.SyncController
+import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
+import com.chipprbots.ethereum.console.ChainFacts
+import com.chipprbots.ethereum.console.ForkPoint
+import com.chipprbots.ethereum.console.ForkSchedule
+import com.chipprbots.ethereum.domain.Account
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.SuccessOutcome
+import com.chipprbots.ethereum.forkbanner.ForkBanner
+import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+import com.chipprbots.ethereum.jsonrpc.CanonicalTxLookup
+import com.chipprbots.ethereum.jsonrpc.McpDependencies
+import com.chipprbots.ethereum.jsonrpc.StateRead
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
+import com.chipprbots.ethereum.network.NetworkPeerManagerActor
+import com.chipprbots.ethereum.network.Peer
+import com.chipprbots.ethereum.network.PeerActor
+import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
+
+/** What a tool or resource was asked for by name and the node does not have. */
+final class McpNotFound(message: String) extends Exception(message)
+
+/** The reads the MCP tools and resources share: each is made once here, and shown as text by a tool and as JSON by a
+  * resource. A read that fails raises [[McpToolError]] with what the caller can do about it; it is never answered with
+  * a value that reads as a fact (no peers, not syncing).
+  */
+object McpNodeReads:
+
+  private val log = LoggerFactory.getLogger("com.chipprbots.ethereum.jsonrpc.mcp.McpNodeReads")
+
+  // ---- the chain --------------------------------------------------------------------------------------------------
+
+  /** The network by its public name (`Mordor`, `Sepolia`), or `Chain <id>` for one the node has no name for. */
+  def networkName(config: BlockchainConfig): String =
+    ForkBanner.NetworkNames.getOrElse(config.chainId.value, s"Chain ${config.chainId}")
+
+  /** The chain's currency symbol. */
+  def currency(config: BlockchainConfig): String = config.networkType match
+    case NetworkType.ETC => "ETC"
+    case NetworkType.ETH => "ETH"
+
+  def consensus(config: BlockchainConfig): String = config.networkType match
+    case NetworkType.ETC => "proof of work (Ethash)"
+    case NetworkType.ETH => "proof of stake (driven by a consensus client)"
+
+  /** `wei` in whole coins, exactly: a balance has up to 78 digits, more than a `BigDecimal` division keeps. */
+  def coins(wei: BigInt): String = plain(new java.math.BigDecimal(wei.bigInteger, CoinDecimals))
+
+  val CoinDecimals: Int = 18
+
+  def plain(value: java.math.BigDecimal): String =
+    if value.signum == 0 then "0" else value.stripTrailingZeros.toPlainString
+
+  def hex(bytes: ByteString): String = "0x" + Hex.toHexString(bytes.toArray)
+
+  /** One fork of the chain's schedule: at a block or at a time, and whether the head has passed it. */
+  final case class ForkState(name: String, at: Long, byTime: Boolean, active: Boolean):
+    def when: String = if byTime then ChainFacts.utc(at) else s"block $at"
+
+  final case class Forks(scheduled: Seq[ForkState], notScheduled: Seq[String])
+
+  /** The chain's forks against its head. ETC's forks go by block number and those after Spiral may go by time; ETH's go
+    * by time.
+    */
+  def forks(deps: McpDependencies): Forks =
+    val facts = ChainFacts.from(deps.blockchainConfig)
+    val head = deps.blockchainReader.getBestBlockHeader
+    val number = head.fold(BigInt(0))(_.number.value)
+    val time = head.fold(BigInt(0))(_.unixTimestamp.toUnsignedBigInt)
+    def byTime(f: ForkPoint) = ForkState(f.name, f.at, byTime = true, active = BigInt(f.at) <= time)
+    val main = facts.forks.map { f =>
+      facts.schedule match
+        case ForkSchedule.ByBlock     => ForkState(f.name, f.at, byTime = false, active = BigInt(f.at) <= number)
+        case ForkSchedule.ByTimestamp => byTime(f)
+    }
+    Forks(main ++ facts.byTimestamp.map(byTime), facts.notScheduled)
+
+  // ---- the node's actors ------------------------------------------------------------------------------------------
+
+  /** The sync controller's status, or a refusal where it does not answer in time. */
+  def syncStatus(deps: McpDependencies)(implicit timeout: Timeout): IO[SyncProtocol.Status] =
+    given scheduler: typed.Scheduler = deps.scheduler
+    unanswered("sync controller")(
+      deps.syncController.askForTyped[SyncProtocol.Status](replyTo =>
+        SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo))
+      )
+    )
+
+  def peers(deps: McpDependencies)(implicit timeout: Timeout): IO[PeerManagerActor.Peers] =
+    given scheduler: typed.Scheduler = deps.scheduler
+    unanswered("peer manager")(
+      deps.peerManager.askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
+    )
+
+  private def unanswered[A](who: String)(ask: IO[A])(implicit timeout: Timeout): IO[A] =
+    ask.handleErrorWith { e =>
+      IO(log.debug("MCP read: the {} did not answer", who, e)) *>
+        IO.raiseError(
+          new McpToolError(
+            s"the $who did not answer within ${timeout.duration.toSeconds} s: the node is busy or stopping"
+          )
+        )
+    }
+
+  /** One peer as the node knows it. `client` is the peer's own text, cleaned: it is not the node's word. */
+  final case class PeerView(
+      id: String,
+      address: String,
+      inbound: Boolean,
+      status: String,
+      client: Option[String],
+      capability: Option[String],
+      snap: Option[Boolean],
+      head: Option[BigInt]
+  ):
+    def direction: String = if inbound then "inbound" else "outbound"
+
+  final case class PeersView(peers: List[PeerView]):
+    def handshaked: Int = peers.count(_.status == "handshaked")
+
+  /** The peers, each handshaked one with its client, protocol and advertised head. Those come from a second actor: the
+    * list stands without them where it does not answer.
+    */
+  def peerViews(deps: McpDependencies)(implicit timeout: Timeout): IO[PeersView] =
+    given scheduler: typed.Scheduler = deps.scheduler
+    val infos: IO[Map[Peer, NetworkPeerManagerActor.PeerInfo]] =
+      deps.networkPeerManager.fold(IO.pure(Map.empty[Peer, NetworkPeerManagerActor.PeerInfo])) { manager =>
+        manager
+          .askForTyped[NetworkPeerManagerActor.HandshakedPeers](NetworkPeerManagerActor.GetHandshakedPeersCmd(_))
+          .map(_.peers)
+          .handleErrorWith(e =>
+            IO(log.debug("MCP read: no peer details", e)).as(Map.empty[Peer, NetworkPeerManagerActor.PeerInfo])
+          )
+      }
+    IO.both(peers(deps), infos).map { (all, details) =>
+      val byId = details.map((peer, info) => peer.id -> info)
+      PeersView(all.peers.toList.sortBy(_._1.id.value).map { (peer, status) =>
+        val info = byId.get(peer.id)
+        PeerView(
+          id = peer.id.value,
+          address = peer.remoteAddress.toString,
+          inbound = peer.incomingConnection,
+          status = peerStatus(status),
+          client = info.map(i => McpStratumTools.clean(i.remoteStatus.remoteClientId, ClientChars)).filter(_.nonEmpty),
+          capability = info.map(_.remoteStatus.capability.toString),
+          snap = info.map(_.remoteStatus.supportsSnap),
+          head = info.map(_.maxBlockNumber).filter(_ > 0)
+        )
+      })
+    }
+
+  private val ClientChars = 96
+
+  private def peerStatus(status: PeerActor.Status): String = status match
+    case PeerActor.Status.Handshaked     => "handshaked"
+    case PeerActor.Status.Connecting     => "connecting"
+    case PeerActor.Status.Disconnected   => "disconnected"
+    case _: PeerActor.Status.Handshaking => "handshaking"
+    case _                               => "idle"
+
+  // ---- blocks, transactions, accounts -----------------------------------------------------------------------------
+
+  /** A header's timestamp as `<unix> (<UTC>)`. The number is the unsigned value of the uint64; the UTC time stays on
+    * the signed one, since `java.time.Instant` cannot hold a time near 2^64.
+    */
+  def timestamp(h: BlockHeader): String =
+    s"${java.lang.Long.toUnsignedString(h.unixTimestamp.toLong)} (${Instant.ofEpochSecond(h.unixTimestamp.toLong)})"
+
+  /** How many seconds ago the header was made, by this host's clock. */
+  def ageSeconds(h: BlockHeader): BigInt =
+    (BigInt(Instant.now().getEpochSecond) - h.unixTimestamp.toUnsignedBigInt).max(0)
+
+  def totalDifficulty(deps: McpDependencies, h: BlockHeader): Option[BigInt] =
+    deps.blockchainReader.getChainWeightByHash(h.hash).map(_.totalDifficulty.value)
+
+  /** The header `block` names: `latest`, `earliest`, a number (decimal, or 0x hex), or a hash with or without 0x. By
+    * its header at every height (spec 018 C9 d7), `latest` included: SNAP publishes the best header before its body
+    * (B-739).
+    */
+  def header(deps: McpDependencies, block: String): Option[BlockHeader] =
+    val reader = deps.blockchainReader
+    block.trim.toLowerCase match
+      case "" | "latest"         => reader.getBestBlockHeader
+      case "earliest"            => reader.getBlockHeaderByNumber(0)
+      case Hash32(digits)        => reader.getBlockHeaderByHash(BlockHash(ByteString(Hex.decode(digits))))
+      case HexNumber(digits)     => reader.getBlockHeaderByNumber(BigInt(digits, 16))
+      case DecimalNumber(digits) => reader.getBlockHeaderByNumber(BigInt(digits))
+      case _ =>
+        throw new McpArgumentError(
+          s"not a block: ${McpStratumTools.clean(block, 80)}. Give 'latest', 'earliest', a number (decimal or 0x hex) " +
+            "or a 32-byte hash"
+        )
+
+  private val Hash32 = "(?:0x)?([0-9a-f]{64})".r
+  private val HexNumber = "0x([0-9a-f]{1,16})".r
+  private val DecimalNumber = "([0-9]{1,20})".r
+  private val Address20 = "(?:0x)?([0-9a-fA-F]{40})".r
+
+  /** A transaction in a canonical block, with what its receipt says where the node holds it. */
+  final case class TxView(
+      hash: ByteString,
+      header: BlockHeader,
+      index: Int,
+      from: Option[Address],
+      to: Option[Address],
+      creates: Boolean,
+      value: BigInt,
+      nonce: BigInt,
+      gasLimit: BigInt,
+      inputBytes: Int,
+      gasUsed: Option[BigInt],
+      succeeded: Option[Boolean],
+      logs: Option[Int]
+  )
+
+  /** The transaction's 32-byte hash, or a refusal. */
+  def txHash(text: String): ByteString = text.trim.toLowerCase match
+    case Hash32(digits) => ByteString(Hex.decode(digits))
+    case _ =>
+      throw new McpArgumentError(
+        s"not a transaction hash: ${McpStratumTools.clean(text, 80)} (expected 32 bytes of hex)"
+      )
+
+  def transaction(deps: McpDependencies, hash: ByteString): Option[TxView] =
+    given BlockchainConfig = deps.blockchainConfig
+    CanonicalTxLookup(deps.transactionMappingStorage, deps.blockchainReader, hash).map { found =>
+      val stx = found.block.body.transactionList(found.txIndex)
+      val receipts = deps.blockchainReader.getReceiptsByHash(found.block.header.hash).filter(_.sizeIs > found.txIndex)
+      val receipt = receipts.map(_(found.txIndex))
+      TxView(
+        hash = hash,
+        header = found.block.header,
+        index = found.txIndex,
+        from = SignedTransaction.getSender(stx),
+        to = stx.tx.receivingAddress,
+        creates = stx.tx.isContractInit,
+        value = stx.tx.value,
+        nonce = stx.tx.nonce,
+        gasLimit = stx.tx.gasLimit.value,
+        inputBytes = stx.tx.payload.size,
+        gasUsed = receipts.map { all =>
+          val before = if found.txIndex == 0 then BigInt(0) else all(found.txIndex - 1).cumulativeGasUsed
+          all(found.txIndex).cumulativeGasUsed - before
+        },
+        succeeded = receipt.flatMap(
+          _.postTransactionStateHash match
+            case SuccessOutcome => Some(true)
+            case FailureOutcome => Some(false)
+            case HashOutcome(_) => None
+            // before EIP-658 a receipt carries a state root, not a status
+        ),
+        logs = receipt.map(_.logs.size)
+      )
+    }
+
+  /** An account at the best block: `account` is None for an address the state has nothing at. */
+  final case class AccountView(address: Address, block: BigInt, account: Option[Account])
+
+  def account(deps: McpDependencies, text: String): AccountView =
+    val address = text.trim match
+      case Address20(digits) => Address(ByteString(Hex.decode(digits)))
+      case _ =>
+        throw new McpArgumentError(s"not an address: ${McpStratumTools.clean(text, 80)} (expected 20 bytes of hex)")
+    try
+      // in a scope of reads (spec 018, B-238): the disk may have moved past the best block read here
+      StateRead.scoped {
+        val number = deps.blockchainReader.getBestBlockNumber
+        val account = deps.blockchainReader.getBlockHeaderByNumber(number) match
+          case Some(head) => deps.blockchainReader.accountAt(head, address)
+          case None       => throw new McpToolError(s"the header of the best block $number is not available")
+        AccountView(address, number, account)
+      }
+    catch
+      case _: MissingNodeException =>
+        throw new McpToolError(
+          s"the state of $address is not available at the best block: the node is still syncing it"
+        )
+
+  // ---- arguments --------------------------------------------------------------------------------------------------
+
+  /** Argument `key` as text. A number is taken as its digits: a model asked for a block often sends one. */
+  def text(args: Option[JValue], key: String): Option[String] =
+    args.fold[JValue](JNothing)(_ \ key) match
+      case JNothing | JNull => None
+      case JString(s)       => Some(s)
+      case JInt(n)          => Some(n.toString)
+      case JLong(n)         => Some(n.toString)
+      case _                => throw new McpArgumentError(s"$key must be a string")
+
+  def required(args: Option[JValue], key: String): String =
+    text(args, key).filter(_.trim.nonEmpty).getOrElse(throw new McpArgumentError(s"$key is required"))
+
+  /** Argument `key` as an integer from `min` to `max`, or `default` where it is not given. */
+  def int(args: Option[JValue], key: String, default: Int, min: Int, max: Int): Int =
+    text(args, key).fold(default) { s =>
+      Try(s.trim.toInt).toOption
+        .filter(n => n >= min && n <= max)
+        .getOrElse(throw new McpArgumentError(s"$key must be an integer from $min to $max"))
+    }
+
+  def flag(args: Option[JValue], key: String): Boolean =
+    args.fold[JValue](JNothing)(_ \ key) match
+      case JNothing | JNull => false
+      case JBool(b)         => b
+      case _                => throw new McpArgumentError(s"$key must be true or false")
