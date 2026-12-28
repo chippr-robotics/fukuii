@@ -6480,7 +6480,7 @@
                           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 20a8 8 0 0 0 8-8 8 8 0 0 0-8-8 8 8 0 0 0-8 8 8 8 0 0 0 8 8m0-18a10 10 0 0 1 10 10 10 10 0 0 1-10 10C6.47 22 2 17.5 2 12A10 10 0 0 1 12 2m.5 5v5.25l4.5 2.67-.75 1.23L11 13V7z"/></svg>
                           <span class="md-ellipsis">
                             
-                              3 min read
+                              4 min read
                             
                           </span>
                         </div>
@@ -6521,8 +6521,10 @@ they need 1.0.0 before 2027-01-26.</p>
 
 <h2 id="if-you-run-an-ethereum-mainnet-node">If you run an Ethereum mainnet node<a class="headerlink" href="#if-you-run-an-ethereum-mainnet-node" title="Permanent link">&para;</a></h2>
 <p>Amsterdam (Glamsterdam) activates on <strong>2027-01-26 at 14:40:23 UTC</strong>. 1.0.0 schedules it. A node on 0.16.0 or older
-stops following the chain at that block. Upgrade early enough for the sync to finish, and update your consensus client
-as well: Lighthouse needs v9.0.0 or later before 2027-01-07.</p>
+stops following the chain at that block. <strong>Set <code>fukuii.sync.do-snap-sync = true</code> before the resync.</strong> SNAP sync is off
+by default on Ethereum mainnet, Sepolia and Hoodi, and without it the node executes every block from genesis. Leave
+enough time for the sync to finish, and update your consensus client as well: Lighthouse needs v9.0.0 or later before
+2027-01-07.</p>
 <p>We have not yet followed Ethereum mainnet at the head with this release. We measured Sepolia, below.</p>
 <p>Ethereum Classic and Mordor have no fork scheduled.</p>
 <h2 id="the-resync">The resync<a class="headerlink" href="#the-resync" title="Permanent link">&para;</a></h2>
@@ -6562,9 +6564,10 @@ stay in the download, and the last run repaired fewer than a million.</p>
 <p>At Sepolia's head, a block now takes 1.25 s at the median. We have not measured a SNAP sync of Ethereum mainnet or
 Ethereum Classic mainnet for this release.</p>
 <h2 id="archive-nodes">Archive nodes<a class="headerlink" href="#archive-nodes" title="Permanent link">&para;</a></h2>
-<p>With <code>pruning.mode = "archive"</code>, a node answers balances, storage, code, proofs, calls and traces at every block since
-its history began. For a history from genesis, set the mode before the first sync and turn SNAP off. We compared 784
-randomly chosen old states on Mordor with two public core-geth archive nodes, and all were equal.</p>
+<p>With <code>pruning.mode = "archive"</code>, a node answers balances, storage, code, proofs and calls at every block since its
+history began, and traces from the block after that. After a SNAP sync a few old reads may be refused, because a node
+of the old state is missing. For a history from genesis, set the mode before the first sync and turn SNAP off. We
+compared 784 randomly chosen old states on Mordor with two public core-geth archive nodes, and all were equal.</p>
 <p>If an archive node meets a reorganisation it cannot follow, it stops and waits for its operator instead of clearing
 its state. Archive mode in 1.0.0 is for Ethereum Classic, Mordor and the test networks. We have not measured an
 Ethereum mainnet archive.</p>
@@ -6587,8 +6590,8 @@ the HTTP <code>apis</code>, then:</p>
 everything we tested.</p>
 <h2 id="get-it">Get it<a class="headerlink" href="#get-it" title="Permanent link">&para;</a></h2>
 <p>Download from the <a href="https://github.com/chippr-robotics/fukuii/releases/tag/v1.0.0">v1.0.0 release</a> (JDK 25 or later;
-the <code>.msi</code> brings its own), and verify with <code>sha256sum -c SHA256SUMS.txt</code>. The Docker image is
-<code>ghcr.io/chippr-robotics/fukuii:1.0.0</code>. The full list of changes is in the
+the <code>.msi</code> brings its own; run the bare JAR with the command on that page), and verify with <code>sha256sum -c
+SHA256SUMS.txt</code>. The Docker image is <code>ghcr.io/chippr-robotics/fukuii:1.0.0</code>. The full list of changes is in the
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/CHANGELOG.md">CHANGELOG</a>.</p>
 
 

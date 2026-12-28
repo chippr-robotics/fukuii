@@ -6425,7 +6425,8 @@ upgrade in place. The full detail is in the
 <p>Three headlines:</p>
 <ul>
 <li><strong>An Ethereum mainnet node must run 1.0.0 before 2027-01-26 14:40:23 UTC.</strong> Amsterdam (Glamsterdam) activates then,
-  and 0.16.0 and older stop following the chain at that block. Leave time for the sync.</li>
+  and 0.16.0 and older stop following the chain at that block. Leave time for the sync, and <a href="#before-you-upgrade-one-sync">turn SNAP
+  on</a> first.</li>
 <li><strong>Sync is faster.</strong> Sepolia went from an empty data directory to following the head in 3 h 04 min, and Mordor in
   about 20 minutes. See <a href="#sync-times">Sync times</a>.</li>
 <li><strong>Archive nodes answer for the state of old blocks at any depth</strong>, from the block their history begins at.</li>
@@ -6436,6 +6437,9 @@ upgrade in place. The full detail is in the
 <li><strong>1.0.0 needs one resync.</strong> The state is stored in a new layout, and nothing converts the old one. Every existing
   node syncs once from the beginning: by SNAP, from a version 2 checkpoint archive, or by importing the blocks. An
   archive node keeps the state of old blocks only if it imports them (<a href="#archive-nodes">below</a>).</li>
+<li><strong>On Ethereum mainnet, Sepolia and Hoodi, turn SNAP on before the resync.</strong> Set <code>fukuii.sync.do-snap-sync = true</code>.
+  It is off by default there, and the node would then execute every block from genesis, which on mainnet may not
+  finish before Amsterdam. On Ethereum Classic and Mordor it is on by default.</li>
 <li><strong>An old data directory is refused at start and left unchanged.</strong> The node names the reason and exits. Move or
   delete the <code>rocksdb</code> directory inside the data directory and start again. Keep the node key and the keystore, which
   are not in it. Until you delete it, the old release still runs on it.</li>
@@ -6450,7 +6454,9 @@ upgrade in place. The full detail is in the
 <h2 id="archive-nodes">Archive nodes<a class="headerlink" href="#archive-nodes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>State at any depth.</strong> With <code>pruning.mode = "archive"</code>, balances, storage, code, proofs, calls and traces are
-  answered at every block from the one the state history begins at.</li>
+  answered at every block from the one the state history begins at, and traces from the block after it. An archive
+  synced by SNAP can lack a few old trie nodes for good: a read that needs one is refused with <code>missing trie node</code>,
+  and never answered wrongly. One that executed the chain from genesis has no such holes.</li>
 <li><strong>The history begins where the node starts.</strong> A node that executes the chain from its genesis has the state of every
   block. One that syncs by SNAP has it from the block the sync hands off at, and one that starts from a checkpoint
   from the checkpoint's block, and neither ever of an earlier one. Set the mode before the first sync, with
@@ -6477,7 +6483,8 @@ upgrade in place. The full detail is in the
 <h2 id="validators-and-nodes-with-a-consensus-client">Validators and nodes with a consensus client<a class="headerlink" href="#validators-and-nodes-with-a-consensus-client" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Update the consensus client too.</strong> Lighthouse v9.0.0 or later is required on mainnet, Sepolia and Hoodi before
-  2027-01-07 06:27:35 UTC, by its own release notes. For another client, check its release notes for Amsterdam.</li>
+  2027-01-07 06:27:35 UTC, by its own release notes. That date is a soft fork of the consensus layer, ahead of
+  Amsterdam. For another client, check its release notes.</li>
 <li><strong>A late block can be re-orged out.</strong> <code>engine_forkchoiceUpdated</code> to an ancestor of the head now moves the head back
   and builds a payload on it. Before, a validator whose client took a late block off the chain missed its proposal.</li>
 <li><strong>The Engine API is stricter</strong>, in line with go-ethereum. A missing, null or mistyped field is refused with the code
@@ -6513,11 +6520,11 @@ upgrade in place. The full detail is in the
 </tr>
 </tbody>
 </table>
-<p>One run each, SNAP sync with default settings. The Sepolia run used the build before the MCP changes, which touch no
-sync code; the Mordor run used the build before that. The first 1.0.0 candidate took 6 h 32 min on the same Sepolia
-machine. Most of the difference is in the repairs after the download: 78 million trie nodes in one run before the last
-storage fix, fewer than a million after. Peers, disk and network change these times. <strong>Ethereum mainnet and Ethereum
-Classic mainnet SNAP syncs were not measured for this release.</strong></p>
+<p>One run each, by SNAP sync: on by default on Mordor, set with <code>do-snap-sync = true</code> on Sepolia. The Sepolia run used
+the build before the MCP changes, which touch no sync code; the Mordor run used the build before that. The first 1.0.0
+candidate took 6 h 32 min on the same Sepolia machine. Most of the difference is in the repairs after the download: 78
+million trie nodes in one run before the last storage fix, fewer than a million after. Peers, disk and network change
+these times. <strong>Ethereum mainnet and Ethereum Classic mainnet SNAP syncs were not measured for this release.</strong></p>
 <p>At the head of Sepolia, a block took 1.25 s at the median and 1.98 s at the 95<sup>th</sup> percentile.</p>
 <p>What made it faster: proof-of-work seals of downloaded headers are checked on several threads, eight header ranges are
 fetched at a time, account nodes are written in batches, contract storage is stored once instead of twice, and large
@@ -6527,7 +6534,7 @@ disk, so what the log calls durable survives a power loss. That costs some time.
 <h2 id="mcp-server">MCP server<a class="headerlink" href="#mcp-server" title="Permanent link">&para;</a></h2>
 <p>An AI assistant or an agent can now connect to a running node over the <a href="https://modelcontextprotocol.io">Model Context
 Protocol</a>. Earlier releases had an MCP server that no client could connect to. Add
-<code>mcp</code> to the <code>apis</code> of the HTTP or IPC transport, then for example:</p>
+<code>mcp</code> to <code>network.rpc.http.apis</code> (or to the IPC transport's, once you have enabled that), then for example:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>claude<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--transport<span class="w"> </span>http<span class="w"> </span>fukuii<span class="w"> </span>http://localhost:8546/mcp
 </span></code></pre></div>
 <ul>
@@ -6541,8 +6548,8 @@ Protocol</a>. Earlier releases had an MCP server that no client could connect to
 <ul>
 <li><strong>Private keys are readable by their owner only.</strong> At start the node takes group and other access away from
   <code>node.key</code> and keystore files. A backup job that read them through the group loses that access.</li>
-<li><strong>Keep secrets off the command line.</strong> <code>fukuii cli derive-address</code> and <code>encrypt-key</code> take <code>--key-file</code> and
-  <code>--passphrase-file</code>. Passing them as arguments still works, with a warning.</li>
+<li><strong>Keep secrets off the command line.</strong> <code>fukuii cli derive-address</code> and <code>encrypt-key</code> take <code>--key-file</code>, and
+  <code>encrypt-key</code> takes <code>--passphrase-file</code>. Passing the secret as an argument still works, with a warning.</li>
 <li><strong>Installers.</strong> Each release carries a <code>.deb</code> for Ubuntu and an <code>.msi</code> for Windows with its own Java 25. The <code>.msi</code>
   is not code-signed yet.</li>
 <li><strong>Docker images run JDK 25 again.</strong> The 0.16.0 images had moved to JDK 26 by mistake.</li>
@@ -6550,10 +6557,11 @@ Protocol</a>. Earlier releases had an MCP server that no client could connect to
   storage word without <code>0x</code> is hex. A file that relied on the old reading gives another genesis hash.</li>
 <li><strong>JSON-RPC batches have limits</strong>: 1,000 requests and 25 MB of answers on the public port, 2,000 and 250 MB on the
   Engine API port.</li>
-<li><strong>The metric <code>recovery.storage.downloaded</code> is gone.</strong> The SNAP dashboards and example alerts were updated.</li>
+<li><strong>Metrics.</strong> <code>recovery.storage.downloaded</code> is gone. The SNAP dashboards and example alerts no longer show the
+  validation failure rate and the missing-node gauge, which nothing updated, and watch
+  <code>app_db_state_handoff_held_excluded_consecutive</code> instead.</li>
 <li><strong>The EVM is faster on computation</strong>: on one arithmetic-heavy test transaction, about 10 s became 2.6 s on 4 cores.
   Call-heavy transactions gain nothing from it.</li>
-<li><strong><code>paranoid-checks = false</code></strong> can keep a node with a damaged database file from starting. Leave it at its default.</li>
 </ul>
 <h2 id="validation">Validation<a class="headerlink" href="#validation" title="Permanent link">&para;</a></h2>
 <ul>
