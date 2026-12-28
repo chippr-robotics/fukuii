@@ -593,6 +593,30 @@ sealed trait StackOnlyOp:
     stackEffect(state)
     state.advanceInPlaceConst(pcIncrement, cost)
 
+/** An instruction that ends by moving to the next one: its effect on the frame, then `pc + 1` and the gas charge, both
+  * assigned in place on the state the effect returns.
+  *
+  * `effect` returns the state it was given when it changed only the stack, the memory or the access recorder (all live
+  * already), and a copy when it changed an immutable member; either way with the `pc` and gas from before the
+  * instruction. An effect that can carry a state-gas charge returns a copy, for `OpCode.execute` rebuilds from the
+  * state before the instruction when that charge cannot be met. A halted state keeps its `pc`.
+  */
+sealed trait InPlaceStepOp:
+  self: OpCode =>
+
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S]
+
+  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+    val next = effect(state)
+    if next.halted then next else next.step()
+
+  final override protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      gas: BigInt
+  ): ProgramState[W, S] =
+    val next = effect(state)
+    if next.halted then next.spendGas(gas) else next.advanceInPlace(1, gas)
+
 case object STOP extends OpCode(0x00, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.withReturnData(ByteString.empty).halt
@@ -753,8 +777,8 @@ case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZer
   protected def inPlace(stack: Stack): Unit = stack.clzInPlace()
 // DC-3 end
 
-case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val stack = state.stack
     // Spec 021 S4 (contracts/memory.md Rules M1, M2, M5): the size-zero test reads the full word; a non-empty region
     // was charged, so it ends at or below 2^31 - 1 and `int31At` is exact. Read without expanding, then commit.
@@ -766,7 +790,7 @@ case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
     // gigabyte-scale SHA3 (ethereum/tests randomStatetest94) must hash, not exhaust the heap. Same bytes, same hash.
     stack.push(UInt256(state.memory.hashRegion(offset, if empty then 0 else size)))
     if !empty then state.memory.expand(offset + size)
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val offset = state.stack.peek(0)
@@ -777,20 +801,20 @@ case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
 
 case object ADDRESS extends ConstOp(0x30)(_.env.ownerAddr.toUInt256)
 
-case object BALANCE extends OpCode(0x31, 1, 1, _.G_balance) with AddrAccessGas with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object BALANCE extends OpCode(0x31, 1, 1, _.G_balance) with AddrAccessGas with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val addr = Address(state.stack.pop())
     // EIP-7928: read once the access cost is paid, which is all BALANCE costs.
     BlockAccessRecorder.account(state.env.accessRecorder, addr)
     state.stack.push(state.world.getBalance(addr))
-    state.addAccessedAddress(addr).step()
+    state.addAccessedAddress(addr)
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
     state.stack.addressAt(0)
 
-case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessGas with ConstGas:
+case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessGas with ConstGas with InPlaceStepOp:
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val address = Address(state.stack.pop())
 
     /** Specification of EIP1052 - https://eips.ethereum.org/EIPS/eip-1052, says that we should return 0 In case the
@@ -815,7 +839,7 @@ case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessG
       else UInt256.Zero
 
     state.stack.push(codeHash)
-    state.addAccessedAddress(address).step()
+    state.addAccessedAddress(address)
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
     state.stack.addressAt(0)
@@ -826,21 +850,21 @@ case object CALLER extends ConstOp(0x33)(_.env.callerAddr.toUInt256)
 
 case object CALLVALUE extends ConstOp(0x34)(_.env.value)
 
-case object CALLDATALOAD extends OpCode(0x35, 1, 1, _.G_verylow) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object CALLDATALOAD extends OpCode(0x35, 1, 1, _.G_verylow) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val data = OpCode.sliceBytes(state.inputData, state.stack.pop(), 32)
     state.stack.push(UInt256(data))
-    state.step()
+    state
 
 case object CALLDATASIZE extends ConstOp(0x36)(_.inputData.size)
 
-case object CALLDATACOPY extends OpCode(0x37, 3, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object CALLDATACOPY extends OpCode(0x37, 3, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val memOffset = state.stack.pop()
     val dataOffset = state.stack.pop()
     val size = state.stack.pop()
     OpCode.copyPadded(state.memory, memOffset, dataOffset, size, state.inputData)
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val offset = state.stack.peek(0)
@@ -851,13 +875,13 @@ case object CALLDATACOPY extends OpCode(0x37, 3, 0, _.G_verylow):
 
 case object CODESIZE extends ConstOp(0x38)(_.env.program.length)
 
-case object CODECOPY extends OpCode(0x39, 3, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object CODECOPY extends OpCode(0x39, 3, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val memOffset = state.stack.pop()
     val codeOffset = state.stack.pop()
     val size = state.stack.pop()
     OpCode.copyPadded(state.memory, memOffset, codeOffset, size, state.program.code)
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val offset = state.stack.peek(0)
@@ -868,28 +892,28 @@ case object CODECOPY extends OpCode(0x39, 3, 0, _.G_verylow):
 
 case object GASPRICE extends ConstOp(0x3a)(_.env.gasPrice)
 
-case object EXTCODESIZE extends OpCode(0x3b, 1, 1, _.G_extcode) with AddrAccessGas with ConstGas:
+case object EXTCODESIZE extends OpCode(0x3b, 1, 1, _.G_extcode) with AddrAccessGas with ConstGas with InPlaceStepOp:
   // The account access (AddrAccessGas), plus EIP-8038's code-read surcharge from Amsterdam on.
   override protected def baseGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     super.baseGas(state) + OpCode.codeReadSurcharge(state)
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val addr = Address(state.stack.pop())
     // EIP-7928: read once the access and code-read costs are paid, which is all EXTCODESIZE costs.
     BlockAccessRecorder.account(state.env.accessRecorder, addr)
     val codeSize = state.world.getCodeSize(addr)
     state.stack.push(UInt256(codeSize))
-    state.addAccessedAddress(addr).step()
+    state.addAccessedAddress(addr)
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
     state.stack.addressAt(0)
 
-case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessGas:
+case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessGas with InPlaceStepOp:
   // The account access (AddrAccessGas), plus EIP-8038's code-read surcharge from Amsterdam on.
   override protected def baseGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     super.baseGas(state) + OpCode.codeReadSurcharge(state)
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val addr = Address(state.stack.pop())
     val memOffset = state.stack.pop()
     val codeOffset = state.stack.pop()
@@ -897,7 +921,7 @@ case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessG
     // EIP-7928: read once access, code-read, memory and copy costs are paid, which is all EXTCODECOPY costs.
     BlockAccessRecorder.account(state.env.accessRecorder, addr)
     OpCode.copyPadded(state.memory, memOffset, codeOffset, size, state.world.getCode(addr))
-    state.addAccessedAddress(addr).step()
+    state.addAccessedAddress(addr)
 
   override protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val memOffset = state.stack.peek(1)
@@ -911,8 +935,8 @@ case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessG
 
 case object RETURNDATASIZE extends ConstOp(0x3d)(_.returnData.size)
 
-case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     // Pop, then check: the overflow halt carries the popped stack, as it always has (RP-4 §2 site 6, Rule V).
     val memOffset = state.stack.pop()
     val dataOffset = state.stack.pop()
@@ -920,7 +944,7 @@ case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow):
     if dataOffset.fillingAdd(size) > state.returnData.size then state.withError(ReturnDataOverflow)
     else
       OpCode.copyPadded(state.memory, memOffset, dataOffset, size, state.returnData)
-      state.step()
+      state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val offset = state.stack.peek(0)
@@ -929,8 +953,8 @@ case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow):
     val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
     memCost + copyCost
 
-case object BLOCKHASH extends OpCode(0x40, 1, 1, _.G_blockhash) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object BLOCKHASH extends OpCode(0x40, 1, 1, _.G_blockhash) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val blockNumber = state.stack.pop()
 
     val outOfLimits =
@@ -938,7 +962,7 @@ case object BLOCKHASH extends OpCode(0x40, 1, 1, _.G_blockhash) with ConstGas:
     val hash = if outOfLimits then UInt256.Zero else state.world.getBlockHash(blockNumber).getOrElse(UInt256.Zero)
 
     state.stack.push(hash)
-    state.step()
+    state
 
 case object COINBASE extends ConstOp(0x41)(s => UInt256(s.env.blockHeader.beneficiary))
 
@@ -962,56 +986,56 @@ case object POP extends OpCode(0x50, 1, 0, _.G_base) with ConstGas with StackOnl
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
     state.stack.drop(1)
 
-case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     // charged for [offset, offset + 32), so the offset is below 2^31 and `int31At` is exact (Rule M1). MLOAD has no
     // failure path after its gas check: it expands within its own step (Rule M5, M13).
     val offset = state.stack.int31At(0)
     state.stack.drop(1)
     state.memory.loadWordInto(offset, state.stack) // word transfer: the bytes into the new top slot's limbs
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), OpCode.WordBytes)
 
-case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.int31At(0) // charged for [offset, offset + 32): exact (Rule M1)
     state.memory.storeWordFrom(offset, state.stack, 1) // word transfer: the value's limbs, read on its slot
     state.stack.drop(2)
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), OpCode.WordBytes)
 
-case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.pop()
     val key = offset.toBigInt // the storage boundary is BigInt (NG-3): converted once per method (spec 021 C12)
     // EIP-7928: read once the access cost is paid, which is all SLOAD costs. The recorder takes the word.
     BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
     val value = state.storage.load(key)
     state.stack.push(UInt256(value))
-    state.addAccessedStorageKey(state.ownAddress, StorageKey(key)).step()
+    state.addAccessedStorageKey(state.ownAddress, StorageKey(key))
 
   protected def addressAndKey[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): (Address, StorageKey) =
     (state.ownAddress, StorageKey(state.stack.peek(0).toBigInt))
 
-case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.int31At(0) // charged for [offset, offset + 1): exact (Rule M1)
     val valueToByte = state.stack.limbAt(1, 0).toByte // value mod 256: the low byte of the low limb
     state.stack.drop(2)
     state.memory.storeByte(offset, valueToByte)
-    state.step()
+    state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), UInt256.One)
 
-case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val eip2200Enabled = state.config.eip2200Enabled
     val eip1283Enabled = state.config.eip1283Enabled
 
@@ -1056,7 +1080,6 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       .addAccessedStorageKey(state.ownAddress, StorageKey(key))
       .withStorage(updatedStorage)
       .refundGas(refund)
-      .step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val key = state.stack.peek(0).toBigInt // once per method (spec 021 C12)
@@ -1430,10 +1453,10 @@ case object EXCHANGE extends ImmediateStackOp(0xe8, alpha = 0):
         stack.exchange(math.min(n, m), deeper)
         None
 
-sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0, _.G_log):
+sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0, _.G_log) with InPlaceStepOp:
   def this(code: Int) = this(code, code - 0xa0)
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val stack = state.stack
     // Rules M1, M2: the size-zero test on the full word; a non-empty region was charged, so the Ints are exact.
     val empty = stack.isZeroAt(1)
@@ -1451,7 +1474,7 @@ sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0
     val data = if empty then ByteString.empty else state.memory.copyOut(offset, size)
     val logEntry = TxLogEntry(state.env.ownerAddr, topics.result(), data)
     if !empty then state.memory.expand(offset + size)
-    state.withLog(logEntry).step()
+    state.withLog(logEntry)
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val offset = state.stack.peek(0)
@@ -2305,25 +2328,25 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
 
 case object CHAINID extends ConstOp(0x46)(state => UInt256(state.env.evmConfig.blockchainConfig.chainId.value))
 
-case object SELFBALANCE extends OpCode(0x47, 0, 1, _.G_low) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object SELFBALANCE extends OpCode(0x47, 0, 1, _.G_low) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.stack.push(state.ownBalance)
-    state.step()
+    state
 
 /** EIP-3198: BASEFEE opcode — pushes the block's baseFee onto the stack. Returns 0 for a block without a fee market,
   * where baseFee is not set.
   */
-case object BASEFEE extends OpCode(0x48, 0, 1, _.G_base) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object BASEFEE extends OpCode(0x48, 0, 1, _.G_base) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val baseFee = state.env.blockHeader.baseFee.getOrElse(BigInt(0))
     state.stack.push(UInt256(baseFee))
-    state.step()
+    state
 
 /** EIP-4844: BLOBHASH opcode — returns the versioned hash at the given index from the current transaction's
   * blob_versioned_hashes, or 0 if index is out of bounds.
   */
-case object BLOBHASH extends OpCode(0x49, 1, 1, _.G_verylow) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object BLOBHASH extends OpCode(0x49, 1, 1, _.G_verylow) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val index = state.stack.pop()
     val hashes = state.env.blobVersionedHashes
     // isValidInt first (RP-3, beacon; O05): `toInt` keeps the low 31 bits, so it is read only below 2^31.
@@ -2331,16 +2354,16 @@ case object BLOBHASH extends OpCode(0x49, 1, 1, _.G_verylow) with ConstGas:
       if index.isValidInt && index.toInt < hashes.size then UInt256(hashes(index.toInt))
       else UInt256.Zero
     state.stack.push(result)
-    state.step()
+    state
 
 /** EIP-7516: BLOBBASEFEE opcode — returns the current block's blob base fee, go-ethereum `eip4844.CalcBlobFee`:
   * fake_exponential(1, header.excessBlobGas, updateFraction), with the update fraction of the chain's blob schedule at
   * the block's timestamp (#1637; EIP-7840 / EIP-7892). Resolved through `BlockchainConfigForEvm.blobParamsAt`, the same
   * resolver `BlobGasUtils` uses, so the opcode and the block's blob base fee agree on every chain.
   */
-case object BLOBBASEFEE extends OpCode(0x4a, 0, 1, _.G_base) with ConstGas:
+case object BLOBBASEFEE extends OpCode(0x4a, 0, 1, _.G_base) with ConstGas with InPlaceStepOp:
 
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val timestamp = state.env.blockHeader.unixTimestamp
     val bcConfig = state.env.evmConfig.blockchainConfig
     val excessBlobGas = state.env.blockHeader.excessBlobGas.getOrElse(BigInt(0))
@@ -2354,7 +2377,7 @@ case object BLOBBASEFEE extends OpCode(0x4a, 0, 1, _.G_base) with ConstGas:
       )
     )
     state.stack.push(UInt256(fee))
-    state.step()
+    state
 
 /** EIP-7843 (Amsterdam): SLOTNUM pushes the beacon-chain slot of the block being executed, the header's `slotNumber`
   * (field 22, a uint64). Gas BASE (2), like the other block-environment reads.
@@ -2367,24 +2390,24 @@ case object BLOBBASEFEE extends OpCode(0x4a, 0, 1, _.G_base) with ConstGas:
 case object SLOTNUM extends ConstOp(0x4b)(s => UInt256(s.env.blockHeader.slotNumber.getOrElse(BigInt(0))))
 
 /** EIP-1153: TLOAD — load from transient storage. Gas: G_warm_storage_read (100). */
-case object TLOAD extends OpCode(0x5c, 1, 1, _.G_warm_storage_read) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object TLOAD extends OpCode(0x5c, 1, 1, _.G_warm_storage_read) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.pop()
     val value = state.transientStorage.getOrElse((state.ownAddress, StorageKey(offset.toBigInt)), BigInt(0))
     state.stack.push(UInt256(value))
-    state.step()
+    state
 
 /** EIP-1153: TSTORE — store to transient storage. Gas: G_warm_storage_read (100). Not available in static context.
   */
-case object TSTORE extends OpCode(0x5d, 2, 0, _.G_warm_storage_read) with ConstGas:
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object TSTORE extends OpCode(0x5d, 2, 0, _.G_warm_storage_read) with ConstGas with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.pop()
     val value = state.stack.pop()
     val updatedTransient = state.transientStorage.updated(
       (state.ownAddress, StorageKey(offset.toBigInt)),
       value.toBigInt
     )
-    state.copy(transientStorage = updatedTransient).step()
+    state.copy(transientStorage = updatedTransient)
 
   override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
@@ -2393,17 +2416,17 @@ case object TSTORE extends OpCode(0x5d, 2, 0, _.G_warm_storage_read) with ConstG
 /** EIP-5656: MCOPY — memory-to-memory copy with proper overlap handling. Gas: G_verylow (3) + 3 * ceil(size/32) +
   * memory expansion cost.
   */
-case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
-  protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow) with InPlaceStepOp:
+  protected def effect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val dst = state.stack.pop()
     val src = state.stack.pop()
     val size = state.stack.pop()
-    if size.isZero then state.step()
+    if size.isZero then state
     else
       // memmove in place (EIP-5656); `size` covers the source and the destination regions, as the load-then-store
       // did (Rule M5). Charged for max(dst, src) + size, so the Ints are exact (Rule M1).
       state.memory.move(dst.toInt, src.toInt, size.toInt)
-      state.step()
+      state
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val dst = state.stack.peek(0)

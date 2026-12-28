@@ -411,10 +411,11 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     copy(error = Some(RevertOccurs), returnData = data, halted = true)
 
   def addAccessedAddress(addr: Address): ProgramState[W, S] =
-    copy(accessedAddresses = accessedAddresses + addr)
+    if accessedAddresses.contains(addr) then this else copy(accessedAddresses = accessedAddresses + addr)
 
   def addAccessedStorageKey(addr: Address, key: StorageKey): ProgramState[W, S] =
-    copy(accessedStorageKeys = accessedStorageKeys + ((addr, key)))
+    val slot = (addr, key)
+    if accessedStorageKeys.contains(slot) then this else copy(accessedStorageKeys = accessedStorageKeys + slot)
 
   def addAccessedAddresses(addresses: Set[Address]): ProgramState[W, S] =
     copy(accessedAddresses = accessedAddresses ++ addresses)
