@@ -1,8 +1,10 @@
 # ZK provers and fukuii: integration patterns
 
 Research note, 2026-12-28. fukuii at `staging` 1d890e53. A dated record: the drafts and projects it describes will move,
-and this page is not kept in step with them. It decides nothing; the open choices are under
-[Decisions needed](#decisions-needed).
+and this page is not kept in step with them.
+
+**Outcome (maintainer, 2026-12-28):** kept as research, to be revisited later. No work starts from it and no spec changes.
+The choices to make then are under [Decisions for the revisit](#decisions-for-the-revisit).
 
 Marks: **[read]** = read in source or in the spec, at the revisions under [Sources](#sources). **[measured]** = run for
 this note. **[reported]** = a project's own published figure, not reproduced. **[est]** = this note's judgement.
@@ -203,7 +205,9 @@ clients should not depend on proofs arriving.
 Start with ZisK and SP1, then OpenVM; the first two have the widest guest support. ETC stays out of the first round, as
 019's NG-5 says: no ETC consensus client or L1 contract would consume a proof today.
 
-## Decisions needed
+## Decisions for the revisit
+
+Check first whether EIP-8025, EIP-8288 and the `tests-zkevm` fixtures have moved.
 
 1. **Reopen spec 017 now?** Recommended. Its waiting condition is met in substance.
 2. **Keep "one EVM, two targets" for spec 019?** Recommended, until SP-1 reports. If both approaches fail, the fallback is
