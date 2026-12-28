@@ -19,7 +19,9 @@ object Address:
   def apply(bytes: ByteString): Address =
     val truncated = bytes.takeRight(Length)
     val extended = padLeft(truncated, Length)
-    new Address(extended)
+    // in an array of its own 20 bytes, so that `equals` and `toUInt256` read it in place: a slice of a 32-byte word is
+    // copied by every `toArrayUnsafe`
+    new Address(extended.compact)
 
   def apply(uint: UInt256): Address = Address(uint.bytes)
 

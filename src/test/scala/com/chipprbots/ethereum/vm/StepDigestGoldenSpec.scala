@@ -174,7 +174,7 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     programs.map(_.name).distinct should have size programs.size
     programs.filter(_.name.exists(_.isControl)) shouldBe empty
     // pinned, so that a row no longer run on a chain is a failure even in a regenerated table
-    programs should have size 724
+    programs should have size 730
     val rows = actual.groupMapReduce(_.chain)(_ => 1)(_ + _)
     named.map { case (name, _) => name -> rows(name) } shouldBe Seq(
       "etc-frontier" -> 278,
