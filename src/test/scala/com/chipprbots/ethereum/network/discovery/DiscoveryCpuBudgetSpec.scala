@@ -320,6 +320,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
   private class StubService(lookup: IO[Set[ENode]]) extends v4.DiscoveryService:
     override def getNode(nodeId: ENode.Id): IO[Option[ENode]] = IO.pure(None)
     override def getNodes: IO[Set[ENode]] = IO.pure(Set.empty)
+    override def getRecord(nodeId: ENode.Id): IO[Option[EthereumNodeRecord]] = IO.none
     override def addNode(node: ENode): IO[Unit] = IO.unit
     override def removeNode(nodeId: ENode.Id): IO[Unit] = IO.unit
     override def updateExternalAddress(ip: InetAddress): IO[Unit] = IO.unit
@@ -352,7 +353,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
             localNodeId = ByteString.fromString("local"),
             discoveryConfig = config,
             knownNodesStorage = null.asInstanceOf[KnownNodesStorage], // unused: reuseKnownNodes = false
-            discoveryServiceResource = Resource.pure[IO, v4.DiscoveryService](new StubService(lookup)),
+            discoveryServiceResource = Resource.pure[IO, NodeSource](NodeSource.discv4(new StubService(lookup))),
             randomNodeBufferSize = 4
           )(using runtime)
         )

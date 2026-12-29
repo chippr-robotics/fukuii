@@ -39,6 +39,7 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
           .run(
             lookup = IO(lookups.incrementAndGet()) >> lookup,
             offer = _ => IO.unit,
+            idOf = (_: Node).id,
             sleep = d =>
               pauses.updateAndGet(_ :+ d).flatMap(ps => if ps.size >= rounds then IO.raiseError(Stop()) else IO.unit)
           )
@@ -110,6 +111,7 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
           .run(
             lookup = IO(lookups.incrementAndGet()).as(Set(node(1), node(2), node(3))),
             offer = queue.offer,
+            idOf = (_: Node).id,
             sleep = _ => IO.unit
           )
           .timeoutTo(300.millis, IO.unit)
@@ -132,6 +134,7 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
             // The first offer blows up (a bug, not a failed lookup); the loop must come back.
             offer = _ =>
               IO(offers.incrementAndGet()).flatMap(n => IO.raiseError(new IllegalStateException("bug")).whenA(n == 1)),
+            idOf = (_: Node).id,
             sleep = _ => pauses.updateAndGet(_ + 1).flatMap(n => IO.raiseError(Stop()).whenA(n >= 4))
           )
           .attempt

@@ -59,13 +59,15 @@ object RandomNodeFeeder extends Logger:
     if live.size <= maxSize then live
     else live.toSeq.sortBy { case (_, at) => -at }.take(maxSize).toMap
 
-  /** Run lookups forever, offering every node found. `offer` should back-pressure (a bounded queue's `offer`) so that
-    * no lookup starts while nobody consumes. A failed lookup counts as finding nothing new. `sleep` is injectable so
-    * tests can observe the pauses without waiting for them.
+  /** Run lookups forever, offering every node found. `offer` may leave some out; what counts as new is judged by what
+    * the lookup found, so a search that turns up nodes of other chains only goes on at full speed. `offer` should
+    * back-pressure (a bounded queue's `offer`) so that no lookup starts while nobody consumes. A failed lookup counts
+    * as finding nothing new. `sleep` is injectable so tests can observe the pauses without waiting for them.
     */
-  def run(
-      lookup: IO[Set[Node]],
-      offer: Node => IO[Unit],
+  def run[A](
+      lookup: IO[Iterable[A]],
+      offer: A => IO[Unit],
+      idOf: A => ByteString,
       minDelay: FiniteDuration = MinDelay,
       maxDelay: FiniteDuration = MaxDelay,
       sleep: FiniteDuration => IO[Unit] = IO.sleep
@@ -75,17 +77,17 @@ object RandomNodeFeeder extends Logger:
     def round(delay: FiniteDuration, seen: Map[ByteString, Long]): IO[(FiniteDuration, Map[ByteString, Long])] =
       for
         nodes <- lookup.handleErrorWith { ex =>
-          IO(log.warn(s"Random-node lookup failed: ${ex.getMessage}")).as(Set.empty[Node])
+          IO(log.warn(s"Random-node lookup failed: ${ex.getMessage}")).as(List.empty[A])
         }
         now <- IO.realTime.map(_.toMillis)
         live = pruneSeen(seen, now)
-        unseen = nodes.count(n => !live.contains(n.id))
+        unseen = nodes.count(n => !live.contains(idOf(n)))
         _ <- nodes.toList.traverse_(offer)
         next = nextDelay(delay, unseen > 0, minDelay, maxDelay)
         _ <- IO(
           log.debug(s"Random-node lookup found ${nodes.size} nodes ($unseen not seen recently); next lookup in $next")
         )
-      yield (next, pruneSeen(live ++ nodes.iterator.map(_.id -> now), now))
+      yield (next, pruneSeen(live ++ nodes.iterator.map(idOf(_) -> now), now))
 
     def loop(delay: FiniteDuration, seen: Map[ByteString, Long]): IO[Unit] =
       round(delay, seen).flatMap { case (next, nextSeen) => sleep(next) >> loop(next, nextSeen) }
@@ -96,17 +98,18 @@ object RandomNodeFeeder extends Logger:
     * here is a bug (or a failing `offer`); left alone it would end the fiber and the node would silently stop receiving
     * peer candidates. Log it loudly and start again after `minDelay`. Cancellation (service release) still stops it.
     */
-  def supervised(
-      lookup: IO[Set[Node]],
-      offer: Node => IO[Unit],
+  def supervised[A](
+      lookup: IO[Iterable[A]],
+      offer: A => IO[Unit],
+      idOf: A => ByteString,
       minDelay: FiniteDuration = MinDelay,
       maxDelay: FiniteDuration = MaxDelay,
       sleep: FiniteDuration => IO[Unit] = IO.sleep
   ): IO[Unit] =
     def restartAfter(reason: String): IO[Unit] =
       IO(log.error(s"Random-node feeder stopped unexpectedly ($reason); restarting in $minDelay")) >>
-        sleep(minDelay) >> supervised(lookup, offer, minDelay, maxDelay, sleep)
-    run(lookup, offer, minDelay, maxDelay, sleep).attempt.flatMap {
+        sleep(minDelay) >> supervised(lookup, offer, idOf, minDelay, maxDelay, sleep)
+    run(lookup, offer, idOf, minDelay, maxDelay, sleep).attempt.flatMap {
       case Left(ex) => restartAfter(s"failed with $ex")
       case Right(_) => restartAfter("finished")
     }
