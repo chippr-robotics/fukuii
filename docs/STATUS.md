@@ -89,8 +89,8 @@ bypass — extending a waiver means editing the matrix in a reviewed PR.
 
 | Waiver | Gate | Excluded test | Owner | Issue | Expires |
 |---|---|---|---|---|---|
-| `graphql-gasprice-stale-fixture` | `hive-graphql` | `07_eth_gasPrice` | realcodywburns | #1407 | 2026-12-31 |
-| `graphql-sendraw-38-underpriced-replacement` | `hive-graphql` | `38_eth_sendRawTransaction_transferEther` | realcodywburns | #1629 | 2026-12-31 |
+| `graphql-gasprice-stale-fixture` | `hive-graphql` | `07_eth_gasPrice` | realcodywburns | #1407 | 2027-03-31 |
+| `graphql-sendraw-38-underpriced-replacement` | `hive-graphql` | `38_eth_sendRawTransaction_transferEther` | realcodywburns | #1629 | 2027-03-31 |
 | `devp2p-getcells-needs-sparse-blobpool` | `hive-devp2p` | `GetCells` | realcodywburns | #1409 | 2026-12-31 |
 | `devp2p-invalid-cells-needs-sparse-blobpool` | `hive-devp2p` | `BlobTxWithInvalidCells` | realcodywburns | #1409 | 2026-12-31 |
 | `legacy-7610-initcollision` | `hive-full` | `^InitCollision_d[0-3]g0v0_` | realcodywburns | B-857 | 2027-06-30 |
