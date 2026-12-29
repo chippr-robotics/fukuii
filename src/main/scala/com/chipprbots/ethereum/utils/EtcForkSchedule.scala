@@ -43,7 +43,7 @@ enum ForkActivation:
     case AtTimestamp(ts) => s"timestamp ${java.lang.Long.toUnsignedString(ts)}"
 
 /** The ETC forks after Spiral: Wasp and Stinger by block or timestamp (spec 032 FR-002, B-760), and the draft Elysium
-  * ML-DSA-65 precompile by block only. Every activation is optional.
+  * ML-DSA precompiles by block only. Every activation is optional.
   *
   * Wasp is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
   * EIP-3198) and EIP-7702, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924). Stinger is EIP-7623 and
@@ -55,7 +55,7 @@ enum ForkActivation:
   * The gates: Wasp through `EvmConfig.WaspOverlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
   * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Stinger through
   * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.StingerOverlay` (identity until EIP-8141).
-  * Elysium enables only the ML-DSA-65 precompile and does not require either other fork or frame transactions.
+  * Elysium enables only the ML-DSA precompiles (EIP-8355) and does not require either other fork or frame transactions.
   */
 final case class EtcForkSchedule(
     wasp: Option[ForkActivation] = None,
@@ -89,7 +89,7 @@ final case class EtcForkSchedule(
   def isStingerActive(number: BigInt, timestamp: Timestamp): Boolean =
     stinger.exists(_.isActive(number, timestamp)) && isWaspActive(number, timestamp)
 
-  /** The draft ML-DSA-65 precompile is independent of Wasp, Stinger and frame transactions. */
+  /** The draft ML-DSA precompiles are independent of Wasp, Stinger and frame transactions. */
   def isElysiumActive(number: BigInt, timestamp: Timestamp): Boolean =
     elysium.exists(_.isActive(number, timestamp))
 

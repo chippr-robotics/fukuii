@@ -56,7 +56,7 @@ object ChainSpecSchema:
   val BlobForks: Seq[String] =
     Seq("cancun", "prague", "osaka", "amsterdam", "bogota", "bpo1", "bpo2", "bpo3", "bpo4", "bpo5")
 
-  /** The ETC forks after Spiral (spec 032): Fork 1 and Fork 2 by block number or by timestamp, Elysium by block number
+  /** The ETC forks after Spiral (spec 032): Wasp and Stinger by block number or by timestamp, Elysium by block number
     * only (`EtcForkSchedule.fromConfig` refuses `elysium-timestamp`).
     */
   val EtcForkKeys: Seq[String] =

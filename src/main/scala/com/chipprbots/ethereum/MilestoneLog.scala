@@ -81,7 +81,8 @@ object MilestoneLog extends Logger:
         Seq(
           "Wasp" -> etcSchedule.wasp,
           "Stinger" -> etcSchedule.stinger
-        ).map((name, activation) => NamedMilestone(name, activation, MilestoneGroup.EtcAfterSpiral))
+        ).concat(etcSchedule.elysium.map(at => "Elysium" -> Some(at))) // a draft: named only where it is scheduled
+          .map((name, activation) => NamedMilestone(name, activation, MilestoneGroup.EtcAfterSpiral))
       case NetworkType.ETH =>
         def byTime(group: MilestoneGroup)(name: String, at: Option[Long]) =
           NamedMilestone(name, at.map(ForkActivation.AtTimestamp(_)), group)

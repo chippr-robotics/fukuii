@@ -67,7 +67,7 @@ object EvmConfig:
   ): EvmConfig =
     val afterWasp = if schedule.isWaspActive(blockNumber, timestamp) then WaspOverlay(config) else config
     val afterStinger = if schedule.isStingerActive(blockNumber, timestamp) then StingerOverlay(afterWasp) else afterWasp
-    if schedule.isElysiumActive(blockNumber, timestamp) then afterStinger.copy(mldsa65Enabled = true) else afterStinger
+    if schedule.isElysiumActive(blockNumber, timestamp) then afterStinger.copy(mldsaEnabled = true) else afterStinger
 
   /** Wasp, its EVM part, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924):
     *   - TLOAD/TSTORE (EIP-1153) and MCOPY (EIP-5656) in the opcode table; SELFDESTRUCT only in the creating
@@ -411,8 +411,8 @@ case class EvmConfig(
     eip2537Enabled: Boolean = false,
     /** EIP-7951 P256VERIFY (0x100): ETH Osaka. No ETC fork (B-924). */
     eip7951Enabled: Boolean = false,
-    /** Draft Elysium ML-DSA-65 verification (0x13), independently activated on ETC. */
-    mldsa65Enabled: Boolean = false,
+    /** EIP-8355 ML-DSA verification (0x12-0x14): ETC Elysium (draft), independent of Wasp and Stinger. */
+    mldsaEnabled: Boolean = false,
     /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka. No ETC fork (B-924). */
     eip7823Enabled: Boolean = false,
     /** EIP-7883 MODEXP repricing: ETH Osaka. No ETC fork (B-924). */

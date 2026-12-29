@@ -261,6 +261,17 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       .map(_.name) should not contain "Shanghai"
   }
 
+  it should "name the draft Elysium only on a chain that schedules it" taggedAs UnitTest in {
+    val schedule = EtcForkSchedule(elysium = Some(ForkActivation.AtBlock(300)))
+    def after(s: EtcForkSchedule) =
+      MilestoneLog
+        .namedMilestones(ForkBlockNumbers.Empty, s, ForkTimestamps(), NetworkType.ETC)
+        .filter(_.group == MilestoneGroup.EtcAfterSpiral)
+    after(schedule).last shouldBe
+      NamedMilestone("Elysium", Some(ForkActivation.AtBlock(300)), MilestoneGroup.EtcAfterSpiral)
+    after(EtcForkSchedule.Empty).map(_.name) shouldBe Seq("Wasp", "Stinger")
+  }
+
   it should "log ETC's forks after Spiral with how each activates, and leave an unscheduled one out" taggedAs UnitTest in {
     val config = BlockchainConfig
       .fromRawConfig(shipped.getConfig("fukuii.blockchains.etc"))

@@ -87,7 +87,7 @@ contract LogtreesTreemapMLDSAExample {
 
         bytes memory input = abi.encodePacked(publicKey, signature, digest);
         (bool success, bytes memory out) = MLDSA65_PRECOMPILE.staticcall(input);
-        if (!success || out.length < 32) {
+        if (!success || out.length != 32) {
             return false;
         }
 

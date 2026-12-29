@@ -266,7 +266,7 @@
       "$ref": "#/$defs/unixTimestamp"
     },
     "elysium-block-number": {
-      "description": "Draft ETC Elysium activation by block number: the ML-DSA-65 verification precompile at 0x13 (PR #2264). Block number only; elysium-timestamp is refused.",
+      "description": "Draft ETC Elysium activation by block number: the ML-DSA verification precompiles at 0x12, 0x13 and 0x14 (EIP-8355). Block number only; elysium-timestamp is refused.",
       "$ref": "#/$defs/blockNumber"
     },
     "eth-compatible-storage": {

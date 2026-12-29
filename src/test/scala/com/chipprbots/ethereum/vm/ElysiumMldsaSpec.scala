@@ -25,9 +25,10 @@ import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 import com.chipprbots.ethereum.vm.PrecompiledContracts.Mldsa65Verify
 import com.chipprbots.ethereum.vm.PrecompiledContracts.Mldsa65VerifyAddr
+import com.chipprbots.ethereum.vm.PrecompiledContracts.mldsaContracts
 
 /** The draft's explicit, independent ETC gate. No shipped public chain receives an activation schedule. */
-class ElysiumMldsa65Spec extends AnyFunSuite with Matchers:
+class ElysiumMldsaSpec extends AnyFunSuite with Matchers:
   private lazy val shipped = ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
   private def network(name: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(shipped.getConfig(s"fukuii.blockchains.$name"))
@@ -69,8 +70,13 @@ class ElysiumMldsa65Spec extends AnyFunSuite with Matchers:
       warmStorage = Set.empty
     )
 
-  test("the address is the proposed ML-DSA-65 slot outside the RIP range", UnitTest, VMTest) {
-    Mldsa65VerifyAddr shouldBe Address(0x13)
+  test("the three parameter sets sit at EIP-8355's addresses, clear of BLS12-381's 0x0b-0x11", UnitTest, VMTest) {
+    mldsaContracts shouldBe Map(
+      Address(0x12) -> PrecompiledContracts.Mldsa44Verify,
+      Address(0x13) -> Mldsa65Verify,
+      Address(0x14) -> PrecompiledContracts.Mldsa87Verify
+    )
+    mldsaContracts.keySet.intersect(PrecompiledContracts.osakaContracts.keySet) shouldBe empty
   }
 
   test(
@@ -127,14 +133,17 @@ class ElysiumMldsa65Spec extends AnyFunSuite with Matchers:
     }
   }
 
-  test("every shipped chain keeps ML-DSA-65 disabled", UnitTest, VMTest) {
+  test("every shipped public chain keeps ML-DSA disabled", UnitTest, VMTest) {
     Seq("etc", "mordor", "gorgoroth", "test", "eth", "sepolia", "hoodi", "plataberget", "hive").foreach { name =>
       withClue(s"$name: ") {
         val config = network(name)
         config.etcForkSchedule.elysium shouldBe None
         val evm = EvmConfig.forBlock(BigInt(10).pow(18), Timestamp(Long.MaxValue), config)
-        evm.mldsa65Enabled shouldBe false
-        PrecompiledContracts.getContracts(evm, BigInt(10).pow(18)).contains(Mldsa65VerifyAddr) shouldBe false
+        evm.mldsaEnabled shouldBe false
+        PrecompiledContracts
+          .getContracts(evm, BigInt(10).pow(18))
+          .keySet
+          .intersect(mldsaContracts.keySet) shouldBe empty
       }
     }
   }
@@ -158,11 +167,11 @@ class ElysiumMldsa65Spec extends AnyFunSuite with Matchers:
     val before = PrecompiledContracts.getContracts(oldRules, BigInt(0))
     before.contains(PrecompiledContracts.ModExpAddr) shouldBe false
     before.contains(PrecompiledContracts.Blake2bCompressionAddr) shouldBe false
-    PrecompiledContracts.getContracts(oldRules.copy(mldsa65Enabled = true), BigInt(0)) shouldBe
-      (before + (Mldsa65VerifyAddr -> Mldsa65Verify))
+    PrecompiledContracts.getContracts(oldRules.copy(mldsaEnabled = true), BigInt(0)) shouldBe
+      (before ++ mldsaContracts)
   }
 
-  test("adding ML-DSA-65 preserves every combination of the existing registry flags", UnitTest, VMTest) {
+  test("adding ML-DSA preserves every combination of the existing registry flags", UnitTest, VMTest) {
     for
       kzg <- Seq(false, true)
       bls <- Seq(false, true)
@@ -177,35 +186,34 @@ class ElysiumMldsa65Spec extends AnyFunSuite with Matchers:
         )
       val before = PrecompiledContracts.getContracts(base, BigInt(Fixtures.PostSpiralBlockNumber))
       PrecompiledContracts.getContracts(
-        base.copy(mldsa65Enabled = true),
+        base.copy(mldsaEnabled = true),
         BigInt(Fixtures.PostSpiralBlockNumber)
       ) shouldBe
-        (before + (Mldsa65VerifyAddr -> Mldsa65Verify))
+        (before ++ mldsaContracts)
   }
 
   test("gas is charged by message-word boundaries and before verification", UnitTest, VMTest) {
-    Seq(0 -> 250000, 1 -> 250012, 31 -> 250012, 32 -> 250012, 33 -> 250024, 64 -> 250024).foreach {
-      case (size, expected) =>
-        val input = ByteString(new Array[Byte](5261 + size))
-        Mldsa65Verify.gas(input, EtcForks.Spiral, EthForks.BeforeByzantium) shouldBe BigInt(expected)
-        val result = PrecompiledContracts.run(context(input, gas = BigInt(expected)))
-        result.error shouldBe None
-        result.returnData shouldBe Mldsa65Vectors.word(false)
-        result.gasRemaining shouldBe BigInt(0)
-        val outOfGas = PrecompiledContracts.run(context(input, gas = BigInt(expected - 1)))
-        outOfGas.error shouldBe Some(OutOfGas)
-        outOfGas.returnData shouldBe ByteString.empty
-        outOfGas.gasRemaining shouldBe BigInt(0)
+    Seq(0 -> 9000, 1 -> 9006, 31 -> 9006, 32 -> 9006, 33 -> 9012, 64 -> 9012).foreach { case (size, expected) =>
+      val input = ByteString(new Array[Byte](5261 + size))
+      Mldsa65Verify.gas(input, EtcForks.Spiral, EthForks.BeforeByzantium) shouldBe BigInt(expected)
+      val result = PrecompiledContracts.run(context(input, gas = BigInt(expected)))
+      result.error shouldBe None
+      result.returnData shouldBe Mldsa65Vectors.word(false)
+      result.gasRemaining shouldBe BigInt(0)
+      val outOfGas = PrecompiledContracts.run(context(input, gas = BigInt(expected - 1)))
+      outOfGas.error shouldBe Some(OutOfGas)
+      outOfGas.returnData shouldBe ByteString.empty
+      outOfGas.gasRemaining shouldBe BigInt(0)
     }
-    Mldsa65Verify.gas(ByteString.empty, EtcForks.Spiral, EthForks.BeforeByzantium) shouldBe BigInt(250000)
+    Mldsa65Verify.gas(ByteString.empty, EtcForks.Spiral, EthForks.BeforeByzantium) shouldBe BigInt(9000)
   }
 
-  test("the active precompile is pre-warmed for ordinary contract execution", UnitTest, VMTest) {
+  test("the active precompiles are pre-warmed for ordinary contract execution", UnitTest, VMTest) {
     val vm = new VM[MockWorldState, MockStorage]
     Seq(99 -> false, 100 -> true).foreach { case (number, expected) =>
       val ctx = context(ByteString.empty, number = BigInt(number)).copy(recipientAddr = Some(Address(0xabcdef)))
       val state = ProgramState(vm, ctx, ExecEnv(ctx, ByteString.empty, Address(0xabcdef)))
-      state.accessedAddresses.contains(Mldsa65VerifyAddr) shouldBe expected
+      mldsaContracts.keySet.map(state.accessedAddresses.contains) shouldBe Set(expected)
     }
   }
 

@@ -13,11 +13,10 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
-import com.chipprbots.ethereum.vm.PrecompiledContracts.Mldsa65Verify
-import com.chipprbots.ethereum.vm.PrecompiledContracts.Mldsa65VerifyAddr
+import com.chipprbots.ethereum.vm.PrecompiledContracts.mldsaContracts
 
 /** Elysium combined with the rest of the ETC schedule: Wasp's rules, and the fork id over a real ladder. */
-class ElysiumMldsa65ScheduleSpec extends AnyFunSuite with Matchers:
+class ElysiumMldsaScheduleSpec extends AnyFunSuite with Matchers:
   private lazy val shipped = ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
   private lazy val mordor: BlockchainConfig =
     BlockchainConfig.fromRawConfig(shipped.getConfig("fukuii.blockchains.mordor"))
@@ -29,7 +28,7 @@ class ElysiumMldsa65ScheduleSpec extends AnyFunSuite with Matchers:
   private def contractsAt(config: BlockchainConfig, number: BigInt) =
     PrecompiledContracts.getContracts(EvmConfig.forBlock(number, Timestamp(0L), config), number)
 
-  test("Wasp and Elysium together, in any order: Elysium adds only 0x13 to the set", UnitTest, VMTest) {
+  test("Wasp and Elysium together, in any order: Elysium adds only its three precompiles", UnitTest, VMTest) {
     val spiral = mordor.forkBlockNumbers.spiralBlockNumber
     val wasp = spiral + 1000
     Seq(wasp - 1, wasp, wasp + 1).foreach { elysium =>
@@ -38,8 +37,8 @@ class ElysiumMldsa65ScheduleSpec extends AnyFunSuite with Matchers:
         val head = wasp.max(elysium)
         // Wasp adds no precompile (B-924), so the set is Phoenix's plus Elysium's.
         contractsAt(both, head) shouldBe
-          (PrecompiledContracts.istanbulPhoenixContracts + (Mldsa65VerifyAddr -> Mldsa65Verify))
-        contractsAt(both, wasp).contains(Mldsa65VerifyAddr) shouldBe (elysium <= wasp)
+          (PrecompiledContracts.istanbulPhoenixContracts ++ mldsaContracts)
+        mldsaContracts.keySet.map(contractsAt(both, wasp).contains) shouldBe Set(elysium <= wasp)
         // Each fork brings only its own rules: Wasp's are not switched on by Elysium, nor the reverse.
         def evm(n: BigInt) = EvmConfig.forBlock(n, Timestamp(0L), both)
         evm(wasp - 1).eip1153Enabled shouldBe false
@@ -48,12 +47,12 @@ class ElysiumMldsa65ScheduleSpec extends AnyFunSuite with Matchers:
     }
   }
 
-  test("Elysium alone after Spiral adds only 0x13 to the Spiral set", UnitTest, VMTest) {
+  test("Elysium alone after Spiral adds only its three precompiles to the Spiral set", UnitTest, VMTest) {
     val spiral = mordor.forkBlockNumbers.spiralBlockNumber
     val config = withSchedule(s"elysium-block-number = ${spiral + 10}")
     val before = contractsAt(config, spiral + 9)
-    before.contains(Mldsa65VerifyAddr) shouldBe false
-    contractsAt(config, spiral + 10) shouldBe (before + (Mldsa65VerifyAddr -> Mldsa65Verify))
+    before.keySet.intersect(mldsaContracts.keySet) shouldBe empty
+    contractsAt(config, spiral + 10) shouldBe (before ++ mldsaContracts)
   }
 
   test(

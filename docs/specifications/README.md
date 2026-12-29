@@ -13,6 +13,7 @@ This directory contains technical specifications and protocol documentation for 
 ### Hard Forks
 - **[Glamsterdam (Amsterdam + Gloas)](GLAMSTERDAM.md)** - EIP-7773 scope, activation schedule (Platåberget, Sepolia), Engine API and networking changes, fukuii implementation status, and how to test against the Platåberget testnet
 - **[Frame transactions (EIP-8141)](FRAME-TRANSACTIONS.md)** - the pinned EIP-8141 revision, fixtures and devnet, and the conformance matrix: each EIP section with its fukuii file, its test or vector, and its status
+- **[Elysium (ML-DSA precompiles, EIP-8355)](ELYSIUM-MLDSA.md)** - the draft ETC fork's three verification precompiles: addresses, input, gas, activation and what other clients support
 
 ## Related Documentation
 
