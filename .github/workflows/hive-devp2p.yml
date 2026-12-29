@@ -51,12 +51,13 @@ jobs:
 
   # eth: every test. GetCells and BlobTxWithInvalidCells wait for a GetCells request without a read
   # timeout, so if fukuii stops sending one, the suite hangs until the time limit.
+  # min_tests is the full count, so that a run cut short there fails.
   eth:
     uses: ./.github/workflows/_hive-sim.yml
     with:
       sim: devp2p
       label: devp2p-eth
       sim_limit: 'eth'
-      min_tests: 22
+      min_tests: 27
       sim_timelimit: ${{ github.event.inputs.sim_timelimit || '40m' }}
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
