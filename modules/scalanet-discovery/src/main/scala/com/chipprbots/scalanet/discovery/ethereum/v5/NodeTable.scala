@@ -12,9 +12,13 @@ import scodec.bits.ByteVector
 /** The nodes we know, by their distance from us, as in go-ethereum's table: 17 buckets of 16 nodes, each with up to 10
   * replacements that wait for a place.
   *
-  * A node that has a place keeps it until it fails its checks; new nodes never push it out. It is given to others only
-  * after it answered a PING at its present address. One network holds a bounded part of the table, replacements
-  * included. Addresses of the local network are exempt.
+  * A node that has a place keeps it until it fails its checks; new nodes never push it out, with one exception. It is
+  * given to others only after it answered a PING at its present address. One network holds a bounded part of the table,
+  * replacements included. Addresses of the local network are exempt.
+  *
+  * The exception, which go-ethereum does not have: up to half of a bucket is reserved for nodes of our own chain
+  * ([[addOurs]]), and they come first in an answer. All chains share the discv5 network. In a table full of strangers,
+  * the few nodes of a small chain would not find each other for a long time (measured in `DiscoverySimulationSpec`).
   *
   * Pure: every change gives a new table. Times are in nanoseconds of any steady clock, always the same one.
   *
@@ -59,7 +63,31 @@ final case class NodeTable private (
             case _                 => bucket
           (withBucket(index, changed, now, random), place)
 
-  /** Nodes to PING now, at most one of each kind. The caller reports each to [[checked]]. */
+  /** [[add]] for a node of our own chain that has answered a request at this address. If its bucket is full, it takes
+    * the place of a stranger, until half of the places are taken like that. The caller must have had an answer: anyone
+    * can make up a record that says it is of our chain.
+    */
+  def addOurs(contact: Contact, source: Source, now: Long, random: Random): (NodeTable, Added) =
+    val (table, added) = add(contact, source, now, random)
+    val index = bucketIndex(contact.id)
+    val bucket = table.buckets(index)
+    bucket.find(contact.id) match
+      case None => (table, added)
+      case Some(slot) =>
+        val marked = bucket.replace(slot.copy(ours = true))
+        val stranger = marked.entries.filterNot(_.ours).minByOption(s => (s.live, s.checks))
+        val hasPlace = marked.entries.exists(_.contact.id == contact.id)
+        stranger match
+          case Some(out) if !hasPlace && marked.entries.count(_.ours) < MaxReservedInBucket =>
+            (table.withBucket(index, marked.swapped(contact.id, out), now, random), Added.Entry)
+          case _ => (table.withBucket(index, marked, now, random), added)
+
+  /** These nodes are not of our chain any more, as after a fork. They keep their places. */
+  def withoutOurs(ids: Set[NodeId]): NodeTable =
+    copy(buckets = buckets.map(b => b.map(slot => if ids(slot.contact.id) then slot.copy(ours = false) else slot)))
+
+  /** Nodes to PING now, at most one of each kind. The caller reports each to [[checked]] or [[notChecked]].
+    */
   def takeDue(now: Long, random: Random): (NodeTable, List[Contact]) =
     def due(at: Option[Long], settled: Boolean): Option[Contact] =
       if at.exists(_ - now <= 0) then
@@ -95,6 +123,10 @@ final case class NodeTable private (
           if checks == 0 then bucket.withoutEntry(slot, random)
           else bucket.replace(slot.copy(checks = checks, live = slot.live || answered, settled = answered))
         table.withBucket(index, changed, now, random)
+
+  /** A node from [[takeDue]] was not asked after all, which says nothing about it. */
+  def notChecked(contact: Contact, now: Long, random: Random): NodeTable =
+    copy(checking = checking - contact.id).scheduled(now, random)
 
   /** Whether a node gave a useful answer to FINDNODE. One that failed [[MaxFindNodeFailures]] times in a row loses its
     * place, even if it answers PINGs, unless its bucket is so empty that we cannot spare it, as in a small network.
@@ -137,23 +169,27 @@ final case class NodeTable private (
   /** Nodes that have a place, replacements not counted. */
   def size: Int = buckets.map(_.entries.size).sum
 
+  /** The nodes with a place that [[addOurs]] marked. */
+  def ours: Vector[Contact] = entries.filter(_.ours).map(_.contact)
+
   def liveCount: Int = entries.count(_.live)
 
   private[v5] def entries: Vector[Slot] = buckets.flatMap(_.entries)
 
   private def bucketIndex(id: NodeId): Int = indexOfDistance(NodeId.logDistance(localNodeId, id))
 
-  /** Where a new node goes. The one place that decides it: should a part of each bucket be reserved for nodes of our
-    * own chain (spec 041, Q2), that rule goes here, and their place in an answer into [[servingOrder]].
-    */
+  /** Where a new node goes. */
   private def placeFor(index: Int, contact: Contact): Added =
     if !hasRoom(index, contact) then Added.Refused(RejectReason.Limit)
     else if buckets(index).entries.size < BucketSize then Added.Entry
     else Added.Replacement
 
-  /** The order of the nodes at one distance in an answer. Random, so that nobody can predict or choose which we give.
+  /** The order of the nodes at one distance in an answer: those of our own chain first, else random, so that nobody can
+    * predict or choose which we give.
     */
-  private def servingOrder(slots: Vector[Slot], random: Random): Vector[Slot] = random.shuffle(slots)
+  private def servingOrder(slots: Vector[Slot], random: Random): Vector[Slot] =
+    val (ours, strangers) = random.shuffle(slots).partition(_.ours)
+    ours ++ strangers
 
   /** Whether its network has room for this node, in its bucket and in all. Its present place does not count. */
   private def hasRoom(index: Int, contact: Contact): Boolean =
@@ -181,6 +217,9 @@ object NodeTable:
   val BucketCount: Int = 17
   val BucketSize: Int = 16
   val MaxReplacements: Int = 10
+
+  /** The places of a bucket that nodes of our own chain can take from strangers. */
+  val MaxReservedInBucket: Int = BucketSize / 2
 
   /** The longest time between two checks of nodes that are new, have moved or failed their last check. */
   val UnsettledInterval: FiniteDuration = 3.seconds
@@ -255,13 +294,16 @@ object NodeTable:
     *   it answered the last PING at this address, so the next can wait
     * @param findNodeFailures
     *   FINDNODE requests in a row without a useful answer
+    * @param ours
+    *   it is of our own chain
     */
   final private[v5] case class Slot(
       contact: Contact,
       checks: Int = 0,
       live: Boolean = false,
       settled: Boolean = false,
-      findNodeFailures: Int = 0
+      findNodeFailures: Int = 0,
+      ours: Boolean = false
   ):
     def updated(newer: Contact): Slot =
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
@@ -277,9 +319,15 @@ object NodeTable:
     def entryAt(contact: Contact): Option[Slot] =
       entries.find(s => s.contact.id == contact.id && s.contact.hasSameEndpoint(contact))
 
-    def replace(slot: Slot): Bucket =
-      def in(slots: Vector[Slot]) = slots.map(s => if s.contact.id == slot.contact.id then slot else s)
-      Bucket(in(entries), in(replacements))
+    def map(change: Slot => Slot): Bucket = Bucket(entries.map(change), replacements.map(change))
+
+    def replace(slot: Slot): Bucket = map(s => if s.contact.id == slot.contact.id then slot else s)
+
+    /** With this replacement in the place of that entry, which becomes a replacement and is new again if it comes back.
+      */
+    def swapped(replacement: NodeId, entry: Slot): Bucket =
+      val (in, waiting) = replacements.partition(_.contact.id == replacement)
+      Bucket(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting).withReplacement(Slot(entry.contact))
 
     /** The oldest replacement makes room for a new one. */
     def withReplacement(slot: Slot): Bucket =
@@ -303,7 +351,7 @@ object NodeTable:
   private def isUsable(contact: Contact): Boolean =
     contact.address.udpPort > 0 && contact.mayComeFrom(contact.address.ip)
 
-  private def networkOf(contact: Contact): ByteVector = ByteVector(contact.address.ip.getAddress.take(3))
+  private def networkOf(contact: Contact): ByteVector = SourceNetwork.slash24(contact.address.ip)
 
   /** The record, if it names the address we check the node at, and no other. An address of the other family is one we
     * did not check, and whoever gets the record may use it. So nodes with an IPv4 and an IPv6 address are not given to
