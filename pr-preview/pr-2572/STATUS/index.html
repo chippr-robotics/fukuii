@@ -6755,6 +6755,41 @@ must become required or be formally re-scoped in a reviewed PR.</p>
 <td>New 2026-12-12 (B-761). Not in any ruleset and not a required context. Both runs pass locally on the pinned release (4,822 / 4,822 with the 859 BPO-scenario tests added 2026-12-12; 9,527 at 146 / 9,381 since T007 P5's prefix simulation and unchanged by P6's paymasters and deploy frames, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every shipped chain (<code>bogota-timestamp</code>), so this covers devnet participation, not a release claim.</td>
 </tr>
 <tr>
+<td><code>native-crypto-linux-x86_64</code></td>
+<td>The Rust tests and a release build of native/crypto (BN254 on arkworks, signature recovery on libsecp256k1; B-872, B-1069) on linux-x86_64. Runs on pull requests that touch the library or the release workflow.</td>
+<td>2027-02-28</td>
+<td>#2574</td>
+<td></td>
+</tr>
+<tr>
+<td><code>native-crypto-linux-aarch64</code></td>
+<td>The Rust tests and a release build of native/crypto (BN254 on arkworks, signature recovery on libsecp256k1; B-872, B-1069) on linux-aarch64. Runs on pull requests that touch the library or the release workflow.</td>
+<td>2027-02-28</td>
+<td>#2574</td>
+<td></td>
+</tr>
+<tr>
+<td><code>native-crypto-macos-x86_64</code></td>
+<td>A release build of native/crypto for macos-x86_64, cross-built on Linux, with checks of its exports, linked libraries and oldest macOS. It runs on a Mac only when native-crypto.yml itself is started by hand (GitHub gives no reliable macOS runner). Runs on pull requests that touch the library or the release workflow.</td>
+<td>2027-02-28</td>
+<td>#2574</td>
+<td></td>
+</tr>
+<tr>
+<td><code>native-crypto-macos-aarch64</code></td>
+<td>A release build of native/crypto for macos-aarch64, cross-built on Linux, with checks of its exports, linked libraries, oldest macOS and signature. It runs on a Mac only when native-crypto.yml itself is started by hand (GitHub gives no reliable macOS runner). Runs on pull requests that touch the library or the release workflow.</td>
+<td>2027-02-28</td>
+<td>#2574</td>
+<td></td>
+</tr>
+<tr>
+<td><code>native-crypto-windows-x86_64</code></td>
+<td>The Rust tests and a release build of native/crypto (BN254 on arkworks, signature recovery on libsecp256k1; B-872, B-1069) on windows-x86_64. Runs on pull requests that touch the library or the release workflow.</td>
+<td>2027-02-28</td>
+<td>#2574</td>
+<td></td>
+</tr>
+<tr>
 <td><code>windows-bls</code></td>
 <td>The EIP-2537 BLS12-381 precompiles on Windows (B-151, ADR VM-008), where eth_pairings has no build and blst (tech.pegasys:jblst) runs them. On windows-latest with FUKUII_BLS12381_BACKEND=blst: BlstEip2537Spec (blst loads; its outcomes on the 3,636-input EIP-2537 corpus hash to the committed digests of eth_pairings' and gnark's outcomes; the precompiles run on blst), BLS12381PrecompileSpec, BlsMsmGasSpec and NativeBackendsSpec. Runs on workflow_dispatch and on PRs that touch the BLS files.</td>
 <td>2027-01-31</td>

@@ -1707,10 +1707,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#issue-17-native-secp256k1-falls-back-to-the-jvm" class="md-nav__link">
+  <a href="#issue-17-the-native-crypto-library-falls-back-to-the-jvm" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Issue 17: Native secp256k1 Falls Back to the JVM
+        Issue 17: The Native Crypto Library Falls Back to the JVM
       
     </span>
   </a>
@@ -6869,10 +6869,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#issue-17-native-secp256k1-falls-back-to-the-jvm" class="md-nav__link">
+  <a href="#issue-17-the-native-crypto-library-falls-back-to-the-jvm" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Issue 17: Native secp256k1 Falls Back to the JVM
+        Issue 17: The Native Crypto Library Falls Back to the JVM
       
     </span>
   </a>
@@ -7514,21 +7514,22 @@ releases upgrade the data directory in place. See the <a href="../../releases/1.
 <h4 id="status_3">Status<a class="headerlink" href="#status_3" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Ensure proper permissions and mount options.</p>
 <hr />
-<h3 id="issue-17-native-secp256k1-falls-back-to-the-jvm">Issue 17: Native secp256k1 Falls Back to the JVM<a class="headerlink" href="#issue-17-native-secp256k1-falls-back-to-the-jvm" title="Permanent link">&para;</a></h3>
+<h3 id="issue-17-the-native-crypto-library-falls-back-to-the-jvm">Issue 17: The Native Crypto Library Falls Back to the JVM<a class="headerlink" href="#issue-17-the-native-crypto-library-falls-back-to-the-jvm" title="Permanent link">&para;</a></h3>
 <p><strong>Severity</strong>: Low (performance only)<br />
-<strong>Frequency</strong>: Hosts with a <code>noexec</code> or read-only temp directory, Windows, musl (Alpine)<br />
+<strong>Frequency</strong>: Hosts with a <code>noexec</code> or read-only temp directory, or a platform the jar has no build for<br />
 <strong>Impact</strong>: Public-key recovery (transaction senders, ECRECOVER, EIP-7702 authorities, discv4 and RLPx) runs on
-BouncyCastle, about 3x slower per recovery than libsecp256k1. Results are identical: the native library only answers
+BouncyCastle, about 3x slower per recovery than libsecp256k1, and the BN254 precompiles (ecAdd, ecMul, ecPairing) on
+fukuii's JVM code, 15 to 50 times slower. Results are identical: the native library only answers
 inputs on which both give the same result, and everything else always runs on the JVM (B-1064).</p>
 <h4 id="symptoms_5">Symptoms<a class="headerlink" href="#symptoms_5" title="Permanent link">&para;</a></h4>
-<p>The startup log names the JVM backend, with the reason:</p>
+<p>The startup log names the JVM code, with the reason, on a line for each use:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>INFO  secp256k1 public-key recovery runs on BouncyCastle (CustomNamedCurves secp256k1) (the native library did not load ...)
+</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>INFO  BN254 precompiles run on fukuii's JVM code (the native library did not load ...)
 </span></code></pre></div>
-<p>On a host where it loads you see <code>... runs on libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)</code>.</p>
+<p>On a host where it loads you see <code>... runs on libsecp256k1 (fukuii native library)</code> and <code>... run on arkworks (fukuii native library)</code>. A build of fukuii without the library for the platform says <code>no native build for &lt;platform&gt;</code>.</p>
 <h4 id="root-cause_5">Root Cause<a class="headerlink" href="#root-cause_5" title="Permanent link">&para;</a></h4>
-<p>The native libraries ship inside <code>secp256k1-2.2.0.jar</code> and are extracted to <code>java.io.tmpdir</code> at startup, then loaded
-from there. A <code>noexec</code> mount, a read-only root (no writable <code>/tmp</code>), or a platform with no build (Windows, musl) makes
-the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
+<p>fukuii's native library ships inside its crypto jar and is extracted to <code>java.io.tmpdir</code> at startup, then loaded from
+there. A <code>noexec</code> mount, a read-only root (no writable <code>/tmp</code>), or a platform with no build makes the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
 rest of the process, with one WARN naming the cause.</p>
 <h4 id="workaround_5">Workaround<a class="headerlink" href="#workaround_5" title="Permanent link">&para;</a></h4>
 <p>Give the JVM a writable directory that allows execution, for example:</p>
@@ -7537,11 +7538,8 @@ rest of the process, with one WARN naming the cause.</p>
 </span></code></pre></div>
 <p>In Kubernetes or Docker with a read-only root, mount a <code>tmpfs</code> (without <code>noexec</code>) on <code>/tmp</code>, or on the directory that
 <code>-Djava.io.tmpdir</code> names. The BLS12-381 library (<code>eth_pairings</code>) is extracted the same way.</p>
-<p>This only applies with <code>-Dfukuii.secp256k1.backend=native</code> (or <code>FUKUII_SECP256K1_BACKEND=native</code>): the default is
-<code>jvm</code>, which never loads the library, until B-1069 picks the native binding.</p>
-<p>fukuii sets <code>-Dsecp256k1.randomize=false</code> unless you set it yourself. Otherwise Besu's library would seed a signing
-context, which fukuii never uses, from <code>SecureRandom.getInstanceStrong()</code> (<code>/dev/random</code>), and that read can block at
-boot on older kernels.</p>
+<p><code>-Dfukuii.secp256k1.backend=jvm</code> and <code>-Dfukuii.bn254.backend=jvm</code> (or <code>FUKUII_SECP256K1_BACKEND=jvm</code> and
+<code>FUKUII_BN254_BACKEND=jvm</code>) turn off each use; with both, the library is never loaded.</p>
 <hr />
 <h2 id="jvm-optimization">JVM Optimization<a class="headerlink" href="#jvm-optimization" title="Permanent link">&para;</a></h2>
 <p>Fukuii runs on the JVM and benefits from proper tuning for optimal performance. This section covers recommended JVM configurations.</p>

@@ -8254,7 +8254,12 @@ Checks an ECDSA signature against a public key and message hash.</p>
 <tr>
 <td><code>FUKUII_SECP256K1_BACKEND</code></td>
 <td>JVM property <code>fukuii.secp256k1.backend</code> (not a config key)</td>
-<td><code>jvm</code> (BouncyCastle, the default) or <code>native</code> (libsecp256k1 where it loads, else BouncyCastle); the startup log names the one in use</td>
+<td><code>native</code> (libsecp256k1 where fukuii has a build for the platform, else BouncyCastle; the default) or <code>jvm</code> (BouncyCastle); the startup log names the one in use</td>
+</tr>
+<tr>
+<td><code>FUKUII_BN254_BACKEND</code></td>
+<td>JVM property <code>fukuii.bn254.backend</code> (not a config key)</td>
+<td><code>native</code> (arkworks where fukuii has a build for the platform, else its JVM code; the default) or <code>jvm</code>; the startup log names the one in use</td>
 </tr>
 <tr>
 <td><code>FUKUII_CONF_DIR</code></td>
