@@ -216,14 +216,14 @@ def m_undeclared_exclusion(root: Path) -> None:
 
 def m_undeclared_skip(root: Path) -> None:
     """C7 — a workflow stops running a test no waiver declares (sim_skip)."""
+    call = "uses: ./.github/workflows/_hive-sim.yml\n    with:\n"
     for p in sorted((root / ".github/workflows").glob("*.yml")):
         txt = p.read_text(encoding="utf-8")
-        m = re.search(r"sim_skip: '([^']+)'", txt)
-        if m:
-            p.write_text(txt.replace(m.group(0), f"sim_skip: '{m.group(1)}|a test no waiver declares'", 1),
-                         encoding="utf-8")
+        # Added to the first hive job: usually no workflow skips a test.
+        if call in txt and "sim_skip:" not in txt:
+            p.write_text(txt.replace(call, call + "      sim_skip: 'a test no waiver declares'\n", 1), encoding="utf-8")
             return
-    raise AssertionError("no workflow sets sim_skip — C7 skip case has no subject")
+    raise AssertionError("no hive workflow without a sim_skip to add one to — C7 skip case has no subject")
 
 
 def m_undeclared_exclusion_in_second_job(root: Path) -> None:
