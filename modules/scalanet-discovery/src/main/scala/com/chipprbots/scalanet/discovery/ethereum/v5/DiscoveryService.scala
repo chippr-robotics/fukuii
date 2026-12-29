@@ -2,6 +2,7 @@ package com.chipprbots.scalanet.discovery.ethereum.v5
 
 import java.net.{InetAddress, InetSocketAddress}
 
+import scala.collection.immutable.VectorMap
 import scala.concurrent.duration.*
 import scala.util.Random
 import scala.util.control.NonFatal
@@ -21,9 +22,10 @@ import scodec.bits.ByteVector
   */
 trait DiscoveryService:
 
-  /** Look up a random target. Returns the nodes this turned up, and those that came to us in other ways since the last
-    * time. Their records are checked, but nobody may be there. Waits for enrolment to finish; enrols again if no node
-    * is left to ask.
+  /** Look up a random target. Returns the nodes this turned up, those it started from, and those that came to us in
+    * other ways since the last time. So a node we know is returned again and again, or it could not be dialled again.
+    * Their records are checked, but nobody may be there. Waits for enrolment to finish; enrols again if no node is left
+    * to ask.
     */
   def lookup: IO[Vector[Contact]]
 
@@ -207,7 +209,7 @@ object DiscoveryService extends LazyLogging:
         target <- IO(NodeId(ByteVector.view(random.nextBytes(NodeId.Size))))
         found <- lookUp(target)
         others <- state.modify(s => (s.copy(unreported = Vector.empty), s.unreported))
-      yield (others ++ found).filterNot(isBlocked)
+      yield newestOfEach(others ++ found).filterNot(isBlocked)
 
     override def nodes: IO[Vector[Contact]] =
       state.get.map(s => (s.table.entries.map(_.contact) ++ s.ours.map(_.contact)).distinctBy(_.id))
@@ -227,6 +229,15 @@ object DiscoveryService extends LazyLogging:
 
     override def arrived(node: Contact, observed: InetSocketAddress): Boolean =
       arrivals.unsafeTryOffer((node, observed))
+
+    /** Each node once, with its newest record. */
+    private def newestOfEach(contacts: Vector[Contact]): Vector[Contact] =
+      contacts
+        .foldLeft(VectorMap.empty[NodeId, Contact]) { (all, c) =>
+          if all.get(c.id).exists(known => !c.isNewerThan(known)) then all else all.updated(c.id, c)
+        }
+        .values
+        .toVector
 
     private def isBlocked(contact: Contact): Boolean = environment.isBlocked(contact.address.ip)
 
@@ -375,12 +386,12 @@ object DiscoveryService extends LazyLogging:
 
     // ---- Lookups ------------------------------------------------------------
 
-    /** All nodes this lookup turned up. */
+    /** The nodes this lookup started from, as in go-ethereum, and all it turned up. */
     private def lookUp(target: NodeId): IO[Vector[Contact]] =
       for
         seeds <- nextSeeds
-        begin <- state.get.map(_.table.closest(target, Lookup.ResultSize))
-        lookup = Lookup(localNodeId, target, begin.filterNot(isBlocked), seeds)
+        begin <- state.get.map(_.table.closest(target, Lookup.ResultSize).filterNot(isBlocked))
+        lookup = Lookup(localNodeId, target, begin, seeds)
         found <- Supervisor[IO](await = false).use { queries =>
           Queue.unbounded[IO, (Lookup.Query, CallResult[DiscoveryNetwork.FoundNodes])].flatMap { results =>
             run(lookup, queries, results, Vector.empty)
@@ -394,7 +405,7 @@ object DiscoveryService extends LazyLogging:
           stats.recordFound(found.size)
         }
         _ <- publishTable
-      yield found
+      yield seeds ++ begin ++ found
 
     private def run(
         lookup: Lookup,
