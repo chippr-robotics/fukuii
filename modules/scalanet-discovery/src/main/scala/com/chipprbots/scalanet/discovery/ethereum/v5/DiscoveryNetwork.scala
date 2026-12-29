@@ -1,7 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
 import java.net.InetSocketAddress
-import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -48,7 +47,7 @@ trait DiscoveryNetwork[A] extends DiscoveryRPC[DiscoveryNetwork.Peer[A]]:
 object DiscoveryNetwork:
 
   /** Peer is the (NodeId, address) pair. address is typically `InetMultiAddress`. */
-  final case class Peer[A](id: ByteVector, address: A)
+  final case class Peer[A](id: NodeId, address: A)
 
   /** Tracks our outbound that's waiting on a WHOAREYOU. When the WHOAREYOU arrives we know the peer's id (it's the
     * auth-data SrcID; here we assume it matches the peer we initiated to) and we proceed to build the handshake
@@ -64,11 +63,10 @@ object DiscoveryNetwork:
       peerGroup: PeerGroupSender[A],
       @annotation.unused privateKey: PrivateKey,
       @annotation.unused publicKey: PublicKey,
-      localNodeId: ByteVector,
+      localNodeId: NodeId,
       @annotation.unused localEnrRef: AtomicReference[EthereumNodeRecord],
-      sessions: Session.SessionCache,
-      @annotation.unused challenges: Discv5SyncResponder.ChallengeCache,
-      @annotation.unused bystanders: Discv5SyncResponder.BystanderEnrTable,
+      sessions: SessionStore,
+      @annotation.unused bystanders: BystanderEnrTable,
       dispatchQueue: CloseableQueue[(InetSocketAddress, ByteVector)],
       config: DiscoveryConfig
   )(implicit
@@ -79,12 +77,10 @@ object DiscoveryNetwork:
     new DiscoveryNetwork[A] with LazyLogging:
 
       private val pendingRequests =
-        new ConcurrentHashMap[(ByteVector, ByteVector), Deferred[IO, Payload.Response]]()
+        new ConcurrentHashMap[(NodeId, ByteVector), Deferred[IO, Payload.Response]]()
 
       private val pendingOutbound =
         new ConcurrentHashMap[ByteVector, PendingOutbound]() // keyed on the nonce we sent
-
-      private val random = new SecureRandom()
 
       // ---- DiscoveryRPC ------------------------------------------------
 
@@ -142,11 +138,11 @@ object DiscoveryNetwork:
         yield result.toOption
 
       private def sendOrInitiateHandshake(
-          peerNodeId: ByteVector,
+          peerNodeId: NodeId,
           peerAddr: InetSocketAddress,
           payload: Payload.Request
       ): IO[Unit] =
-        sessions.getIO(Session.SessionId(peerNodeId, peerAddr)).flatMap {
+        IO(sessions.session(Session.SessionId(peerNodeId, peerAddr))).flatMap {
           case Some(session) =>
             sendEncrypted(peerNodeId, peerAddr, session, payload)
           case None =>
@@ -158,52 +154,31 @@ object DiscoveryNetwork:
 
       /** Send a request payload encrypted under an existing session. */
       private def sendEncrypted(
-          peerNodeId: ByteVector,
+          peerNodeId: NodeId,
           peerAddr: InetSocketAddress,
-          session: Session.Session,
+          session: SessionStore.ActiveSession,
           payload: Payload.Request
       ): IO[Unit] = IO {
         val plaintext = payloadCodec.encode(payload).require.toByteVector
-        val nonce = Packet.randomNonce
-        val iv = Packet.randomIv
-        val authData = localNodeId
-        val staticHeader =
-          Packet.ProtocolId ++
-            ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-            ByteVector(Packet.Flag.Message) ++
-            nonce ++
-            ByteVector.fromInt(authData.size.toInt, Packet.AuthSizeSize)
-        val masked = Packet.aesCtrMask(peerNodeId, iv, staticHeader ++ authData)
-        // discv5-wire.md: the AES-GCM AAD is the UNMASKED `masking-iv || static-header || authdata`; only the wire
-        // form is masked. (Discv5SyncResponder and geth do the same.)
-        val aad = iv ++ staticHeader ++ authData
-        val ct = Session.encrypt(session.keys.writeKey, nonce, plaintext, aad).get
-        iv ++ masked ++ ct
+        val header = Packet.Header.Message(iv = Packet.randomIv, nonce = session.nextNonce(), srcId = localNodeId)
+        // The associated data is the UNMASKED header; only the wire form is masked. (Discv5SyncResponder and geth do the
+        // same.)
+        val ct = Session.encrypt(session.keys.writeKey, header.nonce, plaintext, Packet.headerData(header)).get
+        Packet.encode(Packet.MessagePacket(header, ct), peerNodeId).require
       }.flatMap(bytes => peerGroup.sendRaw(peerAddr, bytes))
 
       /** Send a random-content message to trigger a WHOAREYOU. We record the nonce we sent so the WHOAREYOU's response
         * field correlates back to the original [[payload]] we wanted to deliver.
         */
       private def sendRandomTrigger(
-          peerNodeId: ByteVector,
+          peerNodeId: NodeId,
           peerAddr: InetSocketAddress,
           payload: Payload.Request
       ): IO[Unit] = for
         nonce <- IO(Packet.randomNonce)
-        iv = Packet.randomIv
-        authData = localNodeId
-        staticHeader = Packet.ProtocolId ++
-          ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-          ByteVector(Packet.Flag.Message) ++
-          nonce ++
-          ByteVector.fromInt(authData.size.toInt, Packet.AuthSizeSize)
-        randomCt <- IO {
-          val r = new Array[Byte](20)
-          random.nextBytes(r)
-          ByteVector.view(r)
-        }
-        masked = Packet.aesCtrMask(peerNodeId, iv, staticHeader ++ authData)
-        full = iv ++ masked ++ randomCt
+        header = Packet.Header.Message(iv = Packet.randomIv, nonce = nonce, srcId = localNodeId)
+        randomCt = Session.randomBytes(20)
+        full = Packet.encode(Packet.MessagePacket(header, randomCt), peerNodeId).require
         // Stash the pending outbound. The WHOAREYOU we get back will echo this nonce.
         deferred <- Deferred[IO, Payload.Response]
         _ <- IO {
@@ -265,19 +240,12 @@ object DiscoveryNetwork:
           @annotation.unused rawBytes: ByteVector,
           handler: DiscoveryRPC[Peer[A]]
       ): IO[Unit] =
-        sessions.getIO(Session.SessionId(msg.header.srcId, sender)).flatMap {
+        IO(sessions.session(Session.SessionId(msg.header.srcId, sender))).flatMap {
           case None =>
             // No session — sync responder should have sent WHOAREYOU.
             IO.unit
           case Some(session) =>
-            // Unmasked `iv || static-header || authdata`, rebuilt from the decoded header (see sendEncrypted).
-            val aad = msg.header.iv ++
-              Packet.ProtocolId ++
-              ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-              ByteVector(Packet.Flag.Message) ++
-              msg.header.nonce ++
-              ByteVector.fromInt(msg.header.authData.size.toInt, Packet.AuthSizeSize) ++
-              msg.header.authData
+            val aad = Packet.headerData(msg.header)
             Session.decrypt(session.keys.readKey, msg.header.nonce, msg.messageCiphertext, aad).toEither match
               case Right(plaintext) =>
                 payloadCodec.decode(plaintext.bits).toEither match
@@ -292,7 +260,7 @@ object DiscoveryNetwork:
         */
       private def routePayload(
           @annotation.unused sender: InetSocketAddress,
-          srcId: ByteVector,
+          srcId: NodeId,
           payload: Payload,
           @annotation.unused handler: DiscoveryRPC[Peer[A]]
       ): IO[Unit] = payload match

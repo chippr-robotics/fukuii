@@ -147,6 +147,21 @@ class V5RLPCodecsSpec extends AnyFlatSpec with Matchers:
     codec.decode(bytes.bits).isFailure shouldBe true
   }
 
+  it should "round-trip a sequence number above the signed range as an unsigned one" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val ping = Payload.Ping(ByteVector.fromValidHex("01"), enrSeq = -1L) // 2^64 - 1
+    codec.encode(ping).require.bytes shouldBe ByteVector.fromValidHex("01ca0188ffffffffffffffff")
+    roundTrip(ping) shouldBe ping
+  }
+
+  it should "leave out FINDNODE distances above 256 and keep the others" taggedAs (UnitTest, NetworkTest) in {
+    // 0x03 ++ rlp([0x01, [256, 257, 2^64, 3]])
+    val message = ByteVector.fromValidHex("03d301d182010082010189010000000000000000" + "03")
+    codec.decodeValue(message.bits).require shouldBe Payload.FindNode(ByteVector.fromValidHex("01"), List(256, 3))
+  }
+
   // ---- requestId fidelity (no padding/truncation) -------------------------
 
   it should "preserve a 1-byte requestId on round-trip (no padding to 8 bytes)" taggedAs (UnitTest, NetworkTest) in {

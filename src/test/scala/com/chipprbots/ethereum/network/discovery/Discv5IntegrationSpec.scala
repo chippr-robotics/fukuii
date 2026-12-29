@@ -45,21 +45,18 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
       privateKey: com.chipprbots.scalanet.discovery.crypto.PrivateKey,
       localNode: ScNode
   ): StaticUDPPeerGroup.SyncResponder =
-    val localNodeId = v5.Session.nodeIdFromPublicKey(localNode.id.value.bytes)
+    val localNodeId = v5.NodeId.fromPublicKey(localNode.id.value.bytes)
     val initialEnr = EthereumNodeRecord.fromNode(localNode, privateKey, seq = 1).require
     val enrRef = new AtomicReference[EthereumNodeRecord](initialEnr)
     val handler = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = enrRef.get
       def localEnrSeq: Long = enrRef.get.content.seq
-      def findNodes(distances: List[Int]): List[EthereumNodeRecord] =
-        if distances.contains(0) then List(enrRef.get) else Nil
     v5.Discv5SyncResponder(
       privateKey = privateKey,
       localNodeId = localNodeId,
       handler = handler,
-      sessions = new v5.Session.SessionCache(),
-      challenges = new v5.Discv5SyncResponder.ChallengeCache(),
-      bystanders = new v5.Discv5SyncResponder.BystanderEnrTable()
+      sessions = new v5.SessionStore(),
+      bystanders = new v5.BystanderEnrTable(localNodeId)
     )
 
   behavior.of("Discv5 end-to-end")
@@ -71,8 +68,8 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     // Doesn't need real UDP — exercises the codec composition only.
     val (pubA, _) = sigalg.newKeyPair
     val (pubB, privB) = sigalg.newKeyPair
-    val nodeIdA = v5.Session.nodeIdFromPublicKey(pubA.value.bytes)
-    val nodeIdB = v5.Session.nodeIdFromPublicKey(pubB.value.bytes)
+    val nodeIdA = v5.NodeId.fromPublicKey(pubA.value.bytes)
+    val nodeIdB = v5.NodeId.fromPublicKey(pubB.value.bytes)
 
     // Pre-establish a session as if a prior handshake completed.
     val sharedKey = ByteVector.fromValidHex("00112233445566778899aabbccddeeff")
@@ -87,62 +84,38 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     val handlerB = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = enrRefB.get
       def localEnrSeq: Long = enrRefB.get.content.seq
-      def findNodes(distances: List[Int]): List[EthereumNodeRecord] =
-        if distances.contains(0) then List(enrRefB.get) else Nil
-    val sessionsB = new v5.Session.SessionCache()
-    sessionsB.put(
+    val sessionsB = new v5.SessionStore()
+    sessionsB.startSession(
       v5.Session.SessionId(nodeIdA, sender),
-      v5.Session.Session(keys, lastSeenMillis = System.currentTimeMillis())
+      keys
     )
     val responderB = v5.Discv5SyncResponder(
       privateKey = privB,
       localNodeId = nodeIdB,
       handler = handlerB,
       sessions = sessionsB,
-      challenges = new v5.Discv5SyncResponder.ChallengeCache(),
-      bystanders = new v5.Discv5SyncResponder.BystanderEnrTable()
+      bystanders = new v5.BystanderEnrTable(nodeIdB)
     )
 
     // A → B: encrypted Ping
     val ping = v5.Payload.Ping(requestId = ByteVector.fromValidHex("aabbccdd"), enrSeq = 1L)
     val plaintext = v5PayloadCodec.encode(ping).require.toByteVector
-    val nonce = ByteVector.fromValidHex("ffffffffffffffffffffffff")
-    val iv = v5.Packet.randomIv
-
-    val staticHeader =
-      v5.Packet.ProtocolId ++
-        ByteVector.fromInt(v5.Packet.Version, v5.Packet.VersionSize) ++
-        ByteVector(v5.Packet.Flag.Message) ++
-        nonce ++
-        ByteVector.fromInt(nodeIdA.size.toInt, v5.Packet.AuthSizeSize)
-    // Per discv5-wire.md the GCM AAD is the UNMASKED `iv || static-header
-    // || authdata`. The wire form has the static-header + authdata masked,
-    // but both peers feed the unmasked form into AES-GCM.
-    val aad = iv ++ staticHeader ++ nodeIdA
-    val ct = v5.Session.encrypt(sharedKey, nonce, plaintext, aad).get
-    val masked = v5.Packet.aesCtrMask(nodeIdB, iv, staticHeader ++ nodeIdA)
-    val incoming = (iv ++ masked ++ ct).bits
+    val header = v5.Packet.Header.Message(v5.Packet.randomIv, v5.Packet.randomNonce, nodeIdA)
+    val ct = v5.Session.encrypt(sharedKey, header.nonce, plaintext, v5.Packet.headerData(header)).get
+    val incoming = v5.Packet.encode(v5.Packet.MessagePacket(header, ct), nodeIdB).require.bits
 
     // B sync-respond
     val result = responderB(sender, incoming)
     val replyBits = result match
-      case StaticUDPPeerGroup.SyncResult.Reply(b) => b
-      case other                                  => fail(s"expected Reply, got $other")
+      case StaticUDPPeerGroup.SyncResult.ClaimedReply(b) => b
+      case other                                         => fail(s"expected ClaimedReply, got $other")
 
     // A: decode the reply.
     val replyPkt = v5.Packet.decode(replyBits.toByteVector, nodeIdA).require
     replyPkt shouldBe a[v5.Packet.MessagePacket]
     val replyMsg = replyPkt.asInstanceOf[v5.Packet.MessagePacket]
 
-    // Reconstruct the unmasked AAD from the decoded header (mirrors what the
-    // responder does internally — `Packet.decode` already unmasks).
-    val replyStaticHeader =
-      v5.Packet.ProtocolId ++
-        ByteVector.fromInt(v5.Packet.Version, v5.Packet.VersionSize) ++
-        ByteVector(v5.Packet.Flag.Message) ++
-        replyMsg.header.nonce ++
-        ByteVector.fromInt(replyMsg.header.authData.size.toInt, v5.Packet.AuthSizeSize)
-    val replyAad = replyMsg.header.iv ++ replyStaticHeader ++ replyMsg.header.authData
+    val replyAad = v5.Packet.headerData(replyMsg.header)
     val responseBytes =
       v5.Session.decrypt(sharedKey, replyMsg.header.nonce, replyMsg.messageCiphertext, replyAad).get
     val response = v5PayloadCodec.decode(responseBytes.bits).require.value
@@ -159,7 +132,7 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     NetworkTest
   ) in {
     val (_, priv) = sigalg.newKeyPair
-    val nodeIdLocal = v5.Session.nodeIdFromPublicKey(sigalg.toPublicKey(priv).value.bytes)
+    val nodeIdLocal = v5.NodeId.fromPublicKey(sigalg.toPublicKey(priv).value.bytes)
     val localNode = makeNode(priv, 30303)
     val v5Responder = buildResponder(priv, localNode)
 
@@ -175,7 +148,7 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
 
     // v5-shaped no-session message — v5 sync responds with WHOAREYOU.
     val (peerPub, _) = sigalg.newKeyPair
-    val peerNodeId = v5.Session.nodeIdFromPublicKey(peerPub.value.bytes)
+    val peerNodeId = v5.NodeId.fromPublicKey(peerPub.value.bytes)
     val msgPkt = v5.Packet.MessagePacket(
       header = v5.Packet.Header.Message(
         iv = v5.Packet.randomIv,
@@ -186,6 +159,6 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     )
     val incomingBytes = v5.Packet.encode(msgPkt, nodeIdLocal).require.bits
     chain(sender, incomingBytes) match
-      case StaticUDPPeerGroup.SyncResult.Reply(_) => succeed
-      case other                                  => fail(s"expected v5 Reply, got $other")
+      case StaticUDPPeerGroup.SyncResult.ClaimedReply(_) => succeed
+      case other                                         => fail(s"expected v5 ClaimedReply, got $other")
   }
