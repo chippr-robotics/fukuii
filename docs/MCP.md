@@ -93,18 +93,18 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `mcp_node_status` | | Sync state and progress, best block and its age, connected peers. Start here |
-| `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if `mcp` is served beyond loopback) |
+| `mcp_node_status` | | `healthy` or what needs attention, with the thresholds; sync state and progress, best block and its age, connected peers; on a mining node the next epoch and about when it begins. Start here |
+| `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, memory of the process and the host, disk space, sizes of the database and the DAG files, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if `mcp` is served beyond loopback) |
 | `mcp_recent_logs` | `level`: `warn` (default) or `error`; `logger`; `limit`: 1 to 50, default 20 | The newest WARN and ERROR log lines since the start, repeats counted, secrets redacted |
-| `mcp_chain_activity` | `blocks`: 1 to 1000, default 200 | Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time |
+| `mcp_chain_activity` | `blocks`: 1 to 1000, default 200 | Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the time and gas per second of the last import and of the last 50 |
 | `mcp_mining_status` | `blocks`: 1 to 1000, default 100 | Whether and by whom the node mines, hash rate, coinbase and its share of recent blocks, the current and next epoch with their DAGs. On Ethereum: that there is no mining, and when the consensus client last called |
 | `mcp_sync_status` | | While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason |
 | `mcp_peer_list` | | The connected peers, with address, direction, client, eth protocol, SNAP support and head; those still being dialled; the limits; why connections closed or failed in the last minutes; discovery and the P2P address |
 | `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
 | `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
-| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions` | The header, and on request up to 200 transaction hashes |
-| `get_transaction` | `hash` | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas, effective gas price, fee paid, status, log count; or that it waits in this node's pool |
+| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
+| `get_transaction` | `hash`; `input`: show it all; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
@@ -152,13 +152,26 @@ a transaction.
 - **Reorganisations.** The newest 50 since the start, in memory. Import tells of at most
   `sync.max-queued-block-number-behind` blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
-  storage), so the tool shows only the whole of the last one.
-- **Mining.** Hash rates are what miners report (`eth_submitHashrate`) or, for stratum, an estimate from shares. The tool
-  knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to check
-  shares is not shown.
+  storage), so gas per second is that of whole imports, and low for blocks with little gas. Blocks a consensus client
+  hands over the Engine API are not timed.
+- **Mining.** Hash rates are what miners report (`eth_submitHashrate`) or, for stratum, an estimate from shares. The
+  tool knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to
+  check shares is not shown, but its file is counted in `mcp_node_info`.
 - **Peers.** Closed connections by reason cover the last one to two minutes, failed dials the current minute.
-- **A failed transaction.** The node stores no reason for a failure. The tool says whether the transaction used all its
-  gas.
+- **A failed transaction.** The node stores no reason for a failure, so `get_transaction` runs the transaction again on
+  the state it ran on, as `debug_traceTransaction` does, and says what ended it: out of gas, a revert with its reason,
+  or an invalid operation; and the last call inside it that failed. One replay runs at a time, its caller waits
+  at most 10 s, and none runs that would spend more than 100 million gas, the block's transactions before it included. Where the state is no
+  longer held, the role serves no traces, or the replay does not end as the receipt says, the tool says so, and only
+  whether the transaction used all its gas.
+- **The verdict.** `mcp_node_status` calls a node healthy where its best block is at most 300 s old and at most 10
+  blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has the configured minimum
+  of peers, 20 GiB of free disk and an address other hosts can dial, and logged no WARN or ERROR line in the last hour.
+  What could not be read is listed as not checked.
+- **Address.** The socket's bind address and the address told to peers are shown apart. The second is judged by its
+  range alone (loopback, local network): nothing is probed.
+- **Blacklist.** `mcp_peer_list` shows how many addresses were put on it in the last one to two minutes, and how many
+  are on it now. Entries expire, so the second can be the smaller.
 
 ### Reading contracts and logs
 
@@ -298,7 +311,8 @@ The prompts take no arguments. Each names the tools to call and says what the to
 
 `mcp` shows peer addresses, and with stratum enabled what the `pool` namespace shows: miner login addresses, worker
 names, and the managed miners' pool URLs and users. Treat it as you treat `pool`. It also runs
-contract calls and log searches for its caller, as `eth` does, and shows the transaction pool.
+contract calls and log searches for its caller, as `eth` does, and shows the transaction pool. `get_transaction` runs a
+failed transaction again even where the `debug` namespace is not served: one at a time, bounded in gas and time.
 
 It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
 of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. `mcp_node_info` leaves out the data

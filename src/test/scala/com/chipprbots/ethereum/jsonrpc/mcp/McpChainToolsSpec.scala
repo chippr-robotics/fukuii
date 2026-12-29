@@ -149,7 +149,7 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
     "refuse an argument it does not take, and arguments that are not an object" taggedAs (UnitTest, RPCTest) in {
       val deps = new Chain(20).deps()
       refusal(deps, "get_block", "number" -> JInt(5)) shouldBe
-        "get_block takes no argument number: it takes block, transactions"
+        "get_block takes no argument number: it takes block, limit, offset, transactions"
       refusal(deps, "check_chain_links", "blocks" -> JInt(500)) should include("it takes depth")
       refusal(deps, "mcp_node_info", "x" -> JInt(1)) should include("it takes none")
       the[McpToolError]

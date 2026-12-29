@@ -1,0 +1,120 @@
+package com.chipprbots.ethereum.jsonrpc.mcp
+
+import java.net.InetSocketAddress
+import java.nio.file.Files
+
+import cats.effect.unsafe.implicits.global
+
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status
+import com.chipprbots.ethereum.jsonrpc.mcp.NodeVerdict.Listening
+import com.chipprbots.ethereum.jsonrpc.mcp.NodeVerdict.LogLines
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.ServerStatus
+
+/** The verdict of `mcp_node_status`, and the facts beside it (B-1279). */
+class NodeVerdictSpec extends AnyFlatSpec with Matchers:
+
+  private val good = NodeVerdict(
+    sync = Some(Status.SyncDone),
+    headAge = Some(300),
+    behind = Some(10),
+    peers = Some(20),
+    minPeers = Some(20),
+    freeDisk = Some(20L << 30),
+    listening = Some(Listening.Reachable),
+    lines = Some(LogLines(0, 0, None))
+  )
+
+  "The verdict" should "be healthy at each threshold, and state them" taggedAs (UnitTest, RPCTest) in {
+    good.problems shouldBe empty
+    good.text should startWith("  Verdict: healthy\n")
+    for measure <- Seq("older than 300 s", "more than 10 blocks", "minimum (20)", "less than 20.0 GiB") do
+      good.text should include(measure)
+  }
+
+  it should "name what is past a threshold" taggedAs (UnitTest, RPCTest) in {
+    val bad = good.copy(
+      headAge = Some(301),
+      behind = Some(11),
+      peers = Some(3),
+      freeDisk = Some((20L << 30) - 1),
+      listening = Some(Listening.Unreachable("127.0.0.1:30303", "which means this host alone")),
+      lines = Some(LogLines(1, 2, Some("ERROR")))
+    )
+    bad.problems.size shouldBe 6
+    bad.text should startWith("  Verdict: needs attention (6)\n    - the best block is 301 s old")
+    bad.text should include("3 peers are connected, fewer than the configured minimum of 20")
+    bad.text should include("the address 127.0.0.1:30303, which means this host alone: other hosts cannot dial it")
+    bad.text should include("1 ERROR and 2 WARN lines in the last hour")
+    bad.text should include("logs at level ERROR only, so few warnings are ever logged")
+    good.copy(peers = Some(0)).problems shouldBe List("no peer is connected")
+    good.copy(sync = Some(Status.Stopped("disk full"))).problems.head should include("until a restart: disk full")
+  }
+
+  it should "not call a syncing node late, nor healthy" taggedAs (UnitTest, RPCTest) in {
+    val syncing = good.copy(
+      sync = Some(Status.Syncing(0, Status.Progress(1, 100), None)),
+      headAge = Some(9999),
+      behind = Some(9999)
+    )
+    syncing.problems shouldBe empty
+    syncing.headline shouldBe "syncing, nothing wrong seen"
+    syncing.copy(peers = Some(0)).headline shouldBe "needs attention (1), and still syncing"
+  }
+
+  it should "never take what it could not read for good" taggedAs (UnitTest, RPCTest) in {
+    val blind = NodeVerdict(None, None, None, None, None, None, None, None)
+    blind.headline shouldBe "nothing wrong seen, but not everything could be checked"
+    blind.unknown.size shouldBe 7
+    good.copy(freeDisk = None).text should include("Not Checked: disk space")
+  }
+
+  it should "take the median of the peers' heads, not the highest claim" taggedAs (UnitTest, RPCTest) in {
+    NodeVerdict.behind(100, Nil) shouldBe None
+    NodeVerdict.behind(100, Seq(101, 102, 999999)) shouldBe Some(BigInt(2))
+    NodeVerdict.behind(100, Seq(50, 60)) shouldBe Some(BigInt(0))
+  }
+
+  "The address for peers" should "be told apart from the one the socket is bound to" taggedAs (UnitTest, RPCTest) in {
+    def network(bind: String, told: InetSocketAddress) =
+      PeerNetwork(Some(ServerStatus.Listening(told)), None, None, Some(new InetSocketAddress(bind, 30303)))
+    val home = network("::", new InetSocketAddress("127.0.0.1", 30303))
+    home.lines.mkString("\n") shouldBe
+      "Listening for Peers: on [::]:30303 (all addresses)\n" +
+      "Address Told to Peers: 127.0.0.1:30303 (which means this host alone: other hosts cannot dial it)"
+    home.verdict shouldBe Some(Listening.Unreachable("127.0.0.1:30303", "which means this host alone"))
+    val open = network("0.0.0.0", new InetSocketAddress("8.8.8.8", 30303))
+    open.bound shouldBe Some("0.0.0.0:30303")
+    open.verdict shouldBe Some(Listening.Reachable)
+    network("0.0.0.0", new InetSocketAddress("192.168.1.5", 30303)).verdict shouldBe
+      Some(Listening.Unreachable("192.168.1.5:30303", "which is of the local network"))
+    PeerNetwork.show(new InetSocketAddress("2001:db8::1", 1)) shouldBe "[2001:db8::1]:1"
+    PeerNetwork(Some(ServerStatus.NotListening), None, None).verdict shouldBe Some(Listening.No)
+    PeerNetwork(None, None, None).verdict shouldBe None
+  }
+
+  "The process's facts" should "be read from the system's own files" taggedAs (UnitTest, RPCTest) in {
+    val proc = Files.createTempDirectory("mcp-proc")
+    Files.createDirectories(proc.resolve("self")): Unit
+    McpNodeFacts.memoryOf(proc).unsafeRunSync() shouldBe MemoryFacts(None, None, None)
+    Files.writeString(proc.resolve("self").resolve("status"), "Name:\tjava\nVmRSS:\t    2048 kB\nThreads:\t9\n"): Unit
+    Files.writeString(proc.resolve("meminfo"), "MemTotal:       16384 kB\nMemAvailable:   4096 kB\n"): Unit
+    McpNodeFacts.memoryOf(proc).unsafeRunSync() shouldBe
+      MemoryFacts(Some(2048L * 1024), Some(16384L * 1024), Some(4096L * 1024))
+  }
+
+  they should "count the DAG files, and nothing else beside them" taggedAs (UnitTest, RPCTest) in {
+    val dir = Files.createTempDirectory("mcp-dag")
+    Files.write(dir.resolve("full-R23-00"), new Array[Byte](10)): Unit
+    Files.write(dir.resolve("full-R23-01"), new Array[Byte](5)): Unit
+    Files.write(dir.resolve("other"), new Array[Byte](99)): Unit
+    McpNodeFacts.dagFilesOf(Seq(dir, dir, dir.resolve("absent"))).unsafeRunSync() shouldBe Some(DagFiles(2, 15))
+  }
+
+  "A DAG's size" should "differ between two epochs" taggedAs (UnitTest, RPCTest) in {
+    // the sizes of epochs 0 and 1
+    (Show.dag(1073739904L), Show.dag(1082130304L)) shouldBe ("1024 MiB", "1032 MiB")
+  }

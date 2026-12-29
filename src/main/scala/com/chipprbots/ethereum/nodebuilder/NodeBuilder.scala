@@ -1771,6 +1771,9 @@ trait McpNodeFactsBuilder:
           .flatMap(_.properties())
           .flatMap(_.sstBytes)
       },
+      dagFiles = mcpDagFiles(datadir),
+      network = Some(instanceConfig.chainKey),
+      p2pBind = Some(instanceConfig.Network.Server.listenAddress),
       peerLimits = Some(
         PeerLimits(limits.minOutgoingPeers, limits.maxOutgoingPeers, limits.maxIncomingPeers, limits.maxPendingPeers)
       ),
@@ -1799,6 +1802,21 @@ trait McpNodeFactsBuilder:
       activity = chainActivity,
       logs = Option.when(mcpServing.any)(RecentLogs.Node)
     )
+
+  /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */
+  private def mcpDagFiles(datadir: java.nio.file.Path): cats.effect.IO[Option[DagFiles]] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    mining.ifEthash[cats.effect.IO[Option[DagFiles]]] { pow =>
+      val own = pow.config.specific.ethashDir
+      McpNodeFacts.dagFilesOf(
+        java.nio.file.Path.of(own) +:
+          com.chipprbots.ethereum.stratum.StratumConfig
+            .from(instanceConfig.config)
+            .toOption
+            .flatMap(_.verification.dagDirectory(datadir.toString, own).toOption)
+            .toSeq
+      )
+    }(cats.effect.IO.none)
 
   /** The miner's state. It reads what `eth_mining` and `eth_hashrate` read, but not through them: they forget the
     * miners that have gone quiet as they answer, and a read-only tool must not.
@@ -1908,20 +1926,30 @@ trait McpNodeFactsBuilder:
   /** The libraries the start-up check chose, and a native one that failed since. */
   private def mcpCrypto: Seq[String] =
     import com.chipprbots.ethereum.crypto.Secp256k1Backend
+    import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
     import com.chipprbots.ethereum.vm.NativeBackends
     val required = NativeBackends.required(blockchainConfig)
+    val unused = List(
+      NativeBackends.Backend.Bls12381 -> "BLS12-381",
+      NativeBackends.Backend.Kzg -> "KZG"
+    ).collect { case (backend, name) if !required.contains(backend) => name }
     val failed = Secp256k1Backend.nativeFailure.fold("")(_ => " (the native library failed since: see mcp_recent_logs)")
-    Seq(s"secp256k1 recovery on ${Secp256k1Backend.description}$failed") ++
+    Seq(
+      s"secp256k1 recovery on ${Secp256k1Backend.description}$failed",
+      s"BN254 on ${Bn254Backend.description}"
+    ) ++
       Option.when(required.contains(NativeBackends.Backend.Bls12381))(
         s"BLS12-381 on ${NativeBackends.blsBackendName}"
       ) ++
-      Option.when(required.contains(NativeBackends.Backend.Kzg))("KZG on c-kzg-4844 (native)")
+      Option.when(required.contains(NativeBackends.Backend.Kzg))("KZG on c-kzg-4844 (native)") ++
+      Option.when(unused.nonEmpty)(s"${unused.mkString(" and ")} not used: no fork of this chain has them")
 
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & NetworkPeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder &
     BlockchainBuilder & BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder &
     MiningBuilder & InstanceConfigProvider & PendingTransactionsManagerBuilder & EthInfoServiceBuilder &
-    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder & McpNodeFactsBuilder =>
+    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder & McpNodeFactsBuilder &
+    DebugTracingServiceBuilder & StxLedgerBuilder =>
 
   /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
     * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
@@ -1956,7 +1984,9 @@ trait McpServiceBuilder:
       ethInfoService,
       ethTxService,
       ethBlocksService,
-      ethFilterService
+      ethFilterService,
+      debugTracingService,
+      stxLedger
     )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds)),
     mcpNodeFacts
   )(using classicSystem.toTyped.scheduler)

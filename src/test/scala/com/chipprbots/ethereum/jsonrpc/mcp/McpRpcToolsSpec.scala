@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.jsonrpc.FilterManager.TxLog
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
+import com.chipprbots.ethereum.jsonrpc.TxFailure
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
@@ -64,6 +65,9 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
     }
     def call(request: CallRequest): ServiceResponse[ByteString] = IO { called :+= request; returns }
     def estimateGas(request: CallRequest): ServiceResponse[BigInt] = IO { called :+= request; Right(BigInt(50000)) }
+    def failureOf(txHash: ByteString): ServiceResponse[TxFailure] =
+      IO.pure(Left(JsonRpcError.LogicError("not asked here")))
+    def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
   private object Store extends EphemBlockchainTestSetup
   private val best = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(Head))
@@ -155,6 +159,8 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
         null,
         null,
         null,
+        null,
+        null,
         null
       )(using system.scheduler, Timeout(50.millis))
       refused(run(silent)("get_txpool")) should startWith("the transaction pool did not answer")
@@ -162,7 +168,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
 
     "be refused by a role without a pool" taggedAs (UnitTest, RPCTest) in {
       def node(role: Role) =
-        new McpRpc.Node(role, null, null, null, null, null)(using system.scheduler, Timeout(1.second))
+        new McpRpc.Node(role, null, null, null, null, null, null, null)(using system.scheduler, Timeout(1.second))
       refused(run(node(Role.Replica))("get_txpool")) should include("not served by role")
       refused(run(node(Role.Sim))("get_logs")) should include("not served by role")
     }

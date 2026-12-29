@@ -21,9 +21,11 @@ import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.console.ChainFacts
 import com.chipprbots.ethereum.console.ForkPoint
 import com.chipprbots.ethereum.console.ForkSchedule
+import com.chipprbots.ethereum.domain.AccessListItem
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FailureOutcome
@@ -32,6 +34,7 @@ import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Receipt
+import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
@@ -45,6 +48,7 @@ import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.jsonrpc.CanonicalTxLookup
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.StateRead
+import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
@@ -66,9 +70,15 @@ object McpNodeReads:
 
   // ---- the chain --------------------------------------------------------------------------------------------------
 
-  /** The network by its public name (`Mordor`, `Sepolia`), or `Chain <id>` for one the node has no name for. */
-  def networkName(config: BlockchainConfig): String =
-    ForkBanner.NetworkNames.getOrElse(config.chainId.value, s"Chain ${config.chainId}")
+  /** The network by its public name (`Mordor`, `Sepolia`), with the configured name beside it where that says more; for
+    * a chain without a public name the configured one, and without either `Chain <id>`.
+    */
+  def networkName(config: BlockchainConfig, configured: Option[String]): String =
+    configured.fold(ForkBanner.NetworkNames.getOrElse(config.chainId.value, s"Chain ${config.chainId}"))(
+      ForkBanner.networkName(_, config.chainId.value)
+    )
+
+  def networkName(deps: McpDependencies): String = networkName(deps.blockchainConfig, deps.facts.network)
 
   /** The chain's currency symbol. */
   def currency(config: BlockchainConfig): String = config.networkType match
@@ -296,7 +306,10 @@ object McpNodeReads:
       logs: Option[Int],
       payment: TxPayment,
       created: Option[Address],
-      input: ByteString
+      input: ByteString,
+      accessList: List[AccessListItem],
+      authorizations: List[SetCodeAuthorization],
+      intrinsicGas: Option[BigInt]
   )
 
   /** What a mined transaction offered and paid for gas, in wei.
@@ -368,41 +381,66 @@ object McpNodeReads:
       )
 
   def transaction(deps: McpDependencies, hash: ByteString): Option[TxView] =
-    given BlockchainConfig = deps.blockchainConfig
     CanonicalTxLookup(deps.transactionMappingStorage, deps.blockchainReader, hash).map { found =>
-      val stx = found.block.body.transactionList(found.txIndex)
-      val receipts = deps.blockchainReader.getReceiptsByHash(found.block.header.hash).filter(_.sizeIs > found.txIndex)
-      val receipt = receipts.map(_(found.txIndex))
-      val from = SignedTransaction.getSender(stx)
-      val gasUsed = receipts.map { all =>
-        val before = if found.txIndex == 0 then BigInt(0) else all(found.txIndex - 1).cumulativeGasUsed
-        all(found.txIndex).cumulativeGasUsed - before
-      }
-      TxView(
-        hash = hash,
-        header = found.block.header,
-        index = found.txIndex,
-        from = from,
-        to = stx.tx.receivingAddress,
-        creates = stx.tx.isContractInit,
-        value = stx.tx.value,
-        nonce = stx.tx.nonce,
-        gasLimit = stx.tx.gasLimit.value,
-        inputBytes = stx.tx.payload.size,
-        gasUsed = gasUsed,
-        succeeded = receipt.flatMap(
-          _.postTransactionStateHash match
-            case SuccessOutcome => Some(true)
-            case FailureOutcome => Some(false)
-            case HashOutcome(_) => None
-          // before EIP-658 a receipt carries a state root, not a status
-        ),
-        logs = receipt.map(_.logs.size),
-        payment = payment(stx.tx, found.block.header, gasUsed, receipt),
-        created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
-        input = stx.tx.payload
-      )
+      val receipts = deps.blockchainReader.getReceiptsByHash(found.block.header.hash)
+      view(deps, found.block.header, found.block.body.transactionList(found.txIndex), found.txIndex, receipts)
     }
+
+  /** The transactions of `body`, the block `header` names, from index `from` on, `limit` of them at most. The senders
+    * of the others are not recovered.
+    */
+  def transactions(deps: McpDependencies, header: BlockHeader, body: BlockBody, from: Int, limit: Int): Seq[TxView] =
+    val receipts = deps.blockchainReader.getReceiptsByHash(header.hash)
+    body.transactionList.zipWithIndex.slice(from, from + limit).map((stx, i) => view(deps, header, stx, i, receipts))
+
+  private def view(
+      deps: McpDependencies,
+      header: BlockHeader,
+      stx: SignedTransaction,
+      index: Int,
+      held: Option[Seq[Receipt]]
+  ): TxView =
+    given BlockchainConfig = deps.blockchainConfig
+    val receipts = held.filter(_.sizeIs > index)
+    val receipt = receipts.map(_(index))
+    val from = SignedTransaction.getSender(stx)
+    val gasUsed = receipts.map { all =>
+      val before = if index == 0 then BigInt(0) else all(index - 1).cumulativeGasUsed
+      all(index).cumulativeGasUsed - before
+    }
+    TxView(
+      hash = stx.hash.value,
+      header = header,
+      index = index,
+      from = from,
+      to = stx.tx.receivingAddress,
+      creates = stx.tx.isContractInit,
+      value = stx.tx.value,
+      nonce = stx.tx.nonce,
+      gasLimit = stx.tx.gasLimit.value,
+      inputBytes = stx.tx.payload.size,
+      gasUsed = gasUsed,
+      succeeded = receipt.flatMap(
+        _.postTransactionStateHash match
+          case SuccessOutcome => Some(true)
+          case FailureOutcome => Some(false)
+          case HashOutcome(_) => None
+        // before EIP-658 a receipt carries a state root, not a status
+      ),
+      logs = receipt.map(_.logs.size),
+      payment = payment(stx.tx, header, gasUsed, receipt),
+      created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
+      input = stx.tx.payload,
+      accessList = Transaction.accessList(stx.tx),
+      authorizations = stx.tx match
+        case t: SetCodeTransaction => t.authorizationList
+        case _                     => Nil
+      ,
+      // by the rules of the transaction's own block; from Amsterdam they ask who sent it
+      intrinsicGas = stx.tx match
+        case t: FrameTransaction => Some(FrameTransaction.intrinsicGas(t))
+        case t                   => from.map(StxLedger.intrinsicAndFloor(t, _, header)._1)
+    )
 
   /** An account at the best block: `account` is None for an address the state has nothing at. */
   final case class AccountView(address: Address, block: BigInt, account: Option[Account])

@@ -54,6 +54,21 @@ final class RecentLogs(capacity: Int = RecentLogs.Capacity) extends Unsynchroniz
   private val warnings = new Kept
   private val errors = new Kept
 
+  @volatile private var startedAt: Long = 0
+
+  /** Since when lines are kept: this appender's start, in epoch millis. */
+  def since: Long = startedAt
+
+  override def start(): Unit =
+    startedAt = System.currentTimeMillis()
+    super.start()
+
+  /** The distinct lines whose last occurrence was within the last hour. */
+  def lastHour: NodeVerdict.LogLines =
+    val from = System.currentTimeMillis() - 3600000L
+    val (errors, warnings) = lines.filter(_.lastAt >= from).partition(_.level == "ERROR")
+    NodeVerdict.LogLines(errors.size, warnings.size, RecentLogs.quietLevel)
+
   override protected def append(event: ILoggingEvent): Unit =
     if event.getLevel.isGreaterOrEqual(Level.WARN) then
       val thrown = Option(event.getThrowableProxy).fold("")(t => s" [${simpleName(t.getClassName)}]")
@@ -124,6 +139,9 @@ object RecentLogs:
       case context: LoggerContext =>
         Option(context.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).getLevel).map(_.toString)
       case _ => None
+
+  /** [[rootLevel]], where it keeps warnings out of the log. */
+  def quietLevel: Option[String] = rootLevel.filter(l => l == "ERROR" || l == "OFF")
 
 /** A log message made fit to hand to a model: one line, less what is or may be a secret.
   *

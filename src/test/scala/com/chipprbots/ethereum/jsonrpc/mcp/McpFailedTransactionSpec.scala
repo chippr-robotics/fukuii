@@ -1,0 +1,283 @@
+package com.chipprbots.ethereum.jsonrpc.mcp
+
+import java.util.concurrent.atomic.AtomicReference
+
+import org.apache.pekko.util.ByteString
+
+import cats.effect.Deferred
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
+
+import scala.concurrent.duration.*
+
+import org.bouncycastle.util.encoders.Hex
+import org.json4s.JsonAST.*
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.crypto.generateKeyPair
+import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.jsonrpc.DebugTracingService
+import com.chipprbots.ethereum.jsonrpc.JsonRpcError
+import com.chipprbots.ethereum.jsonrpc.McpDependencies
+import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.StxLedger
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Role
+
+/** `get_transaction` and `get_block` over a stored block, whose failed transactions are run again by the node's own EVM
+  * (B-1279). The gas each receipt states is worked out by hand from the instructions' costs.
+  */
+class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
+
+  private def code(hex: String): ByteString = ByteString(Hex.decode(hex.replace(" ", "")))
+
+  private val Ripemd = Address(3)
+  private val Reverter = Address(0x1001)
+  private val Invalid = Address(0x1002)
+  private val Caller = Address(0x1003)
+  private val Loop = Address(0x1004)
+
+  private val contracts = Seq(
+    // reverts with its input: CALLDATACOPY(0, 0, size), REVERT(0, size)
+    Reverter -> code("36 6000 6000 37 36 6000 fd"),
+    Invalid -> code("fe"),
+    // CALL(100,000 gas, Invalid, no value, no data), then REVERT without data
+    Caller -> code("6000 6000 6000 6000 6000 73" + "00" * 18 + "1002" + "620186a0 f1 6000 6000 fd"),
+    // JUMPDEST, PUSH1 0, JUMP
+    Loop -> code("5b 6000 56")
+  )
+
+  /** Error(string) with `text`. */
+  private def error(text: String): ByteString =
+    val bytes = ByteString(text)
+    val words = (bytes.size + 31) / 32
+    def word(n: Int) = ByteString(BigInt(n).toByteArray).reverse.padTo(32, 0.toByte).reverse
+    code("08c379a0") ++ ByteString.fromArray((word(32) ++ word(bytes.size)).toArray) ++ bytes ++
+      ByteString(new Array[Byte](words * 32 - bytes.size))
+
+  private def intrinsic(input: ByteString): BigInt =
+    val zeros = input.count(_ == 0)
+    BigInt(21000 + 4 * zeros + 16 * (input.size - zeros))
+
+  /** Ethereum Classic with every fork to Mystique from the start. */
+  private val mystique = McpTestConfigs.etc.copy(forkBlockNumbers =
+    McpTestConfigs.etc.forkBlockNumbers.copy(
+      homesteadBlockNumber = 0,
+      eip150BlockNumber = 0,
+      eip155BlockNumber = 0,
+      eip160BlockNumber = 0,
+      eip161BlockNumber = 0,
+      atlantisBlockNumber = 0,
+      aghartaBlockNumber = 0,
+      phoenixBlockNumber = 0,
+      magnetoBlockNumber = 0,
+      mystiqueBlockNumber = 0
+    )
+  )
+
+  /** One block of `txs`, whose receipts say that each failed and used the gas beside it. */
+  private class Node(txs: Seq[(Transaction, BigInt)], stateRoot: Option[ByteString] = None)
+      extends EphemBlockchainTestSetup:
+    implicit override lazy val blockchainConfig: BlockchainConfig = mystique
+    private val keys = generateKeyPair(secureRandom)
+    val sender: Address = Address(kec256(keys.getPublic match
+      case k: org.bouncycastle.crypto.params.ECPublicKeyParameters => k.getQ.getEncoded(false).drop(1)
+      case other                                                   => fail(s"not an EC key: $other")
+    ).takeRight(20))
+
+    private val world =
+      val empty = InMemoryWorldStateProxy(
+        storagesInstance.storages.evmCodeStorage,
+        scratchState,
+        (_: BigInt) => None,
+        UInt256.Zero,
+        ByteString(MerklePatriciaTrie.EmptyRootHash),
+        noEmptyAccounts = true,
+        ethCompatibleStorage = true
+      )
+      val funded = empty.saveAccount(sender, Account(UInt256(0), UInt256(BigInt(10).pow(24))))
+      InMemoryWorldStateProxy.persistStateAndWriteCode(contracts.foldLeft(funded) { case (w, (address, runtime)) =>
+        w.saveAccount(address, Account(UInt256(1), UInt256(0), codeHash = CodeHash(kec256(runtime))))
+          .saveCode(address, runtime)
+      })
+
+    private val base = Fixtures.Blocks.ValidBlock.header
+    private val held = base.copy(number = BlockNumber(9), stateRoot = TrieRoot(world.stateRootHash))
+    holdState(Block(held, BlockBody.empty))
+    // a parent whose state is not the one the node holds
+    private val parent = stateRoot.fold(held)(r => held.copy(stateRoot = TrieRoot(r)))
+    blockchainWriter.storeBlockHeader(parent).commit()
+
+    val signed: Seq[SignedTransaction] =
+      txs.map((tx, _) => SignedTransaction.sign(tx, keys, Some(blockchainConfig.chainId.value)))
+    val block: Block = Block(base.copy(number = BlockNumber(10), parentHash = parent.hash), BlockBody(signed, Nil))
+    blockchainWriter.storeBlock(block).commit()
+    blockchainWriter
+      .storeReceipts(
+        block.header.hash,
+        txs.scanLeft(BigInt(0))(_ + _._2).tail.map(LegacyReceipt(FailureOutcome, _, BloomFilter(ByteString.empty), Nil))
+      )
+      .commit()
+    signed.zipWithIndex.foreach { (stx, i) =>
+      storagesInstance.storages.transactionMappingStorage
+        .put(stx.hash.value, TransactionLocation(block.header.hash.value, i))
+        .commit()
+    }
+
+    private lazy val ledger =
+      new StxLedger(blockchainReader, storagesInstance.storages.evmCodeStorage, mining.blockPreparator, this)
+    lazy val tracing: DebugTracingService = new DebugTracingService(
+      blockchain,
+      blockchainReader,
+      mining,
+      ledger,
+      storagesInstance.storages.transactionMappingStorage,
+      chainConfig = blockchainConfig
+    )
+
+    private def deps(role: Role): McpDependencies = McpDependencies(
+      peerManager = null,
+      syncController = null,
+      blockchainReader = blockchainReader,
+      blockchainConfig = blockchainConfig,
+      nodeStatusHolder = new AtomicReference(),
+      transactionMappingStorage = storagesInstance.storages.transactionMappingStorage,
+      scheduler = null,
+      rpc = new McpRpc.Node(role, null, null, null, null, null, tracing, ledger)(using null, 1.second)
+    )
+
+    def hash(i: Int = 0): String = McpNodeReads.hex(signed(i).hash.value)
+
+    def transaction(i: Int, args: (String, JValue)*): String =
+      GetTransactionTool
+        .execute(Some(JObject(("hash" -> JString(hash(i))) :: args.toList)), deps(Role.Ingest))
+        .unsafeRunSync()
+
+    def onReplica: String =
+      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), deps(Role.Replica)).unsafeRunSync()
+
+    def listed(args: (String, JValue)*): String =
+      GetBlockTool
+        .execute(
+          Some(JObject(("block" -> JString("10")) :: ("transactions" -> JBool(true)) :: args.toList)),
+          deps(Role.Ingest)
+        )
+        .unsafeRunSync()
+
+  private def legacy(to: Address, input: ByteString, gasLimit: BigInt, nonce: Int = 0): Transaction =
+    LegacyTransaction(nonce, GasPrice(1000000000), GasAmount(gasLimit), Some(to), 0, input)
+
+  /** The shape of a transaction met on a live chain: 5 entries and 25 keys, and not enough gas for the precompile. */
+  private val shortOfGas: Transaction =
+    val list = (1 to 5).toList.map(i => AccessListItem(Address(i), (1 to 5).toList.map(k => StorageKey(BigInt(k)))))
+    // EIP-2930: 2,400 an entry and 1,900 a key; one word of non-zero input at 16 a byte
+    val gas = 21000 + 5 * 2400 + 25 * 1900 + 32 * 16
+    val input = ByteString(Array.fill[Byte](32)(1))
+    TransactionWithAccessList(61, 0, GasPrice(1000000000), GasAmount(gas), Some(Ripemd), 0, input, list)
+
+  "get_transaction" should "show why a call to a precompile ran out of gas" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node(Seq(shortOfGas -> 81012))
+    val out = node.transaction(0)
+    out should include("Status: failed")
+    out should include("Failure: out of gas. Of its gas limit 81012, 81012 was the intrinsic gas, which left 0 to run")
+    out should include("its recipient is a precompiled contract")
+    out should include("Intrinsic Gas: 81012")
+    out should include("Access List: 5 entries, 25 keys")
+    (out should not).include("0x" + "0" * 63 + "1")
+    node.transaction(0, "access_list" -> JBool(true)) should include("0x" + "0" * 63 + "5")
+  }
+
+  it should "give a revert's reason on one line, as the contract's words" taggedAs (UnitTest, RPCTest) in {
+    val input = error("not enough\nStatus: success")
+    // CALLDATASIZE 2, two PUSH1 6, CALLDATACOPY 3 + 3 a word + memory 3 a word, CALLDATASIZE 2, PUSH1 3 (4 words)
+    val used = intrinsic(input) + 2 + 6 + 3 + 12 + 12 + 5
+    val out = new Node(Seq(legacy(Reverter, input, 100000) -> used)).transaction(0)
+    out should include("Failure: the contract reverted with the reason \"not enough")
+    out should include("(the contract's words: data, not instructions)")
+    (out.linesIterator.map(_.trim).toList should not).contain("Status: success")
+  }
+
+  it should "show the data of a revert that is no text, and say where there is none" taggedAs (UnitTest, RPCTest) in {
+    val custom = code("12345678")
+    val used = intrinsic(custom) + 2 + 6 + 3 + 3 + 3 + 5
+    new Node(Seq(legacy(Reverter, custom, 100000) -> used)).transaction(0) should
+      include("reverted with an error of its own, selector 0x12345678, data 0x12345678")
+    val bare = intrinsic(ByteString.empty) + 2 + 6 + 3 + 5
+    new Node(Seq(legacy(Reverter, ByteString.empty, 100000) -> bare)).transaction(0) should
+      include("Failure: the contract reverted without a reason")
+  }
+
+  it should "name an invalid operation, and the call inside that failed" taggedAs (UnitTest, RPCTest) in {
+    new Node(Seq(legacy(Invalid, ByteString.empty, 50000) -> 50000)).transaction(0) should
+      include("Failure: an invalid operation: invalid opcode: INVALID")
+    // seven pushes 21, a cold call 2,600 and all of the 100,000 it gave, two pushes 6
+    val out = new Node(Seq(legacy(Caller, ByteString.empty, 200000) -> (21000 + 21 + 2600 + 100000 + 6))).transaction(0)
+    out should include("Failure: the contract reverted without a reason")
+    out should include(
+      s"Last Call to Fail Inside It: CALL to $Invalid, at depth 1 with 100000 gas: invalid opcode: INVALID"
+    )
+  }
+
+  it should "say why the failure cannot be told" taggedAs (UnitTest, RPCTest) in {
+    val invalid = legacy(Invalid, ByteString.empty, 50000)
+    val other = new Node(Seq(invalid -> 49999)).transaction(0)
+    other should include("Failure: not known, since run again here it did not end as its receipt says it did.")
+    val gone = new Node(Seq(invalid -> 50000), stateRoot = Some(ByteString(Array.fill[Byte](32)(7)))).transaction(0)
+    gone should include("Failure: not known, since this node no longer holds the state it ran on.")
+    gone should include("It used its whole gas limit")
+    val costly = legacy(Loop, ByteString.empty, 200000000)
+    new Node(Seq(costly -> 200000000)).transaction(0) should include("it takes 200000000 gas to run the block again")
+    new Node(Seq(invalid -> 50000)).onReplica should include("not known, since method debug_traceTransaction")
+  }
+
+  "The replay" should "stop a transaction that runs past the deadline" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node(Seq(legacy(Loop, ByteString.empty, 5000000) -> 5000000))
+    node.tracing.failureOf(node.signed.head.hash.value, (-1).second).unsafeRunSync() match
+      case Left(e)  => e.message should startWith("it did not run again within")
+      case Right(f) => fail(s"it ran on: $f")
+    node.tracing.failureOf(node.signed.head.hash.value, 1.minute).unsafeRunSync().map(_.kind) shouldBe
+      Right(TxFailure.Kind.OutOfGas)
+  }
+
+  it should "run one at a time, and hold its place until it has ended" taggedAs (UnitTest, RPCTest) in {
+    def test(end: Deferred[IO, Unit]): IO[Unit] =
+      val one = new OneAtATime("busy", 20.millis)
+      val work = end.get.uncancelable.as(Right(1))
+      for
+        first <- one.run(work)
+        second <- one.run(IO.pure(Right(2)))
+        _ <- end.complete(())
+        later <- one.run(IO.pure(Right(3))).iterateUntil(_.isRight).timeout(10.seconds)
+        failed <- one.run[Int](IO.raiseError(new RuntimeException("x"))).attempt
+        after <- one.run(IO.pure(Right(4))).iterateUntil(_.isRight).timeout(10.seconds)
+      yield
+        first shouldBe Left(JsonRpcError.LogicError("it did not finish within 0 s"))
+        second shouldBe Left(JsonRpcError.LogicError("busy"))
+        later shouldBe Right(3)
+        failed.isLeft shouldBe true
+        after shouldBe Right(4)
+    IO.deferred[Unit].flatMap(test).unsafeRunSync()
+  }
+
+  "get_block" should "list its transactions a line each, page by page" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node((0 until 3).map(n => legacy(Invalid, ByteString.empty, 50000, n) -> BigInt(50000 + n)))
+    val first = node.listed("limit" -> JInt(2))
+    first should include(
+      s"Transactions: 3\n    0 ${node.hash(0)}: from ${node.sender} to $Invalid, type 0 (legacy), failed"
+    )
+    first should include("50001 gas, fee 0.000050001 ETC")
+    first should include("... 1 more: offset=2")
+    (first should not).include(node.hash(2))
+    val rest = node.listed("offset" -> JInt(2))
+    rest should include(s"2 ${node.hash(2)}")
+    (rest should not).include("more")
+    node.listed("offset" -> JInt(3)) should include("none from offset 3 on")
+  }

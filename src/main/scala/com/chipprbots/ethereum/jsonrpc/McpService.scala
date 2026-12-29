@@ -197,7 +197,7 @@ class McpService(
     IO.pure(Right(McpDiscoverResponse(McpStateless.AllVersions, McpCapabilities(), instructions)))
 
   private def instructions: String =
-    val network = McpNodeReads.networkName(blockchainConfig)
+    val network = McpNodeReads.networkName(blockchainConfig, facts.network)
     val writes = blockchainConfig.networkType match
       case NetworkType.ETH => "Every tool is read-only."
       case NetworkType.ETC =>

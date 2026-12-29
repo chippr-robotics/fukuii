@@ -80,7 +80,7 @@ object NodeStatusResource
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
     // a part that could not be read is null with its reason beside it, never a value that reads as a fact
     IO.both(McpNodeReads.syncStatus(deps).attempt, McpNodeReads.peers(deps).attempt).map { (sync, peers) =>
-      ("network" -> McpNodeReads.networkName(deps.blockchainConfig)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
         ("chainId" -> deps.blockchainConfig.chainId.value) ~
         ("networkId" -> deps.blockchainConfig.networkId) ~
         ("sync" -> sync.fold[JValue](_ => JNull, SyncJson(_))) ~
@@ -105,7 +105,7 @@ object NodeConfigResource
         ("firstEraBlockReward" -> cfg.monetaryPolicyConfig.firstEraBlockReward.toString)
     )
     ("version" -> BuildInfo.version) ~
-      ("network" -> McpNodeReads.networkName(cfg)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
       ("consensus" -> McpNodeReads.consensus(cfg)) ~
       ("chainId" -> cfg.chainId.value) ~
       ("networkId" -> cfg.networkId) ~
@@ -151,7 +151,8 @@ object ConnectedPeersResource
       ("connectedCount" -> view.connected.size) ~
         ("pendingCount" -> view.pending.size) ~
         ("limits" -> limits) ~
-        ("listening" -> network.listening.flatMap(PeerNetwork.where)) ~
+        ("listening" -> network.bound) ~
+        ("toldToPeers" -> network.listening.flatMap(PeerNetwork.where)) ~
         ("discovery" -> network.discovery.flatMap(PeerNetwork.where)) ~
         ("connected" -> view.connected.map(json)) ~
         ("pending" -> view.pending.map(json))
