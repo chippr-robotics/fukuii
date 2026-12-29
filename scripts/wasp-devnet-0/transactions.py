@@ -369,10 +369,19 @@ class Run:
         self.refused("R6", "more value than the balance", "insufficient|balance|funds", lambda: s(value=10**27, gas=21_000))
         blob = [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 21_000, unhex(to), 0, b"", [], 1, [b"\1" + bytes(31)]]
         self.refused("R7", "type 3, a blob transaction (EIP-4844 is not on ETC)", "blob|type", lambda: self.typed(3, blob))
-        self.refused("R8", "type 6, a frame transaction (Stinger is not active)", "frame|type", lambda: b"\x06" + rlp.encode([CHAIN_ID, [], self.nonce, unhex(to), [], [], 0, 0, 0, 0, []]))
+        # EIP-8141: [chain id, nonce keys, nonce, sender, frames, [max fee, tip], blobs], one plain frame, no proof
+        frame = [2, 0, unhex(to), [30_000, 0], 0, b""]
+        frame_tx = b"\x06" + rlp.encode([CHAIN_ID, [], self.nonce, unhex(self.me), [frame], [2 * GWEI, 2 * GWEI], []])
+        self.refused("R8", "type 6, a frame transaction (Stinger is not active)", "frame|type", lambda: frame_tx)
         self.refused("R9", "type 4 with an empty authorization list (EIP-7702)", "authorization", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, unhex(to), 0, b"", [], []]))
         auth = [CHAIN_ID, bytes(20), 0, 0, 1, 1]
-        self.refused("R10", "type 4 that creates a contract (EIP-7702)", "authorization|creat|contract", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, b"", 0, b"", [], [auth]]))
+        # A node may fail to decode this one, so its message need not name the reason. The control does: the same
+        # transaction with a recipient is mined (its authorization has no valid signature and is skipped).
+        body = lambda recipient: [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, recipient, 0, b"", [], [auth]]
+        self.refused("R10", "type 4 that creates a contract (EIP-7702)", "authorization|creat|contract|valid request", lambda: self.typed(4, body(b"")))
+        raw = self.typed(4, body(unhex(to)))
+        self.nonce += 1
+        self.mined("R10c", "control: the same transaction with a recipient is mined", self.wait(self.raw(raw)), 46_000)
         self.refused("R11", "initcode of 49,153 bytes (EIP-3860)", "init ?code|size", lambda: self.sign(data=bytes(49_153), gas=2_000_000))
 
     def typed(self, t, fields):
