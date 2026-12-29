@@ -1,11 +1,11 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.{Inet4Address, InetAddress}
+import java.net.{Inet4Address, InetAddress, InetSocketAddress}
 
 import scala.concurrent.duration.*
 import scala.util.Random
 
-import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node, RejectReason}
+import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, RejectReason}
 import com.chipprbots.scalanet.peergroup.InetAddressOps.*
 import scodec.bits.ByteVector
 
@@ -34,16 +34,16 @@ final case class NodeTable private (
 ):
   import NodeTable.*
 
-  /** Add a node, or update the one we have.
+  /** Add a node, or update the one we have, if `source` can vouch for its address.
     *
-    * The caller has checked the record. It also keeps nodes that contact us out of the table until enrolment is done,
-    * or they could fill it before we find any others.
+    * The caller has checked the signature of the record. It also keeps nodes that contact us out of the table until
+    * enrolment is done, or they could fill it before we find any others.
     */
   def add(contact: Contact, source: Source, now: Long, random: Random): (NodeTable, Added) =
     val index = bucketIndex(contact.id)
     val bucket = buckets(index)
     if contact.id == localNodeId then (this, Added.Unchanged)
-    else if !isUsable(contact.address) then (this, Added.Refused(RejectReason.Address))
+    else if !isUsable(contact) || !source.vouchesFor(contact) then (this, Added.Refused(RejectReason.Address))
     else
       bucket.find(contact.id) match
         case Some(known) if !supersedes(contact, known.contact, source) => (this, Added.Unchanged)
@@ -87,7 +87,7 @@ final case class NodeTable private (
     val index = bucketIndex(contact.id)
     val bucket = buckets(index)
     val table = copy(checking = checking - contact.id)
-    bucket.entries.find(s => s.contact.id == contact.id && s.contact.hasSameEndpoint(contact)) match
+    bucket.entryAt(contact) match
       case None => table
       case Some(slot) =>
         val checks = if answered then slot.checks + 1 else slot.checks / FailureDivisor
@@ -96,22 +96,41 @@ final case class NodeTable private (
           else bucket.replace(slot.copy(checks = checks, live = slot.live || answered, settled = answered))
         table.withBucket(index, changed, now, random)
 
+  /** Whether a node gave a useful answer to FINDNODE. One that failed [[MaxFindNodeFailures]] times in a row loses its
+    * place, even if it answers PINGs, unless its bucket is so empty that we cannot spare it, as in a small network.
+    */
+  def findNodeAnswered(contact: Contact, useful: Boolean, now: Long, random: Random): NodeTable =
+    val index = bucketIndex(contact.id)
+    val bucket = buckets(index)
+    bucket.entryAt(contact) match
+      case None => this
+      case Some(slot) =>
+        val failures = if useful then 0 else slot.findNodeFailures + 1
+        val changed =
+          if failures >= MaxFindNodeFailures && bucket.entries.size >= MinEntriesToSpareOne then
+            bucket.withoutEntry(slot, random)
+          else bucket.replace(slot.copy(findNodeFailures = failures))
+        withBucket(index, changed, now, random)
+
   /** The `count` nodes closest to `target`, checked or not: where a lookup starts. */
   def closest(target: NodeId, count: Int): List[Contact] =
     entries.map(_.contact).sorted(using Contact.byDistanceTo(target)).take(count).toList
 
-  /** Up to `limit` records of live nodes at any of these log-distances from us, for an answer to `asker`. Leaves out
-    * those whose address must not be passed on to it. Distance 0, our own record, is up to the caller.
+  /** Up to `limit` records of live nodes at these log-distances from us, for an answer to `asker`: all of the first
+    * distance come before any of the second, as in go-ethereum. Leaves out nodes whose address must not be passed on to
+    * the asker. Distance 0, our own record, is up to the caller.
     */
-  def recordsFor(distances: Set[Int], limit: Int, asker: InetAddress, random: Random): List[EthereumNodeRecord] =
-    val sender = withoutScope(asker)
-    val matching =
-      distances.filter(d => d > 0 && d <= 256).map(indexOfDistance).toVector.flatMap(buckets(_).entries).filter {
-        slot =>
-          slot.live && distances.contains(NodeId.logDistance(localNodeId, slot.contact.id)) &&
-          Node.Address.checkRelay(sender, withoutScope(slot.contact.address.ip))
+  def recordsFor(distances: Seq[Int], limit: Int, asker: InetAddress, random: Random): List[EthereumNodeRecord] =
+    distances.distinct.iterator
+      .filter(d => d > 0 && d <= 256)
+      .flatMap { distance =>
+        val slots = buckets(indexOfDistance(distance)).entries.filter { slot =>
+          slot.live && NodeId.logDistance(localNodeId, slot.contact.id) == distance && slot.contact.mayComeFrom(asker)
+        }
+        servingOrder(slots, random).flatMap(slot => relayableRecord(slot.contact))
       }
-    servingOrder(matching, random).iterator.flatMap(slot => relayableRecord(slot.contact)).take(limit).toList
+      .take(limit)
+      .toList
 
   def contains(id: NodeId): Boolean = buckets(bucketIndex(id)).entries.exists(_.contact.id == id)
 
@@ -132,22 +151,18 @@ final case class NodeTable private (
     else if buckets(index).entries.size < BucketSize then Added.Entry
     else Added.Replacement
 
-  /** Random, so that nobody can predict or choose which nodes we give out. */
+  /** The order of the nodes at one distance in an answer. Random, so that nobody can predict or choose which we give.
+    */
   private def servingOrder(slots: Vector[Slot], random: Random): Vector[Slot] = random.shuffle(slots)
 
-  /** Whether the networks of this node have room for it, in its bucket and in all. Its present place does not count. */
+  /** Whether its network has room for this node, in its bucket and in all. Its present place does not count. */
   private def hasRoom(index: Int, contact: Contact): Boolean =
-    val address = withoutScope(contact.address.ip)
+    val mine = networkOf(contact)
+    def neighbours(bucket: Bucket): Int =
+      bucket.all.count(slot => slot.contact.id != contact.id && networkOf(slot.contact) == mine)
 
-    def within(limit: NetworkLimit): Boolean =
-      limit.network(address).forall { mine =>
-        def neighbours(bucket: Bucket): Int = bucket.all.count { slot =>
-          slot.contact.id != contact.id && limit.network(slot.contact.address.ip).contains(mine)
-        }
-        neighbours(buckets(index)) < limit.perBucket && buckets.map(neighbours).sum < limit.total
-      }
-
-    address.isLAN || NetworkLimits.forall(within)
+    Contact.withoutScope(contact.address.ip).isLAN ||
+    neighbours(buckets(index)) < MaxPerNetworkInBucket && buckets.map(neighbours).sum < MaxPerNetwork
 
   private def withBucket(index: Int, bucket: Bucket, now: Long, random: Random): NodeTable =
     copy(buckets = buckets.updated(index, bucket)).scheduled(now, random)
@@ -173,18 +188,48 @@ object NodeTable:
   /** The longest time between two checks of the other nodes. */
   val SettledInterval: FiniteDuration = 9.seconds
 
+  /** How many nodes of one network a bucket takes, replacements included. A network is a /24, of IPv4 and of IPv6
+    * alike, as in go-ethereum. For IPv6 that is a provider's whole allocation, or several: this table steers our
+    * lookups, so it is stricter than [[BystanderEnrTable]].
+    */
+  val MaxPerNetworkInBucket: Int = 2
+
+  /** How many nodes of one network the table takes, replacements included. */
+  val MaxPerNetwork: Int = 10
+
+  /** Failed FINDNODE requests in a row after which a node loses its place. */
+  val MaxFindNodeFailures: Int = 5
+
+  private val MinEntriesToSpareOne = BucketSize / 4
   private val FailureDivisor = 3
 
   def empty(localNodeId: NodeId): NodeTable =
     NodeTable(localNodeId, Vector.fill(BucketCount)(Bucket(Vector.empty, Vector.empty)), Set.empty, None, None)
 
-  /** How we came to know a node. */
+  /** How we came to know a node, with what is needed to tell whether to believe the address it is said to have. Nodes
+    * of the local network are exempt from the limits, so nobody else may add any.
+    */
   enum Source:
-    /** From someone else, or from our settings. */
-    case Found
+    /** From our own settings, from the nodes known from the last run, or from discv4, which has applied the relay rule.
+      */
+    case Configured
 
-    /** From the node itself, in a handshake. Its record then counts even if its sequence number went back. */
-    case Inbound
+    /** From a public list, as in DNS. It has no local addresses. */
+    case Published
+
+    /** From the NODES answer of the node at `sender`, also if the record is its own. */
+    case Relayed(sender: InetAddress)
+
+    /** From the node itself, in a handshake that came from `observed`. The address in its record must be that one. Its
+      * record then counts even if its sequence number went back.
+      */
+    case Inbound(observed: InetSocketAddress)
+
+    private[NodeTable] def vouchesFor(contact: Contact): Boolean = this match
+      case Configured        => true
+      case Published         => !Contact.withoutScope(contact.address.ip).isLAN
+      case Relayed(sender)   => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
+      case Inbound(observed) => contact.isAtItsRecordsAddress && contact.isAt(observed.getAddress, observed.getPort)
 
   /** What became of a node given to the table. */
   enum Added:
@@ -208,22 +253,29 @@ object NodeTable:
     *   it answered a PING at this address
     * @param settled
     *   it answered the last PING at this address, so the next can wait
+    * @param findNodeFailures
+    *   FINDNODE requests in a row without a useful answer
     */
   final private[v5] case class Slot(
       contact: Contact,
       checks: Int = 0,
       live: Boolean = false,
-      settled: Boolean = false
+      settled: Boolean = false,
+      findNodeFailures: Int = 0
   ):
     def updated(newer: Contact): Slot =
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
-      else copy(contact = newer, live = false, settled = false)
+      else copy(contact = newer, live = false, settled = false, findNodeFailures = 0)
 
   /** Replacements are in the order of their arrival. */
   final private[v5] case class Bucket(entries: Vector[Slot], replacements: Vector[Slot]):
     def all: Vector[Slot] = entries ++ replacements
 
     def find(id: NodeId): Option[Slot] = all.find(_.contact.id == id)
+
+    /** The entry of this node, if it is still at the address in `contact`. */
+    def entryAt(contact: Contact): Option[Slot] =
+      entries.find(s => s.contact.id == contact.id && s.contact.hasSameEndpoint(contact))
 
     def replace(slot: Slot): Bucket =
       def in(slots: Vector[Slot]) = slots.map(s => if s.contact.id == slot.contact.id then slot else s)
@@ -241,50 +293,31 @@ object NodeTable:
         replacements.filterNot(next.contains)
       )
 
-  /** How many nodes of one network the table takes, replacements included. */
-  final private[v5] case class NetworkLimit(perBucket: Int, total: Int, network: InetAddress => Option[ByteVector])
-
-  /** The limits of [[BystanderEnrTable]], which has the reasons for the numbers. */
-  private[v5] val NetworkLimits: List[NetworkLimit] = List(
-    // An IPv4 /24 or an IPv6 /64.
-    NetworkLimit(perBucket = 2, total = 10, a => Some(SourceNetwork.narrow(a))),
-    // An IPv6 /48.
-    NetworkLimit(perBucket = 4, total = 20, SourceNetwork.wide),
-    // An IPv6 /24, the allocation of a provider.
-    NetworkLimit(
-      perBucket = 50,
-      total = 100,
-      a => Option.when(a.getAddress.length == 16)(ByteVector(a.getAddress.take(3)))
-    )
-  )
-
   /** The lowest bucket has all distances up to 240, where hardly any node is. */
   private def indexOfDistance(distance: Int): Int = math.max(0, distance - (256 - BucketCount + 1))
 
   private def supersedes(contact: Contact, known: Contact, source: Source): Boolean = source match
-    case Source.Found   => contact.isNewerThan(known)
-    case Source.Inbound => contact.record.isDefined && contact != known
+    case Source.Inbound(_) => contact != known
+    case _                 => contact.isNewerThan(known)
 
-  private def isUsable(address: Node.Address): Boolean =
-    val ip = withoutScope(address.ip)
-    address.udpPort > 0 && Node.Address.checkRelay(sender = ip, address = ip)
+  private def isUsable(contact: Contact): Boolean =
+    contact.address.udpPort > 0 && contact.mayComeFrom(contact.address.ip)
+
+  private def networkOf(contact: Contact): ByteVector = ByteVector(contact.address.ip.getAddress.take(3))
 
   /** The record, if it names the address we check the node at, and no other. An address of the other family is one we
-    * did not check, and whoever gets the record may use it.
+    * did not check, and whoever gets the record may use it. So nodes with an IPv4 and an IPv6 address are not given to
+    * others for now.
     */
   private def relayableRecord(contact: Contact): Option[EthereumNodeRecord] =
     import EthereumNodeRecord.Keys
     contact.record.filter { record =>
       val attrs = record.content.attrs
-      val otherIp = withoutScope(contact.address.ip) match
+      val otherIp = contact.address.ip match
         case _: Inet4Address => Keys.ip6
         case _               => Keys.ip
-      !attrs.contains(otherIp) &&
-      Node.Address.fromEnr(record).exists(a => a.ip == contact.address.ip && a.udpPort == contact.address.udpPort)
+      !attrs.contains(otherIp) && contact.isAtItsRecordsAddress
     }
 
   private def pick[A](from: Vector[A], random: Random): Option[A] =
     Option.when(from.nonEmpty)(from(random.nextInt(from.size)))
-
-  /** The address without an IPv6 scope, which the address ranges cannot parse. */
-  private def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)

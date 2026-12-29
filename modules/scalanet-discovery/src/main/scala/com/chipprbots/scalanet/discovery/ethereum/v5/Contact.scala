@@ -1,6 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.InetSocketAddress
+import java.net.{InetAddress, InetSocketAddress}
 
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node}
@@ -26,8 +26,18 @@ final case class Contact private[v5] (
     case (Some(mine), Some(theirs)) => java.lang.Long.compareUnsigned(mine.content.seq, theirs.content.seq) > 0
     case (mine, _)                  => mine.isDefined
 
-  private[v5] def hasSameEndpoint(other: Contact): Boolean =
-    address.ip == other.address.ip && address.udpPort == other.address.udpPort
+  /** Whether `sender` may tell us of this node: a local address only counts from a local sender, a special one never.
+    */
+  def mayComeFrom(sender: InetAddress): Boolean =
+    Node.Address.checkRelay(Contact.withoutScope(sender), Contact.withoutScope(address.ip))
+
+  private[v5] def isAt(ip: InetAddress, udpPort: Int): Boolean = address.ip == ip && address.udpPort == udpPort
+
+  private[v5] def hasSameEndpoint(other: Contact): Boolean = isAt(other.address.ip, other.address.udpPort)
+
+  /** Whether there is a record, and this is the address in it. */
+  private[v5] def isAtItsRecordsAddress: Boolean =
+    record.flatMap(Node.Address.fromEnr).exists(a => isAt(a.ip, a.udpPort))
 
 object Contact:
 
@@ -43,6 +53,9 @@ object Contact:
   /** The node of a checked record, at the address in it. None if there is no address with a UDP port. */
   def fromRecord(checked: HandshakeRecord): Option[Contact] =
     Node.Address.fromEnr(checked.record).map(address => apply(Node(checked.publicKey, address), Some(checked.record)))
+
+  /** The address without an IPv6 scope, which the address ranges cannot parse. */
+  private[v5] def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)
 
   /** The closest to `target` first. */
   def byDistanceTo(target: NodeId): Ordering[Contact] =
