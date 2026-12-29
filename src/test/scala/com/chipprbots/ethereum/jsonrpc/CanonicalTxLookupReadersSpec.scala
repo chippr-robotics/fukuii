@@ -119,8 +119,8 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     private val receipt: Receipt =
       val legacy = LegacyReceipt(SuccessOutcome, gasUsed, BloomFilter(ByteString.empty), Nil)
       tx match
-        case t: FrameTransaction =>
-          FrameTxReceipt(gasUsed, t.sender, Vector(FrameReceipt(FrameReceipt.Success, gasUsed, 0, Nil)))
+        case _: FrameTransaction =>
+          FrameTxReceipt(gasUsed, Address(8), Vector(FrameReceipt(FrameReceipt.Success, gasUsed, 0, Nil)))
         case _: BlobTransaction => Type03Receipt(legacy)
         case _                  => Type02Receipt(legacy)
     private val block = Block(
@@ -186,7 +186,12 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     // 131,072 * 19 more for the blob
     fee(maxFee = 10000000, blobs = List(blobHash)) should include("Fee Paid: 2715368 wei")
     // 12 a gas over the gas limit: base 150,000, and of the full tip of 75,000 what the maximum leaves, 59,700
-    fee(maxFee = 209700) should include("Fee Paid: 209700 wei")
+    val tight = fee(maxFee = 209700)
+    tight should include("Fee Paid: 209700 wei")
+    // the payer need not be the sender, and the maximum is one of the whole transaction
+    (tight should include).regex(s"Fee Paid: .*, by ${Address(8)}")
+    tight should include(s"From: ${Address(7)}")
+    tight should include("Max Fee, whole transaction: 209700 wei")
   }
 
   it should "report not found when the lookup names a block that is no longer canonical" taggedAs (

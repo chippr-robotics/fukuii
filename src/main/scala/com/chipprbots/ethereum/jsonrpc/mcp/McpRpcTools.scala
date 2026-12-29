@@ -162,7 +162,8 @@ object GetTxPoolTool:
       case t: SetCodeTransaction                               => capped(t.maxFeePerGas, t.maxPriorityFeePerGas)
       case t: BlobTransaction =>
         s"${capped(t.maxFeePerGas, t.maxPriorityFeePerGas)}, ${t.blobVersionedHashes.size} blob(s) at max ${t.maxFeePerBlobGas} wei"
-      case t: FrameTransaction => capped(t.gasPrice.value, t.maxPriorityFeePerGas)
+      case t: FrameTransaction =>
+        s"max fee ${t.maxFee} wei for the whole transaction, tip ${RpcReads.gwei(t.maxPriorityFeePerGas)}"
 
   def execute(args: Option[JValue], deps: McpDependencies): IO[String] =
     for

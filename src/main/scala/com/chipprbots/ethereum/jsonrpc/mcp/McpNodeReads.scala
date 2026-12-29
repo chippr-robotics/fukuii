@@ -28,8 +28,10 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FailureOutcome
 import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.LegacyTransaction
+import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
@@ -302,6 +304,10 @@ object McpNodeReads:
     * @param maxFee
     *   the most it would pay per gas, and `maxTip` the most of that to the miner or proposer: of a transaction with a
     *   fee cap, none for a plain gas price
+    * @param maxTotal
+    *   the most a frame transaction would pay in all, blobs included: it caps the total, not the price per gas
+    * @param payer
+    *   who paid a frame transaction, which need not be its sender; none for the others, or without a receipt
     * @param price
     *   what it paid per gas, base fee included
     * @param fee
@@ -311,13 +317,15 @@ object McpNodeReads:
       kind: String,
       maxFee: Option[BigInt],
       maxTip: Option[BigInt],
+      maxTotal: Option[BigInt],
+      payer: Option[Address],
       price: BigInt,
       blobs: Int,
       blobPrice: Option[BigInt],
       fee: Option[BigInt]
   )
 
-  private def payment(tx: Transaction, header: BlockHeader, gasUsed: Option[BigInt])(using
+  private def payment(tx: Transaction, header: BlockHeader, gasUsed: Option[BigInt], receipt: Option[Receipt])(using
       config: BlockchainConfig
   ): TxPayment =
     val blobs = Transaction.blobVersionedHashes(tx).size
@@ -329,11 +337,13 @@ object McpNodeReads:
       case t: TransactionWithDynamicFee => ("2 (fee cap and tip)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
       case t: BlobTransaction           => ("3 (blobs)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
       case t: SetCodeTransaction        => ("4 (set code)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
-      case t: FrameTransaction          => ("6 (frames)", Some(t.gasPrice.value), Some(t.maxPriorityFeePerGas))
+      case t: FrameTransaction          => ("6 (frames)", None, Some(t.maxPriorityFeePerGas))
     TxPayment(
       kind = kind,
       maxFee = maxFee,
       maxTip = maxTip,
+      maxTotal = Some(tx).collect { case t: FrameTransaction => t.maxFee },
+      payer = receipt.collect { case r: FrameTxReceipt => r.payer },
       price = price,
       blobs = blobs,
       blobPrice = Option.when(blobs > 0)(blobPrice),
@@ -388,7 +398,7 @@ object McpNodeReads:
           // before EIP-658 a receipt carries a state root, not a status
         ),
         logs = receipt.map(_.logs.size),
-        payment = payment(stx.tx, found.block.header, gasUsed),
+        payment = payment(stx.tx, found.block.header, gasUsed, receipt),
         created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
         input = stx.tx.payload
       )

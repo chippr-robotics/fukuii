@@ -392,15 +392,17 @@ object GetTransactionTool:
 
   /** What the receipt tells of a failure: how much gas it used. The reason itself is not stored. */
   private def failure(t: McpNodeReads.TxView): String =
-    if t.gasUsed.contains(t.gasLimit) then ", and used its whole gas limit: out of gas, or an invalid operation"
+    if t.payment.maxTotal.isDefined then ": at least one of its frames failed. eth_getTransactionReceipt lists each"
+    else if t.gasUsed.contains(t.gasLimit) then ", and used its whole gas limit: out of gas, or an invalid operation"
     else ", with gas left over: most likely the contract reverted. call_contract may show why, at the block before"
 
   private def paid(p: McpNodeReads.TxPayment, deps: McpDependencies): String =
-    val cap = p.maxFee.fold("")(f => s"\n  Max Fee: ${RpcReads.gwei(f)}")
+    val cap = p.maxFee.fold("")(f => s"\n  Max Fee: ${RpcReads.gwei(f)}") +
+      p.maxTotal.fold("")(f => s"\n  Max Fee, whole transaction: $f wei (${RpcReads.amount(deps, f)})")
     val tip = p.maxTip.fold("")(f => s"\n  Max Priority Fee: ${RpcReads.gwei(f)}")
     val blobs = p.blobPrice.fold("")(b => s"\n  Blobs: ${p.blobs}, at $b wei per blob gas")
     val fee = p.fee.fold("unknown")(f => s"$f wei (${RpcReads.amount(deps, f)})")
-    s"  Effective Gas Price: ${RpcReads.gwei(p.price)}$cap$tip$blobs\n  Fee Paid: $fee"
+    s"  Effective Gas Price: ${RpcReads.gwei(p.price)}$cap$tip$blobs\n  Fee Paid: $fee${p.payer.fold("")(a => s", by $a")}"
 
   /** A transaction in no block here: in the pool, in neither, or not in a block and the pool not read. */
   private def waiting(hash: ByteString, deps: McpDependencies): IO[String] =

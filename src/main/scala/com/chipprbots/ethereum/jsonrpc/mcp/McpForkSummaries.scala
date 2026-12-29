@@ -7,7 +7,7 @@ object McpForkSummaries:
 
   def of(name: String): Option[String] = Summaries.get(name)
 
-  private val MoreBlobs = "blob parameters only: more blobs a block (EIP-7892)"
+  private val MoreBlobs = "blob parameters only: the blobs a block may carry (EIP-7892)"
 
   private val Summaries: Map[String, String] = Map(
     "Frontier" -> "the chain's first rules",
