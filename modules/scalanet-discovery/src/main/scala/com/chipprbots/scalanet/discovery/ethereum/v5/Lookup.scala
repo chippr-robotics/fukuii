@@ -6,6 +6,9 @@ package com.chipprbots.scalanet.discovery.ethereum.v5
   * Pure: the caller sends what [[next]] gives and reports each outcome with [[answered]] or [[failed]]. However peers
   * answer, a lookup makes at most [[Lookup.MaxQueries]] queries and takes a bounded number of nodes from each answer.
   *
+  * @param seeds
+  *   nodes to ask first, however far from the target they are
+  *
   * @param closest
   *   the closest nodes found, closest first
   * @param seen
@@ -13,14 +16,15 @@ package com.chipprbots.scalanet.discovery.ethereum.v5
   * @param asked
   *   nodes asked, whether or not they have answered
   * @param inFlight
-  *   the distances asked of each node that has not answered yet
+  *   the query to each node that has not answered yet
   */
 final case class Lookup private (
     target: NodeId,
+    seeds: Vector[Contact],
     closest: Vector[Contact],
     seen: Set[NodeId],
     asked: Set[NodeId],
-    inFlight: Map[NodeId, List[Int]]
+    inFlight: Map[NodeId, Lookup.Query]
 ):
   import Lookup.*
 
@@ -28,20 +32,29 @@ final case class Lookup private (
   def next: (Lookup, List[Query]) =
     val room = math.min(Parallelism - inFlight.size, MaxQueries - asked.size)
     val queries =
-      closest.filterNot(c => asked(c.id)).take(room).map(c => Query(c, distances(target, c.id))).toList
+      (seeds ++ closest)
+        .distinctBy(_.id)
+        .filterNot(c => asked(c.id))
+        .take(room)
+        .map(c => Query(c, distances(target, c.id)))
+        .toList
     val started = copy(
       asked = asked ++ queries.map(_.contact.id),
-      inFlight = inFlight ++ queries.map(q => q.contact.id -> q.distances)
+      inFlight = inFlight ++ queries.map(q => q.contact.id -> q)
     )
     (started, queries)
 
   /** The node answered with these nodes, whose records the caller has checked. Also returns those of them that are new
-    * to this lookup. Nodes at a distance we did not ask for are left out. An answer nobody waits for changes nothing.
+    * to this lookup. Left out are nodes at a distance we did not ask for, and local addresses from a node that is not
+    * local itself. An answer nobody waits for changes nothing.
     */
   def answered(from: NodeId, nodes: Seq[Contact]): (Lookup, List[Contact]) =
-    inFlight.get(from).fold((this, Nil)) { distances =>
+    inFlight.get(from).fold((this, Nil)) { query =>
       val found = nodes
-        .filter(c => !seen(c.id) && distances.contains(NodeId.logDistance(from, c.id)))
+        .filter { c =>
+          !seen(c.id) && query.distances.contains(NodeId.logDistance(from, c.id)) &&
+          c.mayComeFrom(query.contact.address.ip)
+        }
         .distinctBy(_.id)
         .sorted(using Contact.byDistanceTo(target))
         .take(ResultSize)
@@ -75,15 +88,23 @@ object Lookup:
     */
   val MaxQueries: Int = 64
 
+  /** Seeds in one lookup at most. */
+  val MaxSeeds: Int = 4
+
   /** Ask `contact` for its nodes at these distances from itself. */
   final case class Query(contact: Contact, distances: List[Int])
 
   /** @param start
     *   nodes to start from. The closest [[ResultSize]] are used.
+    * @param seeds
+    *   nodes to ask in any case, the first [[MaxSeeds]] of them: nodes of our own chain, which are few among many and
+    *   hardly ever the closest (spec 041, D5). Give different ones each time if there are more.
     */
-  def apply(localNodeId: NodeId, target: NodeId, start: Seq[Contact]): Lookup =
-    val nodes = closestOf(target, start.filterNot(_.id == localNodeId).distinctBy(_.id).toVector)
-    Lookup(target, nodes, nodes.map(_.id).toSet + localNodeId, Set.empty, Map.empty)
+  def apply(localNodeId: NodeId, target: NodeId, start: Seq[Contact], seeds: Seq[Contact]): Lookup =
+    def others(contacts: Seq[Contact]) = contacts.filterNot(_.id == localNodeId).distinctBy(_.id).toVector
+    val asked = others(seeds).take(MaxSeeds)
+    val nodes = closestOf(target, others(asked ++ start))
+    Lookup(target, asked, nodes, (asked ++ nodes).map(_.id).toSet + localNodeId, Set.empty, Map.empty)
 
   /** The distances from `node` at which the nodes near `target` are, the best first: for a log-distance of 255 between
     * the two, 255, 256 and 254.

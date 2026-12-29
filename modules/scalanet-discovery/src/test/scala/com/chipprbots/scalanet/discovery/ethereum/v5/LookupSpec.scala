@@ -47,7 +47,7 @@ class LookupSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "start with the three closest nodes, and with a new one for each outcome" in {
-    val (lookup, first) = Lookup(LocalId, idOf(0), (1 to 20).map(n => node(n))).next
+    val (lookup, first) = Lookup(LocalId, idOf(0), (1 to 20).map(n => node(n)), Nil).next
     ids(lookup.closest) shouldBe (1 to 16).map(BigInt(_)).toList
     ids(first.map(_.contact)) shouldBe List(1, 2, 3).map(BigInt(_))
     lookup.next._2 shouldBe empty
@@ -56,13 +56,13 @@ class LookupSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "be done at once without a node to start from" in {
-    Lookup(LocalId, idOf(7), Nil).isDone shouldBe true
-    Lookup(LocalId, idOf(7), Seq(node(0))).isDone shouldBe true // only ourselves
+    Lookup(LocalId, idOf(7), Nil, Nil).isDone shouldBe true
+    Lookup(LocalId, idOf(7), Seq(node(0)), Nil).isDone shouldBe true // only ourselves
   }
 
   it should "take from an answer only new nodes at the distances asked for, each once" in {
     // The target is 1; node 9 is at distance 4 from it, so nodes at 4, 5 and 3 from node 9 are asked for.
-    val (lookup, queries) = Lookup(LocalId, idOf(1), Seq(node(9))).next
+    val (lookup, queries) = Lookup(LocalId, idOf(1), Seq(node(9)), Nil).next
     queries.map(_.distances) shouldBe List(List(4, 5, 3))
     // 0 is ourselves, 8 is at distance 1, 100 at 7; the others fit.
     val (after, found) = lookup.answered(idOf(9), Seq(9, 0, 8, 100, 2, 2, 20, 12).map(n => node(n)))
@@ -82,7 +82,7 @@ class LookupSpec extends AnyFlatSpec with Matchers:
         owner.id -> byDistance.view.mapValues(_.take(16)).toMap
       }.toMap
       val target = idOf(BigInt(256, random))
-      val (lookup, sent) = run(Lookup(LocalId, target, network.take(3)), random) { query =>
+      val (lookup, sent) = run(Lookup(LocalId, target, network.take(3), Nil), random) { query =>
         Some(query.distances.flatMap(d => tables(query.contact.id).getOrElse(d, Nil)).take(48))
       }
       withClue(s"seed $seed: ") {
@@ -94,8 +94,36 @@ class LookupSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "ask the seeds first, however far they are, and a few of them only" in {
+    val far = (1 to 9).map(n => node(BigInt(2).pow(255) + n))
+    val seeds = node(0) +: far.head +: far // ourselves and a duplicate do not count
+    val lookup = Lookup(LocalId, idOf(0), (1 to 20).map(n => node(n)), seeds)
+    ids(lookup.next._2.map(_.contact)) shouldBe ids(far.take(3))
+    val (done, sent) = run(lookup, new Random(1))(_ => None)
+    far.count(c => done.asked(c.id)) shouldBe Lookup.MaxSeeds
+    sent shouldBe Lookup.ResultSize + Lookup.MaxSeeds
+    done.closest.size shouldBe Lookup.ResultSize
+
+    // They are asked where made-up nodes use up all queries, and in place of some of those.
+    val (flooded, all) =
+      run(Lookup(idOf(BigInt(2).pow(256) - 1), idOf(0), Seq(node(BigInt(2).pow(254))), far), new Random(1)) { query =>
+        val closer = BigInt(2).pow(value(query.contact.id).bitLength - 1)
+        Some((1 to 100).map(n => node(closer - n)))
+      }
+    all shouldBe Lookup.MaxQueries
+    far.count(c => flooded.asked(c.id)) shouldBe Lookup.MaxSeeds
+  }
+
+  it should "not take a local address from a node that is not local" in {
+    val local = contact(idOf(2), "192.168.1.1")
+    def found(host: String) =
+      Lookup(LocalId, idOf(1), Seq(contact(idOf(9), host)), Nil).next._1.answered(idOf(9), Seq(local))._2
+    found("5.6.7.8") shouldBe empty
+    found("192.168.1.2") shouldBe List(local)
+  }
+
   it should "end when nobody answers" in {
-    val (lookup, sent) = run(Lookup(LocalId, idOf(0), (1 to 40).map(n => node(n))), new Random(1))(_ => None)
+    val (lookup, sent) = run(Lookup(LocalId, idOf(0), (1 to 40).map(n => node(n)), Nil), new Random(1))(_ => None)
     sent shouldBe 16
     lookup.closest.size shouldBe 16
   }
@@ -104,7 +132,7 @@ class LookupSpec extends AnyFlatSpec with Matchers:
     val random = new Random(1)
     // Each answer has 1,000 nodes, at a distance we ask for, closer to the target, 0, than the node that gives it.
     val start = BigInt(2).pow(255)
-    val (lookup, sent) = run(Lookup(idOf(BigInt(2).pow(256) - 1), idOf(0), Seq(node(start))), random) { query =>
+    val (lookup, sent) = run(Lookup(idOf(BigInt(2).pow(256) - 1), idOf(0), Seq(node(start)), Nil), random) { query =>
       val closer = BigInt(2).pow(value(query.contact.id).bitLength - 1)
       Some((1 to 1000).map(n => node(closer - n)))
     }
