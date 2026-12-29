@@ -141,7 +141,8 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
       env.blockchainReader,
       env.blockchainWriter,
       env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
+      env.storagesInstance.storages.pathStateStorage.get,
+      () => env.storagesInstance.storages.appStateStorage.getStateLayout()
     ).loadGenesisData()(using devnet)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
