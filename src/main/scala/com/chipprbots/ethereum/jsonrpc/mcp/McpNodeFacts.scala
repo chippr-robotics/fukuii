@@ -120,7 +120,9 @@ final case class McpNodeFacts(
     lastForkchoice: () => Option[EngineCall] = () => None,
     activity: Option[ChainActivity] = None,
     logs: Option[RecentLogs] = None
-)
+):
+  /** Whether these tools reach other hosts: they are then not told where the node's listeners are bound. */
+  def servedBeyondHost: Boolean = transports().exists(t => t.servesMcp && !t.loopback)
 
 object McpNodeFacts:
 

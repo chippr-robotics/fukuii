@@ -30,32 +30,54 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
 
   "The verdict" should "be healthy at each threshold, and state them" taggedAs (UnitTest, RPCTest) in {
     good.problems shouldBe empty
+    good.notes shouldBe empty
     good.text should startWith("  Verdict: healthy\n")
-    for measure <- Seq("older than 300 s", "more than 10 blocks", "minimum (20)", "less than 20.0 GiB") do
-      good.text should include(measure)
+    for measure <- Seq(
+        "older than 300 s",
+        "more than 10 blocks",
+        "fewer than 3 peers",
+        "minimum (20)",
+        "less than 20.0 GiB"
+      )
+    do good.text should include(measure)
   }
 
   it should "name what is past a threshold" taggedAs (UnitTest, RPCTest) in {
     val bad = good.copy(
       headAge = Some(301),
       behind = Some(11),
-      peers = Some(3),
+      peers = Some(2),
       freeDisk = Some((20L << 30) - 1),
       listening = Some(Listening.Unreachable("127.0.0.1:30303", "which means this host alone")),
       lines = Some(LogLines(1, 2, Some("ERROR")))
     )
-    bad.problems.size shouldBe 6
-    bad.text should startWith("  Verdict: needs attention (6)\n    - the best block is 301 s old")
-    bad.text should include("3 peers are connected, fewer than the configured minimum of 20")
-    bad.text should include(
-      "the address 127.0.0.1:30303, which means this host alone: hosts on the internet cannot dial it"
-    )
-    bad.text should include("1 ERROR and 2 WARN lines in the last hour")
+    bad.problems.size shouldBe 5
+    bad.text should startWith("  Verdict: needs attention (5)\n    - the best block is 301 s old")
+    bad.text should include("peers connected: 2, and it takes at least 3 to judge the head")
+    bad.text should include("- 1 distinct ERROR lines in the last hour")
     bad.text should include("logs at level ERROR only, so few warnings are ever logged")
     // what a healthy node answers while it imports the block after its head
     good.copy(sync = Some(Status.NotSyncing)).headline shouldBe "healthy"
     good.copy(peers = Some(0)).problems shouldBe List("no peer is connected")
     good.copy(sync = Some(Status.Stopped("disk full"))).problems.head should include("until a restart: disk full")
+  }
+
+  it should "call a node at home healthy, and note what is usual there" taggedAs (UnitTest, RPCTest) in {
+    val home = good.copy(
+      peers = Some(3),
+      listening = Some(Listening.Unreachable("127.0.0.1:30303", "which means this host alone")),
+      lines = Some(LogLines(0, 2, None))
+    )
+    home.problems shouldBe empty
+    home.text should startWith(
+      "  Verdict: healthy\n  Notes:\n    - 3 peers are connected, fewer than the configured minimum of 20\n"
+    )
+    home.text should include(
+      "the address 127.0.0.1:30303, which means this host alone: hosts on the internet cannot dial it"
+    )
+    home.text should include("- 2 distinct WARN lines in the last hour")
+    home.text should include("differ only in their numbers count once")
+    good.copy(listening = Some(Listening.No)).headline shouldBe "healthy"
   }
 
   it should "not call a syncing node late, nor healthy" taggedAs (UnitTest, RPCTest) in {
@@ -95,9 +117,29 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
     open.verdict shouldBe Some(Listening.Reachable)
     network("0.0.0.0", new InetSocketAddress("192.168.1.5", 30303)).verdict shouldBe
       Some(Listening.Unreachable("192.168.1.5:30303", "which is of the local network"))
+    def told(address: String) = network("0.0.0.0", new InetSocketAddress(address, 1)).verdict
+    val shared = "which an internet provider shares among its customers"
+    told("100.64.0.1") shouldBe Some(Listening.Unreachable("100.64.0.1:1", shared))
+    told("100.127.255.255") shouldBe Some(Listening.Unreachable("100.127.255.255:1", shared))
+    for reachable <- Seq("100.63.255.255", "100.128.0.0", "2001:db8::1") do
+      told(reachable) shouldBe Some(Listening.Reachable)
+    for local <- Seq("fc00::1", "fdff::1", "fe80::1") do
+      told(local) shouldBe Some(Listening.Unreachable(s"[$local]:1", "which is of the local network"))
     PeerNetwork.show(new InetSocketAddress("2001:db8::1", 1)) shouldBe "[2001:db8::1]:1"
     PeerNetwork(Some(ServerStatus.NotListening), None, None).verdict shouldBe Some(Listening.No)
     PeerNetwork(None, None, None).verdict shouldBe None
+  }
+
+  it should "not tell another host where the sockets are bound" taggedAs (UnitTest, RPCTest) in {
+    val bound = ServerStatus.Listening(new InetSocketAddress("10.1.2.3", 30305))
+    val told = ServerStatus.Listening(new InetSocketAddress("8.8.8.8", 30303))
+    val network =
+      PeerNetwork(Some(told), Some(bound), None, Some(new InetSocketAddress("10.1.2.3", 30303)), remote = true)
+    (network.bound, network.discoveryBound) shouldBe (None, None)
+    network.copy(remote = false).discoveryBound shouldBe Some("10.1.2.3:30305")
+    val lines = network.lines.mkString("\n")
+    (lines should not).include("10.1.2.3")
+    lines should (include("Address Told to Peers: 8.8.8.8:30303").and(include("Discovery: on")))
   }
 
   "The process's facts" should "be read from the system's own files" taggedAs (UnitTest, RPCTest) in {

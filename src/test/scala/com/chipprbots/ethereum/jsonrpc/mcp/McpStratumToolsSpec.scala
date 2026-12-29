@@ -483,7 +483,8 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     McpStratumTools.shown("stratum+tcp://203.0.113.5:4444") shouldBe "stratum+tcp://203.0.113.5:4444"
     val said = McpStratumTools.scrubbed("back to stratum+tcp://w:p@ss/x@203.0.113.5:4444 as 0xabc.rig1")
     said shouldBe "back to stratum+tcp://203.0.113.5:4444 as 0xabc.rig1"
-    McpStratumTools.clean("a\nb\u001b[2Jc") shouldBe "a?b?[2Jc"
+    McpStratumTools.clean("a\nb\u001b[2Jc") shouldBe "a bc"
+    HiddenText.noneIn(McpStratumTools.clean(HiddenText.In("x")))
     McpStratumTools.clean("x" * 1000).length shouldBe McpStratumTools.FieldChars + 3
   }
 
@@ -491,8 +492,30 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     val forged = "stratum+tcp://198.51.100.7:4444\\nINFO forged" // a JSON escape: the miner sends a newline
     withMiner(new Pools(Seq(forged -> "0xabc.rig1\\u001b[2J")))() { (_, m) =>
       val shown = answer(on(m), McpStratumTools.Miner, "name" -> JString("rig1"))
+      // the client has made each control character a `?`, to compare; the rest goes where it is shown
       shown should include("stratum+tcp://198.51.100.7:4444?INFO forged as 0xabc.rig1?[2J")
       (shown should not).include("\u001b")
+    }
+  }
+
+  it should "hide no character of a miner's pool, and take the pool as shown for the miner's own" taggedAs UnitTest in {
+    val user = "0xabc" + HiddenText.In("rig")
+    withMiner(new Pools(Seq(Theirs -> TheirUser, Ours -> user))) {
+      case r if r.command == "enablepool" => Answer.Reply(success(47, "Enabling pool 1"))
+    } { (miner, m) =>
+      val stratum = on(m)
+      val shown = answer(stratum, McpStratumTools.Miner, "name" -> JString("rig1"))
+      HiddenText.noneIn(shown)
+      val asShown = shown.linesIterator.find(_.trim.startsWith("1:")).flatMap(_.split(" as |, ").lift(1))
+      asShown.exists(_.startsWith("0xabcrig")) shouldBe true
+      val args = Seq(
+        "name" -> JString("rig1"),
+        "pool" -> JInt(1),
+        "expect_url" -> JString(Ours),
+        "expect_user" -> JString(asShown.getOrElse(""))
+      )
+      answer(stratum, McpStratumTools.EnablePool, args*) should include("enablepool done")
+      writes(miner) shouldBe Vector("pools", "enablepool")
     }
   }
 

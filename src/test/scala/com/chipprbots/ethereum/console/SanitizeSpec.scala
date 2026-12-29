@@ -43,6 +43,15 @@ class SanitizeSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
     Sanitize.line("👩\u200d💻") shouldBe "👩💻"
   }
 
+  it should "keep every line where asked to, as one, and mark a cut" taggedAs (UnitTest) in {
+    val tag = Character.toString(0xe0041)
+    Sanitize.joined(s"a\u202eb\u200bc${tag}d\u2028e\r\nf${Esc}[2Jg") shouldBe "abcd e fg"
+    Sanitize.joined("plain") shouldBe "plain"
+    Sanitize.joined("abcdef", 3) shouldBe "abc…"
+    Sanitize.joined("a\nbcdef", 3, "...") shouldBe "a b..."
+    Sanitize.joined("\u200b" * 100, 3, "...") shouldBe "..."
+  }
+
   it should "keep a multi-line message's first line, and mark the rest with the ellipsis" taggedAs (UnitTest) in {
     Sanitize.line("first\nsecond") shouldBe "first…"
     Sanitize.line("first\r\nsecond\nthird") shouldBe "first…"

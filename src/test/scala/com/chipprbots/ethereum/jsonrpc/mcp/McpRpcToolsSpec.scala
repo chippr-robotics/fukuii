@@ -250,7 +250,9 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
     "give a revert's reason and data, with control characters taken out" taggedAs (UnitTest, RPCTest) in {
       val rpc = new Rpc
       rpc.returns = Left(JsonRpcError(3, "execution reverted: no\u001b[2J", Some(JString("0x1234"))))
-      refused(run(rpc)("call_contract", str("to" -> token))) shouldBe "execution reverted: no?[2J (data 0x1234)"
+      refused(run(rpc)("call_contract", str("to" -> token))) shouldBe "execution reverted: no (data 0x1234)"
+      rpc.returns = Left(JsonRpcError(3, HiddenText.In("reverted"), None))
+      HiddenText.noneIn(refused(run(rpc)("call_contract", str("to" -> token))))
     }
 
     "refuse arguments that do not make one call" taggedAs (UnitTest, RPCTest) in {

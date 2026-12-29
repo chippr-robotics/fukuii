@@ -221,7 +221,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       val since = Instant.ofEpochMilli(logs.since).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
       call(d, "mcp_recent_logs", "level" -> JString("error"), "logger" -> JString("network")) should
         include(s"no ERROR line of such a logger since $since")
-      call(d, "mcp_node_status") should include("1 ERROR and 1 WARN lines in the last hour")
+      call(d, "mcp_node_status") should (include("1 distinct ERROR lines in the last hour").and(
+        include("1 distinct WARN lines in the last hour")
+      ))
     }
 
     "warn the reader that a message is data" taggedAs (UnitTest, RPCTest) in {
@@ -324,8 +326,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
 
     "not name the path where the file system cannot be read" taggedAs (UnitTest, RPCTest) in {
       val gone = java.nio.file.Path.of("/no/such/secret-directory")
-      call(deps(McpNodeFacts(disk = McpNodeFacts.diskOf(gone))), "mcp_node_info") should
-        (include("Disk: unavailable (the file system could not be read)").and(not).include("secret-directory"))
+      call(deps(McpNodeFacts(disk = McpNodeFacts.diskOf(gone))), "mcp_node_info") should (include(
+        "Disk: unavailable (the file system could not be read)"
+      ).and(not).include("secret-directory"))
     }
   }
 

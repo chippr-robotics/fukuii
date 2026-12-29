@@ -11,8 +11,8 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
   *   how many blocks the best block is behind the median of the heads its peers claim; none where no peer claims one
   * @param peers
   *   the connected peers, and the configured minimum the node dials for
-  * @param advertised
-  *   the address the node tells its peers, by what is wrong with it: none where other hosts can reach it
+  * @param listening
+  *   whether the node listens for peers, and what is wrong with the address it tells them
   * @param lines
   *   the distinct WARN and ERROR lines logged in the last hour
   */
@@ -43,21 +43,31 @@ final case class NodeVerdict(
     // a node that syncs is behind by right
     headAge.filter(a => !syncing && a > MaxHeadAge).map(a => s"the best block is $a s old"),
     behind.filter(b => !syncing && b > MaxBehind).map(b => s"the best block is $b blocks behind the peers' heads"),
-    peers.filter(_ == 0).map(_ => "no peer is connected"),
+    peers.filter(_ < FewPeers).map {
+      case 0    => "no peer is connected"
+      case have => s"peers connected: $have, and it takes at least $FewPeers to judge the head"
+    },
+    freeDisk.filter(_ < MinFreeDisk).map(f => s"the disk has only ${Show.bytes(f)} free"),
+    lines
+      .filter(_.errors > 0)
+      .map(l => s"${l.errors} distinct ERROR lines in the last hour: see mcp_recent_logs")
+  ).flatten
+
+  /** What is worth knowing and usual for a node that does well, one at home above all. */
+  val notes: List[String] = List(
     for
       have <- peers
       least <- minPeers
-      if have > 0 && have < least
+      if have >= FewPeers && have < least
     yield s"$have peers are connected, fewer than the configured minimum of $least",
-    freeDisk.filter(_ < MinFreeDisk).map(f => s"the disk has only ${Show.bytes(f)} free"),
     listening.collect {
-      case Listening.No => "the node does not listen for peers"
+      case Listening.No => "the node does not listen for peers, so none can dial it"
       case Listening.Unreachable(address, why) =>
         s"it tells its peers the address $address, $why: hosts on the internet cannot dial it, though it can dial them"
     },
     lines
-      .filter(l => l.errors + l.warnings > 0)
-      .map(l => s"${l.errors} ERROR and ${l.warnings} WARN lines in the last hour: see mcp_recent_logs")
+      .filter(_.warnings > 0)
+      .map(l => s"${l.warnings} distinct WARN lines in the last hour: see mcp_recent_logs")
   ).flatten
 
   /** What was not judged, and why the rest does not stand for all. */
@@ -79,10 +89,13 @@ final case class NodeVerdict(
 
   def text: String =
     val thresholds = s"  Checked For: a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
-      "median of the heads its peers claim (neither while it syncs); fewer peers than the configured minimum" +
-      s"${minPeers.fold("")(n => s" ($n)")}; less than ${Show.bytes(MinFreeDisk)} of free disk; an address for peers " +
-      s"that hosts on the internet cannot reach; WARN and ERROR lines in the last hour${lines.fold("")(_.caveat)}"
+      s"median of the heads its peers claim (neither while it syncs); fewer than $FewPeers peers; less than " +
+      s"${Show.bytes(MinFreeDisk)} of free disk; ERROR lines in the last hour. Only noted, and still healthy: fewer " +
+      s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; an address for peers that hosts on the " +
+      s"internet cannot reach; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
+      "their numbers count once"
     (s"  Verdict: $headline" :: problems.map(p => s"    - $p") :::
+      Option.when(notes.nonEmpty)("  Notes:").toList ::: notes.map(n => s"    - $n") :::
       Option.when(unknown.nonEmpty)(s"  Not Checked: ${unknown.mkString("; ")}").toList ::: List(thresholds))
       .mkString("\n")
 
@@ -92,6 +105,9 @@ object NodeVerdict:
     */
   val MaxHeadAge: Int = 300
   val MaxBehind: Int = 10
+
+  /** A fixed floor: with fewer peers one or two of them decide what the head is. */
+  val FewPeers: Int = 3
   val MinFreeDisk: Long = 20L << 30
 
   enum Listening:

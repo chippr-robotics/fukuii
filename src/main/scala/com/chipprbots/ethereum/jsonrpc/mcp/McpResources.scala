@@ -45,7 +45,7 @@ private object SyncJson:
           .map(s => ("current" -> s.current) ~ ("target" -> s.target)))
     case SyncProtocol.Status.SyncDone        => JObject("state" -> JString("synced"))
     case SyncProtocol.Status.NotSyncing      => JObject("state" -> JString("not_syncing"))
-    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> reason)
+    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> McpStratumTools.clean(reason))
 
 private object HeadJson:
   def apply(deps: McpDependencies): JObject =
@@ -84,10 +84,10 @@ object NodeStatusResource
         ("chainId" -> deps.blockchainConfig.chainId.value) ~
         ("networkId" -> deps.blockchainConfig.networkId) ~
         ("sync" -> sync.fold[JValue](_ => JNull, SyncJson(_))) ~
-        ("syncError" -> sync.left.toOption.map(_.getMessage)) ~
+        ("syncError" -> sync.left.toOption.map(McpStratumTools.reason)) ~
         ("connectedPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.handshaked.size))) ~
         ("pendingPeers" -> peers.fold[JValue](_ => JNull, p => JInt(McpNodeReads.pendingCount(p)))) ~
-        ("peersError" -> peers.left.toOption.map(_.getMessage)) ~
+        ("peersError" -> peers.left.toOption.map(McpStratumTools.reason)) ~
         HeadJson(deps)
     }
 
@@ -153,7 +153,7 @@ object ConnectedPeersResource
         ("limits" -> limits) ~
         ("listening" -> network.bound) ~
         ("toldToPeers" -> network.listening.flatMap(PeerNetwork.where)) ~
-        ("discovery" -> network.discovery.flatMap(PeerNetwork.where)) ~
+        ("discovery" -> network.discoveryBound) ~
         ("connected" -> view.connected.map(json)) ~
         ("pending" -> view.pending.map(json))
     }

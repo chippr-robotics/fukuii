@@ -408,10 +408,13 @@ private[mcp] object RuntimeLines:
         case Left(e) => s"\n  DAG Files: unavailable (${reason(e)})"
       def amount(n: Option[Long]) = n.fold("not told by this system")(Show.bytes)
       // cleaned as a log line is: why a library did not load can name its path
-      val crypto = deps.facts.crypto().map(c => s"\n  Crypto: ${LogText.clean(c)}").mkString
+      val crypto = deps.facts
+        .crypto()
+        .map(c => s"\n  Crypto: ${LogText.clean(McpStratumTools.clean(c, LogText.MaxChars))}")
+        .mkString
       val listeners = deps.facts.transports()
       // these tools reach other hosts: they are not told where the other listeners are, nor what those serve
-      val remote = listeners.exists(t => t.servesMcp && !t.loopback)
+      val remote = deps.facts.servedBeyondHost
       val transports = listeners.map(t => s"\n  ${if remote then outline(t) else transport(t)}").mkString
       s"""  Started: ${Show.time(started)} (up ${Show.span(Duration.ofMillis(runtime.getUptime))})
         |  Java: ${Runtime.version()}
@@ -421,7 +424,7 @@ private[mcp] object RuntimeLines:
         |  Disk: $space""".stripMargin + size + dag + crypto + transports
 
   private def reason(e: Throwable): String = e match
-    case known: McpToolError => known.getMessage
+    case known: McpToolError => McpStratumTools.reason(known)
     case _                   => "it could not be read"
 
   private def outline(t: TransportFacts): String =

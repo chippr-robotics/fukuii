@@ -1,6 +1,8 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 
 import org.apache.pekko.util.ByteString
@@ -76,15 +78,15 @@ object NodeStatusTool:
       disk <- deps.facts.disk.attempt
       answer <- IO.blocking {
         val syncLines = sync match
-          case Left(e) => s"  Sync State: unavailable (${e.getMessage})"
+          case Left(e) => s"  Sync State: unavailable (${McpStratumTools.reason(e)})"
           case Right(SyncProtocol.Status.Syncing(start, blocks, _)) =>
             s"  Sync State: Syncing (from block $start)\n" +
               s"  Sync Progress: ${SyncStatusTool.progress(blocks)}"
           case Right(SyncProtocol.Status.SyncDone)        => "  Sync State: Synced"
           case Right(SyncProtocol.Status.NotSyncing)      => s"  Sync State: ${SyncStatusTool.NotSyncing}"
-          case Right(SyncProtocol.Status.Stopped(reason)) => s"  Sync State: Stopped ($reason)"
+          case Right(SyncProtocol.Status.Stopped(reason)) => s"  Sync State: Stopped (${McpStratumTools.clean(reason)})"
         val peerLine = peers match
-          case Left(e) => s"unavailable (${e.getMessage})"
+          case Left(e) => s"unavailable (${McpStratumTools.reason(e)})"
           case Right(p) =>
             s"${p.connected.size} connected, ${p.pending.size} being dialled or in the handshake"
         s"""Node Status:
@@ -200,7 +202,7 @@ object SyncStatusTool:
         case SyncProtocol.Status.SyncDone   => "  State: Synced (following the head)"
         case SyncProtocol.Status.NotSyncing => s"  State: $NotSyncing"
         case SyncProtocol.Status.Stopped(reason) =>
-          s"  State: Stopped until the node is restarted\n  Reason: $reason"
+          s"  State: Stopped until the node is restarted\n  Reason: ${McpStratumTools.clean(reason)}"
       s"Sync Status:\n$lines\n${HeadLines(deps)}"
     }
 
@@ -267,12 +269,16 @@ final private[mcp] case class PeerNetwork(
     listening: Option[ServerStatus],
     discovery: Option[ServerStatus],
     facts: Option[DiscoveryFacts],
-    bind: Option[InetSocketAddress] = None
+    bind: Option[InetSocketAddress] = None,
+    remote: Boolean = false
 ):
-  /** Where the socket is bound, on the port the node reports. */
-  def bound: Option[String] = listening.flatMap(PeerNetwork.address).flatMap { told =>
-    bind.map(b => PeerNetwork.show(b, told.getPort))
-  }
+  /** Where the socket is bound, on the port the node reports; not told to other hosts, as the RPC listeners are not. */
+  def bound: Option[String] =
+    if remote then None
+    else listening.flatMap(PeerNetwork.address).flatMap(told => bind.map(b => PeerNetwork.show(b, told.getPort)))
+
+  /** Where discovery is bound, told as [[bound]] is. */
+  def discoveryBound: Option[String] = if remote then None else discovery.flatMap(PeerNetwork.where)
 
   def verdict: Option[NodeVerdict.Listening] = listening.map { status =>
     PeerNetwork.address(status).fold(NodeVerdict.Listening.No) { told =>
@@ -287,7 +293,9 @@ final private[mcp] case class PeerNetwork(
       PeerNetwork.address(s).fold("Listening for Peers: no") { told =>
         val all = if bind.exists(b => !b.isUnresolved && b.getAddress.isAnyLocalAddress) then " (all addresses)" else ""
         val why = PeerNetwork.unreachable(told).fold("")(w => s" ($w: hosts on the internet cannot dial it)")
-        s"Listening for Peers: on ${bound.fold("an address not known")(b => s"$b$all")}\n" +
+        val where =
+          if remote then s"yes (${PeerNetwork.NotTold})" else s"on ${bound.fold("an address not known")(_ + all)}"
+        s"Listening for Peers: $where\n" +
           s"Address Told to Peers: ${PeerNetwork.show(told)}$why"
       }
     } ++
@@ -296,14 +304,23 @@ final private[mcp] case class PeerNetwork(
           s", ${f.knownNodes} nodes known, ${f.blacklisted} addresses on the blacklist now (entries expire, so this " +
             "can be fewer than were put on it)"
         )
-        s"Discovery: ${PeerNetwork.where(s).fold("off")(a => s"on at $a")}$found"
+        val on = PeerNetwork.where(s).fold("off")(a => if remote then "on" else s"on at $a")
+        s"Discovery: $on$found"
       }
 
 private[mcp] object PeerNetwork:
+  private val NotTold = "where is not told while mcp is served beyond this host"
+
   def apply(deps: McpDependencies): PeerNetwork =
     // the holder is empty until the node has its key
     val status = Option(deps.nodeStatusHolder).flatMap(holder => Option(holder.get))
-    PeerNetwork(status.map(_.serverStatus), status.map(_.discoveryStatus), deps.facts.discovery(), deps.facts.p2pBind)
+    PeerNetwork(
+      status.map(_.serverStatus),
+      status.map(_.discoveryStatus),
+      deps.facts.discovery(),
+      deps.facts.p2pBind,
+      deps.facts.servedBeyondHost
+    )
 
   def address(status: ServerStatus): Option[InetSocketAddress] = status match
     case ServerStatus.Listening(address) => Some(address)
@@ -325,9 +342,20 @@ private[mcp] object PeerNetwork:
   def unreachable(address: InetSocketAddress): Option[String] = Option(address.getAddress).flatMap { a =>
     if a.isLoopbackAddress then Some("which means this host alone")
     else if a.isAnyLocalAddress then Some("which names no host")
-    else if a.isSiteLocalAddress || a.isLinkLocalAddress then Some("which is of the local network")
+    else if a.isSiteLocalAddress || a.isLinkLocalAddress || isUniqueLocal(a) then Some("which is of the local network")
+    else if isShared(a) then Some("which an internet provider shares among its customers")
     else None
   }
+
+  /** fc00::/7 (RFC 4193), which Java's `isSiteLocalAddress` does not know. */
+  private def isUniqueLocal(a: InetAddress): Boolean = a match
+    case v6: Inet6Address => (v6.getAddress.apply(0) & 0xfe) == 0xfc
+    case _                => false
+
+  /** 100.64.0.0/10 (RFC 6598), behind a provider's NAT. */
+  private def isShared(a: InetAddress): Boolean = a match
+    case v4: Inet4Address => (v4.getAddress.apply(0) & 0xff) == 100 && (v4.getAddress.apply(1) & 0xc0) == 64
+    case _                => false
 
 object GetChainConfigTool:
   val name = "get_chain_config"
@@ -434,7 +462,7 @@ object GetBlockTool:
           |  State Root: ${McpNodeReads.hex(h.stateRoot.value)}
           |  Extra Data: ${McpNodeReads.hex(h.extraData)}
           |  Transactions: $transactions""".stripMargin
-      case None => s"Block not found: $blockArg"
+      case None => s"Block not found: ${McpStratumTools.clean(blockArg, 80)}"
   }
 
 object GetTransactionTool:
@@ -508,7 +536,7 @@ object GetTransactionTool:
             .fold(absent)(p =>
               s"Transaction Pending (in this node's pool, in no block yet):\n  ${GetTxPoolTool.line(p)}"
             )
-        case Left(e) => s"$absent. It is in no block here; its pool could not be read (${e.getMessage})"
+        case Left(e) => s"$absent. It is in no block here; its pool could not be read (${McpStratumTools.reason(e)})"
       }
 
 object GetAccountTool:

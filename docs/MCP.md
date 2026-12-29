@@ -159,18 +159,25 @@ a transaction.
   check shares is not shown, but its file is counted in `mcp_node_info`.
 - **Peers.** Closed connections by reason cover the last one to two minutes, failed dials the current minute.
 - **A failed transaction.** The node stores no reason for a failure, so `get_transaction` runs the transaction again on
-  the state it ran on, as `debug_traceTransaction` does, and says what ended it: out of gas, a revert with its reason,
-  or an invalid operation; and the last call inside it that failed. One replay runs at a time, its caller waits at most
-  10 s, and none runs that would spend more than 100 million gas, the block's transactions before it included. Where the
-  state is no longer held (a node that is not an archive goes back 1,024 blocks at most), the role serves no traces, or the
-  replay does not end as the receipt says, the tool says so, and only whether the transaction used all its gas and what
-  the intrinsic gas left of it.
-- **The verdict.** `mcp_node_status` calls a node healthy where its best block is at most 300 s old and at most 10
-  blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has the configured minimum
-  of peers, 20 GiB of free disk and an address hosts on the internet can dial, and logged no WARN or ERROR line in the
-  last hour. What could not be read is listed as not checked.
+  the state it ran on, after the block's transactions before it, all as block import ran them, and says what ended it:
+  out of gas, a revert with its reason, a new contract's address that is taken, or an invalid operation. It names the
+  last call inside it that failed, and whether the transaction passed that call's revert on; where not, that call need
+  not be why. `debug_traceTransaction` can show another end before Amsterdam and on Ethereum Classic, since it settles
+  no gas between a block's transactions. One replay runs at a time, all of it within 10 s, the wait for its turn to read
+  the state included, and none runs that would spend more than 100 million gas, the block's transactions before it
+  included. A second caller meanwhile is told to ask again. Where the state is no longer held (a node that is not an
+  archive goes back 1,024 blocks at most), the role serves no traces, or the replay does not end with the receipt's
+  status and gas, the tool says so, and only whether the transaction used all its gas and what the intrinsic gas left of
+  it (from Amsterdam more is charged before any code runs, so that is not said).
+- **Access list.** `get_transaction` shows five entries and authorizations and how many more there are. `access_list`
+  shows up to 500 lines, one for each entry and each key, and up to 100 authorizations.
+- **The verdict.** `mcp_node_status` calls a node healthy where sync has not stopped, its best block is at most 300 s
+  old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
+  least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
+  healthy: fewer peers than the configured minimum, an address hosts on the internet cannot dial or no listener, and
+  WARN lines. Lines that differ only in their numbers count once. What could not be read is listed as not checked.
 - **Address.** The socket's bind address and the address told to peers are shown apart. The second is judged by its
-  range alone (loopback, local network): nothing is probed.
+  range alone (loopback, local network, `fc00::/7`, and `100.64.0.0/10` behind a provider's NAT): nothing is probed.
 - **Blacklist.** `mcp_peer_list` shows how many addresses were put on it in the last one to two minutes, and how many
   are on it now. Entries expire, so the second can be the smaller.
 
@@ -245,7 +252,8 @@ flight: nothing was sent"), so a client that retries cannot queue a duplicate. `
 idempotent.
 
 Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
-Text from a miner, the config or the caller is shown with control characters as `?` and long fields cut.
+Text from a miner, the config or the caller is shown without control characters and characters that are not drawn, and
+long fields are cut. A miner write takes a pool's URL and user as `stratum_miner` showed them.
 
 ## Resources
 
@@ -321,7 +329,8 @@ directory, the IPC socket's path, the JWT secret and its path, the node's key, J
 environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.
 
 Where a listener that serves `mcp` is not on loopback, `mcp_node_info` shows of each listener only its state and whether
-other hosts reach it: no address, port or namespace.
+other hosts reach it: no address, port or namespace. `mcp_peer_list` and `fukuii://peers/connected` then leave out the
+addresses the peer-to-peer and discovery sockets are bound to; the address told to peers is shown.
 
 - **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
   `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs
@@ -334,10 +343,11 @@ other hosts reach it: no address, port or namespace.
 - **Rate limit.** `fukuii.network.rpc.http.rate-limit` (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve `mcp` on IPC or on a
   listener without it.
-- **Text from others.** Peer client names, miner names, block extra data, log messages, and what a contract returns, logs or
-  reverts with come from other parties. The server shows
-  control characters as `?` and cuts long fields, but the text still reaches the model: do not give an agent that reads
-  it unattended access to anything destructive.
+- **Text from others.** Peer client names, miner names, block extra data, log messages, and what a contract returns,
+  logs or reverts with come from other parties. The server puts each on one line, takes out escape sequences and
+  characters that are not drawn (control, bidirectional, zero-width and tag characters, variation selectors) and cuts
+  long fields, but the text still reaches the model: do not give an agent that reads it unattended access to anything
+  destructive.
 
 ## Source
 
