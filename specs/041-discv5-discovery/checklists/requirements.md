@@ -9,4 +9,4 @@
 - [x] Success criteria have numbers
 - [x] Edge cases and out-of-scope items are listed
 - [x] ETC behaviour is covered
-- [ ] The open questions are answered
+- [x] The open questions are answered

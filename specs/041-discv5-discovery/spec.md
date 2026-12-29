@@ -1,10 +1,10 @@
 # Feature Specification: Find Peers and Be Found over discv5
 
-**Feature Branch**: one branch per slice (plan.md, to be written)
+**Feature Branch**: one branch per slice ([plan.md](./plan.md))
 
 **Created**: 2026-12-29
 
-**Status**: Draft (2026-12-29). Release and ETC scope decided; the plan and one question about the existing code remain.
+**Status**: Planned (2026-12-29). Plan and tasks written: the wire layer stays, the responder is repaired, the unused lookup service is rewritten; no code yet.
 
 **Input**: The maintainer, 2026-12-29: "we need to add a spec and ensure we are able to use the latest discv5 protocol if this is what el clients are expected to support". Backlog item B-1278.
 
@@ -168,7 +168,7 @@ All five ship together in the next release. The order is the order of work.
 
 ## Open questions
 
-1. **Existing service or new.** Whether the unused lookup service is sound enough to wire in is for the plan, after a review of its code.
+1. **Existing service or new. Answered (2026-12-29, [plan.md](./plan.md)).** Keep the packet, session and message code: it passes the published v5.1 vectors. Repair the responder in place. Rewrite the unused lookup service and its network layer: they cannot complete a handshake, address peers by the wrong id and never fill their table.
 
 To find out during the work, without holding it up: which other ETC clients and ETC bootnode operators speak discv5 v5.1. core-geth has an option, off by default, whose comments describe an older version. Until there are others, fukuii nodes are the ones an ETC node can be sure to find over discv5.
 
