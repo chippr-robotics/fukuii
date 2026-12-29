@@ -15,12 +15,12 @@ Paths: `ROOT` = `src/main/scala/com/chipprbots/ethereum/network/discovery/`; `SD
 
 ## Phase 1: Slice S1 — see it and stop dropping bootnodes (User Stories 1 and 3) 🎯 first PR
 
-- [ ] T001 [US1] `Node.Address` with an optional TCP port; `fromEnr` keeps a record without `tcp`, takes IPv4 first and never mixes `ip` with `udp6` (FR-005) in SD/Node.scala; every caller that dials handles "no port"
-- [ ] T002 [US1] `validateEnr` keeps a discovery-only node in the table and in lookups in SD/v4/DiscoveryService.scala; such a node never leaves through `getNodes` or `getRandomNodes` to the dialler. Spec: a bootnode without `tcp` enrols, answers, is never offered (FR-005)
-- [ ] T003 [P] [US4] The DNS fork filter reads a list-valued `eth` in ROOT/DnsDiscovery.scala; `DnsDiscoveryEnrSpec` with a real signed record, one foreign and one compatible fork id
-- [ ] T004 [P] [US1] LAN addresses do not count towards the /24 limits in SD/v4/KBucketsWithSubnetLimits.scala, as in go-ethereum
-- [ ] T005 [P] [US3] `DiscoveryMetrics` and the log lines of plan D9 for v4, with a protocol tag that v5 uses later (FR-009) in ROOT/DiscoveryMetrics.scala and PeerDiscoveryManager.scala; the 60 s warning tested with a manual clock
-- [ ] T006 [US3] Changelog; `formatCheck`; PR; `prism` review
+- [x] T001 [US1] `Node.Address` with an optional TCP port; `fromEnr` keeps a record without `tcp`, takes IPv4 first and never mixes `ip` with `udp6` (FR-005) in SD/Node.scala; every caller that dials handles "no port"
+- [x] T002 [US1] `validateEnr` keeps a discovery-only node in the table and in lookups in SD/v4/DiscoveryService.scala; such a node never leaves through `getNodes` or `getRandomNodes` to the dialler. Spec: a bootnode without `tcp` enrols, answers, is never offered (FR-005)
+- [x] T003 [P] [US4] The DNS fork filter reads a list-valued `eth` in ROOT/DnsDiscovery.scala; `DnsDiscoveryEnrSpec` with a real signed record, one foreign and one compatible fork id
+- [x] T004 [P] [US1] LAN addresses do not count towards the /24 limits in SD/v4/KBucketsWithSubnetLimits.scala, as in go-ethereum
+- [x] T005 [P] [US3] `DiscoveryMetrics` and the log lines of plan D9 for v4, with a protocol tag that v5 uses later (FR-009) in ROOT/DiscoveryMetrics.scala and PeerDiscoveryManager.scala; the 60 s warning tested with a manual clock
+- [x] T006 [US3] Changelog; `formatCheck`; PR; `prism` review
 - [ ] T006a [US1] The acceptance runs below, recorded with date and build: devnet-1, hive discv4, Mordor beside the previous release
 
 **Acceptance**: on devnet-1 as a second node, the log shows both published bootnodes in use and not dropped, or names them in the
@@ -30,11 +30,11 @@ warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers af
 
 ### First PR: the responder
 
-- [ ] T007 [P] [US1] The published vectors with real keys: id signature, AES-GCM, and both handshake packets down to the message (FR-011) in SessionSpec and PacketSpec (`Secp256k1SigAlg` lives in the root, so the signature cases go in V5RLPCodecsSpec's tree). `MockSigAlg` leaves the v5 specs
-- [ ] T008 [P] [US1] Wire repairs: `NodeId` as an opaque 32-byte type; unsigned 64-bit sequence numbers; a FINDNODE distance above 256 is skipped, not fatal; comments point to `ethereum/network-specs` and name the version read (FR-011) in SD/v5/Packet.scala, Payload.scala, ROOT/codecs/V5RLPCodecs.scala
-- [ ] T009 [US1] `SessionStore`: 1,024 sessions, least recently used; atomic counter nonces; challenges of 1 s with a hard cap (plan D2, D3) in SD/v5/SessionStore.scala. Spec on an injected clock, and one with two threads: one replaces sessions, one takes nonces; no nonce repeats under a key, no cap is passed
-- [ ] T010 [US1] The responder on `SessionStore`: challenge for every unreadable packet, repeat an open challenge, checked records in handshakes, session stored after decryption, true record sequence, 16 records and distinct distances per answer (plan D3, D4) in SD/v5/Discv5SyncResponder.scala; Discv5SyncResponderSpec: a peer that restarts recovers in one exchange; each refusal
-- [ ] T011 [US1] Limits per source prefix and in total; over a limit the packet is dropped and counted, never passed to v4 (plan D4, Q4). Spec: a flood from one prefix leaves another served; the state stays within its caps
+- [x] T007 [P] [US1] The published vectors with real keys: id signature, AES-GCM, and both handshake packets down to the message (FR-011) in SessionSpec and PacketSpec (`Secp256k1SigAlg` lives in the root, so the signature cases go in V5RLPCodecsSpec's tree). `MockSigAlg` leaves the v5 specs
+- [x] T008 [P] [US1] Wire repairs: `NodeId` as an opaque 32-byte type; unsigned 64-bit sequence numbers; a FINDNODE distance above 256 is skipped, not fatal; comments point to `ethereum/network-specs` and name the version read (FR-011) in SD/v5/Packet.scala, Payload.scala, ROOT/codecs/V5RLPCodecs.scala
+- [x] T009 [US1] `SessionStore`: 1,024 sessions, least recently used; atomic counter nonces; challenges of 1 s with a hard cap (plan D2, D3) in SD/v5/SessionStore.scala. Spec on an injected clock, and one with two threads: one replaces sessions, one takes nonces; no nonce repeats under a key, no cap is passed
+- [x] T010 [US1] The responder on `SessionStore`: challenge for every unreadable packet, repeat an open challenge, checked records in handshakes, session stored after decryption, true record sequence, 16 records and distinct distances per answer (plan D3, D4) in SD/v5/Discv5SyncResponder.scala; Discv5SyncResponderSpec: a peer that restarts recovers in one exchange; each refusal
+- [x] T011 [US1] Limits per source prefix and in total; over a limit the packet is dropped and counted, never passed to v4 (plan D4, Q4). Spec: a flood from one prefix leaves another served; the state stays within its caps
 - [ ] T012 [US1] hive discv5 11 of 11 and discv4 16 of 16 (SC-004); changelog; PR; `prism` review
 
 ### Second PR: calls

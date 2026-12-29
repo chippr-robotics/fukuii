@@ -213,17 +213,20 @@ a limit. go-ethereum tries v4 first; the order does not change which packets are
 | What | Limit |
 |---|---|
 | Sessions | 1,024 |
-| Open challenges | 1,024, 1 s each |
-| New handshakes and challenges | a token bucket per source prefix (/24, /64) and one in total; prefixes tracked in a map of fixed size |
+| Open challenges | 16,384, 1 s each |
+| Challenges | 50/s, burst 200, for each /24 or /64; a /48 gets four times as much |
+| Handshakes | 20/s, burst 100, counted the same way |
+| Requests | 100/s, burst 400, counted the same way |
 | Answers to our own calls | not limited by the above; matched first |
 | FINDNODE answer | 16 records, distinct distances, packets of at most 1,280 bytes |
 | NODES accepted per call | 5 packets, 16 records per distance asked |
-| Table | 17 × 16 nodes plus 10 replacements per bucket; per /24 2 per bucket, 10 in all; LAN exempt |
+| Table | 17 × 16 nodes plus 10 replacements per bucket; per IPv4 /24 or IPv6 /64 2 per bucket, 10 in all; per /48 4 and 20; per IPv6 /24 50 and 100; LAN exempt |
 | Event queue | bounded; overflow is counted |
 
 A challenge (63 bytes) is never larger than the smallest valid packet that causes it, so it cannot amplify. Everything larger needs a finished
 handshake, which proves the source address. Over a limit, the packet is dropped and counted; it is not passed to v4.
-The numbers for the token buckets are set in T011 so that hive passes.
+There is no limit in total: a stranger could use it up for everyone. The shares sit in 4,096 slots chosen by a keyed
+hash of the prefix, so changing sources does not reset them; two networks in one slot share it.
 
 ### D5. Table and lookups
 
