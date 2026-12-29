@@ -358,6 +358,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       out should startWith("Connected Peers: 2 (1 outbound, 1 inbound)")
       out should include("Not Connected Yet (being dialled or in the handshake): 30")
       out should include("... 10 more")
+      // a peer without a handshake has no id but its address
+      out should include("\n  127.0.0.1:30010 (outbound, connecting)")
+      out should include("\n  p1: 127.0.0.1:30001 (outbound, handshaked)")
       out should include("1 refused for another fork, 0 put on the blacklist")
       out should include("Limits: at least 20 and at most 50 outbound, at most 30 inbound")
       out should include("2 connected, 12 closed (timeout 7, too-many-peers 5), 1 refused for another fork")

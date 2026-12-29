@@ -229,6 +229,12 @@ class DebugTracingService(
             (),
             JsonRpcError.InvalidParams(s"Transaction index $txIndex out of range")
           )
+          // a transaction whose sender does not recover is left out of `stxs`, which moves those after it
+          _ <- Either.cond(
+            stxs(txIndex).tx.hash.value == txHash,
+            (),
+            JsonRpcError.LogicError("the block's transactions could not all be replayed")
+          )
           world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
           result <- run(block, txIndex, stxs(txIndex), world)
         yield result

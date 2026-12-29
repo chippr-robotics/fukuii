@@ -222,7 +222,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val out = new Node(Seq(legacy(Caller, ByteString.empty, 200000) -> (21000 + 21 + 2600 + 100000 + 6))).transaction(0)
     out should include("Failure: the contract reverted without a reason")
     out should include(
-      s"Last Call to Fail Inside It: CALL to $Invalid, at depth 1 with 100000 gas: invalid opcode: INVALID"
+      s"Last Call to Fail Inside It: CALL to $Invalid, at depth 1 with 100000 gas (its caller may have tolerated it): " +
+        "invalid opcode: INVALID"
     )
   }
 
@@ -233,9 +234,28 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val gone = new Node(Seq(invalid -> 50000), stateRoot = Some(ByteString(Array.fill[Byte](32)(7)))).transaction(0)
     gone should include("Failure: not known, since this node no longer holds the state it ran on.")
     gone should include("It used its whole gas limit")
+    // a state too old to hold must not hide that the intrinsic gas took all there was
+    val old = new Node(Seq(shortOfGas -> 81012), stateRoot = Some(ByteString(Array.fill[Byte](32)(7)))).transaction(0)
+    old should include("Of its gas limit 81012, 81012 was the intrinsic gas, which left 0 to run with.")
     val costly = legacy(Loop, ByteString.empty, 200000000)
     new Node(Seq(costly -> 200000000)).transaction(0) should include("it takes 200000000 gas to run the block again")
     new Node(Seq(invalid -> 50000)).onReplica should include("not known, since method debug_traceTransaction")
+  }
+
+  it should "show the whole input on request, and the authorizations" taggedAs (UnitTest, RPCTest) in {
+    val input = ByteString(Array.fill[Byte](200)(0xab.toByte))
+    val node = new Node(Seq(legacy(Invalid, input, 50000) -> 50000))
+    node.transaction(0) should include("Input: 200 bytes, 0x" + "ab" * 132 + "... (input=true shows it all)")
+    node.transaction(0, "input" -> JBool(true)) should include("0x" + "ab" * 200 + "\n")
+    val code = SetCodeAuthorization(61, Reverter, 7, 0, 0, 0)
+    val delegating =
+      SetCodeTransaction(61, 0, 1, 1, GasAmount(200000), Some(Invalid), 0, ByteString.empty, Nil, List.fill(6)(code))
+    val signedBy = new Node(Seq(delegating -> 200000))
+    val out = signedBy.transaction(0)
+    out should include("Authorizations: 6\n")
+    out should include(s"a signer that does not count runs the code of $Reverter (nonce 7, chain 61)")
+    out should include("... 1 more")
+    (signedBy.transaction(0, "access_list" -> JBool(true)) should not).include("... 1 more")
   }
 
   "The replay" should "stop a transaction that runs past the deadline" taggedAs (UnitTest, RPCTest) in {

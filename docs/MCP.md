@@ -160,14 +160,15 @@ a transaction.
 - **Peers.** Closed connections by reason cover the last one to two minutes, failed dials the current minute.
 - **A failed transaction.** The node stores no reason for a failure, so `get_transaction` runs the transaction again on
   the state it ran on, as `debug_traceTransaction` does, and says what ended it: out of gas, a revert with its reason,
-  or an invalid operation; and the last call inside it that failed. One replay runs at a time, its caller waits
-  at most 10 s, and none runs that would spend more than 100 million gas, the block's transactions before it included. Where the state is no
-  longer held, the role serves no traces, or the replay does not end as the receipt says, the tool says so, and only
-  whether the transaction used all its gas.
+  or an invalid operation; and the last call inside it that failed. One replay runs at a time, its caller waits at most
+  10 s, and none runs that would spend more than 100 million gas, the block's transactions before it included. Where the
+  state is no longer held (a node that is not an archive goes back 1,024 blocks at most), the role serves no traces, or the
+  replay does not end as the receipt says, the tool says so, and only whether the transaction used all its gas and what
+  the intrinsic gas left of it.
 - **The verdict.** `mcp_node_status` calls a node healthy where its best block is at most 300 s old and at most 10
   blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has the configured minimum
-  of peers, 20 GiB of free disk and an address other hosts can dial, and logged no WARN or ERROR line in the last hour.
-  What could not be read is listed as not checked.
+  of peers, 20 GiB of free disk and an address hosts on the internet can dial, and logged no WARN or ERROR line in the
+  last hour. What could not be read is listed as not checked.
 - **Address.** The socket's bind address and the address told to peers are shown apart. The second is judged by its
   range alone (loopback, local network): nothing is probed.
 - **Blacklist.** `mcp_peer_list` shows how many addresses were put on it in the last one to two minutes, and how many

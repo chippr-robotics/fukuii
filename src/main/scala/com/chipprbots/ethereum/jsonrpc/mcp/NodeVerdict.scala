@@ -33,11 +33,12 @@ final case class NodeVerdict(
     case _                                    => false
   }
 
-  /** What needs attention, the gravest first. */
+  /** What needs attention, the gravest first. `NotSyncing` is not among it: a node that follows the head answers it
+    * while it imports a new block, and one whose peers are all behind it always.
+    */
   val problems: List[String] = List(
-    sync.collect {
-      case SyncProtocol.Status.Stopped(reason) => s"sync stopped until a restart: ${McpStratumTools.clean(reason, 200)}"
-      case SyncProtocol.Status.NotSyncing      => "the node is not syncing"
+    sync.collect { case SyncProtocol.Status.Stopped(reason) =>
+      s"sync stopped until a restart: ${McpStratumTools.clean(reason, 200)}"
     },
     // a node that syncs is behind by right
     headAge.filter(a => !syncing && a > MaxHeadAge).map(a => s"the best block is $a s old"),
@@ -52,7 +53,7 @@ final case class NodeVerdict(
     listening.collect {
       case Listening.No => "the node does not listen for peers"
       case Listening.Unreachable(address, why) =>
-        s"it tells its peers the address $address, $why: other hosts cannot dial it, though it can dial them"
+        s"it tells its peers the address $address, $why: hosts on the internet cannot dial it, though it can dial them"
     },
     lines
       .filter(l => l.errors + l.warnings > 0)
@@ -80,7 +81,7 @@ final case class NodeVerdict(
     val thresholds = s"  Checked For: a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
       "median of the heads its peers claim (neither while it syncs); fewer peers than the configured minimum" +
       s"${minPeers.fold("")(n => s" ($n)")}; less than ${Show.bytes(MinFreeDisk)} of free disk; an address for peers " +
-      s"that other hosts cannot reach; WARN and ERROR lines in the last hour${lines.fold("")(_.caveat)}"
+      s"that hosts on the internet cannot reach; WARN and ERROR lines in the last hour${lines.fold("")(_.caveat)}"
     (s"  Verdict: $headline" :: problems.map(p => s"    - $p") :::
       Option.when(unknown.nonEmpty)(s"  Not Checked: ${unknown.mkString("; ")}").toList ::: List(thresholds))
       .mkString("\n")

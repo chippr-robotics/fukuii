@@ -81,7 +81,7 @@ object NodeStatusTool:
             s"  Sync State: Syncing (from block $start)\n" +
               s"  Sync Progress: ${SyncStatusTool.progress(blocks)}"
           case Right(SyncProtocol.Status.SyncDone)        => "  Sync State: Synced"
-          case Right(SyncProtocol.Status.NotSyncing)      => "  Sync State: Not syncing"
+          case Right(SyncProtocol.Status.NotSyncing)      => s"  Sync State: ${SyncStatusTool.NotSyncing}"
           case Right(SyncProtocol.Status.Stopped(reason)) => s"  Sync State: Stopped ($reason)"
         val peerLine = peers match
           case Left(e) => s"unavailable (${e.getMessage})"
@@ -161,6 +161,8 @@ object SyncStatusTool:
       "downloaded. Once synced: that it follows the head, with the best block and its age. If stopped: the reason"
   )
 
+  val NotSyncing: String = "Not syncing (no peer is known to be ahead, or a new block is just being imported)"
+
   private val NoTarget = "no target yet, waiting for a peer's head"
 
   private def percent(p: SyncProtocol.Status.Progress): String =
@@ -196,7 +198,7 @@ object SyncStatusTool:
             |  Current Block: ${blocks.current}
             |$target${speed(blocks, deps)}$state""".stripMargin
         case SyncProtocol.Status.SyncDone   => "  State: Synced (following the head)"
-        case SyncProtocol.Status.NotSyncing => "  State: Not syncing"
+        case SyncProtocol.Status.NotSyncing => s"  State: $NotSyncing"
         case SyncProtocol.Status.Stopped(reason) =>
           s"  State: Stopped until the node is restarted\n  Reason: $reason"
       s"Sync Status:\n$lines\n${HeadLines(deps)}"
@@ -226,14 +228,17 @@ object PeerListTool:
         List(
           s"Connected Peers: ${view.connected.size} (${view.connected.size - inbound} outbound, $inbound inbound)"
         ) ++
-          listed(view.connected, MaxConnected) ++
+          listed(view.connected, MaxConnected)(p => s"${p.id}: ${p.address}") ++
           List(s"Not Connected Yet (being dialled or in the handshake): ${view.pending.size}") ++
-          listed(view.pending, MaxPending) ++
+          listed(view.pending, MaxPending)(_.address) ++
           limits ++ trouble(deps) ++ PeerNetwork(deps).lines
       sections.mkString("\n")
     }
 
-  private def listed(peers: List[McpNodeReads.PeerView], most: Int): List[String] =
+  /** @param who the peer's id and address; before the handshake its id is made from the address and says no more */
+  private def listed(peers: List[McpNodeReads.PeerView], most: Int)(
+      who: McpNodeReads.PeerView => String
+  ): List[String] =
     val lines = peers.take(most).map { p =>
       val details = List(
         p.client.map(c => s"client $c"),
@@ -241,9 +246,7 @@ object PeerListTool:
         p.snap.map(s => if s then "snap" else "no snap"),
         p.head.map(h => s"head $h")
       ).flatten
-      // before the handshake the address is all the id there is
-      val who = if p.id == p.address then p.id else s"${p.id}: ${p.address}"
-      s"  $who (${(List(p.direction, p.status) ++ details).mkString(", ")})"
+      s"  ${who(p)} (${(List(p.direction, p.status) ++ details).mkString(", ")})"
     }
     lines ++ Option.when(peers.sizeIs > most)(s"  ... ${peers.size - most} more")
 
@@ -283,7 +286,7 @@ final private[mcp] case class PeerNetwork(
     listening.toList.map { s =>
       PeerNetwork.address(s).fold("Listening for Peers: no") { told =>
         val all = if bind.exists(b => !b.isUnresolved && b.getAddress.isAnyLocalAddress) then " (all addresses)" else ""
-        val why = PeerNetwork.unreachable(told).fold("")(w => s" ($w: other hosts cannot dial it)")
+        val why = PeerNetwork.unreachable(told).fold("")(w => s" ($w: hosts on the internet cannot dial it)")
         s"Listening for Peers: on ${bound.fold("an address not known")(b => s"$b$all")}\n" +
           s"Address Told to Peers: ${PeerNetwork.show(told)}$why"
       }

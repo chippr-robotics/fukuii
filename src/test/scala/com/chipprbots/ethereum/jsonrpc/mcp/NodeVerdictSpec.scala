@@ -47,9 +47,13 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
     bad.problems.size shouldBe 6
     bad.text should startWith("  Verdict: needs attention (6)\n    - the best block is 301 s old")
     bad.text should include("3 peers are connected, fewer than the configured minimum of 20")
-    bad.text should include("the address 127.0.0.1:30303, which means this host alone: other hosts cannot dial it")
+    bad.text should include(
+      "the address 127.0.0.1:30303, which means this host alone: hosts on the internet cannot dial it"
+    )
     bad.text should include("1 ERROR and 2 WARN lines in the last hour")
     bad.text should include("logs at level ERROR only, so few warnings are ever logged")
+    // what a healthy node answers while it imports the block after its head
+    good.copy(sync = Some(Status.NotSyncing)).headline shouldBe "healthy"
     good.copy(peers = Some(0)).problems shouldBe List("no peer is connected")
     good.copy(sync = Some(Status.Stopped("disk full"))).problems.head should include("until a restart: disk full")
   }
@@ -84,7 +88,7 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
     val home = network("::", new InetSocketAddress("127.0.0.1", 30303))
     home.lines.mkString("\n") shouldBe
       "Listening for Peers: on [::]:30303 (all addresses)\n" +
-      "Address Told to Peers: 127.0.0.1:30303 (which means this host alone: other hosts cannot dial it)"
+      "Address Told to Peers: 127.0.0.1:30303 (which means this host alone: hosts on the internet cannot dial it)"
     home.verdict shouldBe Some(Listening.Unreachable("127.0.0.1:30303", "which means this host alone"))
     val open = network("0.0.0.0", new InetSocketAddress("8.8.8.8", 30303))
     open.bound shouldBe Some("0.0.0.0:30303")
