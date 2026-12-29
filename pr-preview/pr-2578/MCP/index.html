@@ -6872,7 +6872,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_node_info</code></td>
 <td></td>
-<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces</td>
+<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
 </tr>
 <tr>
 <td><code>mcp_recent_logs</code></td>
@@ -7031,9 +7031,13 @@ a transaction.</p>
   on. Lines of one logger that differ only in their numbers are one line with a count, and its text is the last one's. An
   exception is shown by its class; stack traces are not. The shipped log level is <code>ERROR</code> (<code>logging.logs-level</code>), at which
   most warnings are never logged: the tool says so.</li>
-<li><strong>Redaction.</strong> Before a line is kept, control characters go, what is shaped like a private key (any run of 56 or more
-  hex digits, so hashes too), a token, a password or a URL's credentials is replaced, and the rest is cut to 400
-  characters. This works by shape: it cannot know a secret that looks like an ordinary word.</li>
+<li><strong>Redaction.</strong> It takes out too much rather than too little, before a line is kept. Of a URL the scheme, host and port
+  stay; of a file's path, its last part. What follows a name such as <code>password</code>, <code>token</code>, <code>secret</code> or <code>Authorization</code>
+  goes, and so do a JWT, 12 or more words in a row such as a mnemonic's, 32 or more hex digits (so hashes and ids; an
+  address with its <code>0x</code> stays) and any long run of mixed letters and digits. The rest is cut to 400 characters. This works
+  by shape: it cannot know a secret that looks like an ordinary word.</li>
+<li><strong>Only where <code>mcp</code> is served.</strong> A node on which no enabled transport serves <code>mcp</code>, and no client certificate can be
+  granted it, keeps no log lines and no reorganisations.</li>
 <li><strong>Reorganisations.</strong> The newest 50 since the start, in memory. Import tells of at most
   <code>sync.max-queued-block-number-behind</code> blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
@@ -7236,7 +7240,9 @@ contract calls and log searches for its caller, as <code>eth</code> does, and sh
 <p>It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
 of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. <code>mcp_node_info</code> leaves out the data
 directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
-environment variables. Log messages are redacted by shape only: one can name a file path or an address.</p>
+environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.</p>
+<p>Where a listener that serves <code>mcp</code> is not on loopback, <code>mcp_node_info</code> shows of each listener only its state and whether
+other hosts reach it: no address, port or namespace.</p>
 <ul>
 <li><strong>Bind.</strong> The listener is on <code>localhost</code> by default. A non-loopback listener without TLS refuses to start unless
   <code>allow-insecure-bind = true</code>, and one that serves <code>mcp</code> logs a warning. With <code>miner-writes = true</code>, every start logs
