@@ -38,6 +38,8 @@ import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** The tools an operator's agent works from (B-1279): mining, logs, activity, peers and the process. */
@@ -358,9 +360,14 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
     }
 
     "have a line for every fork the node knows by name" taggedAs (UnitTest, RPCTest) in {
+      // Elysium, a draft, is named only on a chain that schedules it.
+      val elysium =
+        McpTestConfigs.etc.copy(etcForkSchedule = EtcForkSchedule(elysium = Some(ForkActivation.AtBlock(300))))
       val names =
-        Seq(McpTestConfigs.etc, McpTestConfigs.eth).flatMap(MilestoneLog.namedMilestones(_).map(_.name)).distinct
-      names should not be empty
+        Seq(McpTestConfigs.etc, elysium, McpTestConfigs.eth)
+          .flatMap(MilestoneLog.namedMilestones(_).map(_.name))
+          .distinct
+      names should contain("Elysium")
       names.filter(McpForkSummaries.of(_).isEmpty) shouldBe empty
     }
   }

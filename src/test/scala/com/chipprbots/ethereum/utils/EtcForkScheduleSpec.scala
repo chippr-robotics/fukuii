@@ -323,9 +323,15 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
   }
 
   "The shipped chain configs" should {
-    "schedule no Wasp or Stinger activation on any chain (FR-010)" in {
+    "schedule no fork after Spiral on any chain (FR-010), but the elysium-devnet-0 devnet's Elysium" in {
+      // The elysium-devnet-0 branch (B-803) ships its devnet, which schedules Elysium at block 300 and nothing else.
+      // The devnet stays on its branch: no chain of main or staging may schedule any of these forks.
+      val DevnetSchedules = Map(
+        "elysium-devnet-0" -> EtcForkSchedule(elysium = Some(ForkActivation.AtBlock(BigInt(300))))
+      )
+      Config.blockchains.blockchains.keySet should contain allElementsOf DevnetSchedules.keySet
       Config.blockchains.blockchains.foreach { case (name, conf) =>
-        withClue(s"$name: ")(conf.etcForkSchedule shouldBe EtcForkSchedule.Empty)
+        withClue(s"$name: ")(conf.etcForkSchedule shouldBe DevnetSchedules.getOrElse(name, EtcForkSchedule.Empty))
       }
     }
   }

@@ -42,7 +42,8 @@ enum ForkActivation:
     case AtBlock(n)      => s"block $n"
     case AtTimestamp(ts) => s"timestamp ${java.lang.Long.toUnsignedString(ts)}"
 
-/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
+/** The ETC forks after Spiral: Wasp and Stinger by block or timestamp (spec 032 FR-002, B-760), and the draft Elysium
+  * ML-DSA precompiles by block only. Every activation is optional.
   *
   * Wasp is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
   * EIP-3198) and EIP-7702, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924). Stinger is EIP-7623 and
@@ -54,18 +55,22 @@ enum ForkActivation:
   * The gates: Wasp through `EvmConfig.WaspOverlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
   * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Stinger through
   * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.StingerOverlay` (identity until EIP-8141).
+  * Elysium enables only the ML-DSA precompiles (EIP-8355) and does not require either other fork or frame transactions.
   */
 final case class EtcForkSchedule(
     wasp: Option[ForkActivation] = None,
-    stinger: Option[ForkActivation] = None
+    stinger: Option[ForkActivation] = None,
+    elysium: Option[ForkActivation] = None
 ):
   def isEmpty: Boolean = all.isEmpty
 
   /** Every scheduled activation, named by its config prefix. */
   def all: List[(String, ForkActivation)] =
-    List(EtcForkSchedule.WaspKey -> wasp, EtcForkSchedule.StingerKey -> stinger).collect { case (name, Some(a)) =>
-      name -> a
-    }
+    List(
+      EtcForkSchedule.WaspKey -> wasp,
+      EtcForkSchedule.StingerKey -> stinger,
+      EtcForkSchedule.ElysiumKey -> elysium
+    ).collect { case (name, Some(a)) => name -> a }
 
   def blockActivations: List[BigInt] = all.collect { case (_, ForkActivation.AtBlock(n)) => n }
 
@@ -84,14 +89,19 @@ final case class EtcForkSchedule(
   def isStingerActive(number: BigInt, timestamp: Timestamp): Boolean =
     stinger.exists(_.isActive(number, timestamp)) && isWaspActive(number, timestamp)
 
+  /** The draft ML-DSA precompiles are independent of Wasp, Stinger and frame transactions. */
+  def isElysiumActive(number: BigInt, timestamp: Timestamp): Boolean =
+    elysium.exists(_.isActive(number, timestamp))
+
 object EtcForkSchedule:
   val Empty: EtcForkSchedule = EtcForkSchedule()
 
   val WaspKey: String = "wasp"
   val StingerKey: String = "stinger"
+  val ElysiumKey: String = "elysium"
 
-  /** The config prefixes, in the order they are read. Each takes `<prefix>-block-number` or `<prefix>-timestamp`. */
-  val ForkKeys: List[String] = List(WaspKey, StingerKey)
+  /** Config prefixes, in read order. Wasp and Stinger allow block or timestamp; Elysium allows block only. */
+  val ForkKeys: List[String] = List(WaspKey, StingerKey, ElysiumKey)
 
   /** The keys of spec 032's first fork split, retired by B-760 (user decision 2026-12-08): each prefix and the key that
     * replaces it. A conf that still sets one is refused at load, whatever its value, so a schedule written for the old
@@ -147,6 +157,10 @@ object EtcForkSchedule:
 
   private def readSchedule(chainConfig: TypesafeConfig): EtcForkSchedule =
     refuseRetiredKeys(chainConfig)
+    require(
+      !chainConfig.hasPathOrNull(s"$ElysiumKey-timestamp"),
+      s"$ElysiumKey-timestamp is unsupported by this draft; use $ElysiumKey-block-number or remove the key"
+    )
 
     def read(prefix: String): Option[ForkActivation] =
       val blockKey = s"$prefix-block-number"
@@ -162,7 +176,8 @@ object EtcForkSchedule:
           Some(ForkActivation.AtTimestamp(t.toLong)) // values above Long.MaxValue wrap; compared unsigned
         case (None, None) => None
 
-    EtcForkSchedule(read(WaspKey), read(StingerKey))
+    val elysium = readNumber(chainConfig, s"$ElysiumKey-block-number").map(ForkActivation.AtBlock(_))
+    EtcForkSchedule(read(WaspKey), read(StingerKey), elysium)
 
   /** Refuses a conf that sets any of the [[RetiredForkKeys]], on either network type and whatever the value (`null`
     * included: the key's presence means the conf was written for the retired split), naming the key to use instead.
@@ -199,7 +214,8 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 032 FR-003, for the two forks: Stinger requires Wasp.
+  /** The rules of spec 032 FR-003 for Wasp and Stinger (Stinger requires Wasp), plus Elysium's independent, block-only
+    * profile.
     *
     * `genesisTimestamp` is the chain's genesis timestamp where the caller knows it (the genesis loader; the chain conf
     * alone does not carry it). With it, a Stinger timestamp that cannot come after the block that activates Wasp by
@@ -239,6 +255,25 @@ object EtcForkSchedule:
       networkType == NetworkType.ETC,
       s"${schedule.all.map(_._1).mkString(", ")}: ETC forks cannot be scheduled on a network-type = eth chain"
     )
+
+    // The initial Elysium profile follows Core-Geth's block activation. Fork ids fold every block fork before
+    // timestamp forks. An independent, non-genesis Elysium block combined with timestamp forks could therefore hide
+    // an already active timestamp fork behind a future block. Refuse that mix until its ordering is specified.
+    schedule.elysium.foreach {
+      case ForkActivation.AtBlock(n) =>
+        require(n >= 0, s"$ElysiumKey-block-number must not be negative, found $n")
+        require(n <= MaxUint64, s"$ElysiumKey-block-number must fit in a uint64, found $n")
+        require(
+          n != BigInt("1000000000000000000") && n != BigInt(Long.MaxValue),
+          s"$ElysiumKey-block-number must not use a fork-id placeholder, found $n"
+        )
+        require(
+          n == 0 || List(schedule.wasp, schedule.stinger).flatten.forall(_.isBlock),
+          s"$ElysiumKey-block-number above zero cannot be combined with ETC timestamp forks in this draft"
+        )
+      case ForkActivation.AtTimestamp(_) =>
+        throw new IllegalArgumentException(s"$ElysiumKey activates by block number only in this draft")
+    }
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
     // the timestamp fork out of the advertised hash until the block passes, so Stinger by block after Wasp by

@@ -84,7 +84,11 @@ object EthInfoService:
     PrecompiledContracts.BlsPairingAddr -> "BLS12_PAIRING_CHECK",
     PrecompiledContracts.BlsMapG1Addr -> "BLS12_MAP_FP_TO_G1",
     PrecompiledContracts.BlsMapG2Addr -> "BLS12_MAP_FP2_TO_G2",
-    PrecompiledContracts.P256VerifyAddr -> "P256VERIFY"
+    PrecompiledContracts.P256VerifyAddr -> "P256VERIFY",
+    // Elysium (draft, ETC only), under EIP-8355's names.
+    PrecompiledContracts.Mldsa44VerifyAddr -> "VERIFY_MLDSA44",
+    PrecompiledContracts.Mldsa65VerifyAddr -> "VERIFY_MLDSA65",
+    PrecompiledContracts.Mldsa87VerifyAddr -> "VERIFY_MLDSA87"
   )
   case class ConfigResponse(
       current: Option[ForkConfig],

@@ -37,6 +37,7 @@ object McpForkSummaries:
     "Wasp" -> ("transient storage, MCOPY, SELFDESTRUCT limits, EIP-1559 transactions with a base fee of 0, set-code " +
       "transactions (EIP-1153, 5656, 6780, 1559, 7702)"),
     "Stinger" -> "calldata floor price (EIP-7623) and a gas cap on each transaction (EIP-7825)",
+    "Elysium" -> "ML-DSA signature verification precompiles for its three parameter sets (EIP-8355)",
     "Shanghai" -> "validator withdrawals (EIP-4895), PUSH0, warm coinbase, limited and metered initcode",
     "Cancun" -> "blob transactions (EIP-4844), transient storage, MCOPY, SELFDESTRUCT limits, beacon root in the EVM",
     "Prague" -> ("set-code transactions (EIP-7702), BLS12-381 precompiles, requests to the consensus layer, more " +

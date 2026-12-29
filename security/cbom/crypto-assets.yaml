@@ -630,6 +630,79 @@ assets:
       - jca:SecureRandom:new
       - jca:SecureRandom:<dynamic>
 
+  # ---------------------------------------------------------------- ML-DSA
+  - id: ml-dsa-44
+    name: ML-DSA-44
+    description: >-
+      Module-lattice signature verification (FIPS 204, parameter set ML-DSA-44): pure ML-DSA with the empty context.
+      Verification only.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      algorithmFamily: ML-DSA
+      parameterSetIdentifier: "44"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 2
+    oid: 2.16.840.1.101.3.4.3.17
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Precompile 0x12, VERIFY_MLDSA44 (EIP-8355), on an ETC chain that schedules Elysium (draft; no public network).
+    detect:
+      - import:org.bouncycastle.crypto.params.MLDSAParameters
+      - import:org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+      - import:org.bouncycastle.crypto.params.ParametersWithContext
+      - import:org.bouncycastle.crypto.signers.MLDSASigner
+
+  - id: ml-dsa-65
+    name: ML-DSA-65
+    description: >-
+      Module-lattice signature verification (FIPS 204, parameter set ML-DSA-65): pure ML-DSA with the empty context.
+      Verification only.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      algorithmFamily: ML-DSA
+      parameterSetIdentifier: "65"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify]
+      classicalSecurityLevel: 192
+      nistQuantumSecurityLevel: 3
+    oid: 2.16.840.1.101.3.4.3.18
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Precompile 0x13, VERIFY_MLDSA65 (EIP-8355), on an ETC chain that schedules Elysium (draft; no public network).
+    detect:
+      - import:org.bouncycastle.crypto.params.MLDSAParameters
+      - import:org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+      - import:org.bouncycastle.crypto.params.ParametersWithContext
+      - import:org.bouncycastle.crypto.signers.MLDSASigner
+
+  - id: ml-dsa-87
+    name: ML-DSA-87
+    description: >-
+      Module-lattice signature verification (FIPS 204, parameter set ML-DSA-87): pure ML-DSA with the empty context.
+      Verification only.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      algorithmFamily: ML-DSA
+      parameterSetIdentifier: "87"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify]
+      classicalSecurityLevel: 256
+      nistQuantumSecurityLevel: 5
+    oid: 2.16.840.1.101.3.4.3.19
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Precompile 0x14, VERIFY_MLDSA87 (EIP-8355), on an ETC chain that schedules Elysium (draft; no public network).
+    detect:
+      - import:org.bouncycastle.crypto.params.MLDSAParameters
+      - import:org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+      - import:org.bouncycastle.crypto.params.ParametersWithContext
+      - import:org.bouncycastle.crypto.signers.MLDSASigner
+
   # ---------------------------------------------------------------- protocols
   - id: eip-8141-frame-verifiers
     name: EIP-8141 protocol verifiers

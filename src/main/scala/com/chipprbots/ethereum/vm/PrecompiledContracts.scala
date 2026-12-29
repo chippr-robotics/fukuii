@@ -4,6 +4,11 @@ import org.apache.pekko.util.ByteString
 
 import scala.util.Try
 
+import org.bouncycastle.crypto.params.MLDSAParameters
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+import org.bouncycastle.crypto.params.ParametersWithContext
+import org.bouncycastle.crypto.signers.MLDSASigner
+
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.crypto.Secp256r1
 import com.chipprbots.ethereum.crypto.zksnark.BN128.BN128G1
@@ -50,6 +55,11 @@ object PrecompiledContracts:
 
   // EIP-7951: P256VERIFY precompile address
   val P256VerifyAddr: Address = Address(0x100)
+
+  /** Elysium (draft, ETC): the ML-DSA verification precompiles at EIP-8355's addresses. */
+  val Mldsa44VerifyAddr: Address = Address(0x12)
+  val Mldsa65VerifyAddr: Address = Address(0x13)
+  val Mldsa87VerifyAddr: Address = Address(0x14)
 
   val contracts: Map[Address, PrecompiledContract] = Map(
     EcDsaRecAddr -> EllipticCurveRecovery,
@@ -106,6 +116,16 @@ object PrecompiledContracts:
   val waspContracts: Map[Address, PrecompiledContract] = istanbulPhoenixContracts ++ blsContracts ++ Map(
     P256VerifyAddr -> P256Verify
   )
+
+  /** Elysium's set: EIP-8355's three parameter sets, which activate together. */
+  private[ethereum] val mldsaContracts: Map[Address, PrecompiledContract] = Map(
+    Mldsa44VerifyAddr -> Mldsa44Verify,
+    Mldsa65VerifyAddr -> Mldsa65Verify,
+    Mldsa87VerifyAddr -> Mldsa87Verify
+  )
+  private val frontierElysiumContracts: Map[Address, PrecompiledContract] = contracts ++ mldsaContracts
+  private val byzantiumAtlantisElysiumContracts: Map[Address, PrecompiledContract] =
+    byzantiumAtlantisContracts ++ mldsaContracts
 
   /** Checks whether `ProgramContext#recipientAddr` points to a precompiled contract
     */
@@ -219,24 +239,27 @@ object PrecompiledContracts:
     val bits =
       (if evmConfig.eip4844PrecompileEnabled then 1 else 0) |
         (if evmConfig.eip2537Enabled then 2 else 0) |
-        (if evmConfig.eip7951Enabled then 4 else 0)
-    if bits != 0 then forkContracts(bits)
+        (if evmConfig.eip7951Enabled then 4 else 0) |
+        (if evmConfig.mldsaEnabled then 8 else 0)
+    if (bits & 7) != 0 then forkContracts(bits)
     else
       val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockNumber)
       val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockNumber)
-      if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
+      if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then
+        if evmConfig.mldsaEnabled then forkContracts(8) else istanbulPhoenixContracts
       else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then
         // byzantium and atlantis hard fork introduce the same set of precompiled contracts
-        byzantiumAtlantisContracts
+        if evmConfig.mldsaEnabled then byzantiumAtlantisElysiumContracts else byzantiumAtlantisContracts
+      else if evmConfig.mldsaEnabled then frontierElysiumContracts
       else contracts
 
-  /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
-    * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
-    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), Osaka (7); 6 is B-760's Wasp
-    * set, unreached since B-924.
+  /** The precompile set for each combination of the flags [[getContracts]] reads, built once: a CALL asks for the set,
+    * so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951, bit 3
+    * Elysium's ML-DSA precompiles. The combinations every chain conf reaches are the named sets: Cancun (1), Prague
+    * (3), Osaka (7); 6 is B-760's Wasp set, unreached since B-924.
     */
   private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
-    Vector.tabulate(8) {
+    Vector.tabulate(16) {
       case 1 => cancunContracts
       case 3 => pragueContracts
       case 6 => waspContracts
@@ -245,7 +268,8 @@ object PrecompiledContracts:
         istanbulPhoenixContracts ++
           (if (bits & 1) != 0 then Map(KzgPointEvalAddr -> KzgPointEvaluation) else Map.empty) ++
           (if (bits & 2) != 0 then blsContracts else Map.empty) ++
-          (if (bits & 4) != 0 then Map(P256VerifyAddr -> P256Verify) else Map.empty)
+          (if (bits & 4) != 0 then Map(P256VerifyAddr -> P256Verify) else Map.empty) ++
+          (if (bits & 8) != 0 then mldsaContracts else Map.empty)
     }
 
   /** What [[PrecompiledContract.failureReason]] answers for an input that none of go-ethereum's checks rejects.
@@ -286,6 +310,59 @@ object PrecompiledContracts:
       ): (ByteString, Option[ProgramError], BigInt)
 
       frameResult(context, result, gasRemaining, error)
+
+  /** ML-DSA signature verification (FIPS 204), as EIP-8355 defines it: pure ML-DSA with the empty context over
+    * `publicKey || signature || message`, the first two at the parameter set's fixed lengths and the message being
+    * whatever follows, the empty message included. The answer is always a 32-byte boolean: a bad signature and an input
+    * too short to hold the key and the signature are both 0, never an EVM failure. Gas is `baseGas` plus 6 per message
+    * word, charged before any verification work.
+    *
+    * Active on ETC from Elysium (`EvmConfig.mldsaEnabled`); no shipped public network schedules it.
+    */
+  sealed abstract class MldsaVerify(
+      parameters: MLDSAParameters,
+      publicKeyLength: Int,
+      signatureLength: Int,
+      baseGas: Int
+  ) extends PrecompiledContract:
+    private val headerLength = publicKeyLength + signatureLength
+
+    def exec(inputData: ByteString): Option[ByteString] =
+      Some(if inputData.length >= headerLength && verifies(inputData) then MldsaVerify.Valid else MldsaVerify.Invalid)
+
+    /** The key and the signature are always cut at their fixed offsets: Bouncy Castle throws on a key of any other
+      * length (and 1.84 accepted some). With those lengths exact, neither has an encoding Bouncy Castle throws on, so
+      * an exception here is a defect and is not turned into "invalid", which another client might not agree with.
+      */
+    private def verifies(inputData: ByteString): Boolean =
+      val publicKey = new MLDSAPublicKeyParameters(parameters, inputData.take(publicKeyLength).toArray)
+      val signature = inputData.slice(publicKeyLength, headerLength).toArray
+      val message = inputData.drop(headerLength).toArray
+      // A signer is mutable: one per call, never shared between threads.
+      val signer = new MLDSASigner()
+      signer.init(false, new ParametersWithContext(publicKey, Array.emptyByteArray))
+      signer.update(message, 0, message.length)
+      signer.verifySignature(signature)
+
+    def gas(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork): BigInt =
+      val messageLength = (inputData.length - headerLength).max(0)
+      BigInt(baseGas) + 6 * wordsForBytes(messageLength)
+
+    /** Verification never fails the frame, so there is no reason to give. */
+    def failureReason(inputData: ByteString): String = UnexplainedFailure
+
+  private object MldsaVerify:
+    val Invalid: ByteString = ByteString(new Array[Byte](32))
+    val Valid: ByteString = ByteString(new Array[Byte](31)) ++ ByteString(1.toByte)
+
+  /** EIP-8355 VERIFY_MLDSA44, at 0x12. */
+  object Mldsa44Verify extends MldsaVerify(MLDSAParameters.ml_dsa_44, 1312, 2420, baseGas = 6500)
+
+  /** EIP-8355 VERIFY_MLDSA65, at 0x13. */
+  object Mldsa65Verify extends MldsaVerify(MLDSAParameters.ml_dsa_65, 1952, 3309, baseGas = 9000)
+
+  /** EIP-8355 VERIFY_MLDSA87, at 0x14. */
+  object Mldsa87Verify extends MldsaVerify(MLDSAParameters.ml_dsa_87, 2592, 4627, baseGas = 13500)
 
   object EllipticCurveRecovery extends PrecompiledContract:
     private val secp256k1n: BigInt = BigInt(curve.getN)

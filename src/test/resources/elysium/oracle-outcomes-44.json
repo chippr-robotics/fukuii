@@ -1,0 +1,1577 @@
+[
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 1",
+    "inputLength": 3743,
+    "inputSha256": "872ee5f073e71700e7f355e5e086cf380127390a6b5d0cc3e5912f42db4f25ae",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 2",
+    "inputLength": 3743,
+    "inputSha256": "872ee5f073e71700e7f355e5e086cf380127390a6b5d0cc3e5912f42db4f25ae",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 3",
+    "inputLength": 3743,
+    "inputSha256": "208c3140d44f72f270cdba3e7ba609868544a748d2100fc5a3094440869adcd0",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 4",
+    "inputLength": 3743,
+    "inputSha256": "951074908c7d8f1df867f12bd0c8f3937be3d9763e8261873581c4d4112c4f0b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 5",
+    "inputLength": 3743,
+    "inputSha256": "db045d6d4eae3657f9f0dea2cbbfe0b4c2611270f4e9a2c9ab600d0bc7acc676",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 6",
+    "inputLength": 3742,
+    "inputSha256": "d5ef085f579effeee917a5cfd4e28ec37499a37cb7398b526ce1e898da964757",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 7",
+    "inputLength": 3744,
+    "inputSha256": "ae5102e2875583156ed999fe0cf4906a8b9857f809c5f362a532e239d1f775ae",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 8",
+    "inputLength": 3743,
+    "inputSha256": "56d2be7f5895ade316de20f76b4fa7138f8e232fd59fda6ba5faf879ed63b0cd",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 9",
+    "inputLength": 3743,
+    "inputSha256": "28ef47f3bfd8f2bbec446e0e234b1d92e95e66e384dd6156f9215d61af915eae",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 10",
+    "inputLength": 3743,
+    "inputSha256": "89480dd286a301aed146753d2e6e6c6f345bbd31bd82ef398c59fb146070ccb5",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 11",
+    "inputLength": 3743,
+    "inputSha256": "2d0149b55c30749e8a2d5c30e8ec841b5135b43f078a80114911ca8f5770022f",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 12",
+    "inputLength": 3743,
+    "inputSha256": "8d2640c848c9bb65c9397e73c03c54ee6f7b9554e11276b2b61fbc2dc28b0ac4",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 13",
+    "inputLength": 3743,
+    "inputSha256": "128c5c83922c1839efcc2b63d11f87e579e6eaac1386d4cecc336238ac613d25",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 14",
+    "inputLength": 3743,
+    "inputSha256": "707499fb912ed34900646f8a96c7d7ba3fb302d41559b14e1c240c4662d0ff49",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 15",
+    "inputLength": 3764,
+    "inputSha256": "00ef87b996f3f21dc152df331acbf6427b8a2a451c37b28a8799dc6b7cb468e2",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 16",
+    "inputLength": 3764,
+    "inputSha256": "61556dc7aec796bfb47d0fe38d30a85b34db52cb0d1b6665160971db96cb470c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 17",
+    "inputLength": 3764,
+    "inputSha256": "1a5438fdc75d03d7195841fac7bee11bdc0afb4e0968f54326962ae68d53f8f8",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 18",
+    "inputLength": 3764,
+    "inputSha256": "bc8c8f5e7ea4a2b5e8745874995ac016f28824d990bd98e6847d4b34b0818575",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 19",
+    "inputLength": 3764,
+    "inputSha256": "4323b9c0d58b2df4958f2b7aae4e98f29f30655e488def1f6dcda68d5d7d3f15",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 20",
+    "inputLength": 3764,
+    "inputSha256": "bf5ae14dda42ec5870992f57196d02f5c734b68bbb4b4ffa838de2705686ba77",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 21",
+    "inputLength": 3764,
+    "inputSha256": "8ae94d7877786211d82840a163fe4f2888176a6313b669f0f7ee2dbccf4847f0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 22",
+    "inputLength": 3764,
+    "inputSha256": "d2d1beb7805d630cff463b4cbb8e2e1ce23c13a022a0faee67dfdaff2832569e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 23",
+    "inputLength": 3764,
+    "inputSha256": "6e033773fb2c8b250e09aa9f0959b68d6cc5dcfaa08786be8c0252039da81761",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 24",
+    "inputLength": 3764,
+    "inputSha256": "46288a7bd7482056e5210c98dbae96b77eb1fb2cc26a88bd72eca065ecd76fa9",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 25",
+    "inputLength": 3764,
+    "inputSha256": "d476ed877c11d816a52271ad28467fbd71cde9b51976401c748f5aff2502aaa6",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 26",
+    "inputLength": 3764,
+    "inputSha256": "76dcf77366035f0a350e7b8a87f5e05d85af1eb8bad26add20b5780aa252ab22",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 27",
+    "inputLength": 3764,
+    "inputSha256": "2eadfbc4dcbabea8453bab0299b76c46e3414e50a6f72e877fb07d4f6ed2fd08",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 28",
+    "inputLength": 3764,
+    "inputSha256": "59b8e4c19f8ccd7f57ce363bf73908996a47eebee3330711e0c6e4eeae7468fa",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 29",
+    "inputLength": 3764,
+    "inputSha256": "e29731831f095c97ba3c72c5af2b32092f4ece87fea03c8eeb6233456fb67805",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 30",
+    "inputLength": 3764,
+    "inputSha256": "8f36e0df31cc88d575f0d36ca79a8583fff65e164933466387361442d7a877c5",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 31",
+    "inputLength": 3764,
+    "inputSha256": "db3c711da07bc4eb7993dacef5e7c541afa17cd453c7381b7a9a5768f336fe52",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 32",
+    "inputLength": 3764,
+    "inputSha256": "52900546cac5a2c6b46b021cfbf15f1b42c48ed2ab0d0238179a948bbe63e30d",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 33",
+    "inputLength": 3764,
+    "inputSha256": "c3cab491c3c045f086892cfd35fffce218b94e154bc5a9f967742a01e2a4d73f",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 34",
+    "inputLength": 3764,
+    "inputSha256": "527342902eb10c6476efee7b6d3ea160b1dae5a4dc95a0e4004f09133488fcd9",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 35",
+    "inputLength": 3764,
+    "inputSha256": "4fdb9375c3db7da97aa4860b48c0046da9aa485fde0c9580e8f05c9388b957ae",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 36",
+    "inputLength": 3764,
+    "inputSha256": "69237a544be605c36e79def223938d1609064086603251b123c01442c9fa4e8d",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 37",
+    "inputLength": 3764,
+    "inputSha256": "f9c2ead91a165498cb7efdba1f81ddc1dbc688d1065cc9a91b1e3924776ea529",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 38",
+    "inputLength": 3764,
+    "inputSha256": "83fc278393ecdb3b59115aad24e61cc4e802f11b3f879e0cc23c9823e023e4d0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 39",
+    "inputLength": 3764,
+    "inputSha256": "d6b85a4d30b8a0794a2fdca780780c5456c869f9906e73f90b3d0c79d39e6b76",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 40",
+    "inputLength": 3764,
+    "inputSha256": "a2cd631b7d6fef4ca91b854e221e1afb1ce7dd567e38236f07880760736c8ad3",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 41",
+    "inputLength": 3764,
+    "inputSha256": "83482b826db17cbb223dde786814b2e72dc9e69bb265ffb536497cc99e406639",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 42",
+    "inputLength": 3764,
+    "inputSha256": "44189af9676d3ca1d25ad497f0790808c1f4d026f2b8b6fcaaa7eef24b86778b",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 43",
+    "inputLength": 3764,
+    "inputSha256": "15cb63076a96e66666c3bd45baee427300cf167b7dfd2c0e13c6cfa6e0700c46",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 44",
+    "inputLength": 3764,
+    "inputSha256": "53d06940fe6e751d777dcd1ccdb55086c61c5a6525f04a81deb3494c9eabeefc",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 45",
+    "inputLength": 3764,
+    "inputSha256": "140a963774505fb1587a3a79933b4c4ef062b3c8c4f399d7256c869752bc6221",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 46",
+    "inputLength": 3764,
+    "inputSha256": "299ce281dfe4bf9ebaa361b15bfe6ee1e932d3ccb6d3acb90715f6bf16eff7f4",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 47",
+    "inputLength": 3764,
+    "inputSha256": "6c52db98fa0a46d39a58df151c6fba54cd739ff76294ab42fd8c6c17df49a214",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 48",
+    "inputLength": 3764,
+    "inputSha256": "6221813a1cfd7ff569207bc32039f7b7e034c193841ae1b19f81b86c75e362ec",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 49",
+    "inputLength": 3764,
+    "inputSha256": "4954a10c2d760a588875e950ccc327faad3b9de3c81f84863d0443e46f6c9082",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 50",
+    "inputLength": 3764,
+    "inputSha256": "123b79b17458ebe997a893b56e049c1cb58b8a687c6780548150b586651b473e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 51",
+    "inputLength": 3764,
+    "inputSha256": "4344e1a59f263a2c17fe7f46d1b69555a6e1cc09d08cab25445d84babf7caaf0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 52",
+    "inputLength": 3764,
+    "inputSha256": "0e0f0ff0d7d831b224ab57286ead68c08012883d71ebb564567e97781f2b2344",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 53",
+    "inputLength": 3764,
+    "inputSha256": "5887fc2de996ccc66ec5391c18c43496b95744ccd464fd4a55406cb1b0ce6370",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 54",
+    "inputLength": 3764,
+    "inputSha256": "8ae94d7877786211d82840a163fe4f2888176a6313b669f0f7ee2dbccf4847f0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 55",
+    "inputLength": 3764,
+    "inputSha256": "b32201edeeabf1bd4134992cfc42f38059b842455a0ccc092af94c21da42bbd6",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 56",
+    "inputLength": 3764,
+    "inputSha256": "a46e6e1b5154f939dc8588f6d9b6e6eee992f3e5e381e6df11c39d06c2a7c018",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 57",
+    "inputLength": 3764,
+    "inputSha256": "1f17819d05c0d6fcb20e97d18cdd8b38d19cd26b8b61a02955640962d3388b84",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 58",
+    "inputLength": 3764,
+    "inputSha256": "09aa0c0b91db2f32f895133447549cbfaa89aed24f623642ad53e82062800ed0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 59",
+    "inputLength": 3764,
+    "inputSha256": "167b4aec0baa60b2d3c00a4018787b5ae7efed05b0bfe567b9a66c9e237fc6c0",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 60",
+    "inputLength": 3764,
+    "inputSha256": "06eae839a13765246fedb0fd496b6b040560fc3c62613472cfe3f34d53034c76",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 61",
+    "inputLength": 3764,
+    "inputSha256": "8dc688b6169445c46b65ba50c1c9cce201f71a3506201024de9574d51197ba30",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 62",
+    "inputLength": 3764,
+    "inputSha256": "abd383a012b009756f807270a77ccbb339e8feb5f3e09825eb73c9d7184a5abb",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 63",
+    "inputLength": 3764,
+    "inputSha256": "c8bace6003af073cc756dcee59671c13e5f6fa881d39e021625e6e9d4ecf9bfc",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 64",
+    "inputLength": 3742,
+    "inputSha256": "e92cf637672440b969a840164274cf349f026af08cd69a4c56fe135c99a36f81",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 65",
+    "inputLength": 3744,
+    "inputSha256": "46ab9b0d486aa094c7553064b41c2e16d293f69426c4070bdad5dae35369eb56",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 66",
+    "inputLength": 3743,
+    "inputSha256": "6a04ba9d0e3a0de42c84eba215cca0d94d4cbe01167807661ee2bc7e5b684696",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 67",
+    "inputLength": 3743,
+    "inputSha256": "2a2b65b8352bc0b03132c832a109e5964f84cbdde8ab41de9d98bb93eaccd004",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 68",
+    "inputLength": 3743,
+    "inputSha256": "20bc1c587b5b33f89421a412298e520454eb05b3cd94970863df398d0f62d347",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 69",
+    "inputLength": 3743,
+    "inputSha256": "fc92946d6d77af7c9345733ce611ede3325dc775c1d1d0064031d284093cae0e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 70",
+    "inputLength": 3743,
+    "inputSha256": "fc92946d6d77af7c9345733ce611ede3325dc775c1d1d0064031d284093cae0e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 71",
+    "inputLength": 3743,
+    "inputSha256": "fc92946d6d77af7c9345733ce611ede3325dc775c1d1d0064031d284093cae0e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 72",
+    "inputLength": 3743,
+    "inputSha256": "a4d96329c9daf3bf5eaf9140374f1063c3b0b4ab075c346816dd628a2979741a",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 73",
+    "inputLength": 3743,
+    "inputSha256": "877b8f50e8a0a435969bf0fa6d2245395e615bc857ba903660010e3c7746b535",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 74",
+    "inputLength": 3743,
+    "inputSha256": "14669bb53b1cc0585429cb36a15906bb7b6e422cb2a5628cb7ceab0cd81b0dac",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 75",
+    "inputLength": 3743,
+    "inputSha256": "1b2044b3c4039aa39ffebeed147f62f47b7f3bc4f276f61f3d53f0247d7d7cf6",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 76",
+    "inputLength": 3743,
+    "inputSha256": "6e8624bc5b9dc9e2edb2446bc03849f8c566fcdcf756660f3bf1f3508ac6f42d",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 77",
+    "inputLength": 3743,
+    "inputSha256": "d4cef308cf5a6c1e7ce79eaa4ee9ee3c02de629b2a53afd096f273f557ea1c6c",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 78",
+    "inputLength": 3743,
+    "inputSha256": "4a12a501ffb3473e06aa795d77c5b9ea45f4731d8c0a36b566df23cbc8748cc8",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 79",
+    "inputLength": 3764,
+    "inputSha256": "c02f5ef2deb50ae540b7804c4eb0a5efae462c13efdd58e055aa145cf9b7582b",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 80",
+    "inputLength": 3764,
+    "inputSha256": "69b0afcb55db8248fcb869e8e3454c817568d0f0f5e63c7a092faa8ada7d4f27",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 81",
+    "inputLength": 3779,
+    "inputSha256": "dcb6c576735523dad29ca9d74242a7d56306041b9cbc32329322cdb7207e64c9",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 82",
+    "inputLength": 3779,
+    "inputSha256": "048fb7cc3d791c3f318c9be3931b0d312257c20f940b89b0d583ffca9b132394",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 83",
+    "inputLength": 3779,
+    "inputSha256": "0081b085d9c66076532b59a79407b114b19509178a2425940e354f4a7b0f18b8",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 84",
+    "inputLength": 3779,
+    "inputSha256": "a6b90091e9edeacf73e622a5062cc7bed4a53a8994775922306d05a7b0662cd3",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 85",
+    "inputLength": 3779,
+    "inputSha256": "e1269b083bcc8b34f2eb45b91afc3cc9cb5df99034acdbda94335778c92b43c8",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 86",
+    "inputLength": 3779,
+    "inputSha256": "8ecb59f015f19a9f33197e2baa93eb60b269d0f6addd7dbe45b91ed0017f6978",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 87",
+    "inputLength": 3779,
+    "inputSha256": "6b4aa03eb18aa7558423f880b887a8423385f8d337299bf05eb28ab102b3594f",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 88",
+    "inputLength": 3779,
+    "inputSha256": "41c111ef64f32d09c0d304ebef4f1e8aa5f713df154eeb14f5864458e38f493b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 89",
+    "inputLength": 3779,
+    "inputSha256": "7dadb8062727da22e27a243f37738ede6ac3724e7df34fe25d468a3263eefb0d",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 90",
+    "inputLength": 3779,
+    "inputSha256": "9a136bb5efc2db7cb3b74c78208f00e76cd3bb8ed5e7be2d314089ec59edcf83",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 91",
+    "inputLength": 3779,
+    "inputSha256": "dc354842d8c6422542779d268b8e3767b7f517ab6759d57307279f88fda32f6c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 92",
+    "inputLength": 3779,
+    "inputSha256": "e79073c66eec190f888448901b89cd7ea1e878d42c4c45af7a3d643e4f5f9a4e",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 93",
+    "inputLength": 3779,
+    "inputSha256": "e1a74942ac08d23da4282ad6cfa65c241a0a134f230cedaad8b3e8192d53cebd",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 94",
+    "inputLength": 3779,
+    "inputSha256": "c20dfc8c596899300f86dbb9f8001c69c979d099effe96507165d360cc49a5b2",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 95",
+    "inputLength": 3779,
+    "inputSha256": "20c9271497b10cc96a3824b6e33cf519e314420e82ee65bc7f502303667b307e",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 96",
+    "inputLength": 3779,
+    "inputSha256": "b98097795e2bd7e99f3ef754e81ee7b1482915a78827e4c0486d62bb472e5c3c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 97",
+    "inputLength": 3779,
+    "inputSha256": "30273ad014ee148a657210f5995c1588a05f954986573fe9656122e785f6099f",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 98",
+    "inputLength": 3779,
+    "inputSha256": "6ae1b6cfdd25e4daa86f55827c3dd04e189511158fd2e43209fff912b73d3ce9",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 99",
+    "inputLength": 3779,
+    "inputSha256": "d7e3148f70cbb3a40a29634973a47b2f536d053bb873606f5623a81ae45d875d",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 100",
+    "inputLength": 3779,
+    "inputSha256": "6f7bca54e9c62097320b9d542da7098d92aa6746ff29f6d19980103f7181477d",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 101",
+    "inputLength": 3779,
+    "inputSha256": "5b9b78848cb71a46dfa181d49c944de3e149593048ae74643e3cdc61f86a15fb",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 102",
+    "inputLength": 3779,
+    "inputSha256": "efa2d2c03178796b789bc061d7e3d18e27afd258356f6873d57fbe83b9a043cd",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 103",
+    "inputLength": 3779,
+    "inputSha256": "25911f35deebad63f3cb4919cfe12d8b08104957c59098ca110fa207995b3136",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 104",
+    "inputLength": 3779,
+    "inputSha256": "98d02736bf487f1852dc1758adba38b5f77bb67f562eca4caed6363905b36202",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 105",
+    "inputLength": 3779,
+    "inputSha256": "956c14b8e06be491da7f0b3ae67bdb5e4651e57d1ec5581c469689f227a723bf",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 106",
+    "inputLength": 3779,
+    "inputSha256": "74bcd50bfc4c119f5d85d86749ee76e8b9655fa6def4b44dbecb7bfcb26ef8a0",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 107",
+    "inputLength": 3779,
+    "inputSha256": "3e33eac77773d404b9d2485f968ee47c49ba12aa39d13cee3c94f51b0d91f12e",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 108",
+    "inputLength": 3779,
+    "inputSha256": "4053043f1e6a32ebdb9c9541352e2aee494a1b5e760f4947234b27434aaa1093",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 109",
+    "inputLength": 3779,
+    "inputSha256": "370537c43180cae21c3b3ededb3fc80aace804f85ccfb8938516c2b20613f899",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 110",
+    "inputLength": 3779,
+    "inputSha256": "86e70d39a4d64739e54e544dc16508112b687a58fdc38e0abf47aa61250bd463",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 111",
+    "inputLength": 3779,
+    "inputSha256": "4207b791600dd38c8d4052b7a82d8a9e452bf93e492e4ace63dbd5eb037cf37d",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 112",
+    "inputLength": 3779,
+    "inputSha256": "54f6ae879d8ad2ff3d45ad0d97f40b997e1fffaa785e0194582dbedad549b46f",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 113",
+    "inputLength": 3779,
+    "inputSha256": "15b1b992e90e14a043a44c0f08ec1a8b58d335aa9dd6c28dc58707bff8b85442",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 114",
+    "inputLength": 3779,
+    "inputSha256": "3d5dccd1cbede08b343561f7a91eee627043b0af80907585e9c3205e2be2cb92",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 115",
+    "inputLength": 3779,
+    "inputSha256": "aded9479c8972e6e0cf262ed143cc9c3a8f3fcdd18ba0eca0e50d18ea80634ab",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 116",
+    "inputLength": 3779,
+    "inputSha256": "e817bb169d2622bd612e29b3ecdfb9f134977af9e186e77e214ce8ec4ea71235",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 117",
+    "inputLength": 3779,
+    "inputSha256": "2648a07531073a908278902644f59828a35b910d03877627abba82ec1995fcf4",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 118",
+    "inputLength": 3779,
+    "inputSha256": "7b097cc4fbe8ee8ade3a2031e40ec268006621ffbdc09b2cf88562869b934fa2",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 119",
+    "inputLength": 3779,
+    "inputSha256": "8247e1aae83cd631747fd9d619a0008cc1b0f590435a7af68202b7ab554d4d21",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 120",
+    "inputLength": 3779,
+    "inputSha256": "9decd6e5598117065aa5b268c41219509c27a73dbabb39ca0c981b68c1f5c24c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 125",
+    "inputLength": 3779,
+    "inputSha256": "fb4db746043837e516613982d5c25ba1d0b2f55b9e76939d8bd491ca8b91bc10",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 126",
+    "inputLength": 3779,
+    "inputSha256": "9a51dc25240dfded58e4cfd8172f389c70a9b3067e7201842181bbae24a723b8",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 121",
+    "inputLength": 3740,
+    "inputSha256": "396dfed1b3e4f29ff7aa5515c576f3656845f7ea89ee40d6bec35c3138c4233b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 122",
+    "inputLength": 3732,
+    "inputSha256": "f3f486016e35eea0b40324ed3e4bd790799837e654e355315270054bf4fba70c",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 123",
+    "inputLength": 3732,
+    "inputSha256": "09aa6fdf0a7c5fc0d4842ef40d3376c54e287356f170d79b7db7229c42800232",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 124",
+    "inputLength": 3732,
+    "inputSha256": "36e6e2a7db8f76affb82742f76a0ee095a285cecc7b2f8b80f505059330c9db6",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 127",
+    "inputLength": 3740,
+    "inputSha256": "1bdef6935eb657ca1c7ec3c114030f3ba89f1c1eb2a0a9aa371f967b10e1b3c2",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 128",
+    "inputLength": 3740,
+    "inputSha256": "69533de0ab6bc71f51735ee53255b1eeeee91791ce5c7f197db331cf8c95de1e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 129",
+    "inputLength": 3740,
+    "inputSha256": "76c32d7b98d2a919b1bc01f5408330b8e617b27a432cf2ded2b66a3bc48e6e6f",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 130",
+    "inputLength": 3740,
+    "inputSha256": "01b454b40b8cfcf8b15b0c29dadf559118c471daa749822d26e265089aac4c27",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 131",
+    "inputLength": 3740,
+    "inputSha256": "33456ae0da7b1095e9d1de9d14cb8b18edd9e77f9df930d7f176dfd757bb440b",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 132",
+    "inputLength": 3740,
+    "inputSha256": "35fe12a06c94ca2670479c9ff4693beb306d47285982373b0ee0b460458d829b",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 133",
+    "inputLength": 3740,
+    "inputSha256": "e3e2220fa33c687a304be273a4c7f823a35e87bc130966f94e8f0bf33a4ab535",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 134",
+    "inputLength": 3740,
+    "inputSha256": "e3e2220fa33c687a304be273a4c7f823a35e87bc130966f94e8f0bf33a4ab535",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 135",
+    "inputLength": 3740,
+    "inputSha256": "4c794c634eb5f0f64bf8c95db3ba53b26cecf80ff66560f122e78231f729378e",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 136",
+    "inputLength": 3740,
+    "inputSha256": "e5fa8ce9f235629fe12a5f1395e437654f810664a1b753681c5042676bb4b620",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 137",
+    "inputLength": 3740,
+    "inputSha256": "0111d62c79550c93b2236e6aaf1d2a0fbb4e65762bd13493065c180749a628fe",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 138",
+    "inputLength": 3740,
+    "inputSha256": "9ac4be083a8c8b971552a021ca7af0cc83be979abe2752e8301feb2052756fc6",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 139",
+    "inputLength": 3740,
+    "inputSha256": "da72d607b5fa1b3daad57b13489c44d366b59715c9032f5592f495f63b1c8a90",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 140",
+    "inputLength": 3732,
+    "inputSha256": "b87d05cc00a5e87073670b2898df990fa117c9763e346c7e5ab4276e4593dcbb",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 141",
+    "inputLength": 3732,
+    "inputSha256": "e0c94200ce361684f299cd8b39fa181864e9087f7843fbde66dbc96868cc42fc",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 142",
+    "inputLength": 3732,
+    "inputSha256": "bd62b7212402e70933d25fa90940c6de52f082cf7df445504b30a203cda6c8bf",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 143",
+    "inputLength": 3732,
+    "inputSha256": "8685fd9b99686d46511a87f3061cd665ffb1743f81beb88a4a6e191ee84dd6bc",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 144",
+    "inputLength": 3733,
+    "inputSha256": "5f05d523ceb94456e38c06c8ded3ac36a3b893e8acf140ab88921740cfa2f587",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 145",
+    "inputLength": 3733,
+    "inputSha256": "04a0e31293535498efded4807eba46dc2fc99b27ce02cf97b4ce683f491189af",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 146",
+    "inputLength": 3731,
+    "inputSha256": "85e4f13f8300d0f5e8f02f7a4fe82230e84a4804cb2584dd8a45923657538dae",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 147",
+    "inputLength": 3743,
+    "inputSha256": "f54f3e93f705d8ffb8bf20f03ba2db3c699f2dcd30f9f1c05c6a23b7d4ad00ee",
+    "valid": true
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 148",
+    "inputLength": 3743,
+    "inputSha256": "d4c6598ffefc2d4cafdaf0d977c0615d1a987ed5c0118886c8add55395239fc0",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 149",
+    "inputLength": 3743,
+    "inputSha256": "20663e73e9cafcf99443e9233fcb598578a24b184ddd35e1438fe305dd24c333",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 150",
+    "inputLength": 3743,
+    "inputSha256": "33adea04bb46114b8f34a6bbf7fd12efe6805f9b6c7fdaef34b0bdc73e472f91",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 151",
+    "inputLength": 3743,
+    "inputSha256": "194c0e0efa550fba56c1fbdfea520f40d254577acd01226622109e0d2ea3779d",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 152",
+    "inputLength": 3743,
+    "inputSha256": "a9fc83196fa5484daf2a719a05bde20aa779318f4b8dc9b78dc1080f5611a5e2",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 153",
+    "inputLength": 3743,
+    "inputSha256": "8b5e4ec17d19072799eb3cc2492b54fea4fc8806a0aff6161fa7951895d52767",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 154",
+    "inputLength": 3743,
+    "inputSha256": "255f2d8beea5b6464accc74783fea5d40c6d8fccef20510f9118aa0648fa24c4",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 155",
+    "inputLength": 3743,
+    "inputSha256": "21079c5b976607917e6301429fe69530eeb952698b2735c86ca81edca303bc3b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 156",
+    "inputLength": 3743,
+    "inputSha256": "241984aa98e75fe042c85da277aa93f616b917defa317082082f1929bd478d6a",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 157",
+    "inputLength": 3743,
+    "inputSha256": "3ae5e80c72f069018f0d0994de796312c543a22f6ddec0b003d71d04093f60d6",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 158",
+    "inputLength": 3743,
+    "inputSha256": "29e0a2e843dae89284d618839396429d58d478d91f374f3fd9a6bbfee88d2562",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 159",
+    "inputLength": 3743,
+    "inputSha256": "6c1ba24ead48e9cfbad2d7675cbde54edf5461a4accaecb63af8c4c7cea4e5a2",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 160",
+    "inputLength": 3743,
+    "inputSha256": "c51385534086d160ad37a24066da93e789f136d72eb47733f9709914734c98c5",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 161",
+    "inputLength": 3743,
+    "inputSha256": "a589b8d749ebc7a2ea72493173637824f18618a18882b658a79c4855f069fbdd",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 162",
+    "inputLength": 3743,
+    "inputSha256": "e4708041c9be5f05207bc44bdf64b04b729b36a092a72e1248e32a376f8bd477",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 163",
+    "inputLength": 3743,
+    "inputSha256": "98d3b1bdc9b497d7605625fccc85e3c50e3616f8bf9f81454d48106a25aebcaf",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 164",
+    "inputLength": 3743,
+    "inputSha256": "dfbfa5bf9682530e750d8584624c6139d591324249cadbf5d7c4136976d0b1ca",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 165",
+    "inputLength": 3743,
+    "inputSha256": "7dd13e3abd0a687d47f9ad76802362958f271906f9a386b29d4814928c88744c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 166",
+    "inputLength": 3743,
+    "inputSha256": "3ede37bc6866f4c154f40be3ee5b5d514bf24eaba4f0fd9f960bf51b90f1798b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 167",
+    "inputLength": 3743,
+    "inputSha256": "20c1ca58f658925b467b1431f71e811f65c7fe8a53efc6f5bf13d963d88ebf3b",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 168",
+    "inputLength": 3743,
+    "inputSha256": "2e9e2dbb9f3ec5c9ad18ed535892559709787543cd2c097f04cb4507c7047586",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 169",
+    "inputLength": 3743,
+    "inputSha256": "a28013857a2981c29f5ff3676059cd514e8e5169bcc369eef5e8b6559da5e496",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 170",
+    "inputLength": 3743,
+    "inputSha256": "4f697a6a3117ba7676ae79a8dbebd297c93611bda1d7265e99917b01b85c752c",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 171",
+    "inputLength": 3743,
+    "inputSha256": "ede8bcb63b8239f748b85d158e96fe7c34837e3643e31a7e146a404adfabc225",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 172",
+    "inputLength": 3743,
+    "inputSha256": "888b4ee55cf777edf39921c85c5b2bc77562a70a9311884b828bd90d4fed6fc7",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 173",
+    "inputLength": 3743,
+    "inputSha256": "412c5e5602acd4849cd0b19905222777ffe013160e5a3410674654934aca802a",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 174",
+    "inputLength": 3743,
+    "inputSha256": "f7877b6ec0a3f0264648f162d92fed9c01f86d06b7d86f497dbaa0397fd77ca6",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 175",
+    "inputLength": 3743,
+    "inputSha256": "958028a04359c0b891d840d39beae30391f64ed1fcd8c7ef5c90441c5b5d8cfd",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 176",
+    "inputLength": 3743,
+    "inputSha256": "a5fb090f7750dde2342f79f2c5d36c8d2eb218c536921e964c26e8ee8282b433",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 177",
+    "inputLength": 3743,
+    "inputSha256": "7f0bf66308f688e347d36fd948fb4e93db7d40308107c3e05329d2e32b094ad6",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 178",
+    "inputLength": 3743,
+    "inputSha256": "0d79a9a3c1de4eab90c044c1eba17f54349f0a582aed3234fc899786b19932ff",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 179",
+    "inputLength": 3743,
+    "inputSha256": "a557c43a5676ab8e8898e1e5a0cc95ee4b346a27a85230a67cde03a641452ef9",
+    "valid": false
+  },
+  {
+    "source": "wycheproof",
+    "id": "mldsa_44_verify_test tcId 180",
+    "inputLength": 3743,
+    "inputSha256": "c338ee8420f3ce3b87fdb46e9184c9518cc0c878921effbab081dc925570ad66",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 1",
+    "inputLength": 11604,
+    "inputSha256": "97c2371a876b7b821995fa5b27f00f93c4a93c9b2e0b51d3b3dc2cd6d47d812a",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 2",
+    "inputLength": 11924,
+    "inputSha256": "318e5547a3f30bdf6860827d50bee6323369deb80811def286d58d217b9295bf",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 3",
+    "inputLength": 5000,
+    "inputSha256": "bfe55af6475e9c357c4309e6be58d31f0b7b84814d9d88fcf3fe47058b9fade9",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 4",
+    "inputLength": 7048,
+    "inputSha256": "6c0cbbfb938d012ea6ef33918dd87632bf59e23f18397a07d391f735ac8a9c0b",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 5",
+    "inputLength": 11193,
+    "inputSha256": "9e95d694be49f1701b7b52b25b0d6ac9d5334d544692131f16bb6a2a08613189",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 6",
+    "inputLength": 9874,
+    "inputSha256": "8ad9ba690a6fef7e279ffe9b86beb2eafca7fbeda0dcae7ee661fc4002f1a49a",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 7",
+    "inputLength": 7925,
+    "inputSha256": "75f9d16dd51ee1aa9006e43257acc363c086c95dceb7cffc4b79670b32ee1df0",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 8",
+    "inputLength": 11104,
+    "inputSha256": "001fdad93a77efca192a6b50c0f2c964a43c8779a3b6cd5c7743653115b73778",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 9",
+    "inputLength": 7969,
+    "inputSha256": "1da9755293de08f5101e891b42f9d779d0a17a8d42ba3492ee5f92bf98f183ad",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 10",
+    "inputLength": 8057,
+    "inputSha256": "242b659aec13877c9cbad770ac71a00da9b62886e1416688c17d27d2fdd8ba49",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 11",
+    "inputLength": 3750,
+    "inputSha256": "87adbd5b894c00b2b90b1fea31ff8e8516717c1ae99facf83f7ee7995f61d5a6",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 12",
+    "inputLength": 3733,
+    "inputSha256": "a474d3de3231ee7a1f3f9bc356a4e193fb341bb7115822005a01c4e135c98ecc",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 13",
+    "inputLength": 9568,
+    "inputSha256": "01c8af286d1e9b99a96f471fac493056c41a591ede54ca9796f0bc2831fb56e3",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 14",
+    "inputLength": 4070,
+    "inputSha256": "0c359c3a06bfff3a4bc14fdcd41239fdf438067b952442ec284484d9552277a7",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigVer",
+    "id": "tg 1 tc 15",
+    "inputLength": 10753,
+    "inputSha256": "0c0b28b52740ab5dd00b660463e92d5e2acd9a728fd798bb582d267481367fb4",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 1",
+    "inputLength": 4561,
+    "inputSha256": "0999911a2eaa18c95ceff07a216e57b6b2d95741d20c5f4725e72c9ec452a6ab",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 2",
+    "inputLength": 4302,
+    "inputSha256": "2b90140947c06437ba493fdb4f38c26448806cae47df00980afebdf73916a7ec",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 3",
+    "inputLength": 8192,
+    "inputSha256": "ea39fc0595a4378465c978588bb7813a6b51112f29bc29b42a0c6fe7256a7c5f",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 4",
+    "inputLength": 7943,
+    "inputSha256": "2c5c1f986ed5ea83296b8893bdfcbba771721fe269c4be9f6aaea81a391b1a01",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 5",
+    "inputLength": 11916,
+    "inputSha256": "4b7d8aa789d3660d7a5b97ba4f5ae667b1bacc5ef64b64aa6e283128edc56762",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 6",
+    "inputLength": 3733,
+    "inputSha256": "f6d8355433ac6f0ac173d0383814171dbea525d21f8da6bffa361246e98f0999",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 7",
+    "inputLength": 4471,
+    "inputSha256": "f9220b5533276a8755f05a289f41efa5c2680824a85cfdc49b3d520b3a3131f9",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 8",
+    "inputLength": 8340,
+    "inputSha256": "0abc2f1de807a8ffaaceccf2dc000315017c2dc4a6f8159eed99c104cba5ad8e",
+    "valid": true
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 9",
+    "inputLength": 11102,
+    "inputSha256": "23c530d32902d9702129015c6d5036064d48edae845c65ac7ceb30896e335a1d",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 10",
+    "inputLength": 7552,
+    "inputSha256": "f1d28ba156c4b52ae45211b437b9d642a9d2cdcc005cd2ac89609d9d6f7d891c",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 11",
+    "inputLength": 4214,
+    "inputSha256": "0c15f1b5c63c5f0d09f4f9b615a41d3ee26abe6a32403956e6bdc9b8ae84622e",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 12",
+    "inputLength": 4783,
+    "inputSha256": "67dfde205aaf95bf464aa3d650530983f328c0ecae2edd801a5232205db9cd3e",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 13",
+    "inputLength": 6885,
+    "inputSha256": "de81ff2dfd7c40812cbbadd776bd5e92df55e27891706e1a9ff7abe3124d3831",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 14",
+    "inputLength": 9700,
+    "inputSha256": "af29068bd743fdcde59aa036d58cacad1e368cccd1e4481f31dc8d2a6c2e76df",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 1 tc 15",
+    "inputLength": 11924,
+    "inputSha256": "d7c8dc64348668c295f033452c7d31ea53e8a36accb587f465d78adf89606390",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 181",
+    "inputLength": 7917,
+    "inputSha256": "24d9a55d489d4e72b62cb02a5ac0577794e79d5bdfe310307969f0e30329465a",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 182",
+    "inputLength": 3733,
+    "inputSha256": "d84bda72f1724ef06cbb0b9455480a04ab6192047559a2eb5ba9414c79e032c5",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 183",
+    "inputLength": 5588,
+    "inputSha256": "145e55c8cad96366a4f484963b5ab80471c8762d110ab74d80cdbc567cc41d34",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 184",
+    "inputLength": 6429,
+    "inputSha256": "0b5cbd5cfcfd82fa10edac67e46adfb4ec67eab71e4d43b4afc637316b101393",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 185",
+    "inputLength": 5725,
+    "inputSha256": "12f3cb30c40226ac631af4bb9f4ef088c840c87b156ba0c9ede17b31842e9614",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 186",
+    "inputLength": 9939,
+    "inputSha256": "fb6952f6e310f33206f3c05b0471a17c34ba3560efa5eae5abf0123c37eb94e4",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 187",
+    "inputLength": 9198,
+    "inputSha256": "97b6fa745492afaaf00771c65851b26b4f2c7ea6d420380eab5769c2de6c39e4",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 188",
+    "inputLength": 11924,
+    "inputSha256": "c0de449ec650e8965b7e487567a068aa9f5f8fc0375481bd766f1ba4f8f097a6",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 189",
+    "inputLength": 5984,
+    "inputSha256": "3664d211bae4b0cbf5ff7e9658339643ae45a0e8ffe566389deb6e9fe018d0ce",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 190",
+    "inputLength": 7573,
+    "inputSha256": "372edd7a90b179c6d884ea6e8356e6c2a53f54b27f75dbfa9021cd0460e1aa61",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 191",
+    "inputLength": 7827,
+    "inputSha256": "8a2eaef63d61a2a03adb13cc39444ed22274bcf64829f42dd2157c67b46963dc",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 192",
+    "inputLength": 5676,
+    "inputSha256": "e5dc0eb48fcfe72271dba12cc342cb636c90cede0fb2d64c56f6dd8c577c46d1",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 193",
+    "inputLength": 10639,
+    "inputSha256": "40d0b9a0100277398514256918dc9993496cdbbf6797fb42cbd6e11d716b9376",
+    "valid": false
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 194",
+    "inputLength": 10125,
+    "inputSha256": "ee9c9ee61138aaf52bc12655054fe597a06b740a4da87723e3fa3127a78a1bbe",
+    "valid": true
+  },
+  {
+    "source": "acvp-sigGen",
+    "id": "tg 13 tc 195",
+    "inputLength": 6591,
+    "inputSha256": "3b1ec0ecdd19ca84081ed59ef0fa48890efb9f0958b8bcfc1dd5a0339963f043",
+    "valid": false
+  }
+]
