@@ -93,6 +93,10 @@ object Fukuii extends Logger:
     // is the first line in each file and nothing from the current process is missed.
     if chainToolCommand.isEmpty then truncateLogs()
 
+    // The WARN and ERROR lines mcp_recent_logs shows (B-1279), from the configuration's own warnings on. After the
+    // Ephemery resolver, whose reload of the logging configuration drops every appender.
+    com.chipprbots.ethereum.jsonrpc.mcp.RecentLogs.Node.attach()
+
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
     // The configuration's warnings with it.
     flushConfigWarnings()
