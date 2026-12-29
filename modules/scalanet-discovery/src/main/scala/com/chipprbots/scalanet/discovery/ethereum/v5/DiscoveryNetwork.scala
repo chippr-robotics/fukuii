@@ -8,7 +8,7 @@ import scala.util.control.NonFatal
 
 import cats.effect.{IO, Ref}
 import cats.effect.std.Mutex
-import cats.syntax.applicative.*
+import cats.syntax.all.*
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.typesafe.scalalogging.LazyLogging
@@ -63,6 +63,11 @@ object DiscoveryNetwork extends LazyLogging:
   /** The most NODES packets we read of an answer, as in go-ethereum. */
   val MaxNodesPackets: Int = 5
 
+  /** How long to leave a node alone that did not answer. Until its challenge is over, after a second, it repeats that
+    * one, which names the packet of the request that failed.
+    */
+  val PauseAfterNoAnswer: FiniteDuration = 1100.millis
+
   /** The most requests to one node at a time, the one that has its turn included. */
   val MaxRequestsPerNode: Int = 8
 
@@ -96,7 +101,9 @@ object DiscoveryNetwork extends LazyLogging:
       Codec[EthereumNodeRecord.Content],
       SigAlg
   ): IO[DiscoveryNetwork] =
-    Turns.create.map(new Impl(localNodeId, localEnrSeq, sessions, calls, send, requestTimeout, _))
+    (Turns.create, Ref[IO].of(Map.empty[NodeId, FiniteDuration])).mapN(
+      new Impl(localNodeId, localEnrSeq, sessions, calls, send, requestTimeout, _, _)
+    )
 
   final private class Impl(
       localNodeId: NodeId,
@@ -105,7 +112,9 @@ object DiscoveryNetwork extends LazyLogging:
       calls: ActiveCalls,
       send: (InetSocketAddress, ByteVector) => IO[Unit],
       requestTimeout: FiniteDuration,
-      turns: Turns
+      turns: Turns,
+      // Nodes that did not answer lately, and when they may be asked again.
+      resting: Ref[IO, Map[NodeId, FiniteDuration]]
   )(using
       Codec[Payload],
       Codec[EthereumNodeRecord],
@@ -172,14 +181,30 @@ object DiscoveryNetwork extends LazyLogging:
         read(call).map(_.fold(CallResult.NoAnswer)(CallResult.Answered(_)))
       turns
         .waitFor(node.id) {
-          prepare(node, payload).flatMap { case (call, packet) =>
-            IO(calls.register(call)).bracket {
-              case true  => sendOrLog(node, packet).ifM(answer(call), IO.pure(CallResult.NotSent))
-              case false => notSent("too many open")
-            }(_ => IO(calls.remove(call)))
-          }
+          waitUntilRested(node.id) >> prepare(node, payload)
+            .flatMap { case (call, packet) =>
+              IO(calls.register(call)).bracket {
+                case true  => sendOrLog(node, packet).ifM(answer(call), IO.pure(CallResult.NotSent))
+                case false => notSent("too many open")
+              }(_ => IO(calls.remove(call)))
+            }
+            .flatTap {
+              case CallResult.NoAnswer                         => rest(node.id)
+              case CallResult.Answered(_) | CallResult.NotSent => IO.unit
+            }
         }
         .flatMap(_.fold(notSent("too many to this node"))(IO.pure))
+
+    private def waitUntilRested(node: NodeId): IO[Unit] =
+      (IO.monotonic, resting.get).flatMapN { (now, nodes) =>
+        nodes.get(node).filter(_ > now).traverse_(until => IO.sleep(until - now))
+      }
+
+    /** Forgets the nodes whose time is over, so there are only as many as fail within it. */
+    private def rest(node: NodeId): IO[Unit] =
+      IO.monotonic.flatMap { now =>
+        resting.update(_.filter(_._2 > now).updated(node, now + PauseAfterNoAnswer))
+      }
 
     /** The packet for a request. Without a session it is one that nobody can read, for the node to challenge; the
       * request then goes out in the handshake.

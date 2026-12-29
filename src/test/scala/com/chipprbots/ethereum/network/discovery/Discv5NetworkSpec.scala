@@ -372,6 +372,32 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       f.calls.size shouldBe 0
   }
 
+  it should "leave a node alone for more than a second after it did not answer" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    val f = new Scripted
+    val other = Contact(keyPair(3)._1, address("81.5.1.1"))
+    for
+      network <- f.create
+      _ <- network.ping(f.node)
+      again <- network.ping(f.node).start
+      beside <- network.ping(other).start
+      _ <- IO.sleep(1.second)
+      during = f.sent.size
+      openDuring = f.calls.size
+      _ <- IO.sleep(101.millis) *> f.pong
+      result <- again.joinWithNever
+      // It answered, so there is nothing to wait for.
+      _ <- (IO.sleep(1.milli) *> f.pong).start
+      next <- network.ping(f.node).timed
+      _ <- beside.join
+    yield
+      (during, openDuring) shouldBe ((1, 0))
+      result.toOption should not be empty
+      next._1 shouldBe 1.milli
+  }
+
   it should "start the timeout again with every packet" taggedAs (UnitTest, NetworkTest) in onVirtualTime {
     val f = new Scripted
     for
