@@ -4,9 +4,11 @@
 
 **Created**: 2026-12-29
 
-**Status**: Draft (2026-12-29). Written from a live measurement and a survey of the other clients; the plan and three questions remain.
+**Status**: Draft (2026-12-29). Release and ETC scope decided; the plan and one question about the existing code remain.
 
 **Input**: The maintainer, 2026-12-29: "we need to add a spec and ensure we are able to use the latest discv5 protocol if this is what el clients are expected to support". Backlog item B-1278.
+
+**Decided** (the maintainer, 2026-12-29): "we should work towards all 5 slices in the next release, there isn't a benefit to splitting the work. etc will eventually move to v5 and needs to support it the same as eth."
 
 ## Context
 
@@ -94,17 +96,19 @@ An operator with no peers can tell from the log and the metrics whether bootnode
 
 ---
 
-### User Story 4 - ETC keeps working (Priority: P1)
+### User Story 4 - ETC and Mordor over discv5 (Priority: P1)
 
-ETC and Mordor nodes find peers as they do now.
+An ETC or Mordor node finds peers, and is found, over discv5 exactly as an ETH node does. discv4 keeps working beside it.
 
-**Why this priority**: every ETC bootnode in our configuration is a discv4 address, and we have not shown that any ETC client speaks discv5 v5.1.
+**Why this priority**: ETC is expected to move to discv5 too. Its published bootnodes are all discv4 addresses today, so the way in has to work without a discv5 bootnode.
 
-**Independent Test**: a fresh Mordor node reaches the same number of peers, in similar time, as the release before.
+**Independent Test**: on Mordor, two fukuii nodes with discv4 off and a third as their only bootnode find each other.
 
 **Acceptance Scenarios**:
 
-1. **Given** an ETC or Mordor node with default settings, **When** it starts, **Then** discv4 works as before, with discv5 beside it.
+1. **Given** an ETC or Mordor node with default settings, **When** it starts, **Then** both protocols run, and it has no fewer peers than the release before.
+2. **Given** only discv4 bootnodes are known, **When** nodes found over discv4 also answer discv5, **Then** they enter the discv5 table and lookups go on from there.
+3. **Given** ETH and ETC nodes share one discv5 network, **When** an ETC node looks up peers, **Then** it dials only nodes with a compatible ETC fork id.
 
 ### Edge Cases
 
@@ -130,6 +134,8 @@ ETC and Mordor nodes find peers as they do now.
 - **FR-009**: The log and metrics MUST show, per protocol, whether enrolment succeeded, the table size, and rejections by reason.
 - **FR-010**: Handshakes, challenges, sessions and table entries MUST be bounded in total and per source address, so that a flood from one address cannot fill the table or exhaust memory.
 - **FR-011**: The wire format MUST be checked against the current v5.1 text and its published test vectors, and the source comments MUST point to the specification's current location.
+- **FR-012**: Every requirement here MUST hold on ETC and Mordor as it does on ETH networks, including a record with the correct ETC fork id.
+- **FR-013**: A node found over discv4 that also answers discv5 MUST be usable as a starting point for discv5 lookups.
 
 ### Out of scope
 
@@ -147,20 +153,24 @@ ETC and Mordor nodes find peers as they do now.
 - **SC-004**: hive's discovery suites stay at discv4 16 of 16 and discv5 11 of 11.
 - **SC-005**: A fresh Mordor node's peer count after 10 minutes is no lower than the previous release's.
 - **SC-006**: 24 hours on a public network with both protocols on: no growth in memory from discovery and no discovery errors that repeat.
+- **SC-007**: On Mordor, fukuii nodes with discv4 off find and connect to each other through one fukuii bootnode.
+- **SC-008**: The finished build passes SC-001 on hegota-devnet-1, or its successor if that network is gone.
 
-## Proposed slices
+## Slices
+
+All five ship together in the next release. The order is the order of work.
 
 1. **See it and stop dropping bootnodes**: FR-005, FR-009. Small, helps discv4 too.
 2. **Outbound sessions**: FR-001, FR-011, against a real go-ethereum.
-3. **Lookups and dialling**: FR-002, FR-003, FR-004, FR-010. SC-001 is checked here.
+3. **Lookups and dialling**: FR-002, FR-003, FR-004, FR-010, FR-013. SC-001 is checked here.
 4. **Being found**: FR-006, FR-007.
-5. **Switches, defaults and documents**: FR-008, plus `docs/runbooks/peering.md`, which still describes discv4 only.
+5. **Switches, defaults, ETC and documents**: FR-008, FR-012, plus `docs/runbooks/peering.md`, which still describes discv4 only.
 
 ## Open questions
 
-1. **Release.** Slices 1 to 3 in the release before ETH mainnet's Amsterdam fork (2027-01-26), or after it? Nothing found so far makes discv5 a condition for mainnet, where most clients still run both.
-2. **ETC.** Do other ETC clients and the ETC bootnode operators speak discv5 v5.1? core-geth has an option, off by default, whose comments describe an older version.
-3. **Existing service or new.** Whether the unused lookup service is sound enough to wire in is for the plan, after a review of its code.
+1. **Existing service or new.** Whether the unused lookup service is sound enough to wire in is for the plan, after a review of its code.
+
+To find out during the work, without holding it up: which other ETC clients and ETC bootnode operators speak discv5 v5.1. core-geth has an option, off by default, whose comments describe an older version. Until there are others, fukuii nodes are the ones an ETC node can be sure to find over discv5.
 
 ## Assumptions
 
