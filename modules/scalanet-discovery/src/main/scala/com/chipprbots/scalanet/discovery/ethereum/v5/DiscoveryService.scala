@@ -133,7 +133,7 @@ object DiscoveryService:
     private def enrollBootstrapNodes: IO[Unit] =
       bootstrapNodes.toList.traverse_ { node =>
         network
-          .ping(Contact.of(node))
+          .ping(Contact(node, None))
           .void
           .handleErrorWith { ex =>
             IO(logger.debug(s"discv5 bootstrap ping failed for ${node.address.ip}: ${ex.getMessage}"))
@@ -171,7 +171,7 @@ object DiscoveryService:
         if sorted.isEmpty then IO.unit
         else
           sorted.traverse_ { case (node, _) =>
-            network.findNode(Contact.of(node), List(distance)).flatMap {
+            network.findNode(Contact(node, None), List(distance)).flatMap {
               case CallResult.Answered(found)               => found.nodes.traverse_(n => recordPeer(n.record))
               case CallResult.NoAnswer | CallResult.NotSent => IO.unit
             }
