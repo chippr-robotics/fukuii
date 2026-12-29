@@ -75,6 +75,9 @@ private[v5] object SourceNetwork:
     val bytes = ByteVector.view(address.getAddress)
     bytes.take(if bytes.size == 4L then 3L else 8L)
 
+  /** The address without an IPv6 scope, which the address ranges cannot parse. */
+  def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)
+
   /** The /48 of an IPv6 address. */
   def wide(address: InetAddress): Option[ByteVector] =
     val bytes = ByteVector.view(address.getAddress)

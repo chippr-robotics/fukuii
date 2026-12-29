@@ -24,7 +24,11 @@ import scodec.bits.ByteVector
   *     made-up address does not end it.
   *   - A handshake that answers an open challenge: check the sender's record and id signature, derive the session keys
   *     and answer the message inside. Session and record are stored only after all of that succeeded.
-  *   - A WHOAREYOU: dropped, as we send no requests that could be challenged.
+  *   - A WHOAREYOU that answers a request of our own ([[ActiveCalls]]): shake hands and send the request again, here
+  *     and now, as the peer forgets its challenge after about a second. Any other one is dropped.
+  *   - An answer to a request of our own: hand it to whoever waits for it, as a [[CallEvent]].
+  *
+  * Packets that belong to a request of our own are matched before any limit, so a flood cannot use up their share.
   *
   * A packet with a discv5 header for this node is always claimed, whatever becomes of it, so it never reaches the
   * discv4 decoder; every other packet is passed on and counts towards no limit. [[Discv5Limits]] bounds the work done
@@ -87,15 +91,19 @@ object Discv5SyncResponder extends LazyLogging:
       bystanders: BystanderEnrTable,
       outboundSenderRef: AtomicReference[Option[OutboundSender]] = new AtomicReference(None),
       limits: Discv5Limits = Discv5Limits.default(),
-      counters: Discv5Counters = new Discv5Counters
+      counters: Discv5Counters = new Discv5Counters,
+      calls: ActiveCalls = new ActiveCalls
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
       enrContentCodec: Codec[EthereumNodeRecord.Content],
       sigalg: SigAlg
   ): StaticUDPPeerGroup.SyncResponder =
+    // The first key pair takes some 400 ms, to load classes and seed the random source. Spend that here, and not on the
+    // network thread while the first node that challenges us waits: it forgets its challenge after a second.
+    val _ = sigalg.newKeyPair
     val responder =
-      new Responder(privateKey, localNodeId, handler, sessions, bystanders, outboundSenderRef, limits, counters)
+      new Responder(privateKey, localNodeId, handler, sessions, bystanders, outboundSenderRef, limits, counters, calls)
     (sender, bits) => responder.handle(sender, bits.toByteVector)
 
   /** Split records over NODES messages by their encoded size. Records that do not fit into [[MaxNodesPackets]] are left
@@ -123,7 +131,8 @@ object Discv5SyncResponder extends LazyLogging:
       bystanders: BystanderEnrTable,
       outboundSenderRef: AtomicReference[Option[OutboundSender]],
       limits: Discv5Limits,
-      counters: Discv5Counters
+      counters: Discv5Counters,
+      calls: ActiveCalls
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
@@ -160,9 +169,9 @@ object Discv5SyncResponder extends LazyLogging:
       Left(DropReason.Malformed)
 
     private def respond(sender: InetSocketAddress, packet: Packet): Outcome = packet match
-      case msg: Packet.MessagePacket  => handleMessage(Session.SessionId(msg.header.srcId, sender), msg)
-      case hs: Packet.HandshakePacket => handleHandshake(Session.SessionId(hs.header.srcId, sender), hs)
-      case _: Packet.WhoareyouPacket  => Left(DropReason.UnexpectedChallenge)
+      case msg: Packet.MessagePacket   => handleMessage(Session.SessionId(msg.header.srcId, sender), msg)
+      case hs: Packet.HandshakePacket  => handleHandshake(Session.SessionId(hs.header.srcId, sender), hs)
+      case who: Packet.WhoareyouPacket => answerChallenge(sender, who.header)
 
     // ---- Ordinary messages ------------------------------------------------
 
@@ -178,16 +187,18 @@ object Discv5SyncResponder extends LazyLogging:
           decodePayload(plaintext).flatMap {
             case response: Payload.Response =>
               handleResponse(peer, session, response)
-              Right(None)
             case request: Payload.Request => handleRequest(peer, session, request)
           }
 
-    /** The only requests we send are the PINGs of [[checkLiveness]]. */
-    private def handleResponse(peer: Session.SessionId, session: ActiveSession, response: Payload.Response): Unit =
-      response match
-        case pong: Payload.Pong if sessions.pongArrived(session, pong.requestId) =>
-          session.record.foreach(bystanders.markLive(peer.nodeId, _, peer.addr))
-        case _: Payload.Pong | _: Payload.Nodes | _: Payload.TalkResponse => ()
+    /** Our requests are the [[ActiveCalls]] and the PINGs of [[checkLiveness]]. */
+    private def handleResponse(peer: Session.SessionId, session: ActiveSession, response: Payload.Response): Outcome =
+      if calls.answered(peer, response) then Right(None)
+      else
+        response match
+          case pong: Payload.Pong if sessions.pongArrived(session, pong.requestId) =>
+            session.record.foreach(bystanders.markLive(peer.nodeId, _, peer.addr))
+            Right(None)
+          case _: Payload.Pong | _: Payload.Nodes | _: Payload.TalkResponse => Left(DropReason.UnexpectedAnswer)
 
     private def handleRequest(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Outcome =
       if !limits.requests.tryAcquire(peer.addr.getAddress) then Left(DropReason.RequestLimit)
@@ -218,6 +229,55 @@ object Discv5SyncResponder extends LazyLogging:
         sessions.openChallenge(peer, Challenge(data = Packet.headerData(header), wire = wire, record = held))
         wire
       }
+
+    // ---- Challenges to our own requests -----------------------------------
+
+    /** Shake hands with a node that could not read our request, and send the request again in the handshake. A
+      * challenge that belongs to no request of ours costs a map lookup.
+      *
+      * go-ethereum stores the session at this point too. The keys can only be known to the node we asked, whoever sent
+      * the challenge.
+      */
+    private def answerChallenge(sender: InetSocketAddress, challenge: Packet.Header.Whoareyou): Outcome =
+      for
+        call <- calls.takeChallenge(challenge.nonce, sender).toRight(DropReason.UnexpectedChallenge)
+        peer = Session.SessionId(call.peer.id, sender)
+        (packet, session) <- handshakeFor(call, challenge).toRight(DropReason.Malformed)
+        _ = sessions.useSession(peer, session)
+        _ = call.offer(CallEvent.HandshakeSent)
+      yield Some(packet)
+
+    private def handshakeFor(call: Call, challenge: Packet.Header.Whoareyou): Option[(ByteVector, ActiveSession)] =
+      val peerId = call.peer.id
+      val challengeData = Packet.headerData(challenge)
+      val (ephemeralPublic, ephemeralPrivate) = sigalg.newKeyPair
+      val ephemeral = sigalg.compressPublicKey(ephemeralPublic).value.bytes
+      val keys = Session.deriveKeys(
+        ephemeralPrivate = ephemeralPrivate.value.bytes,
+        peerPublic = call.peer.publicKey.value.bytes,
+        initiatorNodeId = localNodeId,
+        recipientNodeId = peerId,
+        challengeBytes = challengeData
+      )
+      val idHash = Session.idNonceHash(challengeData, ephemeral, peerId)
+      val record = handler.localEnr
+      val peerHasOurRecord = java.lang.Long.compareUnsigned(challenge.recordSeq, record.content.seq) >= 0
+      // A node we contact first has no record here, so it is not PINGed back or passed on while this session lasts. The
+      // table of spec 041 (T022, T030) will check and pass on nodes without regard to sessions.
+      val session = sessions.newSession(keys, bystanders.held(peerId))
+      val header = Packet.Header.Handshake(
+        iv = Packet.randomIv,
+        // From the session: the messages that follow are encrypted with the same key.
+        nonce = session.nextNonce(),
+        srcId = localNodeId,
+        idSignature = sigalg.removeRecoveryId(sigalg.signHash(privateKey, idHash.bits)).value.bytes,
+        ephemeralPubkey = ephemeral,
+        record = Option.unless(peerHasOurRecord)(enrCodec.encode(record).require.bytes)
+      )
+      for
+        ciphertext <- MessageCipher.encrypt(keys, header, call.request)
+        packet <- Packet.encode(Packet.HandshakePacket(header, ciphertext), peerId).toOption
+      yield (packet, session)
 
     // ---- Handshakes -------------------------------------------------------
 
@@ -348,15 +408,7 @@ object Discv5SyncResponder extends LazyLogging:
     // ---- Message encryption -----------------------------------------------
 
     private def encrypt(peer: Session.SessionId, session: ActiveSession, payload: Payload): Option[ByteVector] =
-      val header = Packet.Header.Message(iv = Packet.randomIv, nonce = session.nextNonce(), srcId = localNodeId)
-      for
-        plaintext <- payloadCodec.encode(payload).toOption.map(_.bytes)
-        // The associated data is the UNMASKED header; the wire carries the masked form.
-        ciphertext <- Session
-          .encrypt(session.keys.writeKey, header.nonce, plaintext, Packet.headerData(header))
-          .toOption
-        packet <- Packet.encode(Packet.MessagePacket(header, ciphertext), peer.nodeId).toOption
-      yield packet
+      MessageCipher.packet(from = localNodeId, to = peer.nodeId, session.keys, session.nextNonce(), payload)
 
     private def decrypt(keys: Session.Keys, packet: Packet): Option[ByteVector] =
       Session

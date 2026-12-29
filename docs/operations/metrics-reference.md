@@ -214,7 +214,7 @@ raise `block-cache-size` cautiously.
 | `app_network_discovery_rejected_total` | counter | Node records not used, or not in full, by `reason`: `no-tcp` (kept for lookups only), `no-eth`, `fork-id`, `signature`, `address`, `limit` (too many nodes from one network). | — |
 | `app_network_discovery_challenges_sent_total` | counter | discv5 challenges sent, repeats included. | — |
 | `app_network_discovery_handshakes_finished_total` | counter | discv5 handshakes that ended in a session. | — |
-| `app_network_discovery_dropped_total` | counter | discv5 packets dropped, by `reason`: over a limit (`challenge-limit`, `handshake-limit`, `request-limit`), `no-challenge`, `record`, `signature`, `undecryptable`, `unexpected-challenge`, `malformed`. | — |
+| `app_network_discovery_dropped_total` | counter | discv5 packets dropped, by `reason`: over a limit (`challenge-limit`, `handshake-limit`, `request-limit`), `no-challenge`, `record`, `signature`, `undecryptable`, `unexpected-challenge`, `unexpected-answer`, `malformed`. | — |
 | `app_network_peers_blacklisted_gauge` | gauge | Current blacklist size (live entries in the blacklist cache). | Node Health: Peers; SNAP Sync: Peer Pool Health |
 | `app_network_peers_blacklisted_fastSyncGroup_counter_total` | counter | Blacklist events for bad chain-download responses (headers, bodies, receipts), from the SNAP chain downloader and the branch resolver. The name is left over from fast sync, which was removed. | — |
 | `app_network_peers_blacklisted_regularSyncGroup_counter_total` | counter | Blacklist events attributed to regular-sync reasons. | Node Health: Errors |

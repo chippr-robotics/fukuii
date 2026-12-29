@@ -80,7 +80,8 @@ object Dependencies {
     Seq(
       "org.typelevel" %% "mouse" % "1.4.0",
       "org.typelevel" %% "cats-core" % catsVersion,
-      "org.typelevel" %% "cats-effect" % catsEffectVersion
+      "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test // virtual time (TestControl)
     )
   }
 

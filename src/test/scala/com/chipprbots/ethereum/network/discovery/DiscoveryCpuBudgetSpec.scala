@@ -71,6 +71,8 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
     override def newKeyPair: (PublicKey, PrivateKey) = realSigAlg.newKeyPair
     override def sign(privateKey: PrivateKey, data: BitVector): Signature =
       record(); realSigAlg.sign(privateKey, data)
+    override def signHash(privateKey: PrivateKey, messageHash: BitVector): Signature =
+      record(); realSigAlg.signHash(privateKey, messageHash)
     override def removeRecoveryId(signature: Signature): Signature = realSigAlg.removeRecoveryId(signature)
     override def verify(publicKey: PublicKey, signature: Signature, data: BitVector): Boolean =
       record(); realSigAlg.verify(publicKey, signature, data)
