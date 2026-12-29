@@ -6859,11 +6859,13 @@
 
 
 <h1 id="wasp-devnet-0-test-plan">wasp-devnet-0 test plan<a class="headerlink" href="#wasp-devnet-0-test-plan" title="Permanent link">&para;</a></h1>
-<p>How we check that fukuii handles every kind of transaction Ethereum Classic will have once Wasp is active, and refuses the
-ones it will not have. It runs on <a href="https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0">wasp-devnet-0</a>, the ETC
-community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Nethermind and Retc (B-1273).</p>
+<p>How we check that fukuii handles every kind of transaction Ethereum Classic would have under Wasp as proposed, and refuses
+the ones it would not have. It runs on
+<a href="https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0">wasp-devnet-0</a>, the ETC community's proof-of-work devnet
+for the Wasp fork, next to core-geth, getc, Nethermind and Retc.</p>
 <p>Wasp is <a href="https://ecips.ethereumclassic.org/ECIPs/ecip-1132">ECIP-1132</a> with the zero base fee of
-<a href="https://ecips.ethereumclassic.org/ECIPs/ecip-1131">ECIP-1131</a>. <strong>No activation block is set for ETC mainnet or Mordor.</strong></p>
+<a href="https://ecips.ethereumclassic.org/ECIPs/ecip-1131">ECIP-1131</a>. Both are drafts. <strong>No activation block is set for ETC
+mainnet or Mordor.</strong></p>
 <h2 id="target">Target<a class="headerlink" href="#target" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -6887,7 +6889,7 @@ community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Net
 </tr>
 <tr>
 <td>Block gas limit</td>
-<td>30,000,000</td>
+<td>8,000,000 at genesis, 30,000,000 at the time of the run</td>
 </tr>
 <tr>
 <td>Node under test</td>
@@ -6907,29 +6909,33 @@ community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Net
   chain, the other clients executed it and got the same state root.</li>
 <li><strong>Results that can be read back.</strong> Most opcode and precompile cases are contract creations whose result becomes the new
   contract's code, so the answer is in the state and not only in a trace.</li>
-<li><strong>Expected values from outside fukuii.</strong> They come from the EIPs and ECIPs, or are computed in the script. The opcode,
-  precompile and contract cases were also run through py-evm, with the same results.</li>
+<li><strong>Expected values from outside fukuii.</strong> They come from the EIPs and ECIPs, or are computed in the script. The
+  precompile cases, the opcode cases except O12 and O13, and C1 to C7 and W6 to W9 were also run through py-evm with
+  Shanghai and Cancun rules. They agree, except that py-evm has <code>BASEFEE</code>, which Wasp leaves out.</li>
 <li><strong>Both directions.</strong> What Wasp adds must work, and what it leaves out must be refused or be absent.</li>
 <li><strong>Throwaway accounts</strong> for every delegation.</li>
 </ul>
 <p>The cases run from <code>scripts/wasp-devnet-0/transactions.py</code> on the
 <a href="https://github.com/chippr-robotics/fukuii/tree/wasp-devnet-0/scripts/wasp-devnet-0"><code>wasp-devnet-0</code> branch</a>.
-<code>check.py</code>, beside it, covers the crossing of block 100 on a private copy of the chain.</p>
+<code>check.py</code>, beside it, checks a crossing of the fork block on a private chain.</p>
 <h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">&para;</a></h2>
-<p>Run on 2026-12-28 (UTC−6), blocks 53,775 to 53,811, with fukuii <code>v1.0.0-e4b7abec</code>.</p>
+<p>Run on 2026-12-29 (UTC), blocks 53,775 to 53,887, with fukuii <code>v1.0.0-e4b7abec</code>.</p>
 <ul>
-<li><strong>Every case with a required result passes.</strong> Two cases record node policy, and the week of following and mining (X4)
-  is still running.</li>
-<li><strong>90 transactions were mined</strong>, by core-geth, Nethermind, Retc and fukuii. For all of them the explorer shows the same
-  block, status, gas and type.</li>
+<li><strong>Every case with a required result passes</strong>, except X4, the week of following and mining, which is still running. Two
+  cases record node policy.</li>
+<li><strong>154 transactions were mined</strong>, by core-geth, Nethermind, Retc and fukuii. For all of them the explorer shows the same
+  block, status, gas and type. getc mined none of them, and follows the same chain.</li>
 <li><strong>fukuii's own blocks were accepted</strong>, two of them with these transactions in them. They carry
   <code>fukuii/chippr-robotics</code> in the extra data.</li>
-<li><strong>From an empty data directory to the head</strong> took about 7 minutes, with the Wasp block executed on the way.</li>
+<li><strong>From an empty data directory to the head</strong> took about 8 minutes, executing every block, the Wasp block among them.</li>
+<li><strong>Three runs.</strong> In the first, R8 and R10 failed on the runner's side: R8's payload was malformed, and the runner did not
+  expect R10's general error. The second passes with a well-formed R8 and a control for R10. The third repeats the T, O,
+  P, W, C, N and M cases with stronger checks for O13, W6 and M2.</li>
 <li><strong>One flaw in fukuii, not in consensus:</strong> a type 4 transaction that creates a contract (R10) is refused as it should be,
-  but the error is the general "not a valid Request object" and does not name the reason (B-1275).</li>
+  but the error is the general "not a valid Request object" and does not name the reason.</li>
 </ul>
 <h2 id="cases">Cases<a class="headerlink" href="#cases" title="Permanent link">&para;</a></h2>
-<p>Status: <strong>pass</strong> ran on the devnet on 2026-12-28 with the expected result; <strong>recorded</strong> has no wrong answer.</p>
+<p>Status: <strong>pass</strong> ran on the devnet on 2026-12-29 (UTC) with the expected result; <strong>recorded</strong> has no wrong answer.</p>
 <h3 id="a-the-network">A. The network<a class="headerlink" href="#a-the-network" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -6968,7 +6974,7 @@ community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Net
 <tr>
 <td>A5</td>
 <td><code>eth_feeHistory</code></td>
-<td>base fee 0 for every block and the next one</td>
+<td>base fee 0 for the last 20 blocks and the next one</td>
 <td>pass</td>
 </tr>
 <tr>
@@ -7035,7 +7041,7 @@ community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Net
 <tr>
 <td>T9</td>
 <td>The miner's balance</td>
-<td>5 ETC, the uncle share and every fee: nothing is burned</td>
+<td>5 ETC and every fee: nothing is burned (the blocks had no uncle)</td>
 <td>pass</td>
 </tr>
 </tbody>
@@ -7072,7 +7078,7 @@ community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Net
 </tr>
 <tr>
 <td>R8</td>
-<td>Type 6, a frame transaction: Stinger is not active</td>
+<td>Type 6, a frame transaction (EIP-8141): not in Wasp</td>
 <td>pass</td>
 </tr>
 <tr>
@@ -7427,12 +7433,14 @@ fails.</p>
 </ol>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Invalid transactions do not reach a block here.</strong> A refusal tests the node's pool. That fukuii rejects a <em>block</em> with
-  such a transaction, or with a wrong base fee, is covered by its unit tests for ECIP-1131's test cases.</li>
+<li><strong>Invalid transactions do not reach a block here.</strong> A refusal tests the node's pool. That fukuii rejects a <em>block</em> with a
+  wrong base fee, a type 2 transaction before the fork or with a tip above maxFee, a type 3 transaction, or a type 4 with
+  no authorization is covered by its unit tests. The other refusals were tested at the pool only.</li>
+<li><strong>No uncles in the fee check.</strong> The blocks in T9 had none, so the uncle share was not tested here.</li>
 <li><strong>The crossing of block 100 happened before we joined.</strong> We execute it while syncing; we did not send transactions
   across it on this network.</li>
-<li><strong>One explorer.</strong> It follows one client. Agreement with the others comes from the fork monitor and from the blocks
-  themselves.</li>
+<li><strong>One explorer.</strong> It follows one client. Agreement with the others rests on the blocks themselves; the fork monitor is
+  watched under X4.</li>
 <li><strong>Not covered:</strong> contracts from a current Solidity compiler with its default settings, and wallets that send type 4.</li>
 </ul>
 
