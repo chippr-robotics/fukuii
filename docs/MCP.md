@@ -93,17 +93,20 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `mcp_node_status` | | Sync state and progress, best block and its age, peer count. Start here |
-| `mcp_node_info` | | Version, build, network, consensus, chain id |
-| `mcp_sync_status` | | Current, target and remaining blocks; state nodes during SNAP; the reason if sync stopped |
-| `mcp_peer_list` | | Each peer's address, direction and status; its client, eth protocol, SNAP support and head |
+| `mcp_node_status` | | Sync state and progress, best block and its age, connected peers. Start here |
+| `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces |
+| `mcp_recent_logs` | `level`: `warn` (default) or `error`; `logger`; `limit`: 1 to 50, default 20 | The newest WARN and ERROR log lines since the start, repeats counted, secrets redacted |
+| `mcp_chain_activity` | `blocks`: 1 to 1000, default 200 | Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time |
+| `mcp_mining_status` | `blocks`: 1 to 1000, default 100 | Whether and by whom the node mines, hash rate, coinbase and its share of recent blocks, the current and next epoch with their DAGs. On Ethereum: that there is no mining, and when the consensus client last called |
+| `mcp_sync_status` | | While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason |
+| `mcp_peer_list` | | The connected peers, with address, direction, client, eth protocol, SNAP support and head; those still being dialled; the limits; why connections closed or failed in the last minutes; discovery and the P2P address |
 | `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
 | `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
-| `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending; forks not scheduled |
+| `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions` | The header, and on request up to 200 transaction hashes |
-| `get_transaction` | `hash` | A mined transaction: block, sender, recipient, value, nonce, gas, status, log count; or that it waits in this node's pool |
+| `get_transaction` | `hash` | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas, effective gas price, fee paid, status, log count; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
-| `get_gas_price` | | Suggested gas price and tip, the next base fee where the chain has one, blob gas on Ethereum, how full recent blocks were |
+| `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
 | `get_logs` | `address`, `event`, `indexed`, `from_block`, `to_block`, `before_log`, `limit`: 1 to 200, default 25 | Event logs, newest first, decoded where the event's declaration is given |
 | `call_contract` | `to`, `function`, `args`, `data`, `from`, `value`, `block` | What a contract's function returns, decoded. Nothing is sent |
@@ -116,7 +119,6 @@ ETC and Mordor only:
 | Tool | What it answers or does |
 |---|---|
 | `get_etc_emission` | ECIP-1017 era, block reward, and when the next era starts |
-| `mcp_mining_rpc_summary`, `mcp_etherbase_info` | The mining JSON-RPC methods; how to set the coinbase |
 | `stratum_status` | `pool_status`, plus the workers' hashrate estimate and the quiet re-send and fresh-job counters |
 | `stratum_workers` | `pool_workers`; arguments `login`, `limit`, `offset` as the RPC takes them |
 | `stratum_found_blocks` | `pool_foundBlocks`; arguments `fromHeight`, `limit` |
@@ -128,11 +130,30 @@ ETC and Mordor only:
 | `stratum_miner_restart` | Write: restart `name`'s cgminer |
 | `stratum_miner_enable_pool`, `stratum_miner_disable_pool` | Write: enable or disable pool `pool` of `name` (`expect_url`, `expect_user`: that pool as shown) |
 
-`check_chain_links` finds a damaged or incomplete chain. It cannot find past reorganizations: a reorganization leaves
-the canonical chain consistent, and the node keeps no record of it for these tools.
+`check_chain_links` finds a damaged or incomplete chain. A reorganisation leaves the canonical chain consistent:
+`mcp_chain_activity` has those.
 
-Every tool is read-only except the five miner writes, which are refused unless you opt in (below). The tools do not read
-the node's logs or metrics, and sign or send no transactions.
+Every tool is read-only except the five miner writes, which are refused unless you opt in (below). No tool signs or sends
+a transaction.
+
+### What the operator tools keep, and where they stop
+
+- **Log lines.** The node keeps in memory the newest 200 distinct WARN lines and 200 distinct ERROR lines, from its start
+  on. Lines of one logger that differ only in their numbers are one line with a count, and its text is the last one's. An
+  exception is shown by its class; stack traces are not. The shipped log level is `ERROR` (`logging.logs-level`), at which
+  most warnings are never logged: the tool says so.
+- **Redaction.** Before a line is kept, control characters go, what is shaped like a private key (any run of 56 or more
+  hex digits, so hashes too), a token, a password or a URL's credentials is replaced, and the rest is cut to 400
+  characters. This works by shape: it cannot know a secret that looks like an ordinary word.
+- **Reorganisations.** The newest 50 since the start, in memory. Import tells of at most
+  `sync.max-queued-block-number-behind` blocks of an old branch, so a deeper one is shown as "at least". The head's
+  advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
+  storage), so the tool shows only the whole of the last one.
+- **Mining.** Hash rates are what miners report (`eth_submitHashrate`) or, for stratum, an estimate from shares. The node
+  knows of the DAG of its own built-in miner only, and that miner keeps one epoch's.
+- **Peers.** Closed connections by reason cover the last one to two minutes, failed dials the current minute.
+- **A failed transaction.** The node stores no reason for a failure. The tool says whether the transaction used all its
+  gas.
 
 ### Reading contracts and logs
 
@@ -156,7 +177,7 @@ A caller names a function or an event, and the node does the ABI work: the selec
 - The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.
 - For logs, give the event as Solidity declares it, with `indexed`:
   `Transfer(address indexed from, address indexed to, uint256 value)`. `indexed` takes values for those parameters in
-  order, `null` for any. An event's 32-byte topic hash works too, without decoding.
+  order, `"*"` (or JSON's `null`) for any. An event's 32-byte topic hash works too, without decoding.
 
 Limits: a call runs with the node's `eth_call` gas cap. One `get_logs` call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
@@ -213,13 +234,13 @@ Each resource is a JSON document.
 
 | URI | Content |
 |---|---|
-| `fukuii://node/status` | Sync state, best block and age, peer counts |
+| `fukuii://node/status` | Sync state, best block and age, connected and pending peers |
 | `fukuii://node/config` | Version, network, consensus, chain ids, monetary policy (ETC) |
 | `fukuii://sync/status` | Sync state and progress |
-| `fukuii://peers/connected` | The peers, as `mcp_peer_list` has them |
+| `fukuii://peers/connected` | The connected and pending peers, the limits, the P2P and discovery addresses |
 | `fukuii://blockchain/latest` | The best block's header |
 | `fukuii://chain/forks` | The fork schedule |
-| `fukuii://mining/rpc` | The mining JSON-RPC methods (ETC and Mordor only) |
+| `fukuii://mining/status` | The node's mining, as `mcp_mining_status` has it (ETC and Mordor only) |
 
 Templates (`resources/templates/list`):
 
@@ -235,10 +256,10 @@ A URI with nothing behind it answers error `-32002`. The server has no subscript
 
 | Prompt | What it guides |
 |---|---|
-| `mcp_node_health_check` | A health verdict from sync, head age, peers, chain links and pending forks |
+| `mcp_node_health_check` | A health verdict from sync, head age, peers, logs, disk space, chain links and pending forks |
 | `mcp_sync_troubleshooting` | Why the node is not synced, or slow |
 | `mcp_peer_management` | A review of the peers and the node's connectivity |
-| `mcp_mining_operations` | Whether the node is ready to mine (ETC and Mordor only) |
+| `mcp_mining_operations` | Whether the node mines or is ready to (ETC and Mordor only) |
 | `mcp_stratum_health_check` | The stratum service and its managed miners, read-only (ETC and Mordor only) |
 | `mcp_stratum_miner_window` | Pointing a managed miner here for a bounded window and restoring it, each write confirmed (ETC and Mordor only) |
 
@@ -274,6 +295,10 @@ The prompts take no arguments. Each names the tools to call and says what the to
 names, and the managed miners' pool URLs and users. Treat it as you treat `pool`. It also runs
 contract calls and log searches for its caller, as `eth` does, and shows the transaction pool.
 
+It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
+of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. It does not show the data directory, the IPC
+socket's path, the JWT secret or its path, the node's key, JVM arguments, system properties or environment variables.
+
 - **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
   `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs
   an INFO line saying so, and a WARN for each non-loopback HTTP or WebSocket endpoint that serves `mcp`.
@@ -285,7 +310,7 @@ contract calls and log searches for its caller, as `eth` does, and shows the tra
 - **Rate limit.** `fukuii.network.rpc.http.rate-limit` (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve `mcp` on IPC or on a
   listener without it.
-- **Text from others.** Peer client names, miner names, block extra data, and what a contract returns, logs or
+- **Text from others.** Peer client names, miner names, block extra data, log messages, and what a contract returns, logs or
   reverts with come from other parties. The server shows
   control characters as `?` and cuts long fields, but the text still reaches the model: do not give an agent that reads
   it unattended access to anything destructive.
@@ -294,7 +319,9 @@ contract calls and log searches for its caller, as `eth` does, and shows the tra
 
 `src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
 `McpProtocol.scala` (method names and revisions), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
-`McpPrompts.scala` and `McpNodeReads.scala` (the reads they share). The `/mcp` route is in
+`McpPrompts.scala` and `McpNodeReads.scala` (the reads they share); `McpOperatorTools.scala` (mining, activity, logs, the
+process), `McpNodeFacts.scala` (what the node hands them), `RecentLogs.scala`, `ChainActivity.scala` and
+`McpForkSummaries.scala`. The `/mcp` route is in
 `server/http/JsonRpcHttpServer.scala`.
 
 ## References
