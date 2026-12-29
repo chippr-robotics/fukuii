@@ -45,14 +45,29 @@ final class SessionStore(
     sessions.get(id.nodeId).collect { case (addr, session) if addr == id.addr => session }
   }
 
-  /** Start a session with these keys. It replaces any other session with the node, and ends the open challenge. */
+  /** A session with these keys, not in use yet: see [[useSession]]. */
+  def newSession(keys: Session.Keys, record: Option[EthereumNodeRecord]): ActiveSession =
+    new ActiveSession(keys, record, randomBytes)
+
+  /** Use a session that we started ourselves, by answering a challenge. It replaces any other session with the node.
+    *
+    * A challenge of ours to the node stays open: when both nodes start at once, its answer is still to come, and
+    * without the challenge each would drop the handshake of the other.
+    */
+  def useSession(id: Session.SessionId, session: ActiveSession): Unit = synchronized {
+    sessions.put(id.nodeId, (id.addr, session))
+  }
+
+  /** Start a session with these keys, from a handshake that answers our challenge, which is over with that. It replaces
+    * any other session with the node.
+    */
   def startSession(
       id: Session.SessionId,
       keys: Session.Keys,
       record: Option[EthereumNodeRecord] = None
   ): ActiveSession = synchronized {
-    val session = new ActiveSession(keys, record, randomBytes)
-    sessions.put(id.nodeId, (id.addr, session))
+    val session = newSession(keys, record)
+    useSession(id, session)
     challenges.remove(id)
     session
   }

@@ -28,6 +28,7 @@ final class BystanderEnrTable(
     random: Random = new Random()
 ):
   import BystanderEnrTable.*
+  import SourceNetwork.withoutScope
 
   private val heldRecords = BoundedMap[NodeId, EthereumNodeRecord](maxRecords, touchOnGet = false)
   // Kept in the order of their last answer, so the expired ones are at the front.
@@ -129,6 +130,7 @@ object BystanderEnrTable:
     */
   private def isRelayable(enr: EthereumNodeRecord, observed: InetSocketAddress): Boolean =
     import EthereumNodeRecord.Keys
+    import SourceNetwork.withoutScope
     val attrs = enr.content.attrs
     val address = withoutScope(observed.getAddress)
     val (ip, port, otherIp) = address match
@@ -138,6 +140,3 @@ object BystanderEnrTable:
     port.exists(p => p.size <= 2L && p.toInt(signed = false) == observed.getPort) &&
     otherIp.isEmpty &&
     Node.Address.checkRelay(sender = address, address = address)
-
-  /** The address without an IPv6 scope, which the address ranges cannot parse. */
-  private def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)
