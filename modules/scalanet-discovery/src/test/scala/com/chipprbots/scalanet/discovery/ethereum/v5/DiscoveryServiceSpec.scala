@@ -87,6 +87,20 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "return the nodes it knows with every lookup, each once, so that they can be dialled again" in {
+    val boot = node(1)
+    val others = (2 to 9).map(n => node(n)).toVector
+    val f = new Fixture(Vector(boot))
+    f.network.join(boot, others)
+    others.foreach(f.network.join(_, Vector(boot)))
+    f.use { service =>
+      service.lookup >> IO.sleep(1.minute) >> service.lookup.replicateA(3).map { later =>
+        later.foreach(_.map(_.id) should contain theSameElementsAs (others :+ boot).map(_.id))
+        succeed
+      }
+    }
+  }
+
   it should "enrol again when there is no node to ask, so that a late bootstrap node is found" in {
     val f = new Fixture(Vector(node(1)))
     f.network.join(node(1), Vector(node(2))).reaction = Reaction.Silent
