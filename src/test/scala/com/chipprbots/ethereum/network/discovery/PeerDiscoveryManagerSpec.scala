@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
 import org.apache.pekko.actor.typed.ActorRef
 
 import cats.effect.IO
@@ -17,7 +18,10 @@ import cats.effect.unsafe.IORuntime
 import scala.concurrent.duration.*
 import scala.util.control.NoStackTrace
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.spi.ILoggingEvent
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
+import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v4.DiscoveryService
 import org.scalamock.scalatest.MockFactory
@@ -28,6 +32,7 @@ import scodec.bits.BitVector
 
 import com.chipprbots.ethereum.LongPatience
 import com.chipprbots.ethereum.db.storage.KnownNodesStorage
+import com.chipprbots.ethereum.testing.LogCapture
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
 
@@ -52,7 +57,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
   private val Guard: FiniteDuration = 60.seconds
 
   trait Fixture:
-    val testKit: ActorTestKit = ActorTestKit()
+    lazy val testKit: ActorTestKit = ActorTestKit()
+    lazy val status: DiscoveryStatus = DiscoveryStatus()
     lazy val discoveryConfig: DiscoveryConfig = defaultConfig
     lazy val knownNodesStorage: KnownNodesStorage = mock[KnownNodesStorage]
     lazy val discoveryService: DiscoveryService = mock[DiscoveryService]
@@ -69,7 +75,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
           discoveryConfig = discoveryConfig,
           knownNodesStorage = knownNodesStorage,
           discoveryServiceResource = discoveryServiceResource,
-          dnsLookup = dnsLookup
+          dnsLookup = dnsLookup,
+          status = status
         )
       )
 
@@ -485,4 +492,140 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
 
         testKit.stop(peerDiscoveryManager, Guard)
         eventually(released.get shouldBe true)
+  }
+
+  it should "never offer a node without a TCP port" taggedAs (UnitTest, NetworkTest) in test {
+    new Fixture:
+      val discoveryOnly: Set[Node] = sampleNodes.map(_.copy(tcpPort = 0))
+      override lazy val discoveryConfig: DiscoveryConfig =
+        defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = true, bootstrapNodes = discoveryOnly)
+      val dialable: Set[Node] = sampleKnownUris.map(uri => Node.fromUri(uri))
+
+      (() => knownNodesStorage.getKnownNodes).expects().returning(Set.empty[URI]).once()
+      (() => discoveryService.getRandomNodes)
+        .expects()
+        .returning(IO((discoveryOnly ++ dialable).map(toENode)))
+        .anyNumberOfTimes()
+      (() => discoveryService.getNodes)
+        .expects()
+        .returning(IO((discoveryOnly ++ dialable).map(toENode)))
+        .atLeastOnce()
+
+      override def test(): Unit =
+        getPeers(Guard).nodes shouldBe empty
+        peerDiscoveryManager ! PeerDiscoveryManager.Start
+        eventually(getPeers(Guard).nodes shouldBe dialable)
+        (1 to dialable.size).map(_ => getRandomPeer(Guard).node).toSet shouldBe dialable
+  }
+
+  /** The manager with its service running, on a clock that moves only when told to. */
+  trait TimerFixture extends Fixture:
+    // Its own name, so that the log lines of its actors can be told from those of other specs.
+    private val systemName = s"DiscoveryTimers${TimerFixture.next()}"
+    override lazy val testKit: ActorTestKit = ActorTestKit(systemName, ManualTime.config)
+    lazy val manualTime: ManualTime = ManualTime()(using testKit.system)
+    override lazy val discoveryConfig: DiscoveryConfig =
+      defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false, bootstrapNodes = sampleNodes)
+
+    private val getNodesCount = new AtomicInteger(0)
+    (() => discoveryService.getRandomNodes).expects().returning(IO.pure(Set.empty[ENode])).anyNumberOfTimes()
+    (() => discoveryService.getNodes)
+      .expects()
+      .returning(IO { getNodesCount.incrementAndGet(); Set.empty[ENode] })
+      .anyNumberOfTimes()
+
+    def enrolled(): Unit = status.v4.publish(DiscoveryStats.Table.Empty.copy(bootnodes = 2, bootnodesAnswered = 1))
+
+    /** Move the clock, and wait until the manager has handled what that caused. */
+    def pass(time: FiniteDuration): Unit =
+      manualTime.timePasses(time)
+      val _ = getPeers(Guard)
+
+    /** The lines of the manager at INFO and above while `f` ran, from the moment its service was running. */
+    def logged(f: => Unit): List[ILoggingEvent] =
+      val _ = manualTime // before the manager starts its timers
+      peerDiscoveryManager ! PeerDiscoveryManager.Start
+      eventually {
+        getPeers(Guard)
+        getNodesCount.get should be > 0
+      }
+      val (_, events) = LogCapture.captureFrom(
+        LogCapture.callingThreadOr(systemName),
+        "com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager"
+      )(f)
+      events.filter(_.getLevel.isGreaterOrEqual(Level.INFO))
+
+  object TimerFixture:
+    private val count = new AtomicInteger(0)
+    def next(): Int = count.incrementAndGet()
+
+  it should "warn once if no bootstrap node has answered after 60 s, and still report a later enrolment" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new TimerFixture:
+      override def test(): Unit =
+        logged(pass(59.seconds)) shouldBe empty
+
+        val overdue = logged(pass(10.minutes))
+        overdue.map(_.getLevel) shouldBe List(Level.WARN)
+        val message = overdue.head.getFormattedMessage
+        message should include("v4")
+        sampleNodes.foreach(node => message should include(node.addr.getHostAddress))
+
+        val late = logged {
+          enrolled()
+          pass(1.second)
+          pass(10.minutes)
+        }
+        late.map(_.getLevel) shouldBe List(Level.INFO)
+        late.head.getFormattedMessage should include("bootnodesAnswered=1 bootnodes=2")
+  }
+
+  it should "report enrolment once, and not warn after it" taggedAs (UnitTest, NetworkTest) in test {
+    new TimerFixture:
+      override def test(): Unit =
+        val events = logged {
+          enrolled()
+          pass(1.second)
+          pass(10.minutes)
+        }
+        events.map(_.getLevel) shouldBe List(Level.INFO)
+  }
+
+  it should "not warn if a bootstrap node answered just before the time was up" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new TimerFixture:
+      override def test(): Unit =
+        val events = logged {
+          enrolled()
+          peerDiscoveryManager ! PeerDiscoveryManager.EnrolmentOverdue // before the next look at the answers
+          pass(1.second)
+        }
+        events.map(_.getLevel) shouldBe List(Level.INFO)
+  }
+
+  it should "log its status every 5 minutes, but only while the node asks for peers" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new TimerFixture:
+      override lazy val discoveryConfig: DiscoveryConfig =
+        defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
+
+      def askForPeer(): Unit =
+        val probe = testKit.createTestProbe[PeerDiscoveryManager.RandomNodeInfo]()
+        peerDiscoveryManager ! PeerDiscoveryManager.GetRandomNodeInfoReq(probe.ref)
+
+      override def test(): Unit =
+        val events = logged {
+          pass(5.minutes)
+          askForPeer()
+          pass(5.minutes)
+          pass(5.minutes)
+        }
+        events.map(_.getFormattedMessage.takeWhile(_ != ':')) shouldBe List("Discovery status")
+        events.head.getFormattedMessage should include("no-tcp=0")
   }

@@ -58,8 +58,10 @@ import com.chipprbots.ethereum.network.*
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.PeerManagerActor.PeerConfiguration
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
+import com.chipprbots.ethereum.network.discovery.DiscoveryMetrics
 import com.chipprbots.ethereum.network.discovery.DiscoveryRuntime
 import com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder
+import com.chipprbots.ethereum.network.discovery.DiscoveryStatus
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.network.handshaker.Handshaker
 import com.chipprbots.ethereum.network.handshaker.NetworkHandshaker
@@ -300,6 +302,12 @@ trait PeerDiscoveryManagerBuilder:
       )
       if !released then log.warn(s"Discovery did not release within $timeout; shut its runtime down anyway")
 
+  // Outlives a restart of the manager and of the service, so the counters in it only go up.
+  private lazy val discoveryStatus: DiscoveryStatus =
+    val status = DiscoveryStatus()
+    DiscoveryMetrics.observe(status)
+    status
+
   // Typed ref — for in-scope callers and direct Typed wiring.
   lazy val peerDiscoveryManagerTyped: org.apache.pekko.actor.typed.ActorRef[PeerDiscoveryManager.Command] =
     classicSystem.spawn(
@@ -328,10 +336,12 @@ trait PeerDiscoveryManagerBuilder:
                       .map(_.unixTimestamp.toLong)
                       .getOrElse(blockchainReader.genesisHeader.unixTimestamp.toLong)
                 )
-              )
+              ),
+              status = discoveryStatus
             )(using discoveryIoRuntime),
             randomNodeBufferSize = instanceConfig.Network.peer.maxOutgoingPeers,
-            dnsForkIdFilter = Some(dnsEnrForkIdFilter)
+            dnsForkIdFilter = Some(dnsEnrForkIdFilter),
+            status = discoveryStatus
           )(using discoveryIoRuntime)
         )
         .onFailure[Throwable](SupervisorStrategy.restart),

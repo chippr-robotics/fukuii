@@ -14,6 +14,7 @@ import scala.concurrent.duration.*
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Content
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
@@ -45,7 +46,8 @@ trait DiscoveryServiceBuilder extends Logger:
       nodeStatusHolder: AtomicReference[NodeStatus],
       knownNodesStorage: KnownNodesStorage,
       isBlocked: InetAddress => Boolean = _ => false,
-      forkIdTag: Option[ForkIdTag] = None
+      forkIdTag: Option[ForkIdTag] = None,
+      status: DiscoveryStatus = DiscoveryStatus()
   )(implicit scheduler: IORuntime): Resource[IO, v4.DiscoveryService] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
@@ -166,7 +168,8 @@ trait DiscoveryServiceBuilder extends Logger:
         v5Sessions,
         v5BystanderTable,
         v5EnrRef,
-        v5OutboundSenderRef
+        v5OutboundSenderRef,
+        status.v5
       )
       // B-288: the operator's IP block reaches discovery. A packet from a blocked address is dropped before either
       // responder or the async path sees it (Stop: no reply, nothing decoded).
@@ -178,7 +181,7 @@ trait DiscoveryServiceBuilder extends Logger:
       udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
       network <- makeDiscoveryNetwork(privateKey, localNode, v4Config, udpConfig, pingDedup, v5OutboundSenderRef)
         .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef)
+      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef, status.v4)
       // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
       _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
         DiscoveryServiceBuilder.forkIdRefreshLoop(
@@ -356,7 +359,8 @@ trait DiscoveryServiceBuilder extends Logger:
       sessions: v5.SessionStore,
       bystanders: v5.BystanderEnrTable,
       enrRef: AtomicReference[EthereumNodeRecord],
-      outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]]
+      outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]],
+      counters: v5.Discv5Counters
   )(implicit
       sigalg: SigAlg,
       enrContentCodec: Codec[Content],
@@ -376,7 +380,8 @@ trait DiscoveryServiceBuilder extends Logger:
       handler = handler,
       sessions = sessions,
       bystanders = bystanders,
-      outboundSenderRef = outboundSenderRef
+      outboundSenderRef = outboundSenderRef,
+      counters = counters
     )
     V5DemuxResponder(responder, queue = None)
 
@@ -386,7 +391,8 @@ trait DiscoveryServiceBuilder extends Logger:
       v4Config: v4.DiscoveryConfig,
       network: v4.DiscoveryNetwork[InetMultiAddress],
       forkIdTag: Option[ForkIdTag],
-      localEnrSeqRef: AtomicReference[Option[Long]]
+      localEnrSeqRef: AtomicReference[Option[Long]],
+      stats: DiscoveryStats
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[EthereumNodeRecord.Content]): Resource[IO, v4.DiscoveryService] =
     v4.DiscoveryService[InetMultiAddress](
       privateKey = privateKey,
@@ -401,7 +407,8 @@ trait DiscoveryServiceBuilder extends Logger:
       // from that perspective it doesn't care whether enrollment is over or not.
       enrollInBackground = true,
       tags = forkIdTag.toList,
-      localEnrSeqRef = Some(localEnrSeqRef)
+      localEnrSeqRef = Some(localEnrSeqRef),
+      stats = stats
     )
 
 object DiscoveryServiceBuilder extends Logger:
