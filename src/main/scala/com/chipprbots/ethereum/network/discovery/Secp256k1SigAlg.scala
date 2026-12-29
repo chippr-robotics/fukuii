@@ -60,11 +60,15 @@ class Secp256k1SigAlg extends SigAlg with SecureRandomBuilder:
     publicKey -> privateKey
 
   override def sign(privateKey: PrivateKey, data: BitVector): Signature =
-    val message = crypto.kec256(data.toByteArray)
+    signMessageHash(privateKey, crypto.kec256(data.toByteArray))
+
+  override def signHash(privateKey: PrivateKey, messageHash: BitVector): Signature =
+    signMessageHash(privateKey, messageHash.toByteArray)
+
+  private def signMessageHash(privateKey: PrivateKey, messageHash: Array[Byte]): Signature =
     val keyPair =
       signingKeyPairCache.getOrElseUpdate(privateKey, crypto.keyPairFromPrvKey(privateKey.value.toByteArray))
-    val sig = ECDSASignature.sign(message, keyPair)
-    toSignature(sig)
+    toSignature(ECDSASignature.sign(messageHash, keyPair))
 
   // ENR wants the signature without recovery ID, just 64 bytes.
   // The Packet on the other hand has the full 65 bytes.

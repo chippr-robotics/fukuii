@@ -35,6 +35,10 @@ class MockSigAlg extends SigAlg:
   override def sign(privateKey: PrivateKey, data: BitVector): Signature =
     Signature(xor(privateKey.value, data))
 
+  // As nothing is hashed here either way.
+  override def signHash(privateKey: PrivateKey, messageHash: BitVector): Signature =
+    sign(privateKey, messageHash)
+
   override def removeRecoveryId(signature: Signature): Signature =
     signature
 
