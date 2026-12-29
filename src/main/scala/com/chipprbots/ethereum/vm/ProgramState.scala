@@ -453,6 +453,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       logs = if logs.isEmpty then this.logs else this.logs ++ logs,
       internalTxs = if internalTxs.isEmpty then this.internalTxs else this.internalTxs ++ internalTxs,
       transientStorage = child.transientStorage,
+      vouchStorage = child.vouchStorage, // EIP-8565: adopted from a successful child only, as transient storage is
       // EIP-7851: a successful child's pending indicators are the transaction's now; a failed one's are dropped with
       // its other state changes.
       pendingDelegations = child.pendingDelegations,
