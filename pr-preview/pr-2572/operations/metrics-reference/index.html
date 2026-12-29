@@ -7256,6 +7256,78 @@ raise <code>block-cache-size</code> cautiously.</p>
 <td>Node Health: Peers</td>
 </tr>
 <tr>
+<td><code>app_network_discovery_bootnodes</code></td>
+<td>gauge</td>
+<td>Bootstrap and known nodes that discovery enrols with (label <code>protocol</code>, as on every row below).</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_bootnodes_answered</code></td>
+<td>gauge</td>
+<td>Those of them that answered. 0 a minute after the start means that discovery has nobody to ask.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes</code></td>
+<td>gauge</td>
+<td>Nodes with a valid record.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes_live</code></td>
+<td>gauge</td>
+<td>Those of them that answered recently.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes_eth</code></td>
+<td>gauge</td>
+<td>Those of them whose record names a compatible chain.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes_discovery_only</code></td>
+<td>gauge</td>
+<td>Those of them without a TCP port: used for lookups, never dialled.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_lookups_total</code></td>
+<td>counter</td>
+<td>Lookups finished.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_found_total</code></td>
+<td>counter</td>
+<td>Nodes that lookups turned up and that answered; a node can count again in a later lookup.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_rejected_total</code></td>
+<td>counter</td>
+<td>Node records not used, or not in full, by <code>reason</code>: <code>no-tcp</code> (kept for lookups only), <code>no-eth</code>, <code>fork-id</code>, <code>signature</code>, <code>address</code>, <code>limit</code> (too many nodes from one network).</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_challenges_sent_total</code></td>
+<td>counter</td>
+<td>discv5 challenges sent, repeats included.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_handshakes_finished_total</code></td>
+<td>counter</td>
+<td>discv5 handshakes that ended in a session.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_dropped_total</code></td>
+<td>counter</td>
+<td>discv5 packets dropped, by <code>reason</code>: over a limit (<code>challenge-limit</code>, <code>handshake-limit</code>, <code>request-limit</code>), <code>no-challenge</code>, <code>record</code>, <code>signature</code>, <code>undecryptable</code>, <code>unexpected-challenge</code>, <code>malformed</code>.</td>
+<td>—</td>
+</tr>
+<tr>
 <td><code>app_network_peers_blacklisted_gauge</code></td>
 <td>gauge</td>
 <td>Current blacklist size (live entries in the blacklist cache).</td>

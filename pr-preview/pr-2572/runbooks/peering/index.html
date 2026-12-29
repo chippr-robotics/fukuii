@@ -1760,6 +1760,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#source-nat-and-udp-proxies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Source NAT and UDP Proxies
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7173,6 +7184,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#source-nat-and-udp-proxies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Source NAT and UDP Proxies
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7967,6 +7989,17 @@ log. A sustained inbound rate means a node outside the consortium keeps trying t
 </span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>  }
 </span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a>}
 </span></code></pre></div>
+<h3 id="source-nat-and-udp-proxies">Source NAT and UDP Proxies<a class="headerlink" href="#source-nat-and-udp-proxies" title="Permanent link">&para;</a></h3>
+<p>Discovery tells peers apart by the source address of their packets. A router that replaces that address (source NAT),
+or a UDP proxy such as Docker's userland proxy, makes every peer look like one on the local network. Then:</p>
+<ul>
+<li>the limit of nodes for each network does not apply, as nodes on the local network are exempt from it, so one network
+  can fill the node table;</li>
+<li>all discv5 peers share the limits meant for one network;</li>
+<li>no discv5 peer is passed on to others, as its record names another address than the one its packets come from.</li>
+</ul>
+<p>Forward the discovery port so that the source address is kept, or run the node on the host's network. This matters most
+for a bootnode.</p>
 <h2 id="best-practices">Best Practices<a class="headerlink" href="#best-practices" title="Permanent link">&para;</a></h2>
 <h3 id="for-homepersonal-nodes">For Home/Personal Nodes<a class="headerlink" href="#for-homepersonal-nodes" title="Permanent link">&para;</a></h3>
 <ol>
