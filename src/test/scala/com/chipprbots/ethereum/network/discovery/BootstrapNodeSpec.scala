@@ -122,3 +122,15 @@ class BootstrapNodeSpec extends AnyFlatSpec with Matchers:
     config.discoveryStartNodes.map(b => (b.node.address.tcpPort, b.record.isDefined)) shouldBe
       Set((None, true), (Some(30305), false))
   }
+
+  it should "warn once that nodes given as records are not used yet" taggedAs (UnitTest, NetworkTest) in {
+    def warnings(nodes: String*): List[String] =
+      val (_, events) = LogCapture.captureFrom(LogCapture.callingThread, DiscoveryConfig.getClass.getName) {
+        DiscoveryConfig(Config.config, nodes.toSet, useBootstrapNodes = true)
+      }
+      LogCapture.atInfoOrAbove(events).filter(_.contains("enr:"))
+    warnings(enode("30305")) shouldBe empty
+    warnings(EipRecord) should have size 1
+    warnings(EipRecord).head should (include("not used yet").and(include("Bootstrap nodes in use: 0")))
+    warnings(EipRecord, enode("30305")).head should include("Bootstrap nodes in use: 1")
+  }

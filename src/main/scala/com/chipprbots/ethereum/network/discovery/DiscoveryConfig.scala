@@ -90,13 +90,16 @@ object DiscoveryConfig extends Logger:
         }
       else Seq.empty
 
+    // Bootstrap nodes written as records are kept apart: only discv5 is to start from them.
+    val (records, enodes) = bootstrapNodes.filter(_ => useBootstrapNodes).partition(NodeParser.isRecord)
+
     // Combine nodes based on configuration
     val allBootstrapNodes = if useBootstrapNodes then
       // Public/default mode: merge bootstrap nodes and static nodes. DNS-discovered nodes join later, as the
       // background walk of `dnsTrees` finds them; nothing is resolved here.
-      val combined = bootstrapNodes ++ staticNodes
+      val combined = enodes ++ staticNodes
       val sources = Seq(
-        if bootstrapNodes.nonEmpty then Some(s"${bootstrapNodes.size} config") else None,
+        if enodes.nonEmpty then Some(s"${enodes.size} config") else None,
         if staticNodes.nonEmpty then Some(s"${staticNodes.size} static") else None
       ).flatten
       if sources.nonEmpty then log.info(s"Bootstrap nodes: ${combined.size} total (${sources.mkString(", ")})")
@@ -113,9 +116,14 @@ object DiscoveryConfig extends Logger:
       else log.warn("Bootstrap nodes disabled but no static-nodes.json found - node may not connect to any peers")
       staticNodes
 
-    // A record is parsed on its own, so that `parseNodes` does not report it as an invalid `enode://`.
-    val (records, enodes) = allBootstrapNodes.partition(NodeParser.isRecord)
-    val parsedEnodes = NodeParser.parseNodes(enodes)
+    val parsedEnodes = NodeParser.parseNodes(allBootstrapNodes)
+    val parsedRecords = NodeParser.parseBootstrapNodes(records)
+    // Until the discv5 lookups are wired in (spec 041, T022 and T024), which remove this warning.
+    if records.nonEmpty then
+      log.warn(
+        s"${records.size} bootstrap node(s) written as enr: are not used yet, only those written as enode:// are. " +
+          s"Bootstrap nodes in use: ${parsedEnodes.size}"
+      )
 
     val defaultWalk = DnsDiscovery.WalkSettings.Default
 
@@ -153,5 +161,5 @@ object DiscoveryConfig extends Logger:
             discoveryConfig.getDuration("dns-recheck-interval").toMillis.millis
           else defaultWalk.recheckInterval
       ),
-      discoveryStartNodes = NodeParser.toBootstrapNodes(parsedEnodes) ++ NodeParser.parseBootstrapNodes(records)
+      discoveryStartNodes = NodeParser.toBootstrapNodes(parsedEnodes) ++ parsedRecords
     )
