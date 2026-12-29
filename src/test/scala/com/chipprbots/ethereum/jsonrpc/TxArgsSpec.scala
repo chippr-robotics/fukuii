@@ -128,16 +128,16 @@ class TxArgsSpec extends AnyFlatSpec with Matchers with EitherValues with TableD
     ok("""{"foo":"bar","nonce":"0x1"}""") shouldBe TxArgs(nonce = Some(1))
   }
 
-  it should "refuse a frame transaction's fields on every entry point, not ignore them (B-1150)" taggedAs (UnitTest) in {
+  it should "not take a frame transaction's fields for an ordinary transaction's (B-1150)" taggedAs (UnitTest) in {
     def request(extra: String) = parse(s"""{"from":"$A1","to":"$A1","value":"0x1",$extra}""")
     val refused = Seq(
-      "frames" -> """"frames":[{"mode":"0x1"}]""",
-      "frames" -> """"frames":[]""",
-      "frames" -> """"FRAMES":[]""", // keys match case-insensitively
-      "maxFee" -> """"maxFee":"0x1"""",
-      "nonceKeys" -> """"nonceKeys":["0x1"]"""
+      """"frames":[{"mode":"0x1"}]""",
+      """"frames":[]""",
+      """"FRAMES":[]""", // keys match case-insensitively
+      """"maxFee":"0x1"""",
+      """"nonceKeys":["0x1"]"""
     )
-    for (name, extra) <- refused do
+    for extra <- refused do
       val json = request(extra)
       val simulate = JArray(List(JObject("blockStateCalls" -> JArray(List(JObject("calls" -> JArray(List(json))))))))
       val answers = Seq(
@@ -148,8 +148,11 @@ class TxArgsSpec extends AnyFlatSpec with Matchers with EitherValues with TableD
       for answer <- answers do
         withClue(s"$extra: ") {
           answer.left.value.code shouldBe -32602
-          answer.left.value.message should include(s"'$name' belongs to a frame transaction")
         }
+    // eth_fillTransaction takes them; the methods that sign refuse what `isFrameTx` says (PersonalServiceTypedTxSpec)
+    TxArgsJson
+      .decodeForSend(parse(s"""{"from":"$A1","frames":[{"mode":"0x1"}]}"""))
+      .map(_.isFrameTx) shouldBe Right(true)
     // absent, and an empty nonceKeys, which any request may have
     for extra <- Seq(""""frames":null""", """"maxFee":null""", """"nonceKeys":[]""") do
       TxArgsJson.decodeForSend(request(extra)).isRight shouldBe true
