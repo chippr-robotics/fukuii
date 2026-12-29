@@ -10,6 +10,8 @@ case class DiscoveryConfig(
     host: Option[String],
     interface: String,
     port: Int,
+    // The bootstrap and static nodes written as `enode://`: for discv4, and dialled if they have a TCP port. Those written
+    // as `enr:` are left out, as nothing has checked that they are of our chain; see `discoveryStartNodes`.
     bootstrapNodes: Set[Node],
     reuseKnownNodes: Boolean,
     scanInterval: FiniteDuration,
@@ -29,7 +31,9 @@ case class DiscoveryConfig(
     // DNS (H9). Empty when bootstrap nodes are disabled.
     dnsTrees: Seq[Eip1459.DnsTree],
     // How that walk is scheduled (per-tree deadline, queries in flight).
-    dnsWalk: DnsDiscovery.WalkSettings
+    dnsWalk: DnsDiscovery.WalkSettings,
+    // Where discv5 starts: `bootstrapNodes` and the bootstrap nodes written as `enr:`. Never dialled for being here.
+    discoveryStartNodes: Set[BootstrapNode]
 )
 
 object DiscoveryConfig extends Logger:
@@ -109,6 +113,10 @@ object DiscoveryConfig extends Logger:
       else log.warn("Bootstrap nodes disabled but no static-nodes.json found - node may not connect to any peers")
       staticNodes
 
+    // A record is parsed on its own, so that `parseNodes` does not report it as an invalid `enode://`.
+    val (records, enodes) = allBootstrapNodes.partition(NodeParser.isRecord)
+    val parsedEnodes = NodeParser.parseNodes(enodes)
+
     val defaultWalk = DnsDiscovery.WalkSettings.Default
 
     DiscoveryConfig(
@@ -116,7 +124,7 @@ object DiscoveryConfig extends Logger:
       host = ConfigUtils.getOptionalValue(discoveryConfig, _.getString, "host"),
       interface = discoveryConfig.getString("interface"),
       port = discoveryConfig.getInt("port"),
-      bootstrapNodes = NodeParser.parseNodes(allBootstrapNodes),
+      bootstrapNodes = parsedEnodes,
       reuseKnownNodes = discoveryConfig.getBoolean("reuse-known-nodes"),
       scanInterval = discoveryConfig.getDuration("scan-interval").toMillis.millis,
       messageExpiration = discoveryConfig.getDuration("message-expiration").toMillis.millis,
@@ -144,5 +152,6 @@ object DiscoveryConfig extends Logger:
           if discoveryConfig.hasPath("dns-recheck-interval") then
             discoveryConfig.getDuration("dns-recheck-interval").toMillis.millis
           else defaultWalk.recheckInterval
-      )
+      ),
+      discoveryStartNodes = NodeParser.toBootstrapNodes(parsedEnodes) ++ NodeParser.parseBootstrapNodes(records)
     )

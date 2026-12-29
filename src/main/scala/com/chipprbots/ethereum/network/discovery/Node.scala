@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.network.discovery
 
 import java.net.*
+import java.util.Base64
 
 import org.apache.pekko.util.ByteString
 
@@ -11,6 +12,8 @@ import scala.util.Try
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.network
+import com.chipprbots.ethereum.network.discovery.codecs.RLPCodecs
+import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.utils.Logger
 
 case class Node(id: ByteString, addr: InetAddress, tcpPort: Int, udpPort: Int):
@@ -133,4 +136,44 @@ object NodeParser extends Logger:
         case Left(errors) =>
           log.warn(s"Unable to parse node: $nodeString due to: $errors")
           parsedNodes
+  }
+
+  /** Whether this names a node by its signed record (EIP-778) and not as `enode://`. */
+  def isRecord(node: String): Boolean = node.startsWith(Eip1459.EnrPrefix)
+
+  /** Parse a bootstrap node, written as `enode://` or as `enr:`. A record must be signed by its key and have an IP
+    * address with a UDP port; its TCP port is optional.
+    */
+  def parseBootstrapNode(node: String): Either[Set[Error], BootstrapNode] =
+    if isRecord(node) then parseRecord(node).left.map(Set(_))
+    else parseNode(node).flatMap(BootstrapNode.fromNode(_).left.map(Set(_)))
+
+  private def parseRecord(text: String): Either[Error, BootstrapNode] =
+    val body = text.stripPrefix(Eip1459.EnrPrefix)
+    for
+      _ <- Either.cond(body.length <= Eip1459.MaxEnrTextLength, (), "a record has at most 300 bytes")
+      _ <- Eip1459.verifyEnr(text)
+      record <- Try(rlp.decode(Base64.getUrlDecoder.decode(body))(using RLPCodecs.enrRLPCodec)).toEither.left
+        .map(e => s"the record does not parse: ${e.getMessage}")
+      node <- BootstrapNode.fromCheckedRecord(record)
+    yield node
+
+  /** Parses bootstrap nodes. Those that cannot be used are named in the log and left out. */
+  def parseBootstrapNodes(nodes: Set[String]): Set[BootstrapNode] = nodes.flatMap { node =>
+    parseBootstrapNode(node) match
+      case Right(parsed) => Some(parsed)
+      case Left(errors) =>
+        log.warn(s"Unable to use bootstrap node: $node due to: ${errors.mkString("; ")}")
+        None
+  }
+
+  /** The nodes among these that discovery can start from. The others are named in the log. They may still be dialled:
+    * `discport=0` is how an `enode://` says that a node takes no part in discovery.
+    */
+  def toBootstrapNodes(nodes: Set[Node]): Set[BootstrapNode] = nodes.flatMap { node =>
+    BootstrapNode.fromNode(node) match
+      case Right(bootstrapNode) => Some(bootstrapNode)
+      case Left(reason) =>
+        log.info(s"Not starting discovery from node: ${node.toUri} due to: $reason")
+        None
   }
