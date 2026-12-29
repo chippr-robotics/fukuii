@@ -102,5 +102,18 @@ object Discv5Search extends IOApp:
       case Left(other)               => IO.raiseError(other)
     }
 
-  private def untilInputEnds: IO[Unit] =
-    IO.interruptible(Option(scala.io.StdIn.readLine())).flatMap(_.fold(IO.unit)(_ => untilInputEnds))
+  /** On a thread of its own, as reading the input cannot be interrupted and must not hold up the end of the program. */
+  private def untilInputEnds: IO[Unit] = IO.async { done =>
+    IO {
+      val reader = new Thread(
+        () =>
+          while scala.io.StdIn.readLine() != null do ()
+          done(Right(()))
+        ,
+        "input"
+      )
+      reader.setDaemon(true)
+      reader.start()
+      Some(IO.unit)
+    }
+  }

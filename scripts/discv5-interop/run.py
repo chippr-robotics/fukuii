@@ -225,7 +225,7 @@ def search(cp: str, tmp: Path, host: str) -> bool:
         (word for word in docker("logs", BOOTNODE).split() if word.startswith("enr:")), None))  # fmt: skip
     for name in SAME_CHAIN:
         start_geth(name, bootnode)
-    start_geth(OTHER_CHAIN, bootnode, "--sepolia")
+    start_geth(OTHER_CHAIN, bootnode, "--sepolia --ipcpath /root/.ethereum/geth.ipc")
     wanted = {public_key(node_info(name)): name for name in SAME_CHAIN}
     stranger = public_key(node_info(OTHER_CHAIN))
 
@@ -237,13 +237,15 @@ def search(cp: str, tmp: Path, host: str) -> bool:
     complete = None
     # A search that stops giving candidates ends here, as it ends the program and with it its output.
     with Fukuii(cp, tmp, "Discv5Search", host, str(PORT), bootnode, str(datadir)) as fukuii:
-        watchdog = threading.Timer(SEARCH_SECONDS, fukuii.process.terminate)
+        watchdog = threading.Timer(SEARCH_SECONDS, fukuii.process.kill)
         watchdog.start()
         try:
             # Once all are found, go on until the sixth was found too, and then for some lookups more.
             while complete is None or time.monotonic() < complete + 20:
                 line = fukuii.read()
-                offered.setdefault(line["candidate"], time.monotonic() - begin)
+                if line["candidate"] not in offered:
+                    offered[line["candidate"]] = time.monotonic() - begin
+                    print(f"      offered {wanted.get(line['candidate'], 'another node')}", flush=True)
                 strangers_found = int(line["other-chain"])
                 if complete is None and wanted.keys() <= offered.keys() and strangers_found:
                     complete = time.monotonic()
