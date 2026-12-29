@@ -3098,6 +3098,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#what-the-operator-tools-keep-and-where-they-stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the operator tools keep, and where they stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#reading-contracts-and-logs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6586,6 +6597,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#what-the-operator-tools-keep-and-where-they-stop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the operator tools keep, and where they stop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#reading-contracts-and-logs" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6845,22 +6867,37 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_node_status</code></td>
 <td></td>
-<td>Sync state and progress, best block and its age, peer count. Start here</td>
+<td>Sync state and progress, best block and its age, connected peers. Start here</td>
 </tr>
 <tr>
 <td><code>mcp_node_info</code></td>
 <td></td>
-<td>Version, build, network, consensus, chain id</td>
+<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
+</tr>
+<tr>
+<td><code>mcp_recent_logs</code></td>
+<td><code>level</code>: <code>warn</code> (default) or <code>error</code>; <code>logger</code>; <code>limit</code>: 1 to 50, default 20</td>
+<td>The newest WARN and ERROR log lines since the start, repeats counted, secrets redacted</td>
+</tr>
+<tr>
+<td><code>mcp_chain_activity</code></td>
+<td><code>blocks</code>: 1 to 1000, default 200</td>
+<td>Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time</td>
+</tr>
+<tr>
+<td><code>mcp_mining_status</code></td>
+<td><code>blocks</code>: 1 to 1000, default 100</td>
+<td>Whether and by whom the node mines, hash rate, coinbase and its share of recent blocks, the current and next epoch with their DAGs. On Ethereum: that there is no mining, and when the consensus client last called</td>
 </tr>
 <tr>
 <td><code>mcp_sync_status</code></td>
 <td></td>
-<td>Current, target and remaining blocks; state nodes during SNAP; the reason if sync stopped</td>
+<td>While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason</td>
 </tr>
 <tr>
 <td><code>mcp_peer_list</code></td>
 <td></td>
-<td>Each peer's address, direction and status; its client, eth protocol, SNAP support and head</td>
+<td>The connected peers, with address, direction, client, eth protocol, SNAP support and head; those still being dialled; the limits; why connections closed or failed in the last minutes; discovery and the P2P address</td>
 </tr>
 <tr>
 <td><code>mcp_blockchain_info</code></td>
@@ -6875,7 +6912,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_fork_schedule</code></td>
 <td></td>
-<td>Every fork by block (ETC) or time (ETH), active or pending; forks not scheduled</td>
+<td>Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled</td>
 </tr>
 <tr>
 <td><code>get_block</code></td>
@@ -6885,7 +6922,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_transaction</code></td>
 <td><code>hash</code></td>
-<td>A mined transaction: block, sender, recipient, value, nonce, gas, status, log count; or that it waits in this node's pool</td>
+<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas, effective gas price, fee paid, status, log count; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
@@ -6895,7 +6932,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_gas_price</code></td>
 <td></td>
-<td>Suggested gas price and tip, the next base fee where the chain has one, blob gas on Ethereum, how full recent blocks were</td>
+<td>Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were</td>
 </tr>
 <tr>
 <td><code>get_txpool</code></td>
@@ -6943,10 +6980,6 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <td>ECIP-1017 era, block reward, and when the next era starts</td>
 </tr>
 <tr>
-<td><code>mcp_mining_rpc_summary</code>, <code>mcp_etherbase_info</code></td>
-<td>The mining JSON-RPC methods; how to set the coinbase</td>
-</tr>
-<tr>
 <td><code>stratum_status</code></td>
 <td><code>pool_status</code>, plus the workers' hashrate estimate and the quiet re-send and fresh-job counters</td>
 </tr>
@@ -6988,10 +7021,34 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 </tbody>
 </table>
-<p><code>check_chain_links</code> finds a damaged or incomplete chain. It cannot find past reorganizations: a reorganization leaves
-the canonical chain consistent, and the node keeps no record of it for these tools.</p>
-<p>Every tool is read-only except the five miner writes, which are refused unless you opt in (below). The tools do not read
-the node's logs or metrics, and sign or send no transactions.</p>
+<p><code>check_chain_links</code> finds a damaged or incomplete chain. A reorganisation leaves the canonical chain consistent:
+<code>mcp_chain_activity</code> has those.</p>
+<p>Every tool is read-only except the five miner writes, which are refused unless you opt in (below). No tool signs or sends
+a transaction.</p>
+<h3 id="what-the-operator-tools-keep-and-where-they-stop">What the operator tools keep, and where they stop<a class="headerlink" href="#what-the-operator-tools-keep-and-where-they-stop" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Log lines.</strong> The node keeps in memory the newest 200 distinct WARN lines and 200 distinct ERROR lines, from its start
+  on. Lines of one logger that differ only in their numbers are one line with a count, and its text is the last one's. An
+  exception is shown by its class; stack traces are not. The shipped log level is <code>ERROR</code> (<code>logging.logs-level</code>), at which
+  most warnings are never logged: the tool says so.</li>
+<li><strong>Redaction.</strong> It takes out too much rather than too little, before a line is kept. Of a URL the scheme, host and port
+  stay; of a file's path, its last part. What follows a name such as <code>password</code>, <code>token</code>, <code>secret</code> or <code>Authorization</code>
+  goes, and so do a JWT, 12 or more words in a row such as a mnemonic's, 32 or more hex digits (so hashes and ids; an
+  address with its <code>0x</code> stays) and any long run of mixed letters and digits. The rest is cut to 400 characters. This works
+  by shape: it cannot know a secret that looks like an ordinary word.</li>
+<li><strong>Only where <code>mcp</code> is served.</strong> A node on which no enabled transport serves <code>mcp</code>, and no client certificate can be
+  granted it, keeps no log lines and no reorganisations.</li>
+<li><strong>Reorganisations.</strong> The newest 50 since the start, in memory. Import tells of at most
+  <code>sync.max-queued-block-number-behind</code> blocks of an old branch, so a deeper one is shown as "at least". The head's
+  advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
+  storage), so the tool shows only the whole of the last one.</li>
+<li><strong>Mining.</strong> Hash rates are what miners report (<code>eth_submitHashrate</code>) or, for stratum, an estimate from shares. The tool
+  knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to check
+  shares is not shown.</li>
+<li><strong>Peers.</strong> Closed connections by reason cover the last one to two minutes, failed dials the current minute.</li>
+<li><strong>A failed transaction.</strong> The node stores no reason for a failure. The tool says whether the transaction used all its
+  gas.</li>
+</ul>
 <h3 id="reading-contracts-and-logs">Reading contracts and logs<a class="headerlink" href="#reading-contracts-and-logs" title="Permanent link">&para;</a></h3>
 <p>A caller names a function or an event, and the node does the ABI work: the selector, the arguments, the answer.</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span>
@@ -7011,7 +7068,7 @@ the node's logs or metrics, and sign or send no transactions.</p>
 <li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.</li>
 <li>For logs, give the event as Solidity declares it, with <code>indexed</code>:
   <code>Transfer(address indexed from, address indexed to, uint256 value)</code>. <code>indexed</code> takes values for those parameters in
-  order, <code>null</code> for any. An event's 32-byte topic hash works too, without decoding.</li>
+  order, <code>"*"</code> (or JSON's <code>null</code>) for any. An event's 32-byte topic hash works too, without decoding.</li>
 </ul>
 <p>Limits: a call runs with the node's <code>eth_call</code> gas cap. One <code>get_logs</code> call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
@@ -7064,7 +7121,7 @@ Text from a miner, the config or the caller is shown with control characters as 
 <tbody>
 <tr>
 <td><code>fukuii://node/status</code></td>
-<td>Sync state, best block and age, peer counts</td>
+<td>Sync state, best block and age, connected and pending peers</td>
 </tr>
 <tr>
 <td><code>fukuii://node/config</code></td>
@@ -7076,7 +7133,7 @@ Text from a miner, the config or the caller is shown with control characters as 
 </tr>
 <tr>
 <td><code>fukuii://peers/connected</code></td>
-<td>The peers, as <code>mcp_peer_list</code> has them</td>
+<td>The connected and pending peers, the limits, the P2P and discovery addresses</td>
 </tr>
 <tr>
 <td><code>fukuii://blockchain/latest</code></td>
@@ -7087,8 +7144,8 @@ Text from a miner, the config or the caller is shown with control characters as 
 <td>The fork schedule</td>
 </tr>
 <tr>
-<td><code>fukuii://mining/rpc</code></td>
-<td>The mining JSON-RPC methods (ETC and Mordor only)</td>
+<td><code>fukuii://mining/status</code></td>
+<td>The node's mining, as <code>mcp_mining_status</code> has it (ETC and Mordor only)</td>
 </tr>
 </tbody>
 </table>
@@ -7127,7 +7184,7 @@ Text from a miner, the config or the caller is shown with control characters as 
 <tbody>
 <tr>
 <td><code>mcp_node_health_check</code></td>
-<td>A health verdict from sync, head age, peers, chain links and pending forks</td>
+<td>A health verdict from sync, head age, peers, logs, disk space, chain links and pending forks</td>
 </tr>
 <tr>
 <td><code>mcp_sync_troubleshooting</code></td>
@@ -7139,7 +7196,7 @@ Text from a miner, the config or the caller is shown with control characters as 
 </tr>
 <tr>
 <td><code>mcp_mining_operations</code></td>
-<td>Whether the node is ready to mine (ETC and Mordor only)</td>
+<td>Whether the node mines or is ready to (ETC and Mordor only)</td>
 </tr>
 <tr>
 <td><code>mcp_stratum_health_check</code></td>
@@ -7180,6 +7237,12 @@ Text from a miner, the config or the caller is shown with control characters as 
 <p><code>mcp</code> shows peer addresses, and with stratum enabled what the <code>pool</code> namespace shows: miner login addresses, worker
 names, and the managed miners' pool URLs and users. Treat it as you treat <code>pool</code>. It also runs
 contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool.</p>
+<p>It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
+of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. <code>mcp_node_info</code> leaves out the data
+directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
+environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.</p>
+<p>Where a listener that serves <code>mcp</code> is not on loopback, <code>mcp_node_info</code> shows of each listener only its state and whether
+other hosts reach it: no address, port or namespace.</p>
 <ul>
 <li><strong>Bind.</strong> The listener is on <code>localhost</code> by default. A non-loopback listener without TLS refuses to start unless
   <code>allow-insecure-bind = true</code>, and one that serves <code>mcp</code> logs a warning. With <code>miner-writes = true</code>, every start logs
@@ -7192,7 +7255,7 @@ contract calls and log searches for its caller, as <code>eth</code> does, and sh
 <li><strong>Rate limit.</strong> <code>fukuii.network.rpc.http.rate-limit</code> (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve <code>mcp</code> on IPC or on a
   listener without it.</li>
-<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, and what a contract returns, logs or
+<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, log messages, and what a contract returns, logs or
   reverts with come from other parties. The server shows
   control characters as <code>?</code> and cuts long fields, but the text still reaches the model: do not give an agent that reads
   it unattended access to anything destructive.</li>
@@ -7200,7 +7263,9 @@ contract calls and log searches for its caller, as <code>eth</code> does, and sh
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
 <code>McpProtocol.scala</code> (method names and revisions), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
-<code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share). The <code>/mcp</code> route is in
+<code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share); <code>McpOperatorTools.scala</code> (mining, activity, logs, the
+process), <code>McpNodeFacts.scala</code> (what the node hands them), <code>RecentLogs.scala</code>, <code>ChainActivity.scala</code> and
+<code>McpForkSummaries.scala</code>. The <code>/mcp</code> route is in
 <code>server/http/JsonRpcHttpServer.scala</code>.</p>
 <h2 id="references">References<a class="headerlink" href="#references" title="Permanent link">&para;</a></h2>
 <ul>
