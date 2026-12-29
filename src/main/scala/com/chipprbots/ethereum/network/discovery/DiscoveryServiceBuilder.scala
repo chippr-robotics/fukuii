@@ -25,7 +25,6 @@ import com.chipprbots.scalanet.discovery.ethereum.v5
 import com.chipprbots.scalanet.peergroup.ExternalAddressResolver
 import com.chipprbots.scalanet.peergroup.InetMultiAddress
 import com.chipprbots.scalanet.peergroup.udp.StaticUDPPeerGroup
-import com.chipprbots.scalanet.peergroup.udp.V5DemuxResponder
 import scodec.Codec
 import scodec.bits.BitVector
 import scodec.bits.ByteVector
@@ -126,7 +125,7 @@ trait DiscoveryServiceBuilder extends Logger:
         localEnrSeqRef = localEnrSeqRef,
         dedup = pingDedup
       )
-      // Compose the v5 sync responder + demuxer alongside v4. The chain order
+      // Compose the v5 sync responder alongside v4. The chain order
       // matters: v5 first (fast peek that claims v5-shaped packets), v4 second
       // (handles legacy discv4). Non-discv5/v4 bytes return Pass through both
       // and fall to the v4 codec's async decode (where they'll fail with a
@@ -348,10 +347,6 @@ trait DiscoveryServiceBuilder extends Logger:
     *     deadline)
     *   - [[v5.SessionStore]] and [[v5.BystanderEnrTable]] for the state between packets
     *   - A `Handler` that gives our own record
-    *
-    * Returns the responder wrapped in [[V5DemuxResponder]] for the future v5 dispatch queue side-channel — currently
-    * None (transparent forwarder) because the `DiscoveryNetwork.startHandling` consumer that would read from the queue
-    * isn't started in this minimal build path.
     */
   private def buildV5SyncResponder(
       privateKey: PrivateKey,
@@ -363,8 +358,7 @@ trait DiscoveryServiceBuilder extends Logger:
       counters: v5.Discv5Counters
   )(implicit
       sigalg: SigAlg,
-      enrContentCodec: Codec[Content],
-      runtime: IORuntime
+      enrContentCodec: Codec[Content]
   ): StaticUDPPeerGroup.SyncResponder =
     import V5RLPCodecs.codecFromRLPCodec
     given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
@@ -374,7 +368,7 @@ trait DiscoveryServiceBuilder extends Logger:
       def localEnr: EthereumNodeRecord = enrRef.get
       def localEnrSeq: Long = enrRef.get.content.seq
 
-    val responder = v5.Discv5SyncResponder(
+    v5.Discv5SyncResponder(
       privateKey = privateKey,
       localNodeId = localNodeId,
       handler = handler,
@@ -383,7 +377,6 @@ trait DiscoveryServiceBuilder extends Logger:
       outboundSenderRef = outboundSenderRef,
       counters = counters
     )
-    V5DemuxResponder(responder, queue = None)
 
   private def makeDiscoveryService(
       privateKey: PrivateKey,

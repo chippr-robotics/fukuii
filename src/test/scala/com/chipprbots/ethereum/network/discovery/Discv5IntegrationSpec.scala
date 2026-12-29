@@ -127,7 +127,7 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     pong.recipientPort shouldBe sender.getPort
   }
 
-  it should "build the V5DemuxResponder + chained responder shape used by DiscoveryServiceBuilder" taggedAs (
+  it should "build the chained responder shape used by DiscoveryServiceBuilder" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
