@@ -75,7 +75,7 @@ object NodeStatusTool:
       val peerLine = peers match
         case Left(e) => s"unavailable (${e.getMessage})"
         case Right(p) =>
-          s"${p.handshaked.size} connected, ${p.peers.size - p.handshaked.size} being dialled or in the handshake"
+          s"${p.handshaked.size} connected, ${McpNodeReads.pendingCount(p)} being dialled or in the handshake"
       s"""Node Status:
         |  Network: ${McpNodeReads.networkName(deps.blockchainConfig)}
         |$syncLines

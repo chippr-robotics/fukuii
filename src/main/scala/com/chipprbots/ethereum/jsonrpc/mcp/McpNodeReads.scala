@@ -166,11 +166,18 @@ object McpNodeReads:
     def direction: String = if inbound then "inbound" else "outbound"
 
   private val Handshaked = "handshaked"
+  private val Disconnected = "disconnected"
+
+  /** How many of `peers` are being dialled or in the handshake ([[PeersView.pending]]). */
+  def pendingCount(peers: PeerManagerActor.Peers): Int =
+    peers.peers.values.map(peerStatus).count(s => s != Handshaked && s != Disconnected)
 
   final case class PeersView(peers: List[PeerView]):
-    /** The connected peers, and those the node is still dialling or shaking hands with. */
+    /** The connected peers, and those the node is still dialling or shaking hands with. One that has disconnected and
+      * is about to be forgotten is neither.
+      */
     val connected: List[PeerView] = peers.filter(_.status == Handshaked)
-    val pending: List[PeerView] = peers.filterNot(_.status == Handshaked)
+    val pending: List[PeerView] = peers.filterNot(p => p.status == Handshaked || p.status == Disconnected)
 
   /** The peers, each handshaked one with its client, protocol and advertised head. Those come from a second actor: the
     * list stands without them where it does not answer.
@@ -208,7 +215,7 @@ object McpNodeReads:
   private def peerStatus(status: PeerActor.Status): String = status match
     case PeerActor.Status.Handshaked     => Handshaked
     case PeerActor.Status.Connecting     => "connecting"
-    case PeerActor.Status.Disconnected   => "disconnected"
+    case PeerActor.Status.Disconnected   => Disconnected
     case _: PeerActor.Status.Handshaking => "handshaking"
     case _                               => "idle"
 
@@ -330,7 +337,16 @@ object McpNodeReads:
       price = price,
       blobs = blobs,
       blobPrice = Option.when(blobs > 0)(blobPrice),
-      fee = gasUsed.map(_ * price + BlobGasUtils.GAS_PER_BLOB * blobs * blobPrice)
+      fee = gasUsed.map { gas =>
+        tx match
+          // EIP-8141 settlement (FrameTxExecutor): the tip is the full one for the gas used, as far as the maximum fee
+          // goes. GASPRICE spreads the maximum over the gas limit instead, so at a tight maximum gas times price is less
+          case t: FrameTransaction =>
+            val base = header.baseFee.getOrElse(BigInt(0))
+            val burnt = gas * base + FrameTransaction.blobGas(t) * blobPrice
+            burnt + (t.maxPriorityFeePerGas * gas).min(FrameTransaction.maxCost(t, base, blobPrice) - burnt)
+          case _ => gas * price + BlobGasUtils.GAS_PER_BLOB * blobs * blobPrice
+      }
     )
 
   /** The transaction's 32-byte hash, or a refusal. */

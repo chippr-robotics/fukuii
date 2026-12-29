@@ -86,7 +86,7 @@ object NodeStatusResource
         ("sync" -> sync.fold[JValue](_ => JNull, SyncJson(_))) ~
         ("syncError" -> sync.left.toOption.map(_.getMessage)) ~
         ("connectedPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.handshaked.size))) ~
-        ("pendingPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.peers.size - p.handshaked.size))) ~
+        ("pendingPeers" -> peers.fold[JValue](_ => JNull, p => JInt(McpNodeReads.pendingCount(p)))) ~
         ("peersError" -> peers.left.toOption.map(_.getMessage)) ~
         HeadJson(deps)
     }
