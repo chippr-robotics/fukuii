@@ -1,11 +1,13 @@
 # wasp-devnet-0 test plan
 
-How we check that fukuii handles every kind of transaction Ethereum Classic will have once Wasp is active, and refuses the
-ones it will not have. It runs on [wasp-devnet-0](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), the ETC
-community's proof-of-work devnet for the Wasp fork, next to core-geth, getc, Nethermind and Retc (B-1273).
+How we check that fukuii handles every kind of transaction Ethereum Classic would have under Wasp as proposed, and refuses
+the ones it would not have. It runs on
+[wasp-devnet-0](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), the ETC community's proof-of-work devnet
+for the Wasp fork, next to core-geth, getc, Nethermind and Retc.
 
 Wasp is [ECIP-1132](https://ecips.ethereumclassic.org/ECIPs/ecip-1132) with the zero base fee of
-[ECIP-1131](https://ecips.ethereumclassic.org/ECIPs/ecip-1131). **No activation block is set for ETC mainnet or Mordor.**
+[ECIP-1131](https://ecips.ethereumclassic.org/ECIPs/ecip-1131). Both are drafts. **No activation block is set for ETC
+mainnet or Mordor.**
 
 ## Target
 
@@ -14,7 +16,7 @@ Wasp is [ECIP-1132](https://ecips.ethereumclassic.org/ECIPs/ecip-1132) with the 
 | Chain id, network id | 655271796 |
 | Genesis | 2026-12-19 00:00:00 UTC, `0x4ae796ad…514663e8` |
 | Forks | Frontier to Spiral at block 0, Wasp at block 100 |
-| Block gas limit | 30,000,000 |
+| Block gas limit | 8,000,000 at genesis, 30,000,000 at the time of the run |
 | Node under test | the `chipprbots/fukuii:wasp-devnet-0` image ([Devnet branches](../development/devnet-branches.md)): v1.0.0 with the EVM speed work planned for the next release |
 | Reference | the network's [explorer](https://explorer.wasp-devnet-0.classix.dev) and [fork monitor](https://forkmon.wasp-devnet-0.classix.dev), which other clients feed |
 
@@ -26,32 +28,36 @@ Wasp is [ECIP-1132](https://ecips.ethereumclassic.org/ECIPs/ecip-1132) with the 
   chain, the other clients executed it and got the same state root.
 - **Results that can be read back.** Most opcode and precompile cases are contract creations whose result becomes the new
   contract's code, so the answer is in the state and not only in a trace.
-- **Expected values from outside fukuii.** They come from the EIPs and ECIPs, or are computed in the script. The opcode,
-  precompile and contract cases were also run through py-evm, with the same results.
+- **Expected values from outside fukuii.** They come from the EIPs and ECIPs, or are computed in the script. The
+  precompile cases, the opcode cases except O12 and O13, and C1 to C7 and W6 to W9 were also run through py-evm with
+  Shanghai and Cancun rules. They agree, except that py-evm has `BASEFEE`, which Wasp leaves out.
 - **Both directions.** What Wasp adds must work, and what it leaves out must be refused or be absent.
 - **Throwaway accounts** for every delegation.
 
 The cases run from `scripts/wasp-devnet-0/transactions.py` on the
 [`wasp-devnet-0` branch](https://github.com/chippr-robotics/fukuii/tree/wasp-devnet-0/scripts/wasp-devnet-0).
-`check.py`, beside it, covers the crossing of block 100 on a private copy of the chain.
+`check.py`, beside it, checks a crossing of the fork block on a private chain.
 
 ## Results
 
-Run on 2026-12-28 (UTC−6), blocks 53,775 to 53,811, with fukuii `v1.0.0-e4b7abec`.
+Run on 2026-12-29 (UTC), blocks 53,775 to 53,887, with fukuii `v1.0.0-e4b7abec`.
 
-- **Every case with a required result passes.** Two cases record node policy, and the week of following and mining (X4)
-  is still running.
-- **90 transactions were mined**, by core-geth, Nethermind, Retc and fukuii. For all of them the explorer shows the same
-  block, status, gas and type.
+- **Every case with a required result passes**, except X4, the week of following and mining, which is still running. Two
+  cases record node policy.
+- **154 transactions were mined**, by core-geth, Nethermind, Retc and fukuii. For all of them the explorer shows the same
+  block, status, gas and type. getc mined none of them, and follows the same chain.
 - **fukuii's own blocks were accepted**, two of them with these transactions in them. They carry
   `fukuii/chippr-robotics` in the extra data.
-- **From an empty data directory to the head** took about 7 minutes, with the Wasp block executed on the way.
+- **From an empty data directory to the head** took about 8 minutes, executing every block, the Wasp block among them.
+- **Three runs.** In the first, R8 and R10 failed on the runner's side: R8's payload was malformed, and the runner did not
+  expect R10's general error. The second passes with a well-formed R8 and a control for R10. The third repeats the T, O,
+  P, W, C, N and M cases with stronger checks for O13, W6 and M2.
 - **One flaw in fukuii, not in consensus:** a type 4 transaction that creates a contract (R10) is refused as it should be,
-  but the error is the general "not a valid Request object" and does not name the reason (B-1275).
+  but the error is the general "not a valid Request object" and does not name the reason.
 
 ## Cases
 
-Status: **pass** ran on the devnet on 2026-12-28 with the expected result; **recorded** has no wrong answer.
+Status: **pass** ran on the devnet on 2026-12-29 (UTC) with the expected result; **recorded** has no wrong answer.
 
 ### A. The network
 
@@ -61,7 +67,7 @@ Status: **pass** ran on the devnet on 2026-12-28 with the expected result; **rec
 | A2 | Peers | at least one | pass |
 | A3 | Blocks 99, 100 and the head | no base fee at 99, `0` from 100; the gas limit does not double at 100 | pass |
 | A4 | Block 10 below the head | the explorer has the same hash | pass |
-| A5 | `eth_feeHistory` | base fee 0 for every block and the next one | pass |
+| A5 | `eth_feeHistory` | base fee 0 for the last 20 blocks and the next one | pass |
 | A6 | `eth_config` | Wasp is current | pass |
 
 ### T. Transaction types and fees
@@ -75,7 +81,7 @@ Status: **pass** ran on the devnet on 2026-12-28 with the expected result; **rec
 | T5, T6 | 1,000 bytes of calldata, non-zero and zero | 16 and 4 gas a byte, and no floor price: EIP-7623 is not in Wasp | pass |
 | T7 | Gas limit above 2^24 | mined: EIP-7825's cap is not in Wasp | pass |
 | T8 | The recipient's balance | the sum of the values | pass |
-| T9 | The miner's balance | 5 ETC, the uncle share and every fee: nothing is burned | pass |
+| T9 | The miner's balance | 5 ETC and every fee: nothing is burned (the blocks had no uncle) | pass |
 
 ### R. Refused by the node
 
@@ -85,7 +91,7 @@ Status: **pass** ran on the devnet on 2026-12-28 with the expected result; **rec
 | R2, R3 | Another chain's id; a nonce already used | pass |
 | R4, R5, R6 | Gas below the intrinsic cost; above the block's limit; more value than the balance | pass |
 | R7 | Type 3, a blob transaction: ETC does not have EIP-4844 | pass |
-| R8 | Type 6, a frame transaction: Stinger is not active | pass |
+| R8 | Type 6, a frame transaction (EIP-8141): not in Wasp | pass |
 | R9, R10 | Type 4 with no authorization; type 4 that creates a contract (the same transaction with a recipient is mined) | pass |
 | R11 | Initcode of 49,153 bytes (EIP-3860) | pass |
 
@@ -177,10 +183,12 @@ fails.
 
 ## Limits
 
-- **Invalid transactions do not reach a block here.** A refusal tests the node's pool. That fukuii rejects a *block* with
-  such a transaction, or with a wrong base fee, is covered by its unit tests for ECIP-1131's test cases.
+- **Invalid transactions do not reach a block here.** A refusal tests the node's pool. That fukuii rejects a *block* with a
+  wrong base fee, a type 2 transaction before the fork or with a tip above maxFee, a type 3 transaction, or a type 4 with
+  no authorization is covered by its unit tests. The other refusals were tested at the pool only.
+- **No uncles in the fee check.** The blocks in T9 had none, so the uncle share was not tested here.
 - **The crossing of block 100 happened before we joined.** We execute it while syncing; we did not send transactions
   across it on this network.
-- **One explorer.** It follows one client. Agreement with the others comes from the fork monitor and from the blocks
-  themselves.
+- **One explorer.** It follows one client. Agreement with the others rests on the blocks themselves; the fork monitor is
+  watched under X4.
 - **Not covered:** contracts from a current Solidity compiler with its default settings, and wallets that send type 4.
