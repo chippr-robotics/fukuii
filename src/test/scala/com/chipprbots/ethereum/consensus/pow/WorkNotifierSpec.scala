@@ -111,6 +111,15 @@ class WorkNotifierSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wi
     elapsed should be < 500L
   }
 
+  it should "name only the host of a URL in the log" taggedAs UnitTest in {
+    WorkNotifier.hostOf(
+      "https://us:hunter2@pool.example:8443/n/hunter2?key=hunter2"
+    ) shouldBe "https://pool.example:8443"
+    WorkNotifier.hostOf("http://[::1]/x") shouldBe "http://[::1]"
+    (WorkNotifier.hostOf("pool.example/hook?key=hunter2") should not).include("hunter2")
+    (WorkNotifier.hostOf("http://a b/hunter2") should not).include("hunter2")
+  }
+
   it should "skip notification when URLs list is empty" taggedAs UnitTest in {
     // No exception, no POST attempted — just a no-op
     WorkNotifier.notify(Seq.empty, testWork, plain)

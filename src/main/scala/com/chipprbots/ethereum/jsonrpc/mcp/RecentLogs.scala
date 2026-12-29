@@ -157,7 +157,7 @@ private[mcp] object LogText:
   private val Jwt = "eyJ[A-Za-z0-9_-]{4,}(?:\\.[A-Za-z0-9_-]*){1,4}".r
 
   /** What may stand between a secret's name and the secret. */
-  private val Is = "\\\\?['\"]?(?:\\s{0,4}(?:[=:]>?|->)|\\s{1,4}is\\s)\\s{0,4}"
+  private val Is = "\\\\?['\"]?(?:\\s{0,4}(?:[=:]>?|->)|\\s{1,4}(?:is|was)\\s)\\s{0,4}"
 
   /** Secrets that may hold spaces, so the rest of the line goes. */
   private val PhraseSecret =
@@ -174,6 +174,9 @@ private[mcp] object LogText:
     ("(?i)((?:secret|token|credential|(?:api|private|signing|access|auth|encryption)[ _-]?key)" +
       s"[\\w-]{0,20}$Is)(?:(?:bearer|basic|digest|token|apikey|api-key)\\s{1,4})?" +
       "(?:\\\\?\"[^\"]*+\"?|\\\\?'[^']*+'?|[^\\s,;&\"']+)").r
+
+  /** `pass=x`, and `key=x` as in a URL's query that has lost its scheme. */
+  private val ShortName = "(?i)\\b((?:pass\\s{0,4}[=:]|key=)\\s{0,4})[^\\s,;&\"']+".r
 
   private val AuthScheme = "(?i)\\b(bearer|basic)\\s{1,4}[A-Za-z0-9+/=._~-]{6,}".r
 
@@ -244,6 +247,7 @@ private[mcp] object LogText:
     PhraseSecret.rewrite(m => s"${m.group(1)}$Redacted"),
     BarePhrase.rewrite(m => s"${m.group(1)} $Redacted"),
     KeySecret.rewrite(m => s"${m.group(1)}$Redacted"),
+    ShortName.rewrite(m => s"${m.group(1)}$Redacted"),
     AuthScheme.rewrite(m => s"${m.group(1)} $Redacted"),
     BareKey.rewrite(m => s"${m.group(1)} $Redacted"),
     Mnemonic.rewrite(_ => Redacted),
