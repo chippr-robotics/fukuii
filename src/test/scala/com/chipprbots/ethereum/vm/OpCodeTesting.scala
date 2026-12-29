@@ -36,7 +36,7 @@ trait OpCodeTesting extends AnyFunSuiteLike:
     }
 
   def verifyGas(expectedGas: BigInt, stateIn: PS, stateOut: PS, allowOOG: Boolean = true): Unit =
-    if stateOut.error.contains(OutOfGas) && allowOOG then stateIn.gas should be < expectedGas
+    if stateOut.error.contains(OutOfGas) && allowOOG then BigInt(stateIn.gas) should be < expectedGas
     else if stateOut.error.contains(OutOfGas) && !allowOOG then fail(s"Unexpected $OutOfGas error")
     else if stateOut.error.isDefined && stateOut.error.collect {
         case InvalidJump(_)     => ()

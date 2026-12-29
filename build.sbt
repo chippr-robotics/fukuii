@@ -95,6 +95,8 @@ def fukuiiBaseSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
   name := projectName,
   organization := "com.chipprbots",
   scalaVersion := `scala-3`,
+  // AvoidRequire flags every `require`: here that is how an argument is checked, failing at once (B-1195)
+  scapegoatDisabledInspections := Seq("AvoidRequire"),
   // Override Scala library version to prevent SIP-51 errors with mixed Scala patch versions
   scalaModuleInfo ~= (_.map(_.withOverrideScalaVersion(true))),
   // organize-imports removed — built-in to Scalafix 0.11.0+
@@ -261,7 +263,29 @@ lazy val crypto = {
       libraryDependencies ++=
         Dependencies.pekkoUtil ++
           Dependencies.crypto ++
-          Dependencies.testing
+          Dependencies.testing,
+      // B-1069, B-872: the native library in the jar, at fukuii-native/<os>-<arch>/ (NativeCrypto.platform). This host's
+      // build comes from `cargo build --release` in native/crypto; the other platforms' from native/crypto/dist, where a
+      // release puts them. Without either the jar has none, and the JVM code runs.
+      Compile / resourceGenerators += Def.task {
+        val native = (LocalRootProject / baseDirectory).value / "native" / "crypto"
+        val target = (Compile / resourceManaged).value / "fukuii-native"
+        val os = sys.props("os.name").toLowerCase match {
+          case n if n.startsWith("linux") => "linux"
+          case n if n.startsWith("mac")   => "macos"
+          case _                          => "windows"
+        }
+        val arch = if (sys.props("os.arch") == "amd64") "x86_64" else sys.props("os.arch")
+        val file = System.mapLibraryName("fukuii_crypto")
+        val host = Seq((native / "target" / "release" / file) -> s"$os-$arch/$file")
+        val dist = ((native / "dist") ** "*fukuii_crypto.*").get
+          .map(f => s"${f.getParentFile.getName}/${f.getName}" -> f)
+        // by path in the jar: this host's own build wins over one in dist
+        (dist ++ host.map(_.swap)).filter(_._2.isFile).toMap.toSeq.map { case (to, from) =>
+          IO.copyFile(from, target / to)
+          target / to
+        }
+      }.taskValue
     )
 
   crypto
@@ -742,6 +766,7 @@ addCommandAlias(
 // SlowTest: legitimately too slow for the daily commit gate (runs in testStandard).
 // IntegrationTest: network-dependent or actor-choreography tests that belong in Tier 2+.
 // SyncTest: complex actor choreography (ADR-017) that times out under CI load.
+//   CI runs them in their own job, `Sync Tests (testSync)` in ci.yml (B-1169), and the nightly in testComprehensive.
 // DisabledTest: tests explicitly turned off (timing-flaky / WIP) — the tag exists to keep
 //   them out of the gate; see the silenced-test inventory before un-silencing.
 // DifferentialTest: spec 021's full GT-2 suites (>= 10^7 cases per operation, minutes of CPU). Their fast siblings
@@ -829,7 +854,7 @@ addCommandAlias("testSync", "testOnly -- -n SyncTest")
 (ThisBuild / scapegoatVersion) := "3.4.1" // scalac-scapegoat-plugin is published per full Scala version; 3.4.1 has _3.9.0
 scapegoatReports := Seq("xml", "html")
 scapegoatConsoleOutput := false
-scapegoatDisabledInspections := Seq("UnsafeTraversableMethods")
+scapegoatDisabledInspections += "UnsafeTraversableMethods" // the root's alone; AvoidRequire is every module's
 scapegoatIgnoredFiles := Seq(
   ".*/src_managed/.*",
   ".*/BuildInfo\\.scala"

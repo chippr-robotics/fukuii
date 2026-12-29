@@ -35,7 +35,7 @@ class TestModeWorldSpec extends AnyFlatSpec with Matchers:
   private val contract = Address(0xc0de)
 
   private def hashStore(): MptStorage =
-    StateStorage.createTestStateStorage(EphemDataSource())._1.getBackingStorage(0)
+    StateStorage.getReadOnlyStorage(EphemDataSource())
 
   /** A test-mode world over `storage` at `root`, and the keys it has handed on. */
   private def world(

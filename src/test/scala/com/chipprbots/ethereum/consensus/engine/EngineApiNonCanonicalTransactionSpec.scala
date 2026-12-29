@@ -80,8 +80,14 @@ class EngineApiNonCanonicalTransactionSpec extends AnyWordSpec with Matchers:
     )
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )

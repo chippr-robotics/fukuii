@@ -8,14 +8,13 @@ import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.utils.ByteBoundedLru
 import com.chipprbots.ethereum.vm.ImportProfile
 
-/** Decoded trie nodes by node hash, for block execution.
+/** Decoded trie nodes by node hash. No node builds one: the state is cached by position ([[pathstate.PathNodeCache]]).
   *
   * A node is content-addressed: under its hash it is the same node forever, so a cached decode is correct wherever the
   * same hash is asked for. What a cache must not do is outlive the node's presence in the database, because the trie
   * code relies on a missing node being missing (a block whose parent state was pruned must fail, not execute against a
   * ghost, and a later write could reference a child the database no longer holds). So the owner calls [[evict]] with
-  * the hashes pruning and rollback delete, and only execution reads through this cache: SNAP, healing and the recovery
-  * scanners use the storage directly and still see exactly what is on disk.
+  * the hashes it deletes.
   */
 final class DecodedNodeCache private (lru: ByteBoundedLru[DecodedNodeCache.Key, MptNode], owner: Long):
 
@@ -52,7 +51,26 @@ object DecodedNodeCache:
   /** A cached node belongs to the state storage that read it: two databases (a test builds hundreds) never see each
     * other's nodes, so "this node is missing from my database" stays true however many storages share the cache.
     */
-  final case class Key(owner: Long, hash: ByteString)
+  final class Key(val owner: Long, val hash: ByteString):
+    // Read-only view of the hash bytes: `toArrayUnsafe` is the backing array of a plain (compact) ByteString and a copy
+    // otherwise. Pekko's `ByteString.equals` compares element by element and `hashCode` re-hashes on every call; this
+    // key sits under every lookup, insert and eviction of a synchronized LRU, so both are done on the array, the hash
+    // once.
+    private val bytes: Array[Byte] = hash.toArrayUnsafe()
+    private val hashed: Int = 31 * java.lang.Long.hashCode(owner) + java.util.Arrays.hashCode(bytes)
+
+    override def hashCode: Int = hashed
+
+    override def equals(that: Any): Boolean =
+      that match // java.lang.Object.equals signature is fixed by the JVM
+        case k: Key =>
+          (k eq this) || (k.hashed == hashed && k.owner == owner && java.util.Arrays.equals(k.bytes, bytes))
+        case _ => false
+
+    override def toString: String = s"Key($owner,$hash)"
+
+  object Key:
+    def apply(owner: Long, hash: ByteString): Key = new Key(owner, hash)
 
   private val owners = new java.util.concurrent.atomic.AtomicLong
 
@@ -62,19 +80,7 @@ object DecodedNodeCache:
     */
   private[storage] def weigh(node: MptNode): Long = node.cachedRlpEncoded.fold(512L)(_.length.toLong) * 8 + 160
 
-  /** One cache for the whole process, so the budget bounds the heap however many state storages exist. */
-  private lazy val shared: ByteBoundedLru[Key, MptNode] =
-    new ByteBoundedLru[Key, MptNode](
-      com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes,
-      weigh,
-      com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheStrong
-    )
-
-  /** A view for one state storage on the process-wide cache, or `None` when `enabled` is false or the budget is 0. */
-  def forStorage(enabled: Boolean): Option[DecodedNodeCache] =
-    Option.when(enabled && shared.maxBytes > 0)(new DecodedNodeCache(shared, owners.incrementAndGet()))
-
-  /** A cache with its own budget, for tests that need a small or isolated one. */
+  /** A cache with its own budget. */
   def withOwnBudget(maxBytes: Long, strongValues: Boolean = false): DecodedNodeCache =
     new DecodedNodeCache(new ByteBoundedLru[Key, MptNode](maxBytes, weigh, strongValues), owners.incrementAndGet())
 

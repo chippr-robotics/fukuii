@@ -7,8 +7,6 @@ import cats.effect.unsafe.IORuntime
 
 import scala.util.Try
 
-import com.google.common.cache.Cache
-import com.google.common.cache.CacheBuilder
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 
 import com.chipprbots.ethereum.crypto
@@ -22,6 +20,7 @@ import com.chipprbots.ethereum.rlp.{encode as rlpEncode, *}
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.utils.VerificationPool
 import com.chipprbots.ethereum.vm.EvmConfig
 
 /** How a transaction is authorised.
@@ -43,30 +42,32 @@ enum TxSignature:
 
 object SignedTransaction:
 
-  implicit private val ioRuntime: IORuntime = IORuntime.global
-
   // txHash size is 32bytes, Address size is 20 bytes, taking into account some overhead key-val pair have
   // around 70bytes then 100k entries have around 7mb. 100k entries is around 300blocks for Ethereum network.
   val maximumSenderCacheSize = 100000
+
+  // Transactions prewarmed and not yet asked for (B-1050): the fetcher's ready queue, 2,000-odd blocks on ETC, at up to
+  // 100 transactions a block, with room for one batch picked beside it. A cell is about 250 bytes beside its
+  // transaction, which the ready queue holds anyway: 200k cells are about 50 MB at most. Past it the oldest is dropped,
+  // and its sender is recovered inline.
+  val maximumPrewarmedSenders = 200000
 
   // Each background thread gets batch of signed tx to calculate senders.
   // Batch size balances scheduling overhead vs core utilization.
   val batchSize = 50
 
-  // Cache available processors count for parallel execution (constant at runtime)
-  private val availableProcessors: Int = Runtime.getRuntime.availableProcessors
-
-  /** Recovery of a legacy transaction depends on the configured chain id (a `v` naming another chain is treated as
-    * unprotected and signs the pre-EIP-155 payload, recovering an unrelated address), so a sender is only valid for the
-    * chain id it was recovered under (#1629).
+  /** Senders prewarmed ahead of the import and recovered on demand (B-1050, [[SenderRecoveries]]). Recovery of a legacy
+    * transaction depends on the configured chain id (a `v` naming another chain is treated as unprotected and signs the
+    * pre-EIP-155 payload, recovering an unrelated address), so a sender is kept per transaction hash and chain id
+    * (#1629).
     */
-  final private case class SenderKey(txHash: TxHash, chainId: BigInt)
-
-  private val txSenders: Cache[SenderKey, Address] = CacheBuilder
-    .newBuilder()
-    .maximumSize(maximumSenderCacheSize)
-    .recordStats()
-    .build()
+  private val recoveries: SenderRecoveries = new SenderRecoveries(
+    urgent = VerificationPool.urgent,
+    ahead = VerificationPool.ahead,
+    capacity = maximumPrewarmedSenders,
+    recoveredCapacity = maximumSenderCacheSize,
+    recover = (tx, config) => calculateSender(tx)(using config)
+  )
 
   val FirstByteOfAddress = 12
   val LastByteOfAddress: Int = FirstByteOfAddress + Address.Length
@@ -313,12 +314,7 @@ object SignedTransaction:
       case _                    => getRecoveredSender(tx)
 
   private def getRecoveredSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
-    val key = SenderKey(tx.hash, blockchainConfig.chainId.value)
-    Option(txSenders.getIfPresent(key)).orElse {
-      val result = calculateSender(tx)
-      result.foreach(address => txSenders.put(key, address))
-      result
-    }
+    recoveries.sender(tx)
 
   private def calculateSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
     tx.signature match
@@ -335,25 +331,24 @@ object SignedTransaction:
           yield Address(addrBytes)
         }.toOption.flatten
 
-  def retrieveSendersInBackGround(blocks: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
-    val blocktx = blocks
-      .collect {
-        case block if block.transactionList.nonEmpty => block.transactionList
-      }
-      .flatten
-      .grouped(batchSize)
+  /** Starts the recovery of the senders of `bodies` on the verification pool and returns at once (B-1050). Each
+    * transaction is recovered once: a later [[getSender]] joins the recovery, or runs it if no worker has started it.
+    *
+    * @param urgent
+    *   true for the batch being imported now, false for blocks still waiting in the fetcher (they run after urgent
+    *   work)
+    */
+  def prewarmSenders(bodies: Seq[BlockBody], urgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Unit =
+    val _ = recoveries.prewarm(bodies, isUrgent = urgent)
 
-    IO.parTraverseN(availableProcessors)(blocktx.toSeq)(calculateSendersForTxs)
-      .void
-      .unsafeRunAndForget()(using ioRuntime)
+  /** Drops the prewarmed senders of `bodies`, blocks the fetcher discarded before their import (B-1050). */
+  def releaseSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.release(bodies)
 
-  private def calculateSendersForTxs(txs: Seq[SignedTransaction])(implicit
-      blockchainConfig: BlockchainConfig
-  ): IO[Unit] =
-    IO(txs.foreach(calculateAndCacheSender))
-
-  private def calculateAndCacheSender(stx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig) =
-    calculateSender(stx).foreach(address => txSenders.put(SenderKey(stx.hash, blockchainConfig.chainId.value), address))
+  /** Forgets the senders of `bodies`, prewarmed or recovered: for a test that must see them recovered again (B-1092).
+    */
+  private[ethereum] def forgetSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.forget(bodies)
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
@@ -773,8 +768,9 @@ object SignedTransactionWithSender:
     * rule.
     *
     * Known limitation, deliberately not changed here because it is pre-Amsterdam behaviour: a block's transactions are
-    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet today) a pre-Prague
-    * block's transaction below EIP-7623's floor is dropped from the replay.
+    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet until B-1089
+    * scheduled it; no shipped chain now) a pre-Prague block's transaction below EIP-7623's floor is dropped from the
+    * replay.
     */
   private[domain] def latestConfiguredForkRules(implicit blockchainConfig: BlockchainConfig): StatelessRules =
     if blockchainConfig.networkType == NetworkType.ETH then

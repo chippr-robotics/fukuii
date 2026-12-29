@@ -27,8 +27,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class ShardEnumeratorSpec extends AnyFunSuite with ScalaCheckPropertyChecks:
 
   private def freshStorage(): MptStorage =
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(EphemDataSource())
-    stateStorage.getBackingStorage(0)
+    StateStorage.getReadOnlyStorage(EphemDataSource())
   private def freshTrie(s: MptStorage): MerklePatriciaTrie[Array[Byte], Array[Byte]] =
     MerklePatriciaTrie[Array[Byte], Array[Byte]](s)
 
@@ -136,8 +135,8 @@ class ShardEnumeratorSpec extends AnyFunSuite with ScalaCheckPropertyChecks:
   private def buildWithNodes(
       entries: Seq[(Array[Byte], Array[Byte])]
   ): (ByteString, MptStorage, NodeStorage) =
-    val (stateStorage, nodes, _) = StateStorage.createTestStateStorage(EphemDataSource())
-    val storage = stateStorage.getBackingStorage(0)
+    val nodes = new NodeStorage(EphemDataSource())
+    val storage = StateStorage.mptStorageFromNodeStorage(nodes)
     val trie = entries.foldLeft(freshTrie(storage)) { case (t, (k, v)) => t.put(k, v) }
     (ByteString(trie.getRootHash), storage, nodes)
 

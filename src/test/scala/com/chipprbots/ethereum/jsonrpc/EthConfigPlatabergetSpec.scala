@@ -144,12 +144,9 @@ class EthConfigPlatabergetSpec
   class PlatabergetSetup(headTimestamp: Long)(implicit system: ActorSystem) extends EthServiceSetup:
     override lazy val blockchainConfig: BlockchainConfig = plataberget
 
-    new GenesisDataLoader(
-      blockchainReader,
-      blockchainWriter,
-      storagesInstance.storages.evmCodeStorage,
-      storagesInstance.storages.stateStorage
-    ).loadGenesisData()(using plataberget)
+    GenesisDataLoader
+      .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+      .loadGenesisData()(using plataberget)
 
     private val genesis = blockchainReader.genesisHeader
     genesis.unixTimestamp shouldBe Timestamp(GenesisTimestamp)

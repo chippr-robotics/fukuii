@@ -123,7 +123,7 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
     fukuii.getString("blockchains.network") shouldBe "wasp-devnet-0"
     fukuii.getBoolean("network.discovery.discovery-enabled") shouldBe true
     fukuii.getBoolean("mining.mining-enabled") shouldBe false
-    fukuii.getLong("mining.gas-limit-target") shouldBe 8000000L
+    fukuii.getLong("mining.gas-limit-target") shouldBe 30000000L
     ConfigValidator.validate(fukuii, Some(NetworkType.ETC)) shouldBe empty
   }
 

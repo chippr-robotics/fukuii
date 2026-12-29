@@ -111,7 +111,7 @@ class MerkleProofVerifierPhase3Spec extends AnyFlatSpec with Matchers:
   //
   // Mirrors go-ethereum Benchmark* sizes: 10/100/1000/5000.
   // Group 1 tests with >200 accounts FAIL with the current doInsertLeaf (timeout at 15s).
-  // They PASS after the architectural fix (SnapHashTrie-based mutable insertion).
+  // They PASS after the architectural fix (StackTrie-based mutable insertion).
 
   "MerkleProofVerifierPhase3" should "complete full range for 50 hashed accounts within 1 second" taggedAs UnitTest in {
     val accts = buildHashedAccounts(50)
@@ -293,11 +293,11 @@ class MerkleProofVerifierPhase3Spec extends AnyFlatSpec with Matchers:
 
   // ── Group 5: All-elements proof — go-ethereum TestAllElementsProof ────────────
   //
-  // Nil proof = server returning complete trie. Fukuii takes the SnapHashTrie (streaming hash) path.
+  // Nil proof = server returning complete trie. Fukuii takes the StackTrie (streaming hash) path.
 
   it should "accept nil proof for 200 hashed accounts when hash matches" taggedAs UnitTest in {
     val accts = buildHashedAccounts(200)
-    val snapTrie = new SnapHashTrie(_ => ())
+    val snapTrie = TestTries.rootOnly()
     accts.foreach { case (k, a) => snapTrie.update(k.toArray, Account.accountSerializer.toBytes(a)) }
     val root = snapTrie.commit()
     MerkleProofVerifier(root).verifyAccountRange(

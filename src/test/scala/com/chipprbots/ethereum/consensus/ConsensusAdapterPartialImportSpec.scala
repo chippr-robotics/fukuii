@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
+import com.chipprbots.ethereum.blockchain.sync.regular.DuplicateBlock
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
 import com.chipprbots.ethereum.blockchain.sync.regular.MovedOff
 import com.chipprbots.ethereum.consensus.Consensus.BranchExecutionFailure
@@ -50,8 +51,12 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
   private val localFault: String = MPTError(new MPTException("Invalid Node")).toString
   private val invalidBlock: String = ValidationAfterExecError("Block has invalid state root").toString
 
+  /** A missing node of the state with its place in it, which is what a node fetches it by. */
+  private def missingNode(hash: ByteString): MissingNodeException =
+    new MissingNodeException(hash).withLocation(ByteString(0x00))
+
   private class Setup extends EphemBlockchainTestSetup:
-    blockchainWriter.save(BlockHelpers.genesis, Nil, ChainWeight.totalDifficultyOnly(1000), saveAsBestBlock = true)
+    holdState(BlockHelpers.genesis, ChainWeight.totalDifficultyOnly(1000))
 
     // b1 became the head; b2 failed; b3 stands on it. All three are queued, as a batch a fault of this node's state
     // queued again is before it is fetched again (B-336, B-440); b1 leaves the queue as it becomes the head (B-503)
@@ -59,7 +64,7 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
     val queue: BlockQueue = new BlockQueue(blockchainReader, 100, 100)
     branch.foreach(queue.enqueueBlock(_))
     // the head moved to b1, as the import left it
-    blockchainWriter.save(branch.head, Nil, ChainWeight.totalDifficultyOnly(2000), saveAsBestBlock = true)
+    commitExecuted(branch.head, ChainWeight.totalDifficultyOnly(2000))
     val prefix: List[BlockData] = List(BlockData(branch.head, Nil, ChainWeight.totalDifficultyOnly(2000)))
 
     def adapterAnswering(result: ConsensusResult): ConsensusAdapter =
@@ -113,6 +118,17 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
       queued(branch(1)) shouldBe false
       queued(branch(2)) shouldBe false
     }
+  )
+
+  // B-1243
+  "A block held for the fork choice" should "be answered as one this node has, with nothing queued for it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new Setup:
+    val before: List[Boolean] = branch.map(queued)
+    imported(Consensus.HeldForTheForkChoice) shouldBe DuplicateBlock
+    branch.map(queued) shouldBe before
+    blockchainReader.getBestBlock.map(_.hash) shouldBe Some(branch.head.hash)
   )
 
   "A branch whose first block failed" should "stay queued when this node's state faulted, and be dropped when the block was invalid" taggedAs (
@@ -205,7 +221,7 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
     UnitTest,
     ConsensusTest
   ) in (new Setup:
-    val missing = new MissingNodeException(ByteString(Array.fill[Byte](32)(7)))
+    val missing: MissingNodeException = missingNode(ByteString(Array.fill[Byte](32)(7)))
     imported(ConsensusErrorDueToMissingNode(branch.drop(1), missing, prefix)) shouldBe
       BlockImportFailedDueToMissingNode(missing, prefix)
     queued(branch.head) shouldBe false
@@ -244,7 +260,7 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
     UnitTest,
     ConsensusTest
   ) in (new Reorganised:
-    val reason = new MissingNodeException(branch(1).hash.value)
+    val reason: MissingNodeException = missingNode(branch(1).hash.value)
     val adopted: List[BlockData] = List(BlockData(branch.head, Nil, weights(1)))
     val answer: Any = imported(ConsensusErrorDueToMissingNode(List(oldHead), reason, adopted))
     answer shouldBe BlockImportFailedDueToMissingNode(reason, adopted)
@@ -253,7 +269,7 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
   )
 
   it should "name none when the prefix extended the head" taggedAs (UnitTest, ConsensusTest) in (new Setup:
-    val reason = new MissingNodeException(branch(1).hash.value)
+    val reason: MissingNodeException = missingNode(branch(1).hash.value)
     val answer: Any = imported(ConsensusErrorDueToMissingNode(Nil, reason, prefix))
     answer shouldBe BlockImportFailedDueToMissingNode(reason, prefix)
     MovedOff.by(answer.asInstanceOf[BlockImportResult]) shouldBe Nil

@@ -13,6 +13,8 @@ import com.chipprbots.ethereum.console.FukuiiBanner
 import com.chipprbots.ethereum.console.Tui
 import com.chipprbots.ethereum.console.TuiConfig
 import com.chipprbots.ethereum.console.TuiEnv
+import com.chipprbots.ethereum.crypto.Secp256k1Backend
+import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
@@ -28,7 +30,10 @@ import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.NativeBackends
 
 object Fukuii extends Logger:
-  def main(args: Array[String]): Unit = run(args, StartupDeps.production)
+  def main(args: Array[String]): Unit =
+    // before anything uses IORuntime.global or the EVM threads (B-1054), as App.main
+    FatalErrors.prepareProcess()
+    run(args, StartupDeps.production)
 
   /** Starts the node. `deps` is what `App.run` was given: the Ephemery reset watchdog takes its clock and its exit from
     * it, so a test can drive both.
@@ -36,13 +41,25 @@ object Fukuii extends Logger:
   def run(args: Array[String], deps: StartupDeps): Unit =
     // The resolver's report is written after the log files are truncated below. If startup throws before that (the
     // configuration fails to load), it is written here instead; `flushReport` writes it once.
+    // So are the warnings about the configuration.
     try start(args, deps)
-    finally EphemeryResolver.flushReport()
+    finally
+      flushConfigWarnings()
+      EphemeryResolver.flushReport()
+
+  /** The warnings about the configuration, held back until the log files have been truncated: written before, they
+    * would be erased from the file an operator under systemd or Docker reads.
+    */
+  private val configWarnings = new java.util.concurrent.atomic.AtomicReference[List[String]](Nil)
+
+  /** Writes the warnings held back, once. */
+  private def flushConfigWarnings(): Unit = configWarnings.getAndSet(Nil).foreach(ConfigValidator.logWarning)
 
   private def start(args: Array[String], deps: StartupDeps): Unit =
     LogManager.getLogManager().reset(); // disable java.util.logging, ie. in legacy parts of jupnp
 
     // A thread that dies of a missing precompile backend halts the node; any other VirtualMachineError is logged (B-135).
+    // Once Cats Effect has shut its runtimes down after a fatal error in a fiber, a thread that dies halts it (B-1054).
     FatalErrors.installUncaughtHandler()
 
     // Validate the configuration before anything is created or `utils.Config` is read: `Config` loads the chain
@@ -52,9 +69,12 @@ object Fukuii extends Logger:
     val rootConfig = ConfigFactory.load()
     val configErrors = ConfigValidator.validateRoot(rootConfig) ++ ConfigValidator.validate(
       rootConfig.getConfig("fukuii"),
-      offline = args.headOption.exists(ChainTool.isCommand)
+      offline = args.headOption.exists(ChainTool.isCommand),
+      warn = warning =>
+        val _ = configWarnings.updateAndGet(_ :+ warning)
     )
     if configErrors.nonEmpty then
+      flushConfigWarnings()
       configErrors.foreach(err => log.error("Configuration error: {}", err))
       System.exit(1)
 
@@ -75,6 +95,8 @@ object Fukuii extends Logger:
     if chainToolCommand.isEmpty then truncateLogs()
 
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
+    // The configuration's warnings with it.
+    flushConfigWarnings()
     EphemeryResolver.flushReport()
 
     // Check for --tui flag to enable console UI (disabled by default)
@@ -133,6 +155,14 @@ object Fukuii extends Logger:
       log.info("Native precompile backends checked: {}", nativeBackends.map(_.library).mkString("; "))
       if nativeBackends.contains(NativeBackends.Backend.Bls12381) then
         log.info("BLS12-381 precompiles run on {}", NativeBackends.blsBackendName)
+    // B-1064: resolved here rather than at the first transaction, so the choice is logged once, at startup.
+    Secp256k1Backend.warning.foreach(warning => log.warn(warning))
+    // A native recovery that throws later turns the library off for the process; this logs that once.
+    Secp256k1Backend.onNativeFailure(message => log.warn(message))
+    log.info("secp256k1 public-key recovery runs on {}", Secp256k1Backend.description)
+    Bn254Backend.warning.foreach(warning => log.warn(warning))
+    Bn254Backend.onNativeFailure(message => log.warn(message))
+    log.info("BN254 precompiles run on {}", Bn254Backend.description)
     // From here on, a precompile that finds its backend missing halts the node where it finds it. Installed after the
     // self-check, whose probes report a missing backend instead of halting.
     FatalErrors.installCallTimeHalt()

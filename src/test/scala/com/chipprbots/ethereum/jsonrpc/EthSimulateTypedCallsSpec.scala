@@ -73,7 +73,7 @@ class EthSimulateTypedCallsSpec extends AnyFlatSpec with Matchers with Amsterdam
       else if config.isCancunTimestamp(Timestamp(baseTimestamp)) then HefPostCancun(7, emptyRoot, 0, 0, zero32)
       else HefEmpty
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -83,7 +83,7 @@ class EthSimulateTypedCallsSpec extends AnyFlatSpec with Matchers with Amsterdam
             if config.forkTimestamps.pragueTimestamp.isDefined then
               TrieRoot(
                 RequestContractStubs
-                  .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+                  .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
               )
             else TrieRoot(emptyRoot),
           gasLimit = GasAmount(30_000_000),
@@ -92,10 +92,7 @@ class EthSimulateTypedCallsSpec extends AnyFlatSpec with Matchers with Amsterdam
           extraFields = baseExtraFields
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(

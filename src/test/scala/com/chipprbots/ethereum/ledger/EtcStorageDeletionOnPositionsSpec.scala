@@ -8,27 +8,29 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
+import com.chipprbots.ethereum.consensus.validators.std.MptListValidator
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
+import com.chipprbots.ethereum.vm.EvmConfig
 
-/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on the hash store and
-  * on the unified state layout, to the same state.
+/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and on
+  * the unified state layout, to the same state.
   *
   *   - '''SELFDESTRUCT.''' Before Bastion no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
   *     its storage, whenever it was created. From Bastion (ECIP-1121) EIP-6780 applies, as on ETH from Cancun: it is
@@ -42,7 +44,7 @@ import com.chipprbots.ethereum.utils.*
   * Two nodes, one on each layout, are given the same transactions block after block. Each block is prepared by the
   * node's generator, so its state root is what that node computes; the two blocks must be the same block (the state
   * root is in its hash). Then each node imports it, and on the unified layout the rows on disk after each block are
-  * exactly the block's state as the hash store holds it, the block's record is whole (no tombstone) and valid, and at
+  * exactly the block's state as the reference holds it, the block's record is whole (no tombstone) and valid, and at
   * the end the records take the rows back, block by block, to the genesis state.
   */
 class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
@@ -104,6 +106,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       numbers: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ) extends EphemBlockchainTestSetup:
+    // the node on the unified layout, or the reference it is held to, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = numbers,
       etcForkSchedule = schedule,
@@ -127,7 +131,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       new Shared with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
         override protected def statePathLive: Boolean = guard
 
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    loadGenesisWith(_.loadGenesisData())
 
     val clock = new Clock
     lazy val generator: TestBlockGenerator = mining.blockGenerator.withBlockTimestampProvider(clock)
@@ -161,6 +165,10 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
         BigInt(1, bytes.toArray)
       }
 
+  // SSTORE(0, SLOAD(0) + CALLDATASIZE - 1); STOP: called with n bytes, its slot moves by n - 1 (none: down by one)
+  private val counterRuntime = "6001" + "36" + "60005401" + "03" + "60005500"
+  // SSTORE(0, 1); CODECOPY(0, 0x11, 12); RETURN(0, 12)
+  private val counterInit = ByteString(Hex.decode("6001600055" + "600c6011600039" + "600c6000f3" + counterRuntime))
   // CALLDATASIZE PUSH1 05 JUMPI STOP | JUMPDEST CALLER SELFDESTRUCT: called with data, it destroys itself
   private val victimRuntime = "3660055700" + "5b33ff"
   // SSTORE(0, 0x11) SSTORE(1, NUMBER); CODECOPY(0, 0x15, 8); RETURN(0, 8)
@@ -185,7 +193,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     val onPositions = new Node(EphemDataSource(), guard = true, fork.numbers, fork.schedule)
     onPositions.head.header.hash shouldBe onHashes.head.header.hash
     private val genesis = onPositions.head.header
-    private val nodes = new NodeStorage(onHashes.source)
+    private val nodes = onHashes.scratchNodes
     private val rows = new PathNodeStorage(onPositions.source)
     private val records = new ChangesetStorage(onPositions.source)
     private val pathState = onPositions.storagesInstance.storages.pathStateStorage.get
@@ -219,6 +227,36 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     def call(to: Address, data: ByteString = ByteString.empty, value: Int = 0): SignedTransaction =
       signed(LegacyTransaction(nonce, price, GasAmount(300000), to, value, data))
 
+    /** The state root of `block`, whether its receipts are the ones it names, and its gas, when the state is saved in
+      * full after every transaction, as it was on every fork until B-1270: what a block that saves it once has to come
+      * to.
+      */
+    private def savedAfterEachTransaction(block: Block): (ByteString, Boolean, BigInt) =
+      import onHashes.blockchainConfig
+      val header = block.header
+      val preparator = onHashes.mining.blockPreparator
+      val parent = InMemoryWorldStateProxy(
+        evmCodeStorage = onHashes.storagesInstance.storages.evmCodeStorage,
+        mptStorage = onHashes.blockchain.getReadOnlyMptStorage(),
+        getBlockHashByNumber = AncestorBlockHashes.forBlock(header, onHashes.blockchainReader),
+        accountStartNonce = UInt256.Zero,
+        stateRootHash = onHashes.head.header.stateRoot.value,
+        noEmptyAccounts =
+          EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig).noEmptyAccounts,
+        ethCompatibleStorage = true
+      )
+      val start = BlockExecution.applyBlockPreamble(block, header.number.value, parent, accessList = None)
+      val (world, receipts, gas) =
+        block.body.transactionList.foldLeft((start, Vector.empty[Receipt], BigInt(0))) {
+          case ((world, receipts, gas), stx) =>
+            val result = preparator.executeTransactions(Seq(stx), world, header, gas, receipts, gas).toOption.get
+            (InMemoryWorldStateProxy.persistState(result.worldState), result.receipts.toVector, result.gasUsed)
+        }
+      val paid = InMemoryWorldStateProxy.persistState(preparator.payBlockReward(block, world))
+      val sameReceipts =
+        MptListValidator.isValid(header.receiptsRoot.value.toArray, receipts, Receipt.byteArraySerializable)
+      (paid.stateRootHash, sameReceipts, gas)
+
     /** One block of `transactions`, prepared and imported on both nodes, every check on the unified layout's disk. */
     def block(transactions: SignedTransaction*): Block =
       val reference = onHashes.prepare(transactions)
@@ -226,13 +264,19 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       withClue(s"${fork.name}, block ${prepared.header.number}: ") {
         prepared.header.hash shouldBe reference.header.hash
         prepared.body.transactionList should have size transactions.size
+        savedAfterEachTransaction(reference) shouldBe
+          ((reference.header.stateRoot.value, true, reference.header.gasUsed.value))
         onHashes.importOne(reference) shouldBe None
         onPositions.importOne(prepared) shouldBe None
         pathState.anchor shouldBe
           Some(BlockRef(prepared.header.hash.value, prepared.header.number.value, prepared.header.stateRoot.value))
         disk shouldBe stateOf(prepared.header)
         PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
-        val record = records.get(prepared.header.hash.value).flatMap(_.toOption)
+        val (accounts, storage) = disk
+        val record = records
+          .undoOf(prepared.header.hash.value)
+          .flatMap(_.toOption)
+          .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))))
         record.map(_.validate) shouldBe Some(Nil)
         record.foreach { diff =>
           tombstones += (if diff.incomplete then 1 else 0)
@@ -256,8 +300,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     def undoAll(): Unit =
       tombstones shouldBe 0
       chain.zip(chain.tail).reverse.foreach { (parent, header) =>
-        val record = records.get(header.hash.value).flatMap(_.toOption).get
-        onPositions.source.update(rows.rowUpdates(record.changes.view.mapValues(_.prior)))
+        val record = records.undoOf(header.hash.value).flatMap(_.toOption).get
+        onPositions.source.update(rows.rowUpdates(record.entries.view.mapValues(_.prior)))
         withClue(s"${fork.name}, block ${header.number} undone: ")(disk shouldBe stateOf(parent))
       }
 
@@ -362,6 +406,32 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
           pair.block(pair.call(factory))
           pair.slot(made, 1) shouldBe (if fork.bastion then BigInt(2) else BigInt(5))
           pair.account(made).map(_.codeHash.value) shouldBe Some(kec256(ByteString(Hex.decode(victimRuntime))))
+          pair.undoAll()
+          info(pair.summary)
+        }
+      }
+    }
+
+  "One slot written by transaction after transaction" should "cost and hold on every ETC fork what it does when the state is saved after each" taggedAs
+    (UnitTest, ConsensusTest, VMTest) in {
+      forks.foreach { fork =>
+        val pair = new Pair(fork)
+        withClue(s"${fork.name}: ") {
+          val (deploy, counter) = pair.create(counterInit)
+          // created, cleared, set, raised, and set back, all in the block that creates it: every original value the gas
+          // rules read is one an earlier transaction of the block left
+          pair.block(deploy, pair.call(counter), pair.call(counter, ByteString(1, 1)))
+          pair.slot(counter, 0) shouldBe BigInt(1)
+          // cleared for good, then set by a later transaction, then no change at all, then cleared
+          pair.block(
+            pair.call(counter),
+            pair.call(counter, ByteString(1, 1, 1)),
+            pair.call(counter, ByteString(1)),
+            pair.call(counter),
+            pair.call(counter)
+          )
+          pair.slot(counter, 0) shouldBe BigInt(0)
+          pair.storageRowsOf(counter) shouldBe 0
           pair.undoAll()
           info(pair.summary)
         }

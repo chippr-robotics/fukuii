@@ -8,6 +8,25 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 
 object ProgramState:
+
+  /** A gas amount as a 64-bit operand for a frame's gas (spec 039 S2, contracts/live-pc-gas.md §7).
+    *
+    * Every amount that reaches a frame's gas is one the frame was shown able to pay, or a credit of gas an ancestor
+    * paid, or a start gas bounded by the block's or the call's gas limit: all at most 2^63 - 1 in size. A value outside
+    * 64 bits here is therefore a defect upstream, and truncating it would turn that defect into wrong gas. It throws.
+    *
+    * It checks the operand's range only. Not its sign: a credit is a negative charge. And never a sum: a call credits
+    * the child's leftover before the caller's charge, so a frame's gas may pass 2^63 - 1 in between and wrap (see
+    * `spendGas`).
+    */
+  private[vm] def frameGas(amount: BigInt): Long =
+    if amount.isValidLong then amount.toLong
+    else throw new ArithmeticException(s"gas amount outside 64 bits reached a frame: $amount")
+
+  /** `mine ++ theirs`, without the work when there is nothing to add. */
+  private def union[A](mine: Set[A], theirs: Set[A]): Set[A] =
+    if theirs.isEmpty || (theirs eq mine) then mine else mine ++ theirs
+
   def apply[W <: WorldStateProxy[W, S], S <: Storage[S]](
       vm: VM[W, S],
       context: ProgramContext[W, S],
@@ -16,7 +35,7 @@ object ProgramState:
     ProgramState(
       vm = vm,
       env = env,
-      gas = env.startGas,
+      gas = frameGas(env.startGas),
       world = context.world,
       staticCtx = context.staticCtx,
       addressesToDelete = context.initialAddressesToDelete,
@@ -62,7 +81,14 @@ object ProgramState:
   * @param env
   *   program constants
   * @param gas
-  *   current gas for the execution
+  *   current gas for the execution: a signed 64-bit integer since spec 039 S2, while every cost stays a `BigInt`
+  *   (contracts/live-pc-gas.md §7). A frame may start below zero, and it may wrap between a call's credit and its
+  *   charge (`spendGas`). Never multiply or divide it as a `Long`. LIVE since spec 039 S1, as `pc` is: an instruction
+  *   that only changes the stack, or has the rules of §5b, advances both in place (`advanceInPlace`,
+  *   `advanceInPlaceConst`, `jumpInPlace`) and returns this same state, so no state is built for it. A `copy` reads
+  *   both when it is made, so it is a snapshot of them: code that needs the pre-instruction `pc` or `gas` after
+  *   `execute` reads them, or copies the state, first (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). Nothing
+  *   but those three methods assigns either (`LivePcGasRatchetSpec`).
   * @param world
   *   world state
   * @param addressesToDelete
@@ -103,12 +129,12 @@ object ProgramState:
 case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     vm: VM[W, S],
     env: ExecEnv,
-    gas: BigInt,
+    var gas: Long,
     world: W,
     addressesToDelete: Set[Address],
     stack: Stack = Stack.empty(),
     memory: Memory = Memory.empty,
-    pc: Int = 0,
+    var pc: Int = 0,
     returnData: ByteString = ByteString.empty,
     gasRefund: BigInt = 0,
     internalTxs: Vector[InternalTransaction] = Vector.empty,
@@ -166,8 +192,17 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
 
   def inputData: ByteString = env.inputData
 
+  /** Charges `amount`, or credits it when negative.
+    *
+    * The subtraction is plain 64-bit arithmetic, and must stay so (spec 039 S2). The CALL family credits the child's
+    * leftover and charges its own cost in one expression ([[afterFailedChild]], [[afterSuccessfulChild]]), whose
+    * running value may pass 2^63 - 1 and wrap; the result is exact, because it fits: `gas + stateGasFromGasLeft` never
+    * exceeds its value at frame entry, which is at most the transaction's gas limit. (On Amsterdam the result may
+    * exceed the gas before the instruction, when a child's refill is merged.) `Math.subtractExact` would throw on valid
+    * blocks.
+    */
   def spendGas(amount: BigInt): ProgramState[W, S] =
-    copy(gas = gas - amount)
+    copy(gas = gas - ProgramState.frameGas(amount))
 
   // ── EIP-8037 state-gas channel ──────────────────────────────────────────────
 
@@ -198,7 +233,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       val fromGasLeft = amount - fromReservoir
       copy(
         stateGasReservoir = stateGasReservoir - fromReservoir,
-        gas = gas - fromGasLeft,
+        gas = gas - ProgramState.frameGas(fromGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft + fromGasLeft,
         evmStateGasUsed = evmStateGasUsed + amount
       )
@@ -214,7 +249,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     else
       val toGasLeft = amount.min(stateGasFromGasLeft)
       copy(
-        gas = gas + toGasLeft,
+        gas = gas + ProgramState.frameGas(toGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft - toGasLeft,
         stateGasReservoir = stateGasReservoir + (amount - toGasLeft),
         evmStateGasUsed = evmStateGasUsed - amount
@@ -263,42 +298,10 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val netStateGas = stateGasBaseline - stateGasReservoir + stateGasFromGasLeft
     copy(
       evmStateGasUsed = evmStateGasUsed - netStateGas,
-      gas = gas + stateGasFromGasLeft,
+      gas = gas + ProgramState.frameGas(stateGasFromGasLeft),
       stateGasFromGasLeft = 0,
       stateGasReservoir = stateGasBaseline
     )
-
-  /** Absorb a SUCCESSFUL child frame's state-gas counters, then move state gas back to `gas` up to the amount this
-    * frame still has outstanding (EIP-8037's merge step).
-    *
-    * The move matters because a refill can happen in a different frame from the matching charge — `original value` in
-    * the SSTORE table is the value at transaction start, not frame entry, so a frame may clear a slot an earlier frame
-    * allocated. Without the merge, that credit would be stranded in the reservoir instead of returning to the gas the
-    * charge actually drew from.
-    */
-  def mergeSuccessfulChildStateGas(
-      childReservoir: BigInt,
-      childEvmStateGasUsed: BigInt,
-      childStateGasFromGasLeft: BigInt
-  ): ProgramState[W, S] =
-    val merged = copy(
-      stateGasReservoir = childReservoir,
-      evmStateGasUsed = childEvmStateGasUsed,
-      stateGasFromGasLeft = stateGasFromGasLeft + childStateGasFromGasLeft
-    )
-    val d = merged.stateGasReservoir.min(merged.stateGasFromGasLeft)
-    merged.copy(
-      gas = merged.gas + d,
-      stateGasReservoir = merged.stateGasReservoir - d,
-      stateGasFromGasLeft = merged.stateGasFromGasLeft - d
-    )
-
-  /** Absorb a FAILED child frame's state-gas counters. The child already restored itself to the baseline this frame
-    * handed it, so there is nothing to merge and no gas to move — only the transaction-level total and the reservoir
-    * (now back at the value passed in) come back.
-    */
-  def absorbFailedChildStateGas(childReservoir: BigInt, childEvmStateGasUsed: BigInt): ProgramState[W, S] =
-    copy(stateGasReservoir = childReservoir, evmStateGasUsed = childEvmStateGasUsed)
 
   def refundGas(amount: BigInt): ProgramState[W, S] =
     copy(gasRefund = gasRefund + amount)
@@ -309,15 +312,35 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def goto(i: Int): ProgramState[W, S] =
     copy(pc = i)
 
-  /** `step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of two: the whole transition of an instruction
-    * that only changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala).
+  /** `step(pcIncrement).spendGas(gasSpent)` without a new state: the whole transition of an instruction that only
+    * changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala), and the last part
+    * of an `InPlaceStepOp`'s. It assigns `pc` and `gas` and returns THIS state (spec 039 S1).
+    *
+    * Only for a path that does not halt, and last on it: after the stack effect and every check, both of which read the
+    * `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
+    * `withError(...)`, a copy, and leaves this state's `pc` and `gas` as they were.
     */
-  def stepAndSpendGas(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = pc + pcIncrement, gas = gas - gasSpent)
+  private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - ProgramState.frameGas(gasSpent)
+    this
 
-  /** `goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
-  def jumpAndSpendGas(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = dest, gas = gas - gasSpent)
+  /** `advanceInPlace`, under the same rules, for a cost that is already a 64-bit value from `EvmConfig`'s constant-cost
+    * table (spec 039 S3, contracts/live-pc-gas.md §8). The caller, `OpCode.execute`, has checked `0 <= cost <= gas`, so
+    * the subtraction cannot wrap and no conversion is needed. Called only by `StackOnlyOp.execConstGas`.
+    */
+  private[vm] def advanceInPlaceConst(pcIncrement: Int, cost: Long): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - cost
+    this
+
+  /** `goto(dest).spendGas(gasSpent)` without a new state: a JUMP or JUMPI that is taken. Same rules as
+    * `advanceInPlace`.
+    */
+  private[vm] def jumpInPlace(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = dest
+    gas = gas - ProgramState.frameGas(gasSpent)
+    this
 
   /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */
   def withStack(stack: Stack): ProgramState[W, S] =
@@ -336,21 +359,11 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def withAddressToDelete(addr: Address): ProgramState[W, S] =
     copy(addressesToDelete = addressesToDelete + addr)
 
-  def withAddressesToDelete(addresses: Set[Address]): ProgramState[W, S] =
-    copy(addressesToDelete = addressesToDelete ++ addresses)
-
-  /** EIP-6780: record addresses created by CREATE/CREATE2 in this transaction. */
-  def withCreatedAddresses(addresses: Set[Address]): ProgramState[W, S] =
-    copy(createdAddresses = createdAddresses ++ addresses)
-
   def withLog(log: TxLogEntry): ProgramState[W, S] =
     copy(logs = logs :+ log)
 
   def withLogs(log: Seq[TxLogEntry]): ProgramState[W, S] =
     copy(logs = logs ++ log)
-
-  def withInternalTxs(txs: Seq[InternalTransaction]): ProgramState[W, S] =
-    if config.traceInternalTransactions then copy(internalTxs = internalTxs ++ txs) else this
 
   def halt: ProgramState[W, S] =
     copy(halted = true)
@@ -358,17 +371,101 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def revert(data: ByteString): ProgramState[W, S] =
     copy(error = Some(RevertOccurs), returnData = data, halted = true)
 
+  /** The frame's last state: `withReturnData(data).halt`, with `ended` if there is one, and the charge, in one copy. */
+  private[vm] def endFrame(data: ByteString, ended: Option[ProgramError], gasSpent: BigInt): ProgramState[W, S] =
+    copy(
+      gas = gas - ProgramState.frameGas(gasSpent),
+      returnData = data,
+      error = if ended.isEmpty then error else ended,
+      halted = true
+    )
+
+  /** The caller's state after a CALL or CREATE whose child failed, in one copy (B-1268): the instruction's `cost` is
+    * charged and what the child `handedBack` is credited (negative when CREATE's child spent gas), and the `pc` moves
+    * on.
+    *
+    * State gas: the child already restored itself to the baseline this frame handed it, so its reservoir and the
+    * transaction-level total are taken as they are, and `stateGasRefill`, the account-creation charge made for it, is
+    * returned as in [[refillStateGas]].
+    *
+    * Plain 64-bit arithmetic, as in [[spendGas]]: whatever the order, a sum that wraps on the way is exact at the end.
+    */
+  private[vm] def afterFailedChild(
+      child: ProgramResult[W, S],
+      cost: BigInt,
+      handedBack: BigInt,
+      stateGasRefill: BigInt,
+      world: W,
+      returnData: ByteString,
+      accessed: Option[Address],
+      recordedCost: BigInt
+  ): ProgramState[W, S] =
+    val refilled = stateGasRefill.signum > 0
+    val toGasLeft = if refilled then stateGasRefill.min(stateGasFromGasLeft) else OpCode.NoGas
+    copy(
+      gas = gas - ProgramState.frameGas(cost) + ProgramState.frameGas(handedBack) + ProgramState.frameGas(toGasLeft),
+      pc = pc + 1,
+      world = world,
+      returnData = returnData,
+      accessedAddresses = accessed.fold(accessedAddresses)(accessedAddresses + _),
+      stateGasReservoir =
+        if refilled then child.stateGasReservoir + (stateGasRefill - toGasLeft) else child.stateGasReservoir,
+      evmStateGasUsed = if refilled then child.evmStateGasUsed - stateGasRefill else child.evmStateGasUsed,
+      stateGasFromGasLeft = if refilled then stateGasFromGasLeft - toGasLeft else stateGasFromGasLeft,
+      opcodeGasCost = recordedCost
+    )
+
+  /** The caller's state after a CALL or CREATE whose child succeeded, in one copy (B-1268): the child's world, storage
+    * and journals are the caller's now, its warm sets, logs and deletions are added to the caller's (a precompile's
+    * result has none of them, so the sets are unions), and `cost`, `handedBack` and the `pc` are as in
+    * [[afterFailedChild]].
+    *
+    * State gas is merged, then moved back to `gas` up to the amount the two frames have outstanding (EIP-8037's merge
+    * step). A refill can happen in a different frame from the matching charge: `original value` in the SSTORE table is
+    * the value at transaction start, not frame entry, so a frame may clear a slot an earlier frame allocated. Without
+    * the move that credit would be stranded in the reservoir.
+    */
+  private[vm] def afterSuccessfulChild(
+      child: ProgramResult[W, S],
+      cost: BigInt,
+      handedBack: BigInt,
+      returnData: ByteString,
+      accessed: Address,
+      logs: Seq[TxLogEntry],
+      internalTxs: Seq[InternalTransaction],
+      recordedCost: BigInt
+  ): ProgramState[W, S] =
+    val outstanding = stateGasFromGasLeft + child.stateGasFromGasLeft
+    val toGasLeft = child.stateGasReservoir.min(outstanding)
+    copy(
+      gas = gas - ProgramState.frameGas(cost) + ProgramState.frameGas(handedBack) + ProgramState.frameGas(toGasLeft),
+      pc = pc + 1,
+      world = child.world,
+      returnData = returnData,
+      gasRefund = gasRefund + child.gasRefund,
+      addressesToDelete = ProgramState.union(addressesToDelete, child.addressesToDelete),
+      createdAddresses = ProgramState.union(createdAddresses, child.createdAddresses),
+      accessedAddresses = ProgramState.union(accessedAddresses, child.accessedAddresses) + accessed,
+      accessedStorageKeys = ProgramState.union(accessedStorageKeys, child.accessedStorageKeys),
+      logs = if logs.isEmpty then this.logs else this.logs ++ logs,
+      internalTxs = if internalTxs.isEmpty then this.internalTxs else this.internalTxs ++ internalTxs,
+      transientStorage = child.transientStorage,
+      // EIP-7851: a successful child's pending indicators are the transaction's now; a failed one's are dropped with
+      // its other state changes.
+      pendingDelegations = child.pendingDelegations,
+      frameJournal = child.frameJournal.getOrElse(frameJournal),
+      stateGasReservoir = child.stateGasReservoir - toGasLeft,
+      evmStateGasUsed = child.evmStateGasUsed,
+      stateGasFromGasLeft = outstanding - toGasLeft,
+      opcodeGasCost = recordedCost
+    )
+
   def addAccessedAddress(addr: Address): ProgramState[W, S] =
-    copy(accessedAddresses = accessedAddresses + addr)
+    if accessedAddresses.contains(addr) then this else copy(accessedAddresses = accessedAddresses + addr)
 
   def addAccessedStorageKey(addr: Address, key: StorageKey): ProgramState[W, S] =
-    copy(accessedStorageKeys = accessedStorageKeys + ((addr, key)))
-
-  def addAccessedAddresses(addresses: Set[Address]): ProgramState[W, S] =
-    copy(accessedAddresses = accessedAddresses ++ addresses)
-
-  def addAccessedStorageKeys(storageKeys: Set[(Address, StorageKey)]): ProgramState[W, S] =
-    copy(accessedStorageKeys = accessedStorageKeys ++ storageKeys)
+    val slot = (addr, key)
+    if accessedStorageKeys.contains(slot) then this else copy(accessedStorageKeys = accessedStorageKeys + slot)
 
   def toResult: ProgramResult[W, S] =
     // EIP-8037: a frame's state changes are rolled back on BOTH reverts and exceptional halts, and in both

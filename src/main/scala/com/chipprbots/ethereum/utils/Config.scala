@@ -42,6 +42,10 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
       // Import backpressure threshold (readyBlocks queue). Decoupled from maxFetcherQueueSize
       // so the two signals (header pre-fetch depth vs. importer falling behind) tune independently.
       maxReadyBlocksQueueSize: Int = 512,
+      // - `maxDeepBranchBytes`: a heavier proof-of-work branch longer than `maxReadyBlocksQueueSize`, whose headers were
+      //   validated, is fetched whole up to this many bytes of blocks, this node's own above the fork counted with it
+      //   (T362). 0: no such branch is fetched.
+      maxDeepBranchBytes: Long = SyncConfig.DefaultMaxDeepBranchBytes,
       // Concurrent slice-fetcher workers for body fan-out. 1 = single-peer path (no fan-out).
       bodiesFetchConcurrency: Int = 1,
       checkForNewBlockInterval: FiniteDuration,
@@ -90,10 +94,21 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
       //   twenty times the longest wait of one backfill request (peer-response-timeout, 90 s), so a peer drought or a
       //   restart of the download is not taken for a stall; the watch then still needs the branch to grow past its
       //   threshold.
-      backfillStallTimeout: FiniteDuration = 30.minutes
+      backfillStallTimeout: FiniteDuration = 30.minutes,
+      // - `chainDownloadHeaderWindow`: how many header ranges (of `blockHeadersPerRequest` each) the SNAP chain
+      //   downloader keeps outstanding at once, each asked of another peer, within its request budget (B-522). Key
+      //   `sync.chain-download-header-window`; 1 is one range at a time.
+      chainDownloadHeaderWindow: Int = 8,
+      // - `chainDownloadHeaderHedgeDelay`: how long the range right above the downloader's cursor may go unanswered
+      //   before it is asked of one more peer. The dispatch tick during SNAP state sync, at which the single range was
+      //   re-sent before B-522. No key.
+      chainDownloadHeaderHedgeDelay: FiniteDuration = 2.seconds
   )
 
   object SyncConfig:
+
+    /** 128 MiB, as `sync.max-deep-branch-bytes` ships. */
+    val DefaultMaxDeepBranchBytes: Long = 134217728L
 
     def apply(etcClientConfig: TypesafeConfig): SyncConfig =
       val syncConfig = etcClientConfig.getConfig("sync")
@@ -113,6 +128,9 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
         maxReadyBlocksQueueSize =
           if syncConfig.hasPath("max-ready-blocks-queue-size") then syncConfig.getInt("max-ready-blocks-queue-size")
           else 512,
+        maxDeepBranchBytes =
+          if syncConfig.hasPath("max-deep-branch-bytes") then syncConfig.getLong("max-deep-branch-bytes")
+          else DefaultMaxDeepBranchBytes,
         bodiesFetchConcurrency =
           if syncConfig.hasPath("bodies-fetch-concurrency") then syncConfig.getInt("bodies-fetch-concurrency")
           else 1,
@@ -171,7 +189,11 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
         backfillStallTimeout =
           if syncConfig.hasPath("backfill-stall-timeout") then
             syncConfig.getDuration("backfill-stall-timeout").toMillis.millis
-          else 30.minutes
+          else 30.minutes,
+        chainDownloadHeaderWindow =
+          if syncConfig.hasPath("chain-download-header-window") then
+            syncConfig.getInt("chain-download-header-window").max(1)
+          else 8
       )
 
   // SyncConfig remains here as it's a case class used as a type throughout the codebase.
@@ -643,14 +665,12 @@ object PruningConfig:
     new PruningConfig:
       override val mode: PruningMode = pruningMode
 
-  /** Why `pruning.mode = "inmemory"` stops the node at start. It is retired (spec 018, data-model 4.6): its node cache
-    * holds trie nodes in memory and writes them to disk one by one as it evicts them, so a recovered `snapSyncDone`
-    * does not imply durable state, and on a store a SNAP or checkpoint filled it cannot repair holes (#1692). No
-    * deprecation window: a config that still sets it fails here, before any actor starts.
+  /** Why `pruning.mode = "inmemory"` is refused, wherever it is read: at start (`ConfigValidator`), and by whatever
+    * builds the pruning or the state's configuration without it. It cached the nodes of the hash layout, which is gone.
     */
   val RetiredInMemoryMessage: String =
-    "pruning.mode = \"inmemory\" has been retired and is no longer accepted. Set pruning.mode to \"basic\" " +
-      "(the default) or \"archive\", delete the previous database, and start again."
+    "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
+      "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
 
 case class VmConfig(mode: VmMode, externalConfig: Option[VmConfig.ExternalConfig])
 

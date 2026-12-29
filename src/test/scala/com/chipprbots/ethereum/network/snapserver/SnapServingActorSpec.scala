@@ -376,7 +376,6 @@ class SnapServingActorSpec extends AnyFlatSpec with Matchers with MockFactory wi
       null,
       new com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage(source),
       null,
-      null,
       appState,
       null,
       null,

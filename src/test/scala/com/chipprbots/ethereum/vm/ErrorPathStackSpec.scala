@@ -234,10 +234,11 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     val c = ethAmsterdam
     val create = Seq(Zero, Zero, Zero, S)
     val createGas = CREATE.calcGas(stateOn(c, operands(create*)))
-    check(CREATE, stateOn(c, operands(create*), gas = createGas + 1), OutOfGas, create)
+    // the frame's gas is forfeited, and ends at 0: the cost is not taken from it after the halt (B-1179)
+    check(CREATE, stateOn(c, operands(create*), gas = createGas + 1), OutOfGas, create).gas shouldBe 0L
     val create2 = Seq(Zero, Zero, Zero, u(0x5a17), S)
     val create2Gas = CREATE2.calcGas(stateOn(c, operands(create2*)))
-    check(CREATE2, stateOn(c, operands(create2*), gas = create2Gas + 1), OutOfGas, create2)
+    check(CREATE2, stateOn(c, operands(create2*), gas = create2Gas + 1), OutOfGas, create2).gas shouldBe 0L
   }
 
   // ── 20: CallOp's EIP-8037 shortfall (Amsterdam) ──────────────────────────────────────────────────────────────────

@@ -26,6 +26,10 @@ class EphemDataSource(var storage: Map[ByteBuffer, Array[Byte]]) extends DataSou
     get(namespace, key.toIndexedSeq).map(_.toArray)
 
   override def deleteRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
+    removeRange(namespace, fromKey, toKeyExclusive)
+
+  // apart from `deleteRange`, which a subclass overrides: a range in an update is this map's own
+  private def removeRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
     synchronized {
       def cmp(a: Array[Byte], b: Array[Byte]): Int =
         val n = math.min(a.length, b.length)
@@ -73,12 +77,32 @@ class EphemDataSource(var storage: Map[ByteBuffer, Array[Byte]]) extends DataSou
       .iterator
   }
 
+  // one pass over the map, where a scan sorts what it finds
+  override def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] = synchronized {
+    val (ns, order) = (namespace.toArray, java.util.Arrays.compareUnsigned(_: Array[Byte], _: Array[Byte]))
+    val (from, until) = (ns ++ fromKey, ns ++ toKeyExclusive)
+    var first: Option[(Array[Byte], Array[Byte])] = None
+    storage.foreach { (key, value) =>
+      val raw = key.array()
+      if raw.startsWith(ns) && order(raw, from) >= 0 && order(raw, until) < 0 &&
+        first.forall((best, _) => order(raw, best) < 0)
+      then first = Some((raw, value))
+    }
+    first.map((raw, value) => (raw.drop(ns.length), value))
+  }
+
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit = synchronized {
     dataSourceUpdates.foreach {
       case DataSourceUpdate(namespace, toRemove, toUpsert) =>
         update(namespace, toRemove, toUpsert)
       case DataSourceUpdateOptimized(namespace, toRemove, toUpsert) =>
         updateOptimized(namespace, toRemove, toUpsert)
+      case DataSourceRangeDelete(namespace, fromKey, untilKey) =>
+        removeRange(namespace, fromKey, untilKey)
     }
   }
 

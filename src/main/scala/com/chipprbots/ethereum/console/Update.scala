@@ -316,6 +316,11 @@ object Update:
     * open, the view's filter is cleared.
     */
   private def back(s: TuiState): (TuiState, Seq[Effect]) =
+    // a fork event on screen goes first (spec 036 FR-010): Esc closes it and nothing under it
+    if s.forkEvent.isDefined then (s.copy(forkEvent = None), Nil)
+    else backFromScreen(s)
+
+  private def backFromScreen(s: TuiState): (TuiState, Seq[Effect]) =
     s.screens match
       case Screen.Explore(query, _) :: under =>
         val running = s.lookupOf(query).exists(_.isInstanceOf[LookupState.Running])

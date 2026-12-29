@@ -81,8 +81,14 @@ trait JsonMethodsImplicits:
   protected def extractBytes(input: JString): Either[JsonRpcError, ByteString] =
     extractBytes(input.s)
 
+  /** `input` as exactly `size` bytes. The refusal says the length found and does not repeat `input`, which is the
+    * caller's and of any length (B-1212).
+    */
   protected def extractBytes(input: String, size: Int): Either[JsonRpcError, ByteString] =
-    extractBytes(input).filterOrElse(_.length == size, InvalidParams(s"Invalid value [$input], expected $size bytes"))
+    extractBytes(input).flatMap { bytes =>
+      if bytes.length == size then Right(bytes)
+      else Left(InvalidParams(s"Invalid value, expected $size bytes, got ${bytes.length}"))
+    }
 
   protected def extractHash(input: String): Either[JsonRpcError, ByteString] =
     extractBytes(input, 32)

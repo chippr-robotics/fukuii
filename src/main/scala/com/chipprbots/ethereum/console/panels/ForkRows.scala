@@ -18,13 +18,18 @@ private[console] object ForkRows:
     case ForkSchedule.ByBlock     => Some(c.state.snapPivot.getOrElse(c.state.currentBlock))
     case ForkSchedule.ByTimestamp => c.state.snapshot.flatMap(_.local.headTimestamp)
 
+  /** The chain's mean block time, from the blocks the TUI has seen, for a block fork's estimated time (B-1044). */
+  private def secondsPerBlock(c: Ctx): Option[Double] =
+    c.state.snapshot.flatMap(_.local.chain).flatMap(_.secondsPerBlock)
+
   private def unknown(c: Ctx, w: Int): AttributedString =
     fit(field("Forks", text("head timestamp not read yet", c.t.muted), c.t), w, c.g)
 
   /** `▶ Spiral @ 19,250,000 (4.0M away)`, or the first unscheduled fork, or nothing to come. */
   private def ahead(c: Ctx, chain: ChainFacts, at: Long): String =
     chain.next(at) match
-      case Some(next) => s"${c.g.arrow.text} ${next.name} @ ${chain.when(next)} (${chain.distance(next, at)})"
+      case Some(next) =>
+        s"${c.g.arrow.text} ${next.name} @ ${chain.when(next)} (${chain.distance(next, at, secondsPerBlock(c))})"
       case None => chain.notScheduled.headOption.fold("no fork scheduled")(n => s"${c.g.arrow.text} $n not scheduled")
 
   /** The Overview's forks: one row at S (`Forks Mystique ✓ ═══▶ Spiral @ …`), else a title, the latest active forks
@@ -110,7 +115,12 @@ private[console] object ForkRows:
         case ForkSchedule.ByTimestamp              => s"${ChainFacts.utc(f.at)}  ${f.at}"
       if at.exists(f.at <= _) then row(c.g.check.text, c.t.healthy, f.name, when)
       else if next.contains(f) then
-        row(c.g.arrow.text, c.t.warn.bold(), f.name, s"$when  ${at.fold("")(p => chain.distance(f, p))}")
+        row(
+          c.g.arrow.text,
+          c.t.warn.bold(),
+          f.name,
+          s"$when  ${at.fold("")(p => chain.distance(f, p, secondsPerBlock(c)))}"
+        )
       else row(c.g.dot.text, c.t.muted, f.name, when)
     }
     // A block timeline cannot place a timestamp fork (B-716), so it is listed after the block forks with its time.

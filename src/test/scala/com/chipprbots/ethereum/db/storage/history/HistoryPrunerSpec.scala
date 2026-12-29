@@ -5,7 +5,6 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.HistoryPruneRunner
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.storage.Namespaces
@@ -28,7 +27,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
   private val Last = 19
   private val CutoffNumber = 10
 
-  private class Node(chain: String, layout: Boolean) extends HistoryExpiryNode(chain, layout):
+  private class Node(chain: String) extends HistoryExpiryNode(chain):
     val blocks: Vector[SeededBlock] = seed(Last)
     val cutoffBlock: SeededBlock = blocks(CutoffNumber)
     val head: BigInt = BigInt(CutoffNumber) + HistoryPruner.ImmutabilityThreshold
@@ -38,16 +37,13 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
     def below: Vector[SeededBlock] = blocks.slice(1, CutoffNumber)
     def kept: Vector[SeededBlock] = blocks.drop(CutoffNumber)
 
-  for
-    chain <- Seq("sepolia", "etc")
-    pathLive <- EphemOnLayout.Both
+  for chain <- Seq("sepolia", "etc")
   do
-    val tag = s"($chain) ${EphemOnLayout.name(pathLive)}"
+    val tag = s"($chain)"
     behavior of "the history prune"
 
     it should s"delete exactly b, r and l below the cutoff from block 1, and nothing else $tag" taggedAs (UnitTest) in new Node(
-      chain,
-      pathLive
+      chain
     ):
       below.foreach { b =>
         hasBody(b) shouldBe true
@@ -81,8 +77,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       appState.getHistoryCompactionPending() shouldBe Some(CompactionSlice.First)
 
     it should s"never delete the genesis body, even when the cursor is asked for 0 $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       an[IllegalArgumentException] should be thrownBy appState.putHistoryPruneCursor(0)
       prune(pruner())
@@ -90,8 +85,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       stores.dataSource.get(Namespaces.BodyNamespace, blocks.head.hash.toIndexedSeq) shouldBe defined
 
     it should s"keep a side-chain block below the cutoff: the prune walks canonical numbers $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       val side: SeededBlock = SeededBlock(headerOn(blocks(3).header, salt = 1), Seq(transfer(9999)))
       // by hash only: a stored side block does not take the number index over
@@ -120,10 +114,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       ownedRows(side) shouldBe 1
       hasBody(blocks(4)) shouldBe false
 
-    it should s"batch atomically with its cursor and within its bounds $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
-    ):
+    it should s"batch atomically with its cursor and within its bounds $tag" taggedAs UnitTest in new Node(chain):
       val p: HistoryPruner = pruner()
       p.begin()
       p.acknowledged()
@@ -142,7 +133,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       batches should be > 1
       step shouldBe HistoryPruner.Step.Reached
 
-    it should s"delete nothing before the intent is acknowledged $tag" taggedAs UnitTest in new Node(chain, pathLive):
+    it should s"delete nothing before the intent is acknowledged $tag" taggedAs UnitTest in new Node(chain):
       val p: HistoryPruner = pruner()
       p.step() shouldBe HistoryPruner.Step.NotAcknowledged // no intent yet: nothing can be deleted
       p.begin() shouldBe a[HistoryPruner.Begin.Begun]
@@ -161,8 +152,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       p.step() shouldBe HistoryPruner.Step.NotAcknowledged
 
     it should s"delete only below min(cutoff, head - 90,000), and answer 4444 below the cutoff at once $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       // a head only 5 + 90,000 deep: the guard lets blocks 1 to 4 go
       appState.putBestBlockInfo(BlockInfo(ByteString(Array.fill[Byte](32)(9)), BigInt(5) + 90000)).commit()
@@ -189,8 +179,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       blocks.slice(1, CutoffNumber).foreach(b => hasBody(b) shouldBe false)
 
     it should s"keep the row a kept block owns: a row is deleted only if it names the pruned block $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       // a transaction of the pruned block 5 that a kept block (15) took the row of, as a reorg does: its row names 15
       val shared: SignedTransaction = blocks(5).txs.head
@@ -201,8 +190,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       stores.txMapping.get(blocks(5).txs(1).hash.value) shouldBe None
 
     it should s"record history.earliest only where it claims no more than is known: not while the backfill has a gap above the cutoff $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       // SNAP handed off at 15 and the backfill has not run: blocks 10 to 15 are not held, so the marker, which says that
       // history from it is held, is not written by a prune that ends at 10
@@ -213,8 +201,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       appState.historyRange.refresh().lowestHeld shouldBe BigInt(16)
 
     it should s"record it where the pivot cutoff is L itself (P + 1, anchored on P) $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       appState.putSnapSyncPivotBlock(15).and(appState.snapSyncDone()).commit()
       val pivotCutoff: HistoryCutoff = HistoryCutoff(16, blocks(15).hash, anchored = true)
@@ -232,8 +219,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       blocks.drop(16).foreach(b => hasBody(b) shouldBe true)
 
     it should s"write no namespace but b, r, l and AppState: a row seeded in every other one is as it was $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       val written: Set[IndexedSeq[Byte]] = Set(
         Namespaces.BodyNamespace,
@@ -253,7 +239,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       sameRows(before, rows(others*))
 
     it should s"hold the range its readers hold current when it ends, whatever they held before the cutoff $tag" taggedAs UnitTest in {
-      val node = new HistoryExpiryNode(chain, pathLive) {}
+      val node = new HistoryExpiryNode(chain) {}
       import node.*
       val seeded = seed(Last)
       appState.historyRange.current.cutoff shouldBe BigInt(0) // held before any cutoff was recorded
@@ -264,8 +250,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
     }
 
     it should s"never lower a marker a checkpoint import or a backfill recorded above the cutoff $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       appState.putHistoryEarliest(BigInt(14)).commit()
       prune(pruner())
@@ -273,8 +258,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       appState.getHistoryEarliestHash() shouldBe None
 
     it should s"refuse to begin when the canonical header at the cutoff has another hash, or is absent $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       // the recorded cutoff names another block's hash at the same number
       appState.recordHistoryCutoff(HistoryCutoff(CutoffNumber, blocks(CutoffNumber + 1).hash)).commit()
@@ -284,10 +268,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
         case other                            => fail(s"expected a refusal, got $other")
       sameRows(before, rows(Namespaces.AppStateNamespace, Namespaces.BodyNamespace))
 
-    it should s"refuse to begin when the header at the cutoff is not stored $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
-    ):
+    it should s"refuse to begin when the header at the cutoff is not stored $tag" taggedAs UnitTest in new Node(chain):
       val ahead: HistoryCutoff = HistoryCutoff(Last + 50, blocks(CutoffNumber).hash)
       appState.recordHistoryCutoff(ahead).commit()
       val before: Map[(Seq[Byte], Seq[Byte]), Seq[Byte]] = rows(Namespaces.AppStateNamespace)
@@ -297,10 +278,9 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       sameRows(before, rows(Namespaces.AppStateNamespace))
 
     it should s"do nothing with history.chain = none: no cutoff, no cursor, no row touched $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
-      val fresh: HistoryExpiryNode = new HistoryExpiryNode(chain, this.pathLive) {}
+      val fresh: HistoryExpiryNode = new HistoryExpiryNode(chain) {}
       fresh.seed(Last)
       val before: Map[(Seq[Byte], Seq[Byte]), Seq[Byte]] = fresh.rows(
         Namespaces.AppStateNamespace,

@@ -96,7 +96,7 @@ object InMemoryWorldStateProxy:
           throw (e match
             case _: MerklePatriciaTrie.Unplaced =>
               new MissingStorageNodeException(ByteString(nodeId), address.bytes) with MerklePatriciaTrie.Unplaced
-            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes)
+            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes, e.location)
           )
 
     // A write that finds a node of this account's storage missing or corrupt (the wrapper of a node it replaces does
@@ -125,19 +125,15 @@ object InMemoryWorldStateProxy:
     *   Updated world
     */
   def persistState(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
-    def persistCode(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
-      worldState.accountCodes.foldLeft(worldState) { case (updatedWorldState, (address, code)) =>
-        val codeHashBs = kec256(code)
-        updatedWorldState.copyWith(
-          accountsStateTrie = updatedWorldState.accountsStateTrie +
-            (address -> updatedWorldState.getGuaranteedAccount(address).copy(codeHash = CodeHash(codeHashBs))),
-          accountCodes = Map.empty,
-          deployedCode = updatedWorldState.deployedCode + (codeHashBs -> code)
-        )
-      }
-
+    // The world keeps every storage trie it wrote in the block, and before Byzantium and Atlantis is persisted after
+    // each transaction: only the tries changed since the last persist have anything to write (B-1257). One that did not change is at the root its
+    // account names: whatever gives an account another storage root ([[deleteAccount]], [[initialiseAccount]]) also
+    // drops the trie held for it, and [[saveAccount]] is given a copy of the account as the world has it, never one
+    // read before a persist: that would put an old storage root back, which nothing here corrects. Writing them all
+    // again made the persists of a block cost the square of its transactions.
     def persistContractStorage(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
-      worldState.contractStorages.foldLeft(worldState) { case (updatedWorldState, (address, storageTrie)) =>
+      val changed = worldState.contractStorages.iterator.filter { case (_, storageTrie) => storageTrie.cache.nonEmpty }
+      changed.foldLeft(worldState) { case (updatedWorldState, (address, storageTrie)) =>
         val persistedStorage = storageTrie.persist()
         val newStorageRootHash = persistedStorage.inner.getRootHash
 
@@ -162,10 +158,27 @@ object InMemoryWorldStateProxy:
         worldState.storageResets.foreach(address => worldState.stateStorage.resetOwner(storageOwner(address)))
         worldState.copyWith(storageResets = Set.empty)
 
-    persistCode
-      .andThen(resetReplacedStorage)
+    resetReplacedStorage
       .andThen(persistContractStorage)
-      .andThen(persistAccountsStateTrie)(worldState)
+      .andThen(persistAccountsStateTrie)(settleCode(worldState))
+
+  /** The part of [[persistState]] a transaction or a system call needs behind it when nothing asks for the state root
+    * it left (B-1270): each account it gave code has its code hash, which the next one's EIP-161 and create-collision
+    * rules and the block's access list read off the account. The storage and account tries stay unhashed in the world,
+    * where every read finds them first, until the block's closing [[persistState]]. Until then an account's
+    * `storageRoot` is the root its storage had at the last persist, and [[InMemoryWorldStateProxy.stateRootHash]]
+    * cannot be read.
+    */
+  def settleCode(worldState: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
+    worldState.accountCodes.foldLeft(worldState) { case (updatedWorldState, (address, code)) =>
+      val codeHashBs = kec256(code)
+      updatedWorldState.copyWith(
+        accountsStateTrie = updatedWorldState.accountsStateTrie +
+          (address -> updatedWorldState.getGuaranteedAccount(address).copy(codeHash = CodeHash(codeHashBs))),
+        accountCodes = Map.empty,
+        deployedCode = updatedWorldState.deployedCode + (codeHashBs -> code)
+      )
+    }
 
   /** The write of the code `world` deployed, to its code store, or `None` when it deployed none. For the paths that
     * commit a block's state, and only them: committed BEFORE the state that refers to the code, or in the same batch,
@@ -248,7 +261,12 @@ class InMemoryWorldStateProxyStorage(
             // 3. Fall back to MPT traversal (handles pre-sync data, missing flat entries)
             ImportProfile.storageRead(wrapped.get(addr)).getOrElse(0)
 
-  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value) */
+  /** O(1) flat storage lookup: accountHash ++ keccak256(pad32(slotIndex)) → RLP(value)
+    *
+    * A hit is taken without a check against the storage root, so a caller that passes `flatSlotStorage` has to keep it
+    * in step with the state. No production caller passes one. The rows an older version's SNAP download left in a
+    * datadir are not in step: a contract whose storage root moved has slots of the old root there.
+    */
   private def flatLookup(addr: BigInt): Option[BigInt] =
     (flatSlotStorage, accountHash) match
       case (Some(flat), Some(acctHash)) =>
@@ -281,7 +299,7 @@ class InMemoryWorldStateProxy(
     val touchedAccounts: Set[Address],
     val noEmptyAccountsCond: Boolean,
     val ethCompatibleStorage: Boolean,
-    // Optional flat slot storage for O(1) SLOAD lookups (populated by SNAP sync).
+    // Optional flat slot storage for O(1) SLOAD lookups (nothing in production populates one).
     // When present, storage reads check flat storage before MPT traversal.
     val flatSlotStorage: Option[FlatSlotStorage] = None,
     // Memos of reads of the persisted base tries, shared by every copy of this world (see [[TrieReadMemo]]).
@@ -338,7 +356,9 @@ class InMemoryWorldStateProxy(
     * This runs inside a call frame. A frame that reverts throws this world away, and the reset with it.
     */
   override def initialiseAccount(newAddress: Address): InMemoryWorldStateProxy =
-    val hadStorage = getAccount(newAddress).exists(_.storageRoot != Account.EmptyStorageRootHash)
+    // Storage written earlier in the block may not be in the account's root yet (`settleCode`): the trie held says so.
+    val hadStorage = contractStorages.contains(newAddress) ||
+      getAccount(newAddress).exists(_.storageRoot != Account.EmptyStorageRootHash)
     val initialised = super.initialiseAccount(newAddress)
     if !hadStorage then initialised
     else
@@ -377,9 +397,9 @@ class InMemoryWorldStateProxy(
                 case None => throw new MissingCodeException(hash, address.bytes)
     }
 
-  /** Code deployed earlier in the transaction and not yet persisted (`accountCodes`; the world is persisted after each
-    * transaction) is hashed once, not on every EXTCODEHASH of it: the hash is remembered in the block's memos
-    * ([[WorldReadMemos.unpersistedCodeHash]]).
+  /** Code deployed earlier in the transaction (`accountCodes`; an account gets its code hash after each transaction,
+    * [[InMemoryWorldStateProxy.settleCode]]) is hashed once, not on every EXTCODEHASH of it: the hash is remembered in
+    * the block's memos ([[WorldReadMemos.unpersistedCodeHash]]).
     */
   override protected def unpersistedCodeHash(code: ByteString): ByteString = readMemos.unpersistedCodeHash(code)
 
@@ -429,9 +449,15 @@ class InMemoryWorldStateProxy(
       copyWith(touchedAccounts = touchedAccounts + ripmdContractAddress)
     else this
 
-  /** Returns world state root hash. This value is only updated after persist.
+  /** The state root as of the last [[InMemoryWorldStateProxy.persistState]]. A world that changed since then has no
+    * root to give, and the old one would pass for it, so asking is an error: the client's, not the state's, and so not
+    * an `MPTException`, which block execution answers as missing data.
     */
-  def stateRootHash: ByteString = ByteString(accountsStateTrie.inner.getRootHash)
+  def stateRootHash: ByteString =
+    if accountsStateTrie.cache.nonEmpty || accountCodes.nonEmpty || storageResets.nonEmpty ||
+      contractStorages.valuesIterator.exists(_.cache.nonEmpty)
+    then throw new IllegalStateException("state root read on a world with changes not persisted")
+    ByteString(accountsStateTrie.inner.getRootHash)
 
   private def getStorageForAddress(address: Address, stateStorage: MptStorage) =
     val storageRoot = getAccount(address)

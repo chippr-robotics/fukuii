@@ -5,6 +5,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -17,10 +18,10 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class EngineApiInvalidBlockRemovalSpec extends AnyFlatSpec with Matchers:
 
-  class Fixture extends EphemBlockchainTestSetup:
-    blockchainWriter.save(BlockHelpers.genesis, Nil, ChainWeight.zero, saveAsBestBlock = true)
+  class Fixture extends EveryStateReadable:
+    holdState(BlockHelpers.genesis)
     val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
-    chain.take(2).foreach(block => blockchainWriter.save(block, Nil, ChainWeight.zero, saveAsBestBlock = true))
+    chain.take(2).foreach(block => commitExecuted(block, ChainWeight.zero))
     blockchainWriter.storeBlock(chain(2)).commit()
     // a block at height 3 of another chain, known by its hash only
     val side: Block = BlockHelpers.generateBlock(chain(1))
@@ -33,8 +34,37 @@ class EngineApiInvalidBlockRemovalSpec extends AnyFlatSpec with Matchers:
       blockchainWriter,
       null,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, null)
+
+  // On the unified layout the index is the held head's ancestry: a payload that is not the head is known by its hash only
+  "The removal of an invalid block (the unified layout)" should
+    "remove that block alone, and leave the index and the head" taggedAs (UnitTest, ConsensusTest) in (
+      new EphemBlockchainTestSetup:
+        holdState(BlockHelpers.genesis)
+        val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
+        chain.take(2).foreach(block => commitExecuted(block, ChainWeight.zero))
+        val invalid: Block = chain(2)
+        val sibling: Block = BlockHelpers.generateBlock(chain(1))
+        Seq(invalid, sibling).foreach(block => blockchainWriter.storeBlockByHashOnly(block).commit())
+        blockchainReader.getBlockByHash(invalid.hash) shouldBe Some(invalid)
+        val service = new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          null,
+          new ForkChoiceManager(blockchainReader, blockchainWriter),
+          None,
+          stateHeldInPlace = stateHeldAt
+        )(using blockchainConfig, null)
+        service.removeInvalidBlock(invalid.hash)
+        blockchainReader.getBlockHeaderByHash(invalid.hash) shouldBe None
+        blockchainReader.getBlockBodyByHash(invalid.hash) shouldBe None
+        blockchainReader.getBlockByHash(sibling.hash) shouldBe Some(sibling)
+        (1 to 3).map(n => blockchainReader.getCanonicalHashByNumber(n)) shouldBe
+          Seq(Some(chain(0).hash), Some(chain(1).hash), None)
+        blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(chain(1).hash)
+    )
 
   "The removal of an invalid block (the hash layout)" should
     "remove the entry of the index that names it, with the block" taggedAs (UnitTest, ConsensusTest) in (new Fixture:

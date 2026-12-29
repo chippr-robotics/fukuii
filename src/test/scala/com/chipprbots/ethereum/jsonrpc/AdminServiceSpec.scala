@@ -19,6 +19,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.blockchain.data.ChainImporter
+import com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportFailure
+import com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportSummary
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
@@ -105,7 +108,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val setup = new TestSetup {}
     val head =
       Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(number), unixTimestamp = Timestamp(time))
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch: Branch = BestBranch(head.hash.value, number)
       override def getChainWeightByHash(hash: BlockHash) = None
@@ -180,6 +183,29 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     try body
     finally
       val _ = AdminService.resetLogLevels()
+
+  // B-1145: the offline import command alone leaves changeset records out; this one runs in a node
+  "AdminService.importChain" should "have every changeset record written" taggedAs UnitTest in new TestSetup:
+    @volatile var asked: List[(String, Option[BigInt])] = Nil
+    val importer: ChainImporter = new com.chipprbots.ethereum.blockchain.data.ChainImporter(stubBlockchainReader, null):
+      override def importChainFileStrict(filePath: String, recordsFrom: Option[BigInt])(implicit
+          blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig
+      ): Either[ImportFailure, ImportSummary] =
+        asked :+= (filePath, recordsFrom)
+        Right(com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportSummary(0, 0, None))
+    val svc = new AdminService(
+      nodeStatusHolder,
+      null,
+      stubBlockchainReader,
+      Config.blockchains.blockchainConfig,
+      5.seconds,
+      "/tmp",
+      new BlockedIPRegistry(Set.empty),
+      importer,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+    )
+    svc.importChain(AdminService.AdminImportChainRequest("chain.rlp")).unsafeRunSync().isRight shouldBe true
+    asked shouldBe List(("chain.rlp", None))
 
   "AdminService.changeLogLevel" should "accept valid log level INFO" taggedAs UnitTest in new TestSetup:
     val result: Either[JsonRpcError, AdminChangeLogLevelResponse] = restoringLogLevels {
@@ -553,7 +579,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val registry = new BlockedIPRegistry(Set.empty)
 
     /** Minimal BlockchainReader stub — only overrides the three methods used by nodeInfo. */
-    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch = EmptyBranch
       override def getChainWeightByHash(hash: BlockHash) = None

@@ -2673,6 +2673,35 @@ class AdoptionModeTests(unittest.TestCase):
         out = self.neg({}, msg="refactor(snap): ByteCodeCoordinator takes StateIngest (#1401)\n")
         self.assertIn("drops storage parameter(s) evmCodeStorage outside an adoption commit", out)
 
+    # ---- G8's one exception: the parameters retired with StorageScheme (spec 018 C8a)
+    def retire_scheme(self, drop_also=False, delete_scheme=True):
+        scheme = f"{SNAP}/StorageScheme.scala"
+        with_mpt = BCC_BASE.replace("    evmCodeStorage: EvmCodeStorage,\n    batchSize",
+                                    "    evmCodeStorage: EvmCodeStorage,\n    mptStorage: MptStorage,\n    batchSize", 1)
+        f = adopt_fixture(branch="fix/b069-retire",
+                          files={**ADOPT_FILES, BCC: with_mpt, scheme: "package x\n\nenum StorageScheme:\n  case Path, Hash\n"})
+        after = BCC_BASE
+        if drop_also:
+            after = after.replace("    evmCodeStorage: EvmCodeStorage,\n    batchSize", "    batchSize", 1)
+        if delete_scheme:
+            (f.d / scheme).unlink()
+            f.files = {k: v for k, v in f.files.items() if k != scheme}
+        adopt_commit(f, {BCC: after}, msg="refactor(snap): delete StorageScheme (spec 018 C8a)\n\n# fix: #1671\n")
+        return f
+
+    def test_parameters_retired_with_storage_scheme_pass_in_the_commit_that_deletes_it(self):
+        out = self.ok(self.retire_scheme())
+        self.assertIn("drops mptStorage, retired with StorageScheme (spec 018 C8a): not an adoption", out)
+
+    def test_another_storage_parameter_dropped_with_storage_scheme_fails(self):
+        out = self.bad(self.retire_scheme(drop_also=True), "adopts")
+        self.assertIn("drops storage parameter(s) evmCodeStorage outside an adoption commit", out)
+        self.assertNotIn("drops storage parameter(s) evmCodeStorage, mptStorage", out)
+
+    def test_parameters_retired_with_storage_scheme_fail_when_it_stays(self):
+        out = self.bad(self.retire_scheme(delete_scheme=False), "adopts")
+        self.assertIn("drops storage parameter(s) mptStorage outside an adoption commit", out)
+
     def test_trailer_on_a_move_commit_or_another_branch_fails(self):
         out = self.neg({}, msg=ADOPT_MSG + "# moved: store\n")
         self.assertIn("`# adopts:` on a `# moved:` commit", out)

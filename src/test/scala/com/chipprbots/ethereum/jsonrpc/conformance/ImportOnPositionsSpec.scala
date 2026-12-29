@@ -11,14 +11,17 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.pathstate.BlockDiff
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.UndoRecord
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -35,17 +38,16 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * layout, through the node's own import path.
   *
   * The chain is the execution-apis test chain ([[RpcCompatNode]]): proof-of-work blocks, the merge, and every fork up
-  * to Amsterdam with its block access lists. It is imported three times, each through
+  * to Amsterdam with its block access lists. It is imported twice, each time through
   * `BlockExecution.executeAndValidateBlocks`, the path a synced block and a chain file take:
   *
-  *   - on the hash store, by the harness's own loop, which keeps every block's state: the reference;
-  *   - on the hash store, through the import path: what the guard being off must leave as it is;
+  *   - on [[EveryStateReadable]], which keeps every block's state by its root: the reference;
   *   - on a datadir whose position store holds the genesis state, with the guard on.
   *
   * Every block validates against its header in each (state root, receipts root, gas used, logs bloom, requests hash,
-  * access-list hash), so the three agree on those by construction. What is held here beyond that is the disk: after
-  * each block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and
-  * the best block are that block, and its changeset record takes the rows back to the parent's.
+  * access-list hash), so the two agree on those by construction. What is held here beyond that is the disk: after each
+  * block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and the
+  * best block are that block, and its changeset record takes the rows back to the parent's.
   */
 class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
@@ -57,15 +59,15 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private trait Shared(source: EphemDataSource) extends EphemDataSourceComponent:
     override val dataSource: EphemDataSource = source
 
-  /** A node over `source`, on the hash store or, with `guard`, on the unified layout. */
-  private def nodeOver(source: EphemDataSource, guard: Boolean): RpcCompatNode =
+  /** A node over `source`, on the unified layout. */
+  private def nodeOver(source: EphemDataSource): RpcCompatNode =
     new RpcCompatNode:
       override lazy val storagesInstance
           : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
         new Shared(source) with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
-          override protected def statePathLive: Boolean = guard
+          override protected def statePathLive: Boolean = true
 
-  /** The genesis, loaded as the node loads it: onto the hash store, or committed to the unified layout. */
+  /** The genesis, loaded as the node loads it: committed to the unified layout. */
   private def loadGenesis(node: RpcCompatNode): BlockHeader =
     given BlockchainConfig = node.blockchainConfig
     GenesisDataLoader
@@ -96,13 +98,13 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val weight = node.blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
     execution.executeAndValidateBlocks(List(block), weight, adoptEachBlock = adopt)
 
-  // ─── The reference: the chain on the hash store, every block's state kept ─────────────────────────────────────────
-  private lazy val reference = new RpcCompatNode
+  // ─── The reference: the chain with every block's state kept, by hash ───────────────────────────────────────────────
+  private lazy val reference = new RpcCompatNode with EveryStateReadable
   private lazy val referenceHead = reference.importChain()
 
   /** The rows a block's state is, by a walk of its raw nodes in the reference's store. */
   private def stateOf(header: BlockHeader): Disk =
-    val nodes = reference.storagesInstance.storages.nodeStorage
+    val nodes = reference.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
@@ -117,13 +119,13 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private lazy val source = EphemDataSource()
   private lazy val onPositions: RpcCompatNode =
     referenceHead // the reference first: it says what each state is
-    nodeOver(source, guard = true)
+    nodeOver(source)
   private lazy val genesis: BlockHeader = loadGenesis(onPositions)
   private lazy val execution = importPath(onPositions)
   private def pathState = onPositions.storagesInstance.storages.pathStateStorage.get
   private def disk: Disk = PathStateTestKit.allRows(new PathNodeStorage(source))
   private lazy val records = new ChangesetStorage(source)
-  private def record(header: BlockHeader): BlockDiff = records.get(header.hash.value) match
+  private def record(header: BlockHeader): UndoRecord = records.undoOf(header.hash.value) match
     case Some(Right(diff)) => diff
     case other             => fail(s"no changeset record of block ${header.number}: $other")
 
@@ -187,7 +189,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             disk shouldBe before
             pathState.anchor shouldBe Some(refOf(parent))
             onPositions.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(parent.hash)
-            records.get(wrong.header.hash.value) shouldBe None
+            records.undoOf(wrong.header.hash.value) shouldBe None
 
           val (imported, error) = importOne(onPositions, execution, block)
           error shouldBe None
@@ -204,14 +206,17 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             reference.blockchainReader.getBlockAccessListByHash(header.hash)
 
           val diff = record(header)
-          diff.validate shouldBe empty
+          val (accounts, storage) = disk
+          diff
+            .diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey)))
+            .validate shouldBe empty
           diff.incomplete shouldBe false
           (diff.parentHash, diff.preStateRoot, diff.postStateRoot) shouldBe
             (parent.hash.value, parent.stateRoot.value, header.stateRoot.value)
           tombstones += (if diff.incomplete then 1 else 0)
-          positions += diff.changes.size
-          storageRowsDeleted += diff.changes.count((position, change) =>
-            position.owner.isDefined && change.next.isEmpty
+          positions += diff.entries.size
+          storageRowsDeleted += diff.entries.count((position, change) =>
+            position.owner.isDefined && change.nextCrc.isEmpty
           )
         }
         parent = header
@@ -242,7 +247,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val rows = new PathNodeStorage(source)
     val headers = genesis +: blocks.map(_.header)
     headers.zip(headers.tail).reverse.foreach { (parent, header) =>
-      source.update(rows.rowUpdates(record(header).changes.view.mapValues(_.prior)))
+      source.update(rows.rowUpdates(record(header).entries.view.mapValues(_.prior)))
       withClue(s"block ${header.number} undone: ")(disk shouldBe stateOf(parent))
     }
     disk shouldBe stateOf(genesis)
@@ -252,7 +257,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   // Until the overlay the head can only be the block whose state the disk holds: a move to any other block needs that
   // block's state.
-  "forkchoiceUpdated on the unified layout" should "answer an ancestor of the head VALID and a head it does not have SYNCING, and move nothing" taggedAs
+  "forkchoiceUpdated on the unified layout" should "answer an ancestor of a head an import made VALID and a head it does not have SYNCING, and move nothing" taggedAs
     UnitTest in {
       import cats.effect.unsafe.implicits.global
       import com.chipprbots.ethereum.consensus.engine.EngineApiService
@@ -271,8 +276,8 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       val zero = ByteString(new Array[Byte](32))
       val head = blocks.last.header
       val before = disk
-      // a block this node has, below the head: an ancestor of the head, which is not moved down to (go-ethereum skips
-      // such a fork choice too): VALID, no payload, nothing moved (C4d part 2b)
+      // a block this node has, below the head: an ancestor of the head. The import made that head, and no fork choice
+      // set it, so it is not moved down from: VALID, no payload, nothing moved (C4d part 2b, B-1177)
       val earlier = blocks(blocks.size - 3).header
       val moved = engine.forkchoiceUpdated(ForkChoiceState(earlier.hash.value, zero, zero), None).unsafeRunSync()
       moved.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
@@ -331,7 +336,6 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             storagesInstance.storages.chainWeightStorage,
             storagesInstance.storages.transactionMappingStorage,
             storagesInstance.storages.appStateStorage,
-            storagesInstance.storages.stateStorage,
             blockchainReader,
             storagesInstance.storages.pathStateStorage
           ):
@@ -389,25 +393,4 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       supplied should be > 0
       readersAsked shouldBe supplied
       readersGiven shouldBe supplied
-    }
-
-  // ─── The same path with the guard off ─────────────────────────────────────────────────────────────────────────────
-  "The import path on the hash store" should "import the same chain to the same head, as it did before" taggedAs
-    UnitTest in {
-      val node = nodeOver(EphemDataSource(), guard = false)
-      loadGenesis(node).hash shouldBe genesis.hash
-      val hashPath = importPath(node)
-      blocks.foreach { block =>
-        val (imported, error) = importOne(node, hashPath, block)
-        withClue(s"block ${block.header.number}: ") {
-          error shouldBe None
-          imported should have size 1
-        }
-      }
-      node.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(referenceHead.header.hash)
-      node.storagesInstance.storages.pathStateStorage shouldBe None
-      // nothing of the unified layout was written
-      PathStateTestKit.allRows(new PathNodeStorage(node.storagesInstance.dataSource)) shouldBe (Map.empty, Map.empty)
-      node.storagesInstance.storages.appStateStorage.getStateAnchor() shouldBe None
-      node.storagesInstance.storages.appStateStorage.getChangesetPrunedTo() shouldBe None
     }

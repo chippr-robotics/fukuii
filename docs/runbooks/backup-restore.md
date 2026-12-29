@@ -335,6 +335,10 @@ echo "Database will sync from network on next start"
 
 ### Restore Full Database
 
+A database backup of a release before 1.0.0 does not start 1.0.0: that release needs one resync and refuses the old
+database, unchanged. Restore the node key and the keystore, and let the node sync. Later releases upgrade a database in
+place.
+
 **Scenario**: Hardware failure, need complete restoration.
 
 ```bash
@@ -512,6 +516,34 @@ receipts root, state root, logs bloom, requests hash and access-list hash. Nothi
 - stops at the first invalid, undecodable or non-continuing block with an error naming it. Blocks before it stay
   imported. Each block, with its state, receipts and the head pointer, is written in one atomic commit, so a failed
   block — or a killed process — leaves nothing half-written, and re-running the same command resumes.
+
+**Undo records.** With `pruning.mode = "basic"`, the
+offline command writes no undo (changeset) records for blocks that will be too deep to be reorganised once the import has
+finished. It reads the files through once first, for their last block, and logs the block it writes records from. A
+finished import leaves the same database as one that wrote them all. Until then:
+
+- the head cannot be moved back, and an import that stops early logs a warning that says so;
+- a node does not start on the data directory. The refusal ends once blocks added above the head have given it the undo
+  depth that retention keeps (`fukuii.state.retention`, 512 blocks on a proof-of-work chain).
+
+The ways out:
+
+- **The import was interrupted** (stopped, or the host went down): run it again with the same files. It goes on from the
+  head.
+- **The import stopped at a bad block, or its files end at or below the head**: the same files cannot finish it, and
+  neither can a file cut off before the bad block, since every block it holds is already there. The import says so when
+  it added no block. Import a corrected or continuing file that reaches further above the head.
+- **That file may stop early too**: import it with `fukuii.state.import.skip-changeset-records = false`. Every block it
+  adds then has an undo record and counts towards the depth, wherever it stops.
+- **Start the node as it is**: set `fukuii.state.import.accept-incomplete = true`. A reorganisation deeper than the blocks
+  added since then makes the node sync its state again. The key can go once the node has added the blocks retention
+  keeps.
+- **Sync again**: delete the database directory and start the node.
+
+If the last block of the files cannot be read (a truncated file, or files with a gap between them), every record is
+written. `fukuii.state.import.skip-changeset-records = false` turns the skipping off, and `admin_importChain`
+always writes every record. An archive leaves records out as a `basic` node does, below the 65,536 blocks it keeps them
+for; its state history is written for every block.
 
 The startup option `-Dfukuii.import-chain-file=<file>` reads the same format but is the **hive / test-fixture loader**:
 it continues past invalid blocks (consensus fixtures deliberately contain them) instead of stopping. Use the `import`

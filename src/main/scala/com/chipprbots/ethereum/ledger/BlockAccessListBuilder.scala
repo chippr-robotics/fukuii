@@ -26,8 +26,8 @@ import com.chipprbots.ethereum.vm.BlockAccessRecorder
   * `clear_account_preserving_balance`, whose storage writes become reads) falls out of the same comparison: the
   * account's slots end where they started, at zero, and are left as reads.
   *
-  * Both worlds must be persisted (`InMemoryWorldStateProxy.persistState`), so that an account's code hash reflects its
-  * code. Not thread-safe: a block executes on one thread.
+  * Both worlds must have their code settled (`InMemoryWorldStateProxy.settleCode`), so that an account's code hash
+  * reflects its code. Not thread-safe: a block executes on one thread.
   */
 final class BlockAccessListBuilder:
 

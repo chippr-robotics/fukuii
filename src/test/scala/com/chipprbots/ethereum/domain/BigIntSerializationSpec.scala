@@ -88,13 +88,13 @@ class BigIntSerializationSpec extends AnyFlatSpec with Matchers:
     result shouldBe BigInt(0)
   }
 
-  it should "handle zero byte taggedAs (UnitTest) in ByteString" in {
+  it should "handle zero byte in ByteString" taggedAs (UnitTest) in {
     val singleZero = ByteString(0)
     val result = com.chipprbots.ethereum.utils.ByteUtils.toBigInt(singleZero)
     result shouldBe BigInt(0)
   }
 
-  it should "handle multiple zeros taggedAs (UnitTest) in ByteString" in {
+  it should "handle multiple zeros in ByteString" taggedAs (UnitTest) in {
     val multipleZeros = ByteString(0, 0, 0, 0)
     val result = com.chipprbots.ethereum.utils.ByteUtils.toBigInt(multipleZeros)
     result shouldBe BigInt(0)
@@ -124,7 +124,7 @@ class BigIntSerializationSpec extends AnyFlatSpec with Matchers:
     result shouldBe UInt256.Zero
   }
 
-  "Network sync edge cases" should "handle empty values taggedAs (UnitTest) in state storage" in {
+  "Network sync edge cases" should "handle empty values in state storage" taggedAs (UnitTest) in {
     // This simulates the actual network sync scenario where empty byte arrays
     // might be stored in the state storage and need to be deserialized
 

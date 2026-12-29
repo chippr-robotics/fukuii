@@ -224,7 +224,7 @@ class ReorgDepthRefusalSpec extends AnyFlatSpec with Matchers with LayerChains w
       var policyAsked = Vector.empty[(BigInt, Option[BigInt])]
       var finalizedAsked = 0
       val settings = CommitSettings(
-        retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 6),
+        retention = new RetentionPolicy((_, _) => 6),
         finalized = () =>
           finalizedAsked += 1
           finalized
@@ -279,7 +279,7 @@ class ReorgDepthRefusalSpec extends AnyFlatSpec with Matchers with LayerChains w
         Seq(
           DataSourceUpdateOptimized(
             Namespaces.StateChangesetNamespace,
-            toRemove = Seq(ChangesetStorage.recordKey(below(2).hash)),
+            toRemove = Seq(ChangesetStorage.undoKey(below(2).number, below(2).hash)),
             toUpsert = Nil
           )
         )

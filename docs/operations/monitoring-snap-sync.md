@@ -114,7 +114,6 @@ Access metrics at: `http://localhost:13798/metrics`
 | `app_snapsync_healing_timer` | Timer | State healing operation time |
 | `app_snapsync_healing_requests_total` | Counter | Total healing requests |
 | `app_snapsync_healing_requests_failed` | Counter | Failed healing requests |
-| `app_snapsync_validation_missing_nodes_gauge` | Gauge | Missing nodes detected |
 
 #### Peer Performance Metrics
 
@@ -130,7 +129,7 @@ Access metrics at: `http://localhost:13798/metrics`
 | Metric | Type | Description |
 |--------|------|-------------|
 | `app_snapsync_errors_total` | Counter | Total sync errors |
-| `app_snapsync_validation_failures_total` | Counter | State validation failures |
+| `app_db_state_handoff_held_excluded_consecutive` | Gauge | Hand-offs to block import held back in a row, because the sync left accounts out whose storage no peer served. 0 after a hand-off |
 | `app_snapsync_proofs_invalid_total` | Counter | Invalid Merkle proofs |
 | `app_snapsync_responses_malformed_total` | Counter | Malformed responses |
 
@@ -308,15 +307,16 @@ groups:
           summary: "SNAP sync throughput is low"
           description: "Account sync throughput is below 100 accounts/sec"
       
-      # State validation failures
-      - alert: SnapSyncValidationFailures
-        expr: rate(app_snapsync_validation_failures_total[5m]) > 0
+      # The sync cannot hand off: accounts are left out whose storage no peer serves. The node logs each one from the
+      # third on at ERROR ([HANDOFF]) and goes on healing.
+      - alert: SnapSyncHandoffHeld
+        expr: app_db_state_handoff_held_excluded_consecutive >= 3
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "SNAP sync state validation failing"
-          description: "State validation is failing - sync may be incomplete"
+          summary: "SNAP sync cannot hand off to block import"
+          description: "{{ $value }} hand-offs in a row were held back over accounts whose storage no peer serves"
 ```
 
 ### Alertmanager Configuration

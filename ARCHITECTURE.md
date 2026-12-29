@@ -71,7 +71,7 @@ blockchain/sync/
 │   ├── ChainDownloader.scala         # Parallel header/body download during SNAP
 │   └── actors/
 │       ├── AccountRangeCoordinator.scala     # Account download orchestration
-│       ├── StorageRangeCoordinator.scala     # Storage download + two-phase + flat storage (1100+ lines)
+│       ├── StorageRangeCoordinator.scala     # Storage download, tries built as it goes
 │       ├── ByteCodeCoordinator.scala         # Bytecode download orchestration
 │       ├── TrieNodeHealingCoordinator.scala  # Post-download trie repair
 │       ├── StorageRangeWorker.scala          # Individual storage request worker
@@ -95,12 +95,12 @@ db/
 ├── storage/
 │   ├── MptStorage.scala              # Merkle Patricia Trie storage trait
 │   ├── DeferredWriteMptStorage.scala  # Deferred batch writes (~200x speedup)
-│   ├── FlatSlotStorage.scala         # O(1) flat slot storage (accountHash++slotHash → value)
+│   ├── FlatSlotStorage.scala         # Flat slot storage (nothing writes it since B-1252)
 │   ├── StateStorage.scala            # Block-versioned MPT (pruning modes)
 │   ├── AppStateStorage.scala         # Key-value metadata (sync state, best block, checkpoints)
 │   ├── EvmCodeStorage.scala          # Bytecode storage by hash
 │   ├── NodeStorage.scala             # Raw MPT node storage
-│   ├── Namespaces.scala              # RocksDB column families (n=nodes, c=code, d=flat slots, etc.)
+│   ├── Namespaces.scala              # RocksDB column families (n=nodes, c=code, d=flat slots (empty), etc.)
 │   └── TransactionalKeyValueStorage.scala  # Base trait for all key-value stores
 ├── dataSource/
 │   ├── DataSource.scala              # Abstract data source interface
@@ -159,7 +159,7 @@ jsonrpc/
 ├── server/
 │   ├── http/JsonRpcHttpServer.scala  # Pekko HTTP server
 │   └── controllers/                  # RPC method handlers (eth_, net_, personal_, debug_)
-├── mcp/McpService.scala              # Model Context Protocol integration
+├── McpService.scala                  # Model Context Protocol server (tools, resources, prompts in mcp/)
 └── client/                           # JSON-RPC client (for testing)
 ```
 
@@ -282,5 +282,5 @@ src/it/                               # Integration tests (~30 min)
 - **Dispatchers**: `sync-dispatcher` for sync actors, `default-dispatcher` for HTTP/RPC
 - **Storage**: RocksDB with namespace-based column families, `TransactionalKeyValueStorage` base trait
 - **Sync pipeline**: SNAP (or regular sync from genesis when `do-snap-sync` is off), then regular sync at the tip. SNAP does not fall back to another mode: it goes dormant and retries on a fresh pivot
-- **Two-phase storage**: Download slots to flat storage first, build MPT tries asynchronously
+- **Storage download**: slots go straight into per-account streaming tries; no flat copy is kept
 - **Bootstrap checkpoints**: Config-based trusted block references for instant pivot selection

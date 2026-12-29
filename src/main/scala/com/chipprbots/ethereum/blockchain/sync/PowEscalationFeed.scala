@@ -67,6 +67,9 @@ import com.chipprbots.ethereum.domain.ChainWeight
   *   a coin would decide is not counted: a coin is never a reason to give this node's state up, and none is tossed for
   *   headers not yet validated (forge B1, W1). A node on a chain that declares no terminal total difficulty gives its
   *   consensus's. The default keeps the head on a tie, as this did before
+  * @param refusedBefore
+  *   the weight of a branch that stood refused when the node last ran, where that is kept (an archive that waits for
+  *   its operator, [[ArchiveHolds]]): a head lighter than it is still behind
   */
 final class PowEscalationFeed(
     watch: EscalationWatch,
@@ -78,11 +81,12 @@ final class PowEscalationFeed(
     note: String => Unit = _ => (),
     chainHashAt: BigInt => Option[BlockHash] = _ => None,
     head: () => Option[BlockHeader] = () => None,
-    forkChoice: PowForkChoice = PowForkChoice.HeavierOnly
+    forkChoice: PowForkChoice = PowForkChoice.HeavierOnly,
+    refusedBefore: Option[ChainWeight] = None
 ):
   import PowEscalationFeed.*
 
-  @volatile private var refused: Option[ChainWeight] = None
+  @volatile private var refused: Option[ChainWeight] = refusedBefore
 
   /** The weight of the heaviest branch that stands refused, if one does. */
   def refusedWeight: Option[ChainWeight] = refused
@@ -145,6 +149,16 @@ final class PowEscalationFeed(
       headAt <- headWeight()
     yield takesTheHead(headers.last, of, headAt)).contains(true)
 
+  /** Whether [[notJudgedHeaders]] would go on to validate `headers`: they take the head by the weights it counts by,
+    * the derived weight of the block they stand on among them (B-385). For a caller that validates them first, outside
+    * the import lock (T362). It reads and says only.
+    */
+  def wouldValidate(headers: List[BlockHeader]): Boolean =
+    headers.nonEmpty && (for
+      of <- weighed(headers, forkWeightOf)
+      headAt <- headWeight()
+    yield takesTheHead(headers.last, of, headAt)).contains(true)
+
   // Whether a branch whose last header is `tip`, of weight `of`, takes the head, of weight `headAt`, by the import's
   // fork choice's rule (B-284): heavier, or a tie the rule itself gives it (the lower block). Never a coin's: a tie a
   // coin would decide is not taken, and nothing is tossed (forge B1, W1). Strictly heavier where the head's header is
@@ -192,7 +206,11 @@ final class PowEscalationFeed(
     if refused.forall(_ < of) then refused = Some(of)
     val refusedBranch = EscalationWatch.Branch(
       GivenUpBranch(first.number.value, first.hash.value),
-      () => lineage(headers, headerOf)
+      () => lineage(headers, headerOf),
+      Some(of.totalDifficulty.value),
+      fault match
+        case deep: ReorgTooDeep => deep.reach
+        case _                  => None
     )
     classify(fault) match
       case Refusal.Unreachable => watch.branchUnreachable(refusedBranch, name, fault.getMessage)
@@ -257,9 +275,9 @@ final class PowEscalationFeed(
         of <- refused
         head <- headWeight()
       yield head < of
-      if !stillBehind.contains(true) then
-        refused = None
-        watch.headMoved()
+      // a branch stays refused until the watch says the run is over: an archive that waits for its operator says it is
+      // not where a weight is not known
+      if !stillBehind.contains(true) && watch.headMovedByWeight() then refused = None
 
 object PowEscalationFeed:
 

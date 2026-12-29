@@ -430,7 +430,7 @@ object PendingTransactionsManager:
       peerEventBus: ActorRef[PeerEventBusCommand],
       pendingTxTopic: ActorRef[Topic.Command[NewPendingTransaction]],
       blockchainReader: com.chipprbots.ethereum.domain.BlockchainReader = null,
-      stateStorage: com.chipprbots.ethereum.db.storage.StateStorage = null,
+      readsState: Boolean = false,
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
@@ -1532,7 +1532,7 @@ object PendingTransactionsManager:
           case None => true
       }
 
-      if blockchainReader == null || stateStorage == null then StateChecked(withoutState(afterTipAndTypeCheck))
+      if blockchainReader == null || !readsState then StateChecked(withoutState(afterTipAndTypeCheck))
       else
         try
           import com.chipprbots.ethereum.domain.Account
@@ -1648,7 +1648,7 @@ object PendingTransactionsManager:
       * reset reads it again.
       */
     def evictEcdsaDisabledSenders(): Unit =
-      if blockchainReader != null && stateStorage != null then
+      if blockchainReader != null && readsState then
         val pool = pendingTransactions.asMap()
         val ecdsaTxs = pool
           .values()
@@ -1971,7 +1971,7 @@ object PendingTransactionsManager:
       * swept here, at every head, as before.
       */
     def revalidateFrameTxs(): Unit =
-      if blockchainReader != null && stateStorage != null then
+      if blockchainReader != null && readsState then
         val pool = pendingTransactions.asMap()
         // sets of transactions no longer pooled, swept at every head, a pool holding no frame tx included (the removal
         // listener drops each as its transaction leaves; this catches what a path that never pooled it left)

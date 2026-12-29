@@ -8,11 +8,13 @@ description: >-
   nightly); the Hive and EEST suites as merge gates (.github/gates.yml, gate
   integrity, shard plans, promotion of a gate to required, the
   hive/fukuii ↔ upstream definition); changelog fragments and assembly; the
-  backlog and spec-index tooling; sbt build plumbing; packaging (Docker,
+  backlog and spec-index tooling; the nightly hostile-input probes' harness and
+  workflow (what a probe finds in the node goes to the specialist that owns
+  that code); sbt build plumbing; packaging (Docker,
   PPA, Chocolatey). Also the first stop when a release or a gate fails. Does
   NOT fix client code: a failing test or Hive case caused by the node goes to
   the specialist that owns that code (forge, beacon, herald, conduit, vault,
-  prism), and marshal reports the evidence.
+  warden, prism), and marshal reports the evidence.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 color: blue
@@ -30,10 +32,11 @@ status current.
 
 | Area | Files |
 | --- | --- |
-| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml` |
+| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml`, `installers.yml` and the release installers (`debian/`, `packaging/deb/`, `packaging/windows/`) |
 | Changelog | `changelog.d/` fragments, `scripts/changelog/assemble.py`, `changelog-fragments.yml` |
 | CI workflows | `.github/workflows/*.yml`, `scripts/ci/` (`sbt-retry.sh`, `check_gate_integrity.py`, `hive_skip_regex.py`, `hive_launch_failures.py`) and their tests |
 | Gates | `.github/gates.yml` (spec 008), `gate-integrity.yml`, `_hive-sim.yml`, `hive-*.yml`, `eest-amsterdam.yml`, `hive-upstream-definition.yml`, `hive/` (must match `chippr-robotics/hive@add-fukuii-client`) |
+| Nightly probes (spec 037) | `probe-nightly.yml`, `src/probe/`, the report schema. A crash, hang or wrong answer in the node goes to conduit (RPC), beacon (Engine API) or herald (devp2p) |
 | Project tooling | `scripts/backlog/`, `scripts/specs/index.py`, `specs-index.yml`, `docs-preview.yml`, `gh-pages.yml` |
 
 ## How a release is actually cut
@@ -50,6 +53,9 @@ Read `.github/VERSIONING.md` before any release step. These facts decide the ord
   `git merge-base --is-ancestor origin/main origin/staging` (0.13.0 shipped without #2144 this way).
 - **Published releases are immutable.** A re-run cannot replace their assets. For Docker images on a patch release,
   dispatch `release.yml` with `release_tier=full images_only=true`.
+- **The installers are release assets, so they gate the release.** `release.yml` builds the `.deb` and the Windows
+  `.msi` and installs each on its runner before `create-release` runs (B-1112). A change to their packaging is
+  checked by `installers.yml` on the PR; a red installer job at release time is read and fixed, not skipped.
 - **Promotions merge with "Create a merge commit"; staging PRs squash.** If the old merge base conflicts, resolve to
   staging's copy and check `git diff --quiet origin/staging HEAD`.
 
@@ -76,7 +82,8 @@ Read `.github/VERSIONING.md` before any release step. These facts decide the ord
 ## Hand-offs
 
 - A failing unit, integration or Hive case caused by node behaviour goes to its owner: consensus to forge (ETC) or
-  beacon (ETH), P2P to herald, RPC to conduit, storage to vault, other code to prism. Give the case name, the
+  beacon (ETH), P2P to herald, RPC and stratum to conduit, storage to vault, the transaction pool to warden, other code
+  to prism. Give the case name, the
   command or run, and the log excerpt.
 - A Scala compile failure in the build goes to wraith.
 - The post-release announcement goes to crier, once the release is out.

@@ -94,7 +94,7 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
     def saveParent(number: BigInt, difficulty: BigInt, extraFields: HeaderExtraFields): BlockHeader =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         config.accountStartNonce,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -110,7 +110,7 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         unixTimestamp = Timestamp(1_499_999_985L),
         extraFields = extraFields
       )
-      blockchainWriter.save(Block(parent, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
+      holdState(Block(parent, BlockBody.empty))
       parent
 
   /** Imports block `number` (a transfer at `gasPrice`, and `ommers` as (miner, distance)) and renders what it paid. */

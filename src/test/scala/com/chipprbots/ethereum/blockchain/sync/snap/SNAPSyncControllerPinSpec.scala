@@ -8,7 +8,6 @@ import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
-import org.apache.pekko.util.ByteString
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
@@ -51,7 +50,7 @@ class SNAPSyncControllerPinSpec
   private val manualTime: ManualTime = ManualTime()(using system)
 
   private val Pivot = BigInt(10_000)
-  private val Root = ByteString(Array.fill(32)(0x11.toByte))
+  private val Root = PlacedRoots.root(0x11)
 
   /** A healing config whose forwarded values all differ from `TrieNodeHealingCoordinator.apply`'s defaults, so a spawn
     * site that dropped a forward (and fell back to the coordinator default) is caught field by field.
@@ -119,63 +118,12 @@ class SNAPSyncControllerPinSpec
       factories.lastHealingDecidedRoot.get() shouldBe defined
     )
 
-  it should
-    "spec 022 5d (vault V3): tell the coordinator no marker may stand under in-memory pruning" taggedAs UnitTest in {
-      // In-memory pruning keeps healed nodes in its node cache and writes them as the cache evicts them, one by one, so
-      // a present node can stand over a child a crash lost with the cache.
-      def inMemory(f: Fixture): Unit =
-        f.stateStorageOverride = Some(
-          new com.chipprbots.ethereum.db.storage.CachedReferenceCountedStateStorage(
-            f.storagesInstance.storages.nodeStorage,
-            10,
-            new com.chipprbots.ethereum.db.cache.LruCache[ByteString, com.chipprbots.ethereum.db.storage.HeapEntry](
-              new com.chipprbots.ethereum.utils.NodeCacheConfig:
-                override val maxSize: Long = 1000
-                override val maxHoldTime: FiniteDuration = 60.minutes
-            )
-          )
-        )
-      val viaStart = new Fixture:
-        inMemory(this)
-        startHealingViaStartStateHealing(healingConfig())
-      viaStart.expectHealingSpawn().markerMayStand shouldBe false
-    }
-
-  it should
-    "spec 022 T044 (vault R1): leave an older binary's completeness marker in CF `g` alone at a spawn under in-memory pruning" taggedAs UnitTest in {
-      // A completeness marker was written after flushes whose persist does nothing under in-memory pruning. Nothing
-      // reads CF `g` now, and nothing writes to it at the spawn.
-      def inMemoryWithStaleMarker(f: Fixture): com.chipprbots.ethereum.db.storage.HealingFrontierStorage =
-        f.stateStorageOverride = Some(
-          new com.chipprbots.ethereum.db.storage.CachedReferenceCountedStateStorage(
-            f.storagesInstance.storages.nodeStorage,
-            10,
-            new com.chipprbots.ethereum.db.cache.LruCache[ByteString, com.chipprbots.ethereum.db.storage.HeapEntry](
-              new com.chipprbots.ethereum.utils.NodeCacheConfig:
-                override val maxSize: Long = 1000
-                override val maxHoldTime: FiniteDuration = 60.minutes
-            )
-          )
-        )
-        val store = new com.chipprbots.ethereum.db.storage.HealingFrontierStorage(
-          f.storagesInstance.storages.flatSlotStorage.dataSource
-        )
-        store.markComplete()
-        store
-      val f = new Fixture
-      val store = inMemoryWithStaleMarker(f)
-      f.startHealingViaStartStateHealing(healingConfig())
-      f.expectHealingSpawn()
-      // spec 022 T044: the spawn no longer clears it: nothing reads CF `g` now, and nothing writes to it. The
-      // one-time clear at node start takes it, and `HealInvariant` keeps the invariant marker off this mode.
-      store.isComplete shouldBe true
-    }
-
   // ── #1371 ──────────────────────────────────────────────────────────────────────────────────────
 
   "SNAPSyncController download completion" should
     "#1371: skip healing (no healing coordinator) with deferred merkleization, a fresh cursor and storage force-completed" taggedAs UnitTest in (new Fixture:
       val snap: ActorRef[Command] = enterStorageRecovery(SNAPSyncConfig(deferredMerkleization = true))
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, Root)
       snap ! SNAPSyncController.StorageRangeSyncForceCompleted
       awaitProcessed(snap)
       factories.healingSpawns.get() shouldBe 0
@@ -207,7 +155,6 @@ class SNAPSyncControllerPinSpec
     private val progressProbe = testKit.createTestProbe[SyncProgress]()
 
     /** The state storage the controller gets; the node's own (archive pruning) unless a case sets another. */
-    var stateStorageOverride: Option[com.chipprbots.ethereum.db.storage.StateStorage] = None
 
     def spawnController(config: SNAPSyncConfig): ActorRef[SNAPSyncController.Command] =
       given ExecutionContext = system.executionContext
@@ -216,7 +163,6 @@ class SNAPSyncControllerPinSpec
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          stateStorageOverride.getOrElse(storagesInstance.storages.stateStorage),
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           npm.ref,
@@ -226,7 +172,8 @@ class SNAPSyncControllerPinSpec
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
-          childFactories = factories
+          childFactories = factories,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
 
@@ -253,7 +200,8 @@ class SNAPSyncControllerPinSpec
         ChainWeight.totalDifficultyOnly(genesis.difficulty.value),
         saveAsBestBlock = true
       )
-      val header = genesis.copy(number = BlockNumber(Pivot), stateRoot = TrieRoot(Root))
+      val header =
+        UnifiedHandOff.windowBelow(this, genesis.copy(number = BlockNumber(Pivot), stateRoot = TrieRoot(Root)))
       blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
 
     /** Route 1: a prior run finished accounts, bytecode and storage. `Start` takes the accounts-complete recovery
@@ -308,7 +256,6 @@ class SNAPSyncControllerPinSpec
       spawn.stateRoot shouldBe Root
       spawn.networkPeerManager shouldBe npm.ref
       spawn.requestTracker should not be null // the controller's own tracker; not observable from outside
-      spawn.mptStorage should not be null // getOrCreateMptStorage(pivot); not observable from outside
       spawn.batchSize shouldBe cfg.healingBatchSize
       spawn.snapSyncController shouldBe snap
       spawn.concurrency shouldBe cfg.healingConcurrency
@@ -319,8 +266,7 @@ class SNAPSyncControllerPinSpec
       spawn.healingMinParallelism shouldBe cfg.healingMinParallelism
       spawn.healingReservedCores shouldBe cfg.healingReservedCores
       spawn.bfsQueueStorageOpt shouldBe defined
-      spawn.storageScheme shouldBe cfg.storageScheme
-      spawn.pathNodeStorageOpt shouldBe None // Hash scheme
+      spawn.pathNodeStorageOpt shouldBe defined
       spawn.frontierHighWater shouldBe cfg.healingFrontierHighWater
       spawn.frontierLowWater shouldBe cfg.healingFrontierLowWater
       spawn.frontierBackpressureMaxWaitMs shouldBe TrieNodeHealingCoordinator.FrontierBackpressureMaxWaitMs

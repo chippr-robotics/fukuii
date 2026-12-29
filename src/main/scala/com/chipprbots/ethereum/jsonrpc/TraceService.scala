@@ -2,8 +2,6 @@ package com.chipprbots.ethereum.jsonrpc
 
 import org.apache.pekko.util.ByteString
 
-import cats.effect.IO
-
 import org.json4s.JValue
 import org.json4s.JsonAST.*
 import org.json4s.JsonDSL.*
@@ -534,34 +532,36 @@ class TraceService(
     * range it is the head, and needs no pending block, B-624).
     */
   def traceFilter(req: TraceFilterRequest): ServiceResponse[TraceFilterResponse] =
-    IO {
-      for
-        fromResolved <- resolveHeader(req.fromBlock)
-        toResolved <- resolveHeader(if req.toBlock == BlockParam.Pending then BlockParam.Latest else req.toBlock)
-        fromNum = fromResolved.header.number.toLong
-        toNum = toResolved.header.number.toLong
-        _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))
-        _ <- Either.cond(
-          toNum - fromNum <= MaxTraceFilterRange,
-          (),
-          JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceFilterRange blocks")
-        )
-        lastNum = BigInt(toNum).min(blockchainReader.getBestBlockNumber).toLong
-        _ <- HistoryGate.checkRange(blockchainReader.historyRange.current, fromNum, lastNum)
-        allTraces <- (fromNum to lastNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
-          case (acc, blockNum) => acc.flatMap(done => traceFilterBlock(blockNum, req).map(done ++ _))
-        }
-        paginatedTraces =
-          val afterN = req.after.getOrElse(0)
-          val countN = req.count.getOrElse(allTraces.length)
-          allTraces.slice(afterN, afterN + countN)
-      yield TraceFilterResponse(paginatedTraces)
-    }.recover { case _: MissingNodeException =>
-      Left(JsonRpcError.NodeNotFound)
-    }
+    StateRead
+      .ranging {
+        for
+          fromResolved <- resolveHeader(req.fromBlock)
+          toResolved <- resolveHeader(if req.toBlock == BlockParam.Pending then BlockParam.Latest else req.toBlock)
+          fromNum = fromResolved.header.number.toLong
+          toNum = toResolved.header.number.toLong
+          _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))
+          _ <- Either.cond(
+            toNum - fromNum <= MaxTraceFilterRange,
+            (),
+            JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceFilterRange blocks")
+          )
+          lastNum = BigInt(toNum).min(blockchainReader.getBestBlockNumber).toLong
+          _ <- HistoryGate.checkRange(blockchainReader.historyRange.current, fromNum, lastNum)
+          allTraces <- (fromNum to lastNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
+            case (acc, blockNum) => acc.flatMap(done => traceFilterBlock(blockNum, req).map(done ++ _))
+          }
+          paginatedTraces =
+            val afterN = req.after.getOrElse(0)
+            val countN = req.count.getOrElse(allTraces.length)
+            allTraces.slice(afterN, afterN + countN)
+        yield TraceFilterResponse(paginatedTraces)
+      }
+      .recover { case _: MissingNodeException =>
+        Left(JsonRpcError.NodeNotFound)
+      }
 
   /** One block of trace_filter's range: its flat traces after the address filters. A read of the parent's state that
-    * the disk moved under is run again on a fresh view, the whole block of it ([[StateRead.attempting]]), so one stale
+    * the disk moved under is run again on a fresh view, the whole block of it ([[StateRead.answering]]), so one stale
     * read does not fail the range; a state that stays unreadable ends the range with the error
     * [[StateRead.unavailable]] says. A block of the range, or its parent's header, that is not held ends it with -32000
     * "block body not found" (spec 018 C9 d7): it is never skipped.
@@ -569,17 +569,14 @@ class TraceService(
   private def traceFilterBlock(blockNum: Long, req: TraceFilterRequest): Either[JsonRpcError, Seq[JValue]] =
     if blockNum == 0 then Right(Nil) // skip genesis — no parent state
     else
-      val branch = blockchainReader.getBestBranch
-      blockchainReader
-        .getBlockByNumber(branch, blockNum)
-        .flatMap { block =>
-          blockchainReader.getBlockHeaderByHash(block.header.parentHash).map { parentHeader =>
-            StateRead
-              .attempting(traceAllTxsFlat(block, parentHeader))
-              .map(flat => applyAddressFilter(flat, req.fromAddress, req.toAddress))
-          }
-        }
-        .getOrElse(Left(JsonRpcError.BlockBodyNotFound))
+      StateRead.answering {
+        val found =
+          for
+            block <- blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, blockNum)
+            parentHeader <- blockchainReader.getBlockHeaderByHash(block.header.parentHash)
+          yield applyAddressFilter(traceAllTxsFlat(block, parentHeader), req.fromAddress, req.toAddress)
+        found.toRight(JsonRpcError.BlockBodyNotFound)
+      }
 
   /** Applies fromAddress/toAddress filters to a flat trace sequence.
     *

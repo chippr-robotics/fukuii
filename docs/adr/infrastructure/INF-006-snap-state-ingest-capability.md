@@ -32,7 +32,7 @@ held, plus a durability policy:
 | Member | Was (env) | Used for |
 |---|---|---|
 | `appState: AppStateStorage` | `appStateStorage` | progress, resume checkpoints, completion markers, pivot persistence |
-| `stateTries: StateStorage` | `stateStorage` | the writable per-pivot trie store (`getBackingStorage`) |
+| `stateTries: StateStorage` | `stateStorage` | the writable per-pivot trie store (`getBackingStorage`); removed with the hash-keyed layout (spec 018 C8b) |
 | `flatSlots: FlatSlotStorage` | `flatSlotStorage` | flat slots; its data source backs the derived SNAP stores |
 | `pathNodes: Option[PathNodeStorage]` | `pathNodeStorageOpt` | the Path node store (None on Hash/ETC); the store of the batched storage-trie write path |
 | `bytecode: EvmCodeStorage` | `evmCodeStorage` | bytecode writes, healed-code presence checks |
@@ -149,6 +149,10 @@ relaxed policy (a lighter WAL) is T056's, may be set on `StateIngest` only, and 
 execution store on either scheme (FR-045).
 
 ### 4. The exporter is the durability boundary (FR-044): the property, and what the code does today
+
+> **Superseded by spec 018 C8a (1.0.0).** `PathToHashExporter`, its publish and the Hash scheme are deleted: execution
+> reads the position rows SNAP writes. The boundary is now the hand-off's one synced batch (`SyncHandoff.commit`, which
+> writes the anchor and `snapSyncDone` together, after every row). The text below is the record of 0.9.0 to 0.16.x.
 
 **The property.** `PathToHashExporter`'s publish is `StateIngest`'s commit to the access store. Its output must be
 durable (flushed and synced) before SNAP finalization marks SNAP complete (`snapSyncDone`), and before execution reads

@@ -15,14 +15,14 @@ So they are a **release gate**, not a per-push check:
 
 | Workflow | Runs on |
 |---|---|
-| hive-smoke-genesis, hive-smoke-network, hive-sync, hive-rpc-compat, hive-graphql (5–10 min each) | every PR to `staging` or `main` (path-filtered) |
+| hive-smoke-genesis, hive-smoke-network, hive-sync, hive-rpc-compat, hive-graphql (5–10 min each) | PRs to `main` (off staging PRs since B-1053, CI load) |
 | hive-consensus, hive-consume-engine, hive-consume-rlp, hive-engine, hive-devp2p | PRs to `main` (the staging → main release PR), `workflow_dispatch` |
-| hive-full (sharded, runs to completion) | weekly on `staging` (Saturday 08:00 UTC), `workflow_dispatch` |
+| hive-full (sharded, runs to completion) | `workflow_dispatch` only, before a release (B-1053) |
 
 The full pass does not run on pull requests: on a promotion PR it held the runners the required
-jobs needed for hours. Before cutting a version, read the latest weekly `aggregate` verdict; to
-test a newer staging, dispatch it (`gh workflow run hive-full.yml --ref staging`). A red
-scheduled verdict opens an issue labelled `automated`.
+jobs needed for hours, and the weekly pass did the same to every PR (B-1053). Before cutting a
+version, dispatch it if the release needs it (`gh workflow run hive-full.yml --ref staging`);
+with `-f weekly=true` a red verdict opens an issue labelled `automated`.
 
 ## The upstream client definition (one source)
 
@@ -142,14 +142,16 @@ at lower parallelism therefore needs its CI counterpart before anyone relies on 
 
 ## Runs with the unified state layout guard (`path-live`)
 
-`fukuii.state.path-live` is the in-development guard of spec 018 Track C (`base/state.conf`). It
-is off in every shipped configuration, and the hive adapter leaves it off by default. One switch
-turns it on:
+`fukuii.state.path-live` was the in-development guard of spec 018 Track C (`base/state.conf`). **Since
+1.0.0 the unified layout is the only one: the key is shipped no more and the node refuses `false`**, so
+every hive run uses the unified layout, with or without the switch below. The switch changes nothing
+but a warning at start that the key is ignored. To compare with the old hash layout, build
+the client from a release before 1.0.0.
 
 - `hive/fukuii/Dockerfile` declares the build arg `FUKUII_PATH_LIVE` (empty by default) and
   exports it as an environment variable.
 - `hive/fukuii/fukuii.sh` adds `-Dfukuii.state.path-live=true` when the variable is `1` or `true`.
-  Unset, empty, `0` or `false` leave the java command line exactly as before. Any other value
+  Unset, empty, `0` or `false` leave the java command line exactly as before (and the layout unified, by default). Any other value
   stops the container, so a typo cannot run a gate without the guard.
 - hive passes build args to a client only through a client file (`--client-file`).
   `scripts/hive/path-live-clients.sh [CLIENTS]` prints one. In it fukuii has the build arg and the
@@ -180,7 +182,7 @@ On a host with a hive checkout (see above), from the fukuii checkout under test:
 HIVE_DIR=~/hive-master scripts/hive/local.sh ethereum/engine \
   --limit '/re-?org' --path-live --parallelism 2
 
-# The same tests without the guard, for comparison (reuses the assembly)
+# The same tests without the switch: the same layout since 1.0.0 (reuses the assembly)
 HIVE_DIR=~/hive-master scripts/hive/local.sh ethereum/engine \
   --limit '/re-?org' --parallelism 2 --skip-build
 

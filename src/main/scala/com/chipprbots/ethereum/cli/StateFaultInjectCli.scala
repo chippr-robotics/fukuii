@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 
 /** `fukuii cli state-fault-inject` (spec 018 T257, EG-5, B-600): the offline fault-injection tool for the unified state
   * layout, and its `--verify` mode.
@@ -201,8 +202,12 @@ object StateFaultInjectCli:
     val dir = rocksDir(datadir)
     if !Files.isDirectory(dir) then Left(s"there is no RocksDB at $dir")
     else
-      try Right(RocksDbDataSource(rocksConfig(dir), Namespaces.nsSeq))
+      try
+        // asked read-only first: a datadir that is refused is left as it was (B-1156)
+        StateLayoutGuard.checkBeforeOpening(dir)(db => StateFaultInjection.pathLiveProblem(new AppStateStorage(db)))
+        Right(RocksDbDataSource(rocksConfig(dir), Namespaces.nsSeq))
       catch
+        case refused: StateLayoutGuard.Refused => Left(refused.why)
         case NonFatal(e) =>
           Left(
             s"RocksDB at $dir cannot be opened: ${e.getMessage}. If a node (or another tool) has it open, stop it: " +

@@ -41,7 +41,7 @@ class EthSimulateGethParitySpec extends AnyFlatSpec with Matchers with Amsterdam
   ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -50,7 +50,7 @@ class EthSimulateGethParitySpec extends AnyFlatSpec with Matchers with Amsterdam
           // the request contracts a real Osaka chain has: the simulated blocks call them (B-163)
           stateRoot = TrieRoot(
             RequestContractStubs
-              .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+              .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
           ),
           gasLimit = GasAmount(30_000_000),
           gasUsed = GasAmount.Zero,
@@ -58,10 +58,7 @@ class EthSimulateGethParitySpec extends AnyFlatSpec with Matchers with Amsterdam
           extraFields = HefPostPrague(7, emptyRoot, 0, 0, zero32, zero32)
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(

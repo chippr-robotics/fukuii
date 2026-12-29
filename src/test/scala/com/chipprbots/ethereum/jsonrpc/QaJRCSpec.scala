@@ -132,7 +132,7 @@ class QaJRCSpec
         null,
         new java.util.concurrent.atomic.AtomicReference[com.chipprbots.ethereum.utils.NodeStatus](),
         null
-      )(using scala.concurrent.ExecutionContext.global, summon)
+      )(using summon)
     val qaService: QAService = mock[QAService]
 
     val jsonRpcController =

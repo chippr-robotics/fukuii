@@ -31,7 +31,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.buffer(0).slotStats("foo") shouldBe 1
   }
 
-  it should "merge keys taggedAs (UnitTest, NetworkTest) in the last timeslot" in test {
+  it should "merge keys in the last timeslot" taggedAs (UnitTest, NetworkTest) in test {
     for
       _ <- add("foo", 1)
       _ <- add("foo", 2)
@@ -128,7 +128,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.getAll() shouldBe Map("foo" -> 3, "bar" -> 6)
   }
 
-  it should "aggregate stats that still fall taggedAs (UnitTest, NetworkTest) in the window" in testAggregate {
+  it should "aggregate stats that still fall in the window" taggedAs (UnitTest, NetworkTest) in testAggregate {
     for
       _ <- windClock(defaultSlotDuration * 2)
       stats <- getStats
@@ -142,7 +142,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.getAll() shouldBe empty
   }
 
-  it should "handle 0 taggedAs (UnitTest, NetworkTest) in configuration" in {
+  it should "handle 0 in configuration" taggedAs (UnitTest, NetworkTest) in {
     // This might happen if we base the values on something which can be 0.
     implicit val clock: Clock = Clock.systemUTC()
 
@@ -203,7 +203,13 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
 
 object TimeSlotStatsSpec:
 
-  implicit val clock: MockClock = new MockClock()
+  /** Where the shared clock starts: a fixed instant on a slot boundary (a multiple of every whole number of seconds up
+    * to five minutes). It used to start at the wall clock, so a suite that began within 10 ms of the end of a minute
+    * put "bar" of the merge test in the next slot (seen in CI at 17:46:59.99 UTC).
+    */
+  val StartMs: Long = 1_800_000_000_000L
+
+  implicit val clock: MockClock = new MockClock(StartMs)
 
   type TestState[K, V, A] = State[(TimeSlotStats[K, V], MockClock), A]
 

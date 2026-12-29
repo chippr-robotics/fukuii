@@ -84,9 +84,10 @@ object ImportProfile:
       prefetch: Option[PrefetchStats] = None
   )
 
+  // The owner's work on an EVM thread is the owner's (EvmThreads, B-1054): a VM.run the owner hands to one is counted.
   private def counting: Boolean =
     val o = owner
-    o != null && (o eq Thread.currentThread)
+    o != null && ((o eq Thread.currentThread) || (o eq EvmThreads.onBehalfOf))
 
   /** Starts timing a block on the calling thread. A second `begin` before `end` (nested import) is ignored. */
   def begin(): Boolean =
@@ -210,8 +211,8 @@ object ImportProfile:
   /** One whole transaction (validation, execution, refund, delete, persist); the persist is also in [[txPersist]]. */
   inline def tx[A](inline body: => A): A = timed(txNs)(body)
 
-  /** The per-transaction `persistState`: code, storage tries and the account trie are hashed and written to the node
-    * storage after every transaction.
+  /** What follows every transaction: `persistState` before Byzantium and Atlantis, where the receipt carries the state
+    * root; from there on the code hashes alone, and the tries are hashed in [[finalPersist]].
     */
   inline def txPersist[A](inline body: => A): A = timed(txPersistNs)(body)
 

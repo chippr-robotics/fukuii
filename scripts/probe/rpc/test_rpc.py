@@ -306,6 +306,17 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(self.classes(batch, reply(two)), [])
         self.assertEqual(self.classes(batch, reply(two[:1])), ["error_shape"])
 
+    def test_a_batch_past_the_limit_is_refused_with_one_error(self) -> None:
+        def refusal(code: int) -> list[dict[str, Any]]:
+            return [{"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": "batch too large"}}]
+        over, at = case("batch", batch=10_000), case("batch", batch=oracle.BATCH_LIMIT)
+        self.assertEqual(self.classes(over, reply(refusal(-32600))), [])
+        self.assertEqual(self.classes(over, reply(refusal(-32603))), ["error_shape"])
+        self.assertEqual(self.classes(over, reply(refusal(-32600) * 2)), ["error_shape"])
+        self.assertEqual(self.classes(over, reply([{"jsonrpc": "2.0", "id": 0, "result": "0x7"}])), ["error_shape"])
+        self.assertEqual(self.classes(at, reply(refusal(-32600))), ["error_shape"])
+        self.assertFalse([n for n in generate.BATCH_SIZES if oracle.BATCH_LIMIT < n <= 2000])
+
 
 class InventoryTest(unittest.TestCase):
     def test_inventory_matches_the_controller(self) -> None:

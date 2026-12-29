@@ -83,7 +83,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       .persistState(
         InMemoryWorldStateProxy(
           storagesInstance.storages.evmCodeStorage,
-          blockchain.getBackingMptStorage(-1),
+          scratchState,
           (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
           mordor.accountStartNonce,
           ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -104,7 +104,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       ),
       BlockBody.empty
     )
-    blockchainWriter.save(parent, Nil, ChainWeight.totalDifficultyOnly(1_000_000), saveAsBestBlock = true)
+    holdState(parent, ChainWeight.totalDifficultyOnly(1_000_000))
 
     /** The generator builds the pending block, which deploys [[Contract]]; nothing is imported. */
     val deploy: SignedTransaction = SignedTransaction.sign(

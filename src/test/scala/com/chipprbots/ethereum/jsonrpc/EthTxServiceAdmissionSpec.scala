@@ -102,7 +102,7 @@ class EthTxServiceAdmissionSpec
       extraFields = baseFee.map(HefPostOlympia(_)).getOrElse(HeaderExtraFields.HefEmpty)
     )
 
-    private val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    private val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override def getBestBlockHeader: Option[BlockHeader] = Option.unless(noHead)(head)
       override def accountAt(
           @scala.annotation.unused header: BlockHeader,

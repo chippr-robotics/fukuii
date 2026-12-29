@@ -20,10 +20,12 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
     List(
       CheckEngineApiSecret,
       CheckNodeAllowlist,
+      RefuseUnfinishedImport,
       CheckDatadirChainRecord,
       CheckHistory,
       CheckTls,
       CheckStratumJobs,
+      CheckForkBanner,
       StartIdentityReload,
       StartTuiFrames,
       StartMetricsClient,
@@ -74,6 +76,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
   private val NeverOnAFollower = Set[StartStep](
     CheckEngineApiSecret,
     CheckStratumJobs,
+    CheckForkBanner,
     ImportChainData,
     RefuseRegularSyncWithNoState,
     StartAllowlistReload,
@@ -92,6 +95,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
   )
 
   private val StoreSteps = Set[StartStep](
+    RefuseUnfinishedImport,
     CheckDatadirChainRecord,
     CheckHistory,
     RepairsAtStart,
@@ -117,6 +121,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
   "a follower's start" should "be this list, independently of ingest's" taggedAs UnitTest in {
     plan(Role.Replica) shouldBe List(
       CheckNodeAllowlist,
+      RefuseUnfinishedImport,
       CheckDatadirChainRecord,
       CheckHistory,
       CheckTls,

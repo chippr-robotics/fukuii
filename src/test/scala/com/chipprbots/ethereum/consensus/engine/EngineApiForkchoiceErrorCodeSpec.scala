@@ -7,6 +7,7 @@ import cats.effect.unsafe.IORuntime
 
 import org.json4s.JsonAST.JArray
 import org.json4s.JsonAST.JInt
+import org.json4s.JsonAST.JNull
 import org.json4s.JsonAST.JObject
 import org.json4s.JsonAST.JString
 import org.json4s.JsonAST.JValue
@@ -74,8 +75,14 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )
@@ -84,20 +91,16 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
     private def posBlock(block: Block): Block =
       block.copy(header = block.header.copy(difficulty = Difficulty.Zero), body = block.body.copy(uncleNodesList = Nil))
 
-    // genesis <- block1 (canonical, stored and indexed the way engine_newPayload stores a head-extending payload),
-    // genesis <- side1 (executed side block: stored by hash only, with receipts).
+    // genesis <- block1 and genesis <- side1, both executed payloads: stored by hash with their receipts, their states
+    // kept beside the genesis', the way engine_newPayload leaves them.
     val genesis: Block = posBlock(BlockHelpers.genesis)
-    blockchainWriter.storeBlock(genesis).commit()
-    blockchainWriter.storeReceipts(genesis.header.hash, Nil).commit()
-    blockchainWriter.saveBestKnownBlocks(genesis.header.hash, 0)
+    holdState(genesis)
 
     val block1: Block = BlockHelpers.generateChain(1, genesis, posBlock).head
-    blockchainWriter.storeBlock(block1).commit()
-    blockchainWriter.storeReceipts(block1.header.hash, Nil).commit()
+    commitExecuted(block1, ChainWeight.zero, apart = true)
 
     val side1: Block = BlockHelpers.generateChain(1, genesis, posBlock).head
-    blockchainWriter.storeBlockByHashOnly(side1).commit()
-    blockchainWriter.storeReceipts(side1.header.hash, Nil).commit()
+    commitExecuted(side1, ChainWeight.zero, apart = true)
 
     def hex(bs: ByteString): String = "0x" + bs.toArray.map("%02x".format(_)).mkString
 
@@ -233,6 +236,38 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(block1.header.hash)
   }
 
+  // B-1216. go-ethereum answers a zero head hash INVALID before anything else (eth/catalyst/api.go, "Forkchoice
+  // requested update to zero hash"). Here it was an unknown head: SYNCING, and the zero hash became the head asked
+  // for, which the sync was told to fetch.
+  "engine_forkchoiceUpdated with a zero head hash" should {
+
+    "answer INVALID with nothing else, and not take it as the head asked for" taggedAs (UnitTest, ConsensusTest) in
+      (new Setup:
+        Seq[(Int, Option[JObject])](1 -> None, 3 -> None, 3 -> Some(missingBeaconRoot)).foreach {
+          (version, attributes) =>
+            val response: JsonRpcResponse = fcu(version, zero32, payloadAttributes = attributes)
+            withClue(s"V$version, attributes=${attributes.isDefined}: ") {
+              response.error shouldBe None
+              response.result shouldBe Some(
+                JObject(
+                  "payloadStatus" -> JObject(
+                    "status" -> JString("INVALID"),
+                    "latestValidHash" -> JNull,
+                    "validationError" -> JNull
+                  ),
+                  "payloadId" -> JNull
+                )
+              )
+              forkChoiceManager.getRequestedHeadBlockHash shouldBe None
+              blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+            }
+        }
+      )
+
+    "still refuse a later structure's field on V1 first" taggedAs (UnitTest, ConsensusTest) in new Setup:
+      fcu(1, zero32, payloadAttributes = Some(wellFormedV3)).error.map(_.code) shouldBe Some(-32602)
+  }
+
   "engine_forkchoiceUpdated with attributes that pass the version check" should {
 
     "answer -38002 when the safe block is unknown" taggedAs (UnitTest, ConsensusTest) in new Setup:
@@ -251,7 +286,9 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
         blockchainReader.getBestBlockNumber shouldBe BigInt(1)
       )
 
-    "answer -38005 for a fork outside the method's window, without applying anything" taggedAs (
+    // -38005 is answered like -38003: after the forkchoice state is applied, on a VALID head (B-1206). hive checks
+    // the code only; go-ethereum verifies the fork with the attributes, after the update.
+    "answer -38005 for a fork outside the method's window, after applying the forkchoice state" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new Setup:
@@ -263,7 +300,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
           payloadAttributes = Some(attrs(ShanghaiTs, withdrawals = true, beaconRoot = true))
         )
       response.error.map(_.code) shouldBe Some(UnsupportedFork)
-      blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+      blockchainReader.getBestBlockNumber shouldBe BigInt(1)
   }
 
   /** execution-apis shanghai.md / cancun.md, engine_forkchoiceUpdatedV2/V3 point 1: "Client software MUST verify that

@@ -63,7 +63,7 @@ class Eip4788BeaconRootStorageSpec extends AnyFlatSpec with Matchers:
 
     val emptyWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -233,8 +233,8 @@ class Eip4788BeaconRootStorageSpec extends AnyFlatSpec with Matchers:
         precompileRelocations = Map.empty
       )
       withClue(s"timestamp ${java.lang.Long.toUnsignedString(ts)}: ") {
-        called.stateRootHash shouldBe direct.stateRootHash
-        called.stateRootHash should not be InMemoryWorldStateProxy.persistState(deployedWorld).stateRootHash
+        called.rootOnceSaved shouldBe direct.rootOnceSaved
+        called.rootOnceSaved should not be InMemoryWorldStateProxy.persistState(deployedWorld).stateRootHash
       }
     }
 

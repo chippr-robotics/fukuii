@@ -241,7 +241,8 @@ OrganizeImports {
 (ThisBuild / scapegoatVersion) := "3.4.1"
 scapegoatReports := Seq("xml", "html")
 scapegoatConsoleOutput := false
-scapegoatDisabledInspections := Seq("UnsafeTraversableMethods")  // false positives where a match guarantees safety
+scapegoatDisabledInspections := Seq("AvoidRequire")        // every module: `require` is how arguments are checked (B-1195)
+scapegoatDisabledInspections += "UnsafeTraversableMethods" // the root: false positives where a match guarantees safety
 scapegoatIgnoredFiles := Seq(
   ".*/src_managed/.*",
   ".*/BuildInfo\\.scala"

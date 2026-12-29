@@ -71,10 +71,12 @@ object RoleProfile:
 enum StartStep:
   case CheckEngineApiSecret
   case CheckNodeAllowlist
+  case RefuseUnfinishedImport
   case CheckDatadirChainRecord
   case CheckHistory
   case CheckTls
   case CheckStratumJobs
+  case CheckForkBanner
   case StartIdentityReload
   case StartTuiFrames
   case StartMetricsClient
@@ -142,15 +144,18 @@ object StartPlan:
     val engine = profile.bindsEngineApi
 
     // Phase -1, before anything binds or writes: B-246 (the Engine API's JWT secret), spec 030 FR-053 (static nodes and
-    // bootnodes on the node allowlist), spec 024 DC-6 and spec 023 data-model §4 (the datadir's chain and role), the
-    // history policy (spec 018 C9), spec 030 FR-010 (every TLS listener's material), spec 031 S2 (the stratum JobManager)
+    // bootnodes on the node allowlist), B-1145 (an offline chain import that did not finish: before the checks that
+    // record something), spec 024 DC-6 and spec 023 data-model §4 (the datadir's chain and role), the
+    // history policy (spec 018 C9), spec 030 FR-010 (every TLS listener's material), spec 031 S2 (the stratum JobManager), spec 036 (the fork banner's settings)
     val checks =
       when(engine)(CheckEngineApiSecret) ++
         // every role: the RPC services read the allowlist too, and would refuse it later, with a stack trace
         List(CheckNodeAllowlist) ++
-        when(store)(CheckDatadirChainRecord, CheckHistory) ++
+        when(store)(RefuseUnfinishedImport, CheckDatadirChainRecord, CheckHistory) ++
         List(CheckTls) ++
         when(profile.mayMine)(CheckStratumJobs) ++
+        // spec 036: the fork banner's settings, read before anything binds; the observer starts with the sync
+        when(profile.startsSync)(CheckForkBanner) ++
         List(StartIdentityReload, StartTuiFrames)
 
     // Phase 1: the metrics listener, then the store's repairs, the genesis, the datadir record, the stored bodies, the

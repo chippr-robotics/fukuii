@@ -4,7 +4,7 @@ import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.mpt.StackTrie
 
-/** Path-scheme [[StackTrie]] wrapper for SNAP sync.
+/** The position-keyed [[StackTrie]] wrapper for SNAP sync.
   *
   * Mirrors go-ethereum `pathTrie` in `eth/protocols/snap/gentrie.go`. Three correctness invariants are enforced on top
   * of the raw [[StackTrie]]:
@@ -91,8 +91,8 @@ final class SnapPathTrie(
   /** Nodes are written through `writePath` as they are emitted; nothing is buffered here. */
   override def flushEmitted(): Unit = ()
 
-  /** Path scheme suspend is exactly geth `pathTrie.commit(false)`: delete stale right-boundary ancestor stubs, keep
-    * every emitted node.
+  /** Suspend is exactly geth `pathTrie.commit(false)`: delete stale right-boundary ancestor stubs, keep every emitted
+    * node.
     */
   override def suspend(): Unit = reset()
 

@@ -62,7 +62,7 @@ class SyncHandoffSpec extends AnyFlatSpec with Matchers:
     val bodies = new BlockBodiesStorage(source)
     val rows = new PathNodeStorage(source)
     writeState(rows, hashed.positions())
-    appState.putStateLayout().commit()
+    appState.putStateLayout().and(appState.markDatadirCreated(countsExact = false)).commit()
     val state = new PathStateStorage(rows, appState)
     val handoff =
       new SyncHandoff(state, rows, appState, headers, numbers, weights, bodies, new EvmCodeStorage(source))

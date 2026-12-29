@@ -58,6 +58,15 @@ class EncryptedKeySpec extends AnyFlatSpec with Matchers with SecureRandomBuilde
       |  "meta": "{}"
       |}""".stripMargin
 
+  // B-1126: only version 3 is laid out the way this codec reads; another version must not be read as if it were.
+  "EncryptedKeyJsonCodec" should "refuse a key file of another version" taggedAs (UnitTest) in {
+    EncryptedKeyJsonCodec.fromJson(gethKey) shouldBe a[Right[?, ?]]
+
+    for other <- List(1, 2, 4, 5) do
+      val refused = EncryptedKeyJsonCodec.fromJson(gethKey.replace("\"version\": 3", s"\"version\": $other"))
+      refused.left.toOption.get should include(s"unsupported keystore version $other")
+  }
+
   "EncryptedKey" should "securely store private keys" taggedAs (UnitTest) in {
     val prvKey = crypto.secureRandomByteString(secureRandom, 32)
     val passphrase = "P4S5W0rd"

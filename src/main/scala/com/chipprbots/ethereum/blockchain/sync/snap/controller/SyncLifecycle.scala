@@ -17,7 +17,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.SyncPhase
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapHeapWatchdog
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.TrieRoot
 
@@ -38,10 +37,7 @@ private[snap] trait SyncLifecycleState:
   var healingValidatedRoot: Option[TrieRoot]
   def healingWalkLocalOnly: AtomicBoolean
   var bytecodesEstimatedTotal: Long
-  var mptStorage: Option[MptStorage]
   var coordinatorGeneration: Long
-  var validationGeneration: Long
-  var validationInProgress: Boolean
   var snapPeerEvictionStarted: Boolean
   var snapServerPeersSchedulerStarted: Boolean
   def cancelSyncTimers(keys: Any*): Unit
@@ -240,11 +236,8 @@ private[snap] trait SyncLifecycle(val heapWatchdogStart: HeapWatchdogStart)
 
     pivotBlock = None
     stateRoot = None
-    mptStorage = None
     currentPhase = Idle
     coordinatorGeneration += 1
-    validationGeneration += 1
-    validationInProgress = false
     consecutivePivotRefreshes = 0
     // A fresh retry budget: going dormant on exhausted bootstrap retries leaves the counter at the limit, so without
     // this the first retry after waking (a peer whose height is not known yet, say) would send it straight back.
@@ -353,14 +346,8 @@ private[snap] trait SyncLifecycle(val heapWatchdogStart: HeapWatchdogStart)
     // Reset pivot/state root and storage so a new selection is committed
     pivotBlock = None
     stateRoot = None
-    mptStorage = None
     currentPhase = Idle
     coordinatorGeneration += 1
-    // Bump validation generation so any in-flight validation Future's result
-    // is dropped on arrival. Also clear the in-progress flag — the new sync
-    // attempt starts from scratch, no validation is active.
-    validationGeneration += 1
-    validationInProgress = false
 
     // Reset progress counters so logs/ETA reflect the new attempt
     progressMonitor.reset()

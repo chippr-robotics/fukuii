@@ -17,7 +17,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingStatistics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.*
@@ -28,7 +27,6 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 1 review, beacon W1 (Path scheme): a frontier walk of a superseded root must not shadow the current
   * root's request for the same position.
@@ -65,11 +63,9 @@ class StaleWalkEntrySpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLik
       stateRoot = oldTrie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )

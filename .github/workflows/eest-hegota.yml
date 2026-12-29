@@ -28,10 +28,11 @@ name: EEST Hegota
 on:
   # Starts on every PR and lets the `changes` job decide, as eest-amsterdam.yml does, so that the check reports on
   # every PR if it is ever promoted to required.
+  # B-1053: not on PRs into or pushes to staging (CI load); these run on promotion PRs into main and main pushes.
   pull_request:
-    branches: [staging, main]
+    branches: [main]
   push:
-    branches: [staging, main]
+    branches: [main]
     paths:
       - 'src/main/**'
       - 'modules/**'

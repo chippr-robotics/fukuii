@@ -73,8 +73,8 @@ object RocksDbCacheMetrics extends MetricsContainer with Logger:
     *   the production state DataSource; only `RocksDbDataSource` exposes `cacheStats`.
     */
   def register(dataSource: DataSource): Unit =
-    dataSource match
-      case rdb: RocksDbDataSource =>
+    WriteBackDataSource.rocksDb(dataSource) match
+      case Some(rdb) =>
         if registered.compareAndSet(false, true) then
           // hit
           val _ = metrics.functionCounter(
@@ -127,6 +127,6 @@ object RocksDbCacheMetrics extends MetricsContainer with Logger:
             "RocksDB metrics registered (app_db_rocksdb_block_cache_* / index_filter_* / memtables_* / " +
               "table_readers_*); hit/miss values are populated only when db.rocksdb.enable-statistics = true"
           )
-      case _ =>
+      case None =>
         // Not a RocksDbDataSource (e.g. EphemDataSource) — no cacheStats to poll; skip silently.
         ()

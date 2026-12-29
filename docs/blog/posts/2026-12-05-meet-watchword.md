@@ -17,6 +17,24 @@ agrees with the others byte for byte.
 
 <!-- more -->
 
+!!! note "Update, 2026-12-22: the numbers and the devnet named here have moved"
+    This post is from 2026-12-05, before any frame-transaction code was written. Three things it says have changed.
+
+    - **The signature is smaller.** Rule 4 gives a leanSPHINCS signature as 7,740 bytes, which was the EIP's figure
+      then. At the revision fukuii pins today (EIP-8141 at `2a8d5a46`, lean-sphincs at `e03316d`) it is 5,646 bytes
+      under a 36-byte public key, and the built-in verifier costs 21,200 gas. hegota-devnet-1 moves the scheme again,
+      to 6,772 bytes. Read any figure for this scheme together with the revision it belongs to.
+    - **The first target was hegota-devnet-0.** `bogota-devnet-3` was never launched; ethPandaOps folded it into
+      hegota-devnet-0, and a fukuii node followed that network from genesis to the head. See
+      [Testing hegota-devnet-0](2026-12-14-testing-hegota-devnet-0.md). Each devnet now has its own branch and image:
+      [One branch and one image per devnet](2026-12-18-devnet-branches-and-images.md).
+    - **The code and the matrix exist.** Frame transactions, leanSPHINCS verification and ECDSA retirement are in the
+      client, dormant: no shipped chain sets `bogota-timestamp`. The conformance matrix is
+      [Frame transactions](../../specifications/FRAME-TRANSACTIONS.md).
+
+    What has not changed: fukuii verifies post-quantum signatures and does not sign with them, ML-DSA and Falcon are
+    not implemented, and neither fork has a date.
+
 ## Who watchword is
 
 watchword works where two kinds of failure meet. A consensus bug forks the chain, and everyone sees it at once. A

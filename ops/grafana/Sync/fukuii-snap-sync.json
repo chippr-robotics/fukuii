@@ -1377,7 +1377,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Data Integrity \u2014 proofs / validation / missing nodes",
+      "title": "Data Integrity \u2014 proofs / malformed / held hand-offs",
       "id": 31,
       "gridPos": {
         "h": 7,
@@ -1396,19 +1396,14 @@
           "legendFormat": "{{instance}} invalid proofs"
         },
         {
-          "expr": "rate(app_snapsync_validation_failures_total{instance=~\"$instance\"}[1m])",
-          "refId": "B",
-          "legendFormat": "{{instance}} validation fails"
-        },
-        {
           "expr": "rate(app_snapsync_responses_malformed_total{instance=~\"$instance\"}[1m])",
           "refId": "C",
           "legendFormat": "{{instance}} malformed"
         },
         {
-          "expr": "app_snapsync_validation_missing_nodes_gauge{instance=~\"$instance\"}",
+          "expr": "app_db_state_handoff_held_excluded_consecutive{instance=~\"$instance\"}",
           "refId": "D",
-          "legendFormat": "{{instance}} missing nodes"
+          "legendFormat": "{{instance}} hand-offs held (accounts left out)"
         },
         {
           "expr": "rate(app_snapsync_errors_total{instance=~\"$instance\"}[1m])",

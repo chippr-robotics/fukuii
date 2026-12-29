@@ -4,6 +4,7 @@ import java.io.FileNotFoundException
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.tailrec
 import scala.io.Source
 import scala.util.Failure
 import scala.util.Success
@@ -14,9 +15,14 @@ import org.json4s.CustomSerializer
 import org.json4s.DefaultFormats
 import org.json4s.Extraction
 import org.json4s.Formats
+import org.json4s.JInt
+import org.json4s.JLong
+import org.json4s.JNothing
+import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
+import org.json4s.MappingException
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader.JsonSerializers.ByteStringJsonSerializer
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader.JsonSerializers.UInt256JsonSerializer
@@ -25,7 +31,6 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.MptStorageDecorator
 import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.StateStorage.GenesisDataLoad
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.*
@@ -43,17 +48,10 @@ class GenesisDataLoader(
     blockchainReader: BlockchainReader,
     blockchainWriter: BlockchainWriter,
     evmCodeStorage: com.chipprbots.ethereum.db.storage.EvmCodeStorage,
-    stateStorage: StateStorage,
-    // Called once the genesis has been stored on a datadir that held none: the one moment it is known nothing else is
-    // there (spec 022 D7, `HealInvariant.isEmpty`). Crash before it, and the datadir only counts as not empty: one walk.
-    // Its argument is whether every reference count the load wrote is exact (#1692, `GenesisDataLoader.countsExact`):
-    // only then may the datadir be stamped as such. A crash before the callback leaves it unstamped, which is safe.
-    onFirstStored: Boolean => Unit = _ => (),
-    // The unified state layout (spec 018 Track C), when this chain's state lives there: the genesis is then committed
-    // to it, in one batch with the genesis block, and `stateStorage` is used only to say what the header is.
-    pathState: Option[PathStateStorage] = None,
+    // The state store: the genesis is committed to it, in one batch with the genesis block (spec 018 Track C).
+    pathState: PathStateStorage,
     // The datadir's layout stamp (`AppStateStorage.getStateLayout`): what says which layout wrote it.
-    stateLayout: () => Option[String] = () => None
+    stateLayout: () => Option[String]
 ) extends Logger:
 
   private val addressLength = GenesisDataLoader.AddressLength
@@ -93,19 +91,17 @@ class GenesisDataLoader(
   def loadGenesisData(genesisData: GenesisData)(implicit blockchainConfig: BlockchainConfig): Try[Unit] =
     val existing = blockchainReader.getBlockHeaderByNumber(0)
     GenesisDataLoader
-      .layoutRefusal(pathLive = pathState.isDefined, stamp = stateLayout(), genesisStored = existing.isDefined)
-      .orElse(pathState.flatMap(_ => GenesisDataLoader.unifiedLayoutRefusal(genesisData, addressLength))) match
+      .layoutRefusal(pathLive = true, stamp = stateLayout(), genesisStored = existing.isDefined)
+      .orElse(GenesisDataLoader.unifiedLayoutRefusal(genesisData, addressLength)) match
       case Some(refusal) => Failure(new IllegalStateException(refusal))
       case None          => loadOnLayout(genesisData, existing)
 
   private def loadOnLayout(genesisData: GenesisData, existing: Option[BlockHeader])(implicit
       blockchainConfig: BlockchainConfig
   ): Try[Unit] =
-    // On the unified layout the tries are built on a layer of their own, which the commit writes as rows. On the hash
-    // store they are built into a buffer over the store.
-    val genesisLayer = pathState.map(_.genesisLayer())
-    val storage: MptStorage =
-      genesisLayer.fold[MptStorage](GenesisDataLoader.AppendOnlyMptStorage(stateStorage.getReadOnlyStorage))(_.storage)
+    // The tries are built on a layer of their own, which the commit writes as rows.
+    val genesisLayer = pathState.genesisLayer()
+    val storage: MptStorage = genesisLayer.storage
     val initalRootHash = MerklePatriciaTrie.EmptyRootHash
 
     val stateMptRootHash = getGenesisStateRoot(genesisData, initalRootHash, storage)
@@ -115,8 +111,7 @@ class GenesisDataLoader(
 
     // A genesis with a withdrawalsRoot (Shanghai at genesis: Ephemery, hive, devnets) has an EMPTY withdrawals
     // list, `Some(Nil)`: `BlockBody(Nil, Nil)` left it `None`, so the stored genesis encoded as a 3-item body (615
-    // bytes on Ephemery where go-ethereum/Erigon serve 616). ETC genesis has no withdrawalsRoot: unchanged. One block
-    // for both layouts, so what they store cannot drift apart.
+    // bytes on Ephemery where go-ethereum/Erigon serve 616). ETC genesis has no withdrawalsRoot: unchanged.
     val block = Block(header, BlockBody(Nil, Nil, withdrawals = header.withdrawalsRoot.map(_ => Nil)))
 
     existing match
@@ -130,13 +125,13 @@ class GenesisDataLoader(
               " Use different directory for running private blockchains."
           )
         )
-      case None if genesisLayer.isDefined =>
+      case None =>
         // One batch, synced: the genesis block, its weight and the best-block pointer, the rows of its state, the
         // marks of a datadir this build created, the layout stamp and the state anchor (spec 018 data-model 5.4).
         // What the commit refuses, and a write that fails, are this load's failure like any other.
         Try(
-          pathState.get.commitGenesis(
-            genesisLayer.get,
+          pathState.commitGenesis(
+            genesisLayer,
             BlockRef(header.hash.value, header.number.value, header.stateRoot.value),
             Some(
               blockchainWriter.saveBatch(
@@ -148,24 +143,6 @@ class GenesisDataLoader(
             )
           )
         )
-      case None =>
-        storage.persist()
-        stateStorage.forcePersist(GenesisDataLoad)
-        blockchainWriter.save(
-          block,
-          Nil,
-          ChainWeight.totalDifficultyOnly(header.difficulty.value),
-          saveAsBestBlock = true
-        )
-        val countsExact = GenesisDataLoader.countsExact(genesisData)
-        if !countsExact then
-          log.info(
-            "The genesis has more than one account with storage. The storage tries are built through a buffer that " +
-              "writes each distinct node once, so a subtree two of them share is counted once. This datadir is not " +
-              "stamped as having exact reference counts, and pruning keeps every trie node (#1692)."
-          )
-        onFirstStored(countsExact)
-        Success(())
 
   private def getGenesisStateRoot(genesisData: GenesisData, initalRootHash: Array[Byte], storage: MptStorage)(implicit
       blockchainConfig: BlockchainConfig
@@ -278,7 +255,104 @@ object GenesisDataLoader:
     import JsonSerializers.GenesisAccountSerializer
     given formats: Formats =
       DefaultFormats + ByteStringJsonSerializer + UInt256JsonSerializer + GenesisAccountSerializer
-    Try(Extraction.extract[GenesisData](parse(genesisJson)))
+    Try {
+      val data = Extraction.extract[GenesisData](canonicalQuantities(parse(genesisJson)))
+      // refused here, before a load has written anything
+      headerQuantities(data)
+      data
+    }.recoverWith { case e: MappingException => Failure(refusalBehind(e).getOrElse(e)) }
+
+  /** json4s reports what a custom serializer threw as "unknown error": the refusal, which names the value, is its
+    * cause.
+    */
+  @tailrec
+  private def refusalBehind(e: Throwable): Option[IllegalArgumentException] = e match
+    case refusal: IllegalArgumentException => Some(refusal)
+    case null                              => None
+    case other                             => refusalBehind(other.getCause)
+
+  private val MaxUInt64: BigInt = (BigInt(1) << 64) - 1
+  private val MaxUInt256: BigInt = (BigInt(1) << 256) - 1
+
+  /** The header quantities of a genesis file and the largest value of each: go-ethereum's and core-geth's widths
+    * (uint64, or 256 bits), except `timestamp`, which fukuii holds in a signed 64-bit `Long`.
+    */
+  private val QuantityFields: Map[String, BigInt] = Map(
+    "nonce" -> MaxUInt64,
+    "timestamp" -> BigInt(Long.MaxValue),
+    "gasLimit" -> MaxUInt64,
+    "difficulty" -> MaxUInt256,
+    "baseFeePerGas" -> MaxUInt256,
+    "blobGasUsed" -> MaxUInt64,
+    "excessBlobGas" -> MaxUInt64,
+    "slotNumber" -> MaxUInt64
+  )
+
+  private val HexText = "0[xX]([0-9a-fA-F]+)".r
+  private val DecimalText = "([0-9]+)".r
+
+  /** One header quantity, read as go-ethereum and core-geth read a genesis file (`math.HexOrDecimal64` and
+    * `HexOrDecimal256`): hex with a `0x`/`0X` prefix, else decimal. Never guessed: anything else is refused, and so are
+    * the empty string (which they read as 0) and a sign. B-567: a decimal value was read as hex, so a different genesis
+    * block was built with no error.
+    */
+  private def quantity(field: String, text: String): BigInt =
+    hexOrDecimal(s"genesis.$field", text, QuantityFields(field))
+
+  private def hexOrDecimal(what: String, text: String, max: BigInt): BigInt =
+    def refuse(why: String) = throw new IllegalArgumentException(s"$what $why: '$text'")
+    val value = text match
+      case HexText(digits)     => BigInt(digits, 16)
+      case DecimalText(digits) => BigInt(digits)
+      case _                   => refuse("is neither 0x-prefixed hex nor decimal digits")
+    if value > max then refuse(s"is above $max")
+    value
+
+  /** The genesis JSON with every header quantity rewritten as `0x`-hex. It is done on the JSON so that a number and a
+    * string are told apart from any other value, and because `nonce` is a byte field of [[GenesisData]], decoded as
+    * hex.
+    */
+  private def canonicalQuantities(json: JValue): JValue =
+    def canonical(field: String, value: JValue): JValue =
+      val text = value match
+        case JString(s)       => s
+        case JInt(n)          => n.toString
+        case JLong(n)         => n.toString
+        case JNull | JNothing => null
+        case other =>
+          throw new IllegalArgumentException(s"genesis.$field is not a string or an integer: $other")
+      if text == null then value else JString("0x" + quantity(field, text).toString(16))
+    json match
+      case JObject(fields) =>
+        JObject(
+          fields.map((name, value) => name -> (if QuantityFields.contains(name) then canonical(name, value) else value))
+        )
+      case other => other
+
+  /** The header quantities of `data`, each read by [[quantity]]; a [[GenesisData]] need not come from a file. Every
+    * field present is read, whether or not the fork at genesis uses it.
+    */
+  private def headerQuantities(data: GenesisData): HeaderQuantities =
+    def optional(field: String, text: Option[String]) = text.map(quantity(field, _))
+    HeaderQuantities(
+      timestamp = quantity("timestamp", data.timestamp).toLong,
+      gasLimit = quantity("gasLimit", data.gasLimit),
+      difficulty = quantity("difficulty", data.difficulty),
+      baseFeePerGas = optional("baseFeePerGas", data.baseFeePerGas),
+      blobGasUsed = optional("blobGasUsed", data.blobGasUsed).getOrElse(0),
+      excessBlobGas = optional("excessBlobGas", data.excessBlobGas).getOrElse(0),
+      slotNumber = optional("slotNumber", data.slotNumber).getOrElse(0)
+    )
+
+  private case class HeaderQuantities(
+      timestamp: Long,
+      gasLimit: BigInt,
+      difficulty: BigInt,
+      baseFeePerGas: Option[BigInt],
+      blobGasUsed: BigInt,
+      excessBlobGas: BigInt,
+      slotNumber: BigInt
+  )
 
   /** The header of block 0 for `genesisData`, computed without a node: the state root over a throwaway in-memory trie
     * ([[pureStateRoot]]), then the header logic of [[headerOver]]. It is the function a release check hashes with (spec
@@ -292,7 +366,7 @@ object GenesisDataLoader:
 
   /** The state root of a genesis allocation, computed with no side effect: the tries are built over an in-memory,
     * hash-keyed store that nothing else sees, and no code is written anywhere (the code hash needs only
-    * `keccak256(code)`). Never goes through the loader's state storage, `pathState` or `genesisLayer`.
+    * `keccak256(code)`). Never goes through `pathState` or `genesisLayer`.
     *
     * The same fold as the loader's `getGenesisStateRoot`, whose persistence stays where it is; the two are pinned equal
     * by `GenesisHeaderExtractionSpec`. The store drops removals ([[AppendOnlyMptStorage]]), so tries that share a node
@@ -340,8 +414,9 @@ object GenesisDataLoader:
       blockchainConfig: BlockchainConfig
   ): BlockHeader =
     // Determine the fork era for the genesis block based on the genesis timestamp (0)
-    val genesisTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong)
-    val declaredBaseFee = genesisData.baseFeePerGas.map(s => BigInt(s.replace("0x", ""), 16))
+    val quantities = headerQuantities(genesisData)
+    val genesisTimestamp = Timestamp(quantities.timestamp)
+    val declaredBaseFee = quantities.baseFeePerGas
     // Wasp active at genesis (the zero base fee holds at every block from the fork block on, which is block 0
     // here): the genesis base fee is the pinned 0, and a genesis file that declares another value describes a chain
     // this config cannot follow, so the node refuses it rather than hash a genesis no other client has.
@@ -380,19 +455,19 @@ object GenesisDataLoader:
         BlockHeader.HeaderExtraFields.HefPostAmsterdam(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength),
           emptyRequestsHash,
           BlockAccessList.EmptyHash,
-          parseOptQuantity(genesisData.slotNumber)
+          quantities.slotNumber
         )
       else if blockchainConfig.isPragueTimestamp(genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostPrague(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength),
           emptyRequestsHash
         )
@@ -400,8 +475,8 @@ object GenesisDataLoader:
         BlockHeader.HeaderExtraFields.HefPostCancun(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength)
         )
       else if blockchainConfig.isShanghaiTimestamp(genesisTimestamp) then
@@ -418,11 +493,11 @@ object GenesisDataLoader:
       transactionsRoot = TrieRoot(emptyTrieRootHash),
       receiptsRoot = TrieRoot(emptyTrieRootHash),
       logsBloom = BloomFilter(zeros(bloomLength)),
-      difficulty = Difficulty(BigInt(genesisData.difficulty.replace("0x", ""), 16)),
+      difficulty = Difficulty(quantities.difficulty),
       number = BlockNumber.Zero,
-      gasLimit = GasAmount(BigInt(genesisData.gasLimit.replace("0x", ""), 16)),
+      gasLimit = GasAmount(quantities.gasLimit),
       gasUsed = GasAmount.Zero,
-      unixTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong),
+      unixTimestamp = genesisTimestamp,
       extraData = genesisData.extraData,
       mixHash = BlockHash(genesisData.mixHash.getOrElse(zeros(hashLength))),
       nonce = padToEightBytes(genesisData.nonce),
@@ -434,17 +509,10 @@ object GenesisDataLoader:
     if bs.length >= 8 then bs
     else ByteString(new Array[Byte](8 - bs.length) ++ bs.toArray)
 
-  /** Parse an optional hex-prefixed quantity (per eth_getBlockByNumber spec). */
-  private def parseOptQuantity(v: Option[String]): BigInt = v match
-    case Some(s) =>
-      val stripped = s.replace("0x", "")
-      if stripped.isEmpty then BigInt(0) else BigInt(stripped, 16)
-    case None => BigInt(0)
-
   private def zeros(length: Int) =
     ByteString(Hex.decode(List.fill(length)("0").mkString))
 
-  /** The loader of a node's storages: on the hash store, or on the unified layout when the storages hold it. */
+  /** The loader of a node's storages. */
   def over(
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
@@ -454,11 +522,11 @@ object GenesisDataLoader:
       blockchainReader,
       blockchainWriter,
       storages.evmCodeStorage,
-      storages.stateStorage,
-      // Who created the datadir, and, when the genesis load counted every position (#1692), that its counts are exact:
-      // one synced write. On the unified layout the same marks go in the genesis commit's own batch.
-      countsExact => storages.appStateStorage.markDatadirCreated(countsExact).commitSync(),
-      storages.pathStateStorage,
+      storages.pathStateStorage.getOrElse(
+        throw new IllegalStateException(
+          "a genesis is committed to the unified state layout, and these storages hold none"
+        )
+      ),
       () => storages.appStateStorage.getStateLayout()
     )
 
@@ -509,30 +577,19 @@ object GenesisDataLoader:
         )
       )
 
-  /** Whether every reference count a genesis load writes is exact (#1692). The tries are built into one buffer that
-    * keeps each distinct node once (see [[AppendOnlyMptStorage]]), and `persist()` writes each at one reference. That
-    * is exact for the account trie, where no two positions hold the same node, and for the storage trie of one account.
-    * Two accounts that both have storage can share a subtree (identical storage, or a shared leaf: EEST
-    * `stEIP2930/variedContext`), and a node two positions use is then counted once. So the datadir may be stamped as
-    * having exact counts only while at most one account has storage. A slot of zero is not stored, and does not count.
-    * The shipped `default-genesis.json` has no storage at all; `custom-genesis-file` is the operator's.
-    */
-  def countsExact(genesisData: GenesisData): Boolean =
-    genesisData.alloc.valuesIterator.count(hasStorage) <= 1
-
   private def hasStorage(account: GenesisAccount): Boolean =
     account.storage.exists(_.valuesIterator.exists(_ != UInt256.Zero))
 
-  /** Genesis tries are built into ONE shared, content-addressed node buffer (`ReadOnlyNodeStorage`), and every MPT
-    * `put` reports the nodes it replaced as removals — which that buffer applies with `buffer -= hash`. Two accounts
-    * whose storage tries share a node therefore corrupt each other: EEST `stEIP2930/variedContext` gives 0x..f114
-    * storage {0: 0x0bad} (a single leaf, which is its root) and 0x..f115 {0: 0x0bad, 0x60a7: 0xdead}; building f115's
-    * trie creates that same leaf, then replaces it and "removes" it, deleting f114's storage root before `persist()`.
-    * The genesis state root is still right (it is computed, not read back), so the genesis hash matched and the first
-    * block that wrote f114's storage failed with MissingStorageNodeException -> newPayload `SYNCING`/ACCEPTED.
+  /** Genesis tries are built into ONE shared, content-addressed node store, and every MPT `put` reports the nodes it
+    * replaced as removals. In a store that applies them, two accounts whose storage tries share a node corrupt each
+    * other: EEST `stEIP2930/variedContext` gives 0x..f114 storage {0: 0x0bad} (a single leaf, which is its root) and
+    * 0x..f115 {0: 0x0bad, 0x60a7: 0xdead}; building f115's trie creates that same leaf, then replaces it and "removes"
+    * it, deleting f114's storage root before `persist()`. The genesis state root is still right (it is computed, not
+    * read back), so the genesis hash matched and the first block that wrote f114's storage failed with
+    * MissingStorageNodeException -> newPayload `SYNCING`/ACCEPTED.
     *
-    * Nothing a genesis build replaces can be garbage that must be deleted — the buffer's removals are never persisted
-    * anyway (`ReadOnlyNodeStorage.persist` only sees upserts) — so dropping removals here is exact.
+    * Nothing a genesis build replaces is garbage that must be deleted (the store is thrown away with the build), so
+    * dropping removals here is exact.
     */
   final private[data] case class AppendOnlyMptStorage(underlying: MptStorage) extends MptStorageDecorator:
     override protected def decorate(scoped: MptStorage): MptStorage = AppendOnlyMptStorage(scoped)
@@ -561,15 +618,31 @@ object GenesisDataLoader:
           )
         )
 
-    def deserializeUint256String(jv: JValue): UInt256 = jv match
-      case JString(s) =>
-        val parsed =
-          if s.startsWith("0x") || s.startsWith("0X") then Try(UInt256(BigInt(s.substring(2), 16)))
-          else Try(UInt256(BigInt(s)))
-        parsed match
-          case Failure(_)     => throw new RuntimeException("Cannot parse numeric string: " + s)
-          case Success(value) => value
-      case other => throw new RuntimeException("Expected hex string, but got: " + other)
+    /** An alloc quantity, a string or a JSON integer, as go-ethereum reads it. Out of range is refused here: `UInt256`
+      * itself reduces modulo 2^256, so `-1` would load as its largest value.
+      */
+    private def allocQuantity(field: String, jv: JValue, max: BigInt): UInt256 =
+      val text = jv match
+        case JString(s) => s
+        case JInt(n)    => n.toString
+        case JLong(n)   => n.toString
+        case other =>
+          throw new IllegalArgumentException(s"genesis alloc $field is not a string or an integer: $other")
+      UInt256(hexOrDecimal(s"genesis alloc $field", text, max))
+
+    def deserializeUint256String(jv: JValue): UInt256 = allocQuantity("balance", jv, MaxUInt256)
+
+    /** go-ethereum's and core-geth's `storageJSON`: hex whether or not it carries `0x` (lowercase only), whole bytes,
+      * at most 32 of them, padded on the left. B-1165: an unprefixed word was read as decimal.
+      */
+    private val StorageWordText = "(?:0x)?((?:[0-9a-fA-F]{2}){0,32})".r
+
+    private def storageWord(what: String, jv: JValue): UInt256 = jv match
+      case JString(StorageWordText(digits)) => if digits.isEmpty then UInt256.Zero else UInt256(BigInt(digits, 16))
+      case other =>
+        throw new IllegalArgumentException(
+          s"genesis alloc storage $what is not hex of at most 32 whole bytes: $other"
+        )
 
     object UInt256JsonSerializer
         extends CustomSerializer[UInt256](_ => ({ case jv => deserializeUint256String(jv) }, PartialFunction.empty))
@@ -577,9 +650,10 @@ object GenesisDataLoader:
     private def parseStorageMap(jv: JValue): Option[Map[UInt256, UInt256]] = jv match
       case JObject(fields) if fields.nonEmpty =>
         Some(fields.map { case (key, value) =>
-          deserializeUint256String(JString(key)) -> deserializeUint256String(value)
+          storageWord("key", JString(key)) -> storageWord("value", value)
         }.toMap)
-      case _ => None
+      case JObject(_) | JNull | JNothing => None
+      case other => throw new IllegalArgumentException(s"genesis alloc storage is not an object: $other")
 
     object GenesisAccountSerializer
         extends CustomSerializer[GenesisAccount](_ =>
@@ -590,7 +664,7 @@ object GenesisDataLoader:
                 precompiled = None,
                 balance = map.get("balance").map(deserializeUint256String).getOrElse(UInt256.Zero),
                 code = map.get("code").map(deserializeByteString),
-                nonce = map.get("nonce").map(deserializeUint256String),
+                nonce = map.get("nonce").map(allocQuantity("nonce", _, MaxUInt64)),
                 storage = map.get("storage").flatMap(parseStorageMap)
               )
             },

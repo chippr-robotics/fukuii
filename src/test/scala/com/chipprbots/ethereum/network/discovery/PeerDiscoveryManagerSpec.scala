@@ -273,7 +273,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         }
   }
 
-  it should "do lookups taggedAs (UnitTest, NetworkTest) in the background as it's asked for random nodes" in test {
+  it should "do lookups in the background as it's asked for random nodes" taggedAs (UnitTest, NetworkTest) in test {
     new Fixture:
       // Three distinct candidates from ONE lookup. The feeder pauses RandomNodeFeeder.MinDelay (2 s, real time) between
       // lookups, so a test that needs a second lookup to produce its third node depends on that pause and on how

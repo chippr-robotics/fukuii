@@ -15,7 +15,6 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.RecordReads
 import com.chipprbots.ethereum.db.storage.pathstate.RetentionPolicy
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
-import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
@@ -90,7 +89,7 @@ class ServedRootWindowSpec extends AnyFlatSpec with Matchers:
     UnitTest in {
       // the records of three blocks are kept
       val chain = new CanonicalChainOnPositions(
-        CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3))
+        CommitSettings(retention = new RetentionPolicy((_, _) => 3))
       )
       (1 to 2).foreach(n => chain.next(block(n)*))
       val older = chain.next(block(3)*)

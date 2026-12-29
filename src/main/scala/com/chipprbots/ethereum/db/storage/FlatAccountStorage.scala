@@ -8,8 +8,8 @@ import fs2.Stream
 
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
-import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.IterationError
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 
 /** Flat storage for accounts — O(1) reads by keccak256(address).
   *
@@ -58,20 +58,14 @@ class FlatAccountStorage(val dataSource: DataSource) extends TransactionalKeyVal
     * Requires the underlying DataSource to be a RocksDbDataSource.
     */
   def seekFrom(startHash: ByteString): Stream[IO, Either[IterationError, (ByteString, ByteString)]] =
-    dataSource match
-      case rdb: RocksDbDataSource =>
-        rdb.seekFrom(namespace, startHash.toArray).map { result =>
-          result.map { case (key, value) =>
-            (ByteString.fromArrayUnsafe(key), ByteString.fromArrayUnsafe(value))
-          }
-        }
-      case _ =>
-        Stream.empty
+    WriteBackDataSource.seekFrom(dataSource, namespace, startHash.toArray).map { result =>
+      result.map { case (key, value) =>
+        (ByteString.fromArrayUnsafe(key), ByteString.fromArrayUnsafe(value))
+      }
+    }
 
   def approximateKeyCount(): Long =
-    dataSource match
-      case rdb: RocksDbDataSource => rdb.approximateKeyCount(namespace)
-      case _                      => 0L
+    WriteBackDataSource.rocksDb(dataSource).fold(0L)(_.approximateKeyCount(namespace))
 
   override def storageContent: Stream[IO, Either[IterationError, (ByteString, ByteString)]] =
     dataSource.iterate(namespace).map { result =>

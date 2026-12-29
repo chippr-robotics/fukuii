@@ -13,11 +13,12 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** SNAP heal gap on per-block-hot system-contract storage tries (EIP-4788 / 2935 / 8282, Platåberget devnet-8, pivot
   * 317843 failing at 317844).
@@ -79,6 +80,12 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
 
   private val MaxMailboxHops = 10
 
+  /** A trie that is one leaf, at its position. */
+  private def held(leaf: LeafNode): PathNodeStorage =
+    val store = new PathNodeStorage(EphemDataSource())
+    store.writeAccountNode(Array.emptyByteArray, leaf.encode)
+    store
+
   private def accountLeaf(seed: Int, storageRoot: ByteString): LeafNode =
     LeafNode(
       ByteString(Array.fill[Byte](64)((seed % 16).toByte)),
@@ -87,14 +94,13 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
 
   "TrieNodeHealingCoordinator" should
     "not credit a verification walk of a superseded root as verification of the re-pegged root" taggedAs UnitTest in {
-      val storage = new TestMptStorage()
       val executor = new ManualExecutor
       val rootA = accountLeaf(1, Account.EmptyStorageRootHash.value)
       val rootA2 = accountLeaf(2, Account.EmptyStorageRootHash.value)
       // Root B: one contract whose storage trie root (the hot system-contract trie) is NOT held locally.
       val absentStorageRoot = kec256(ByteString("hot-system-contract-storage-at-pivot"))
       val rootB = accountLeaf(3, absentStorageRoot)
-      Seq(rootA, rootA2, rootB).foreach(storage.putNode)
+      val positions = new SplitReadPositions(held(rootA2))
 
       val controller = testKit.createTestProbe[SNAPSyncController.Command]()
       val coordinator = HealingTrieFixtures.spawnCoordinator(
@@ -102,7 +108,7 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
         networkPeerManager =
           testKit.createTestProbe[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]().ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = storage,
+        pathNodeStorageOpt = Some(positions),
         batchSize = 16,
         snapSyncController = controller.ref,
         healingWriterEcOverride = Some(executor)
@@ -111,11 +117,13 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
         // Re-peg to A2 (present): launches a verification walk of A2, held on the manual executor.
         coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(ByteString(rootA2.hash))
         awaitQueuedWalk(coordinator, executor)
+        positions.disk = held(rootB)
         // Re-peg again, to B (present), while the A2 walk is still in flight: verification of B is deferred.
         coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(ByteString(rootB.hash))
         pendingTasks(coordinator) shouldBe 0 // mailbox barrier: the refresh to B has been processed
         // The A2 walk now completes clean. It must be discarded and B walked instead.
         executor.runPending()
+        positions.walkSees = positions.disk
         awaitQueuedWalk(coordinator, executor) // the stale completion was processed and the fresh walk of B queued
         executor.runPending() // the fresh walk of B
         pendingTasks(coordinator) shouldBe 1 // B's absent storage root is queued for healing (mailbox barrier)
@@ -126,17 +134,16 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
     }
 
   it should "hand off to lazy healing, never declare clean, once re-pegs keep superseding the verification walk" taggedAs UnitTest in {
-    val storage = new TestMptStorage()
     val executor = new ManualExecutor
     val roots = (1 to 6).map(accountLeaf(_, Account.EmptyStorageRootHash.value))
-    roots.foreach(storage.putNode)
+    val positions = new SplitReadPositions(held(roots(1)))
     val controller = testKit.createTestProbe[SNAPSyncController.Command]()
     val coordinator = HealingTrieFixtures.spawnCoordinator(
       stateRoot = ByteString(roots.head.hash),
       networkPeerManager =
         testKit.createTestProbe[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      pathNodeStorageOpt = Some(positions),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(executor)
@@ -148,9 +155,11 @@ class StaleVerificationWalkSpec extends ScalaTestWithActorTestKit() with AnyFlat
       // Each re-peg lands while a walk is in flight, so that walk's completion is stale. The first three are
       // re-verified; the fourth exceeds the cap.
       (2 to 5).foreach { i =>
+        positions.disk = held(roots(i))
         coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(ByteString(roots(i).hash))
         pendingTasks(coordinator) shouldBe 0 // mailbox barrier
         executor.runPending()
+        positions.walkSees = positions.disk
         if i < 5 then awaitQueuedWalk(coordinator, executor)
       }
       controller.fishForMessage(5.seconds) {

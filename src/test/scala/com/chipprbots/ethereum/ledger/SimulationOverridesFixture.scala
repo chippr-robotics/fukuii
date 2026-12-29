@@ -303,7 +303,7 @@ trait SimulationOverridesFixture extends AmsterdamFixtureVectors with Matchers:
       result.logs,
       result.vmReturnData,
       result.vmError,
-      result.worldState.stateRootHash
+      result.worldState.rootOnceSaved
     )
 
   /** The block import executes. ETC: an inner value transfer with an inner ecrecover call, and a top-level ecrecover
@@ -332,7 +332,7 @@ trait SimulationOverridesFixture extends AmsterdamFixtureVectors with Matchers:
     setup.prep.executeTransactions(importedTxs(chain), preState, chain.header)(using chain.config) match
       case Right(result) =>
         BlockOutcome(
-          result.worldState.stateRootHash,
+          result.worldState.rootOnceSaved,
           result.receipts,
           result.gasUsed,
           result.executionGasUsed,
@@ -397,7 +397,10 @@ trait SimulationOverridesFixture extends AmsterdamFixtureVectors with Matchers:
       * held; then lets it finish. Returns both results.
       */
     def whileHeld[A](simulate: => TxResult)(meanwhile: => A): (TxResult, A) =
-      val executor = Executors.newSingleThreadExecutor()
+      // an EVM thread, so that the simulate call's VM.run runs on the thread that armed the park (B-1054)
+      val executor = Executors.newSingleThreadExecutor((r: Runnable) =>
+        com.chipprbots.ethereum.vm.EvmThreads.newThread(r, "held-simulate")
+      )
       try
         val task: Callable[TxResult] = () =>
           armedFor.set(Thread.currentThread())

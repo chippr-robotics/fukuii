@@ -106,7 +106,7 @@ class MinerForkPointSpec extends AnyFlatSpec with Matchers:
           )
           val block = Block(header, BlockBody.empty)
           val weight = ChainWeight.totalDifficultyOnly(header.difficulty.value * (8 - back))
-          blockchainWriter.save(block, Nil, weight, saveAsBestBlock = true)
+          if previous.isEmpty then holdState(block, weight) else commitExecuted(block, weight)
           Some(block)
         }
         .get
