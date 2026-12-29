@@ -120,7 +120,7 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
   // ---- Test fixtures ------------------------------------------------------
 
   private val (localPub, localPriv) = sigalg.newKeyPair
-  private val localNodeId = Session.nodeIdFromPublicKey(localPub.value.bytes)
+  private val localNodeId = NodeId.fromPublicKey(localPub.value.bytes)
   private val localNode = Node(
     id = localPub,
     address = Node.Address(InetAddress.getLoopbackAddress, udpPort = 30303, tcpPort = 30303)
@@ -128,9 +128,8 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
   private val localEnr = EthereumNodeRecord.fromNode(localNode, localPriv, seq = 1).require
 
   private def buildNetwork(sender: DiscoveryNetwork.PeerGroupSender[InetSocketAddress]) =
-    val sessions = new Session.SessionCache()
-    val challenges = new Discv5SyncResponder.ChallengeCache()
-    val bystanders = new Discv5SyncResponder.BystanderEnrTable()
+    val sessions = new SessionStore()
+    val bystanders = new BystanderEnrTable(localNodeId)
     for
       queue <- CloseableQueue.unbounded[(InetSocketAddress, ByteVector)]
       network <- DiscoveryNetwork[InetSocketAddress](
@@ -140,7 +139,6 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
         localNodeId = localNodeId,
         localEnrRef = new AtomicReference[EthereumNodeRecord](localEnr),
         sessions = sessions,
-        challenges = challenges,
         bystanders = bystanders,
         dispatchQueue = queue,
         config = DiscoveryConfig.default.copy(requestTimeout = 200.millis)
@@ -156,14 +154,14 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
     val (network, sessions, _) = buildNetwork(sender).unsafeRunSync()
 
     val (peerPub, _) = sigalg.newKeyPair
-    val peerNodeId = Session.nodeIdFromPublicKey(peerPub.value.bytes)
+    val peerNodeId = NodeId.fromPublicKey(peerPub.value.bytes)
     val peerAddr = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 31000)
 
     // Pre-establish a session so ping doesn't try to handshake.
     val key = ByteVector.fromValidHex("00112233445566778899aabbccddeeff")
-    sessions.put(
+    sessions.startSession(
       Session.SessionId(peerNodeId, peerAddr),
-      Session.Session(Session.Keys(writeKey = key, readKey = key), lastSeenMillis = 0L)
+      Session.Keys(writeKey = key, readKey = key)
     )
 
     // Fire ping; will time out (no responder), but the send happens immediately.
@@ -186,7 +184,7 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
     val (network, _, _) = buildNetwork(sender).unsafeRunSync()
 
     val (peerPub, _) = sigalg.newKeyPair
-    val peerNodeId = Session.nodeIdFromPublicKey(peerPub.value.bytes)
+    val peerNodeId = NodeId.fromPublicKey(peerPub.value.bytes)
     val peerAddr = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 31001)
 
     val pingFiber =
@@ -215,15 +213,15 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
     val cancel = network.startHandling(handler).unsafeRunSync()
 
     val (peerPub, _) = sigalg.newKeyPair
-    val peerNodeId = Session.nodeIdFromPublicKey(peerPub.value.bytes)
+    val peerNodeId = NodeId.fromPublicKey(peerPub.value.bytes)
     val peerAddr = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 31002)
 
     // Pre-establish a session so we can build a response packet the consumer
     // will be able to decrypt.
     val key = ByteVector.fromValidHex("00112233445566778899aabbccddeeff")
-    sessions.put(
+    sessions.startSession(
       Session.SessionId(peerNodeId, peerAddr),
-      Session.Session(Session.Keys(writeKey = key, readKey = key), lastSeenMillis = 0L)
+      Session.Keys(writeKey = key, readKey = key)
     )
 
     // Issue an outbound ping — registers a pending request internally, sends bytes.
@@ -235,13 +233,7 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
 
     // Inspect the sent Ping to extract its requestId from the encrypted body.
     val sentPkt = Packet.decode(sender.all.head._2, peerNodeId).require.asInstanceOf[Packet.MessagePacket]
-    val sentAad = sentPkt.header.iv ++
-      Packet.ProtocolId ++
-      ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-      ByteVector(Packet.Flag.Message) ++
-      sentPkt.header.nonce ++
-      ByteVector.fromInt(sentPkt.header.authData.size.toInt, Packet.AuthSizeSize) ++
-      sentPkt.header.authData
+    val sentAad = Packet.headerData(sentPkt.header)
     val sentPlaintext = Session.decrypt(key, sentPkt.header.nonce, sentPkt.messageCiphertext, sentAad).get
     val sentPing = stubCodec.decode(sentPlaintext.bits).require.value.asInstanceOf[Payload.Ping]
 
@@ -254,18 +246,9 @@ class DiscoveryNetworkSpec extends AnyFlatSpec with Matchers:
       recipientPort = peerAddr.getPort
     )
     val pongPlaintext = stubCodec.encode(pong).require.toByteVector
-    val nonce = ByteVector.fromValidHex("ffffffffffffffffffffffff")
-    val iv = Packet.randomIv
-    val staticHeader =
-      Packet.ProtocolId ++
-        ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-        ByteVector(Packet.Flag.Message) ++
-        nonce ++
-        ByteVector.fromInt(peerNodeId.size.toInt, Packet.AuthSizeSize)
-    val masked = Packet.aesCtrMask(localNodeId, iv, staticHeader ++ peerNodeId)
-    val aad = iv ++ staticHeader ++ peerNodeId // unmasked, per discv5-wire.md
-    val ct = Session.encrypt(key, nonce, pongPlaintext, aad).get
-    val pongBytes = iv ++ masked ++ ct
+    val header = Packet.Header.Message(Packet.randomIv, Packet.randomNonce, peerNodeId)
+    val ct = Session.encrypt(key, header.nonce, pongPlaintext, Packet.headerData(header)).get
+    val pongBytes = Packet.encode(Packet.MessagePacket(header, ct), localNodeId).require
 
     queue.tryOffer((peerAddr, pongBytes)).unsafeRunSync()
 

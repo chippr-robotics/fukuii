@@ -156,12 +156,10 @@ object Secp256k1Backend:
       case Right(Choice.Native) =>
         library match
           case Left(reason) =>
-            // No build in the jar is normal; a file the operator named and that does not load is not.
-            val named = sys.props.get(NativeCrypto.PropertyName).exists(_.trim.nonEmpty)
             Resolution(
               native = false,
               s"$JvmName ($reason)",
-              Option.when(named)(s"${NativeCrypto.PropertyName} is set, but $reason. Recovering on the JVM")
+              Option.when(NativeCrypto.worthWarning(reason))(s"$reason. Recovering on the JVM, which is slower")
             )
           case Right(()) =>
             val check =

@@ -42,4 +42,4 @@ or by cherry-picking.
 |---|---|---|
 | `hegota-devnet-0` | main at v0.15.8 | The devnet-0 build after it left main (B-1022) |
 | `hegota-devnet-1` | staging, 2026-12-18 | Hegotá devnet-1 (B-1007 to B-1019) |
-| `wasp-devnet-0` | v1.0.0 and the EVM speed work, 2026-12-28 | ETC Wasp (Fork 1, ECIP-1132) devnet (B-1023, B-1024): the community network of [etc-clients/devnets](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), chain id 655271796, Wasp at block 100 ([runbook](../runbooks/wasp-devnet-0.md)) |
+| `wasp-devnet-0` | staging after v1.0.0, 2026-12-29 | ETC Wasp (Fork 1, ECIP-1132) devnet (B-1023, B-1024): the community network of [etc-clients/devnets](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), chain id 655271796, Wasp at block 100 ([runbook](../runbooks/wasp-devnet-0.md)) |

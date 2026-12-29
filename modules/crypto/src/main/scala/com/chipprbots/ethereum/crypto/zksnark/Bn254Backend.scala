@@ -133,10 +133,8 @@ object Bn254Backend:
       case None | Some("native") =>
         library match
           case Left(reason) =>
-            // No build in the jar is normal; a file the operator named and that does not load is not.
-            val named = sys.props.get(NativeCrypto.PropertyName).exists(_.trim.nonEmpty)
-            val warning = s"${NativeCrypto.PropertyName} is set, but $reason. BN254 precompiles run on $JvmName"
-            Resolution(None, s"$JvmName ($reason)", Option.when(named)(warning))
+            val warning = s"$reason. BN254 precompiles run on $JvmName, which is slower"
+            Resolution(None, s"$JvmName ($reason)", Option.when(NativeCrypto.worthWarning(reason))(warning))
           case Right(operations) =>
             val check =
               try knownAnswerCheck(operations)

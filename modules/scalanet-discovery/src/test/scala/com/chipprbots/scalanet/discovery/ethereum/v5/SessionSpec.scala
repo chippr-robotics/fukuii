@@ -68,8 +68,8 @@ class SessionSpec extends AnyFlatSpec with Matchers:
       "eef77acb6c6a6eebc5b363a475ac583ec7eccdb42b6481424c60f59aa326547f"
     )
     val nodeAPubUncompressed = Session.pubFromPriv(nodeAPriv, compressed = false)
-    val nodeAId = Session.nodeIdFromPublicKey(nodeAPubUncompressed)
-    val nodeBId = Session.nodeIdFromPublicKey(destPubUncompressed)
+    val nodeAId = NodeId.fromPublicKey(nodeAPubUncompressed)
+    val nodeBId = NodeId.fromPublicKey(destPubUncompressed)
 
     val challenge = ByteVector.fromValidHex(
       "00000000000000000000000000000000" +
@@ -91,8 +91,8 @@ class SessionSpec extends AnyFlatSpec with Matchers:
     val destPubUncompressed = Session.pubFromPriv(destPriv, compressed = false)
     val ephPubUncompressed = Session.pubFromPriv(ephPriv, compressed = false)
 
-    val initiatorId = ByteVector.fromValidHex("aa" * 32)
-    val recipientId = ByteVector.fromValidHex("bb" * 32)
+    val initiatorId = NodeId(ByteVector.fromValidHex("aa" * 32))
+    val recipientId = NodeId(ByteVector.fromValidHex("bb" * 32))
     val challenge = ByteVector.fromValidHex("0123456789abcdef" * 4)
 
     // Initiator side: ecdh(ephPriv, recipientPub) → keys, no flip.
@@ -130,13 +130,13 @@ class SessionSpec extends AnyFlatSpec with Matchers:
   it should "include the 'discovery v5 identity proof' domain tag" in {
     val challenge = ByteVector.fromValidHex("0123456789abcdef" * 4)
     val ephPubkey = ByteVector.fromValidHex("02" + "ab" * 32)
-    val destId = ByteVector.fromValidHex("bb" * 32)
+    val destId = NodeId(ByteVector.fromValidHex("bb" * 32))
 
     // Sanity: changing any input should change the hash.
     val h1 = Session.idNonceHash(challenge, ephPubkey, destId)
     val h2 = Session.idNonceHash(challenge ++ ByteVector.fromByte(0), ephPubkey, destId)
     val h3 = Session.idNonceHash(challenge, ephPubkey ++ ByteVector.fromByte(0), destId)
-    val h4 = Session.idNonceHash(challenge, ephPubkey, ByteVector.fromValidHex("cc" * 32))
+    val h4 = Session.idNonceHash(challenge, ephPubkey, NodeId(ByteVector.fromValidHex("cc" * 32)))
     h1 should have size 32L
     (h1 should not).equal(h2)
     (h1 should not).equal(h3)
@@ -146,6 +146,17 @@ class SessionSpec extends AnyFlatSpec with Matchers:
   // ---- AES-GCM ------------------------------------------------------------
 
   behavior.of("Session.encrypt / decrypt")
+
+  it should "match the published AES-GCM vector" in {
+    val key = ByteVector.fromValidHex("9f2d77db7004bf8a1a85107ac686990b")
+    val nonce = ByteVector.fromValidHex("27b5af763c446acd2749fe8e")
+    val plaintext = ByteVector.fromValidHex("01c20101")
+    val aad = ByteVector.fromValidHex("93a7400fa0d6a694ebc24d5cf570f65d04215b6ac00757875e3f3a5f42107903")
+    val ciphertext = ByteVector.fromValidHex("a5d12a2d94b8ccb3ba55558229867dc13bfa3648")
+
+    Session.encrypt(key, nonce, plaintext, aad).get shouldBe ciphertext
+    Session.decrypt(key, nonce, ciphertext, aad).get shouldBe plaintext
+  }
 
   it should "round-trip a payload with associated data" in {
     val key = ByteVector.fromValidHex("00112233445566778899aabbccddeeff")

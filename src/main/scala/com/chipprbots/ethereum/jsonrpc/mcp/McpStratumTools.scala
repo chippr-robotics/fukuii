@@ -42,7 +42,7 @@ import com.chipprbots.ethereum.stratum.miners.MinerWrite
   * @param minerWrites
   *   `fukuii.network.rpc.mcp.miner-writes`: the miner write tools refuse, sending nothing, unless it is true
   * @param writeDeadline
-  *   the whole of one write, its lock wait included ([[McpStratumTools.WriteDeadline]]; shorter in tests)
+  *   the whole of one write, its lock wait included ([[McpStratum.WriteDeadline]]; shorter in tests)
   */
 final case class McpStratum(
     pool: Option[StratumPool] = None,
@@ -50,7 +50,7 @@ final case class McpStratum(
     refusal: Option[String] = None,
     coinbase: () => Option[Address] = () => None,
     minerWrites: Boolean = false,
-    writeDeadline: FiniteDuration = McpStratumTools.WriteDeadline
+    writeDeadline: FiniteDuration = McpStratum.WriteDeadline
 ):
   /** The `pool` namespace's service over the same pool: `pool_*`'s reads, its checks and its answers. */
   lazy val service: PoolService = new PoolService(if refusal.isEmpty then pool else None)
@@ -66,6 +66,16 @@ final case class McpStratum(
     running.flatMap(_ => miners.toRight(McpStratum.NoMiners))
 
 object McpStratum:
+
+  /** The whole of a write, its wait for the miner's lock included: below the HTTP server's 20 s request timeout, so the
+    * caller hears how it ended.
+    *
+    * Here and not in [[McpStratumTools]], whose own initialiser reads this object ([[MinerWritesKey]]): with either
+    * object's initialiser in need of the other's, the one that came second was read before its values were set, and the
+    * write tools were described as "off unless null = true" (B-1279). Nothing in this object may use that one while it
+    * is initialised.
+    */
+  val WriteDeadline: FiniteDuration = 15.seconds
 
   val Off: McpStratum = McpStratum()
 
@@ -508,11 +518,6 @@ object McpStratumTools:
 
   // ---- writes -----------------------------------------------------------------------------------------------------
 
-  /** The whole of a write, its wait for the miner's lock included: below the HTTP server's 20 s request timeout, so the
-    * caller hears how it ended.
-    */
-  val WriteDeadline: FiniteDuration = 15.seconds
-
   private val LateSlack: FiniteDuration = 50.millis
 
   private def nothingSent(why: String): Boolean = why.contains("nothing was sent") || why.contains("nothing is sent")
@@ -577,10 +582,10 @@ object McpStratumTools:
     managed.command(name, write(n), Some(seen(managed, name, args)), Some(until))
 
   /** A miner write: refused, with nothing sent, where stratum or the miners are off or the MCP opt-in is false; then
-    * `run`, on a blocking thread, with a deadline [[WriteDeadline]] away that its lock wait and every cgminer call
-    * share. Where a write fails past that deadline its outcome is not known, and the answer says so. A refusal is an
-    * error answer. The answer and its log line carry no `user:password@` of a pool URL, no control character, and at
-    * most [[AnswerChars]] characters.
+    * `run`, on a blocking thread, with a deadline [[McpStratum.WriteDeadline]] away that its lock wait and every
+    * cgminer call share. Where a write fails past that deadline its outcome is not known, and the answer says so. A
+    * refusal is an error answer. The answer and its log line carry no `user:password@` of a pool URL, no control
+    * character, and at most [[AnswerChars]] characters.
     */
   private def write(s: McpStratum, tool: String, args: Option[JValue])(
       run: (ManagedMiners, Long) => Either[String, String]

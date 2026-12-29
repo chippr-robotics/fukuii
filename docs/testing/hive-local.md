@@ -90,9 +90,9 @@ Options:
 | `-- …` | | extra arguments passed straight to hive |
 
 `devp2p`'s `eth` suite has two tests, `GetCells` and `BlobTxWithInvalidCells`, that wait
-without a timeout for a `GetCells` request fukuii cannot send until #1409. Run the suite with
-`--limit eth --skip 'GetCells|BlobTxWithInvalidCells'`, as `hive-devp2p.yml` does, or it hangs
-until the time limit.
+without a timeout for a `GetCells` request. fukuii sends one since B-749; on an older build, or if
+that breaks, the suite hangs until the time limit. To leave them out, run it with
+`--limit eth --skip 'GetCells|BlobTxWithInvalidCells'`.
 
 Run it from a normal clone, not a `git worktree`: the build's sbt-git plugin fails to load in
 a linked worktree (`NoWorkTreeException`).

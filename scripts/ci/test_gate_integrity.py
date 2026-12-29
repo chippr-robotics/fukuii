@@ -216,14 +216,14 @@ def m_undeclared_exclusion(root: Path) -> None:
 
 def m_undeclared_skip(root: Path) -> None:
     """C7 — a workflow stops running a test no waiver declares (sim_skip)."""
+    call = "uses: ./.github/workflows/_hive-sim.yml\n    with:\n"
     for p in sorted((root / ".github/workflows").glob("*.yml")):
         txt = p.read_text(encoding="utf-8")
-        m = re.search(r"sim_skip: '([^']+)'", txt)
-        if m:
-            p.write_text(txt.replace(m.group(0), f"sim_skip: '{m.group(1)}|a test no waiver declares'", 1),
-                         encoding="utf-8")
+        # Added to the first hive job: usually no workflow skips a test.
+        if call in txt and "sim_skip:" not in txt:
+            p.write_text(txt.replace(call, call + "      sim_skip: 'a test no waiver declares'\n", 1), encoding="utf-8")
             return
-    raise AssertionError("no workflow sets sim_skip — C7 skip case has no subject")
+    raise AssertionError("no hive workflow without a sim_skip to add one to — C7 skip case has no subject")
 
 
 def m_undeclared_exclusion_in_second_job(root: Path) -> None:
@@ -231,20 +231,26 @@ def m_undeclared_exclusion_in_second_job(root: Path) -> None:
 
     The check used to read only the first `gate_exclude:` in a file. So the first job here gets an
     exclusion that IS declared, and the second an undeclared one: a first-match reader sees only
-    the declared one and passes. hive-devp2p.yml runs two jobs.
+    the declared one and passes. hive-devp2p.yml runs two jobs. The case adds its own waiver, so it does not
+    need one to exist.
     """
     import yaml
 
-    doc = yaml.safe_load((root / ".github/gates.yml").read_text(encoding="utf-8"))
+    gates_yml = root / ".github/gates.yml"
+    gates_txt = gates_yml.read_text(encoding="utf-8")
+    doc = yaml.safe_load(gates_txt)
+    declared = "a test this case waives"
     for p in sorted((root / ".github/workflows").glob("*.yml")):
         txt = p.read_text(encoding="utf-8")
         jobs = list(re.finditer(r"^(\s*)sim: .+\n", txt, re.M))
         if len(jobs) < 2 or txt.count("uses: ./.github/workflows/_hive-sim.yml") < 2:
             continue
         gate = next((g["id"] for g in doc["gates"] if g.get("workflow") == p.name), None)
-        declared = next((w["pattern"] for w in doc.get("waivers", []) if w.get("gate") == gate), None)
-        if not declared:
+        if not gate:
             continue
+        waiver = (f"waivers:\n  - id: self-test\n    gate: {gate}\n    pattern: {declared}\n    owner: nobody\n"
+                  "    issue: 1\n    reason: self-test\n    expires: 2099-01-01\n")
+        gates_yml.write_text(re.sub(r"^waivers:\n", lambda _: waiver, gates_txt, count=1, flags=re.M), encoding="utf-8")
         first, second = jobs[0], jobs[1]
         patched = (txt[: first.end()] + f"{first.group(1)}gate_exclude: '{declared}'\n"
                    + txt[first.end(): second.end()]
@@ -252,7 +258,7 @@ def m_undeclared_exclusion_in_second_job(root: Path) -> None:
                    + txt[second.end():])
         p.write_text(patched, encoding="utf-8")
         return
-    raise AssertionError("no two-job hive workflow with a declared waiver — C7 second-job case has no subject")
+    raise AssertionError("no two-job hive workflow with a gate — C7 second-job case has no subject")
 
 
 def m_overdue_promotion(root: Path) -> None:

@@ -9,15 +9,14 @@ import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node}
 import com.typesafe.scalalogging.LazyLogging
 import fs2.Stream
 import scodec.Codec
-import scodec.bits.ByteVector
 
 /** discv5 service-level orchestration.
   *
   * Sits on top of [[DiscoveryNetwork]] and adds:
   *   - A flat ENR table keyed on nodeId (deliberately simpler than v4's `KBucketsWithSubnetLimits` — discv5's
   *     session-required handshake gives us comparable spoofing protection without the subnet-limit bookkeeping)
-  *   - Bonding state — a peer is considered bonded when we have an active session with them; the
-  *     [[Session.SessionCache]] is the source of truth
+  *   - Bonding state — a peer is considered bonded when we have an active session with them; the [[SessionStore]] is
+  *     the source of truth
   *   - Periodic discovery loop — every `discoveryPeriod` we pick a random target node-id and run a kademlia lookup
   *     against the closest known peers, populating the table as new ENRs come back
   *   - Bootstrap node enrollment — on startup, ping every bootstrap node to seed the ENR table
@@ -50,8 +49,7 @@ object DiscoveryService:
   /** Mutable service state. Just a flat ENR table by nodeId. */
   final private[v5] case class State(
       enr: EthereumNodeRecord,
-      // nodeId (32 bytes) -> ENR
-      nodes: Map[ByteVector, EthereumNodeRecord]
+      nodes: Map[NodeId, EthereumNodeRecord]
   )
 
   /** Build the service as a Resource so the periodic discovery fiber is cancelled on resource release. The supplied
@@ -62,8 +60,8 @@ object DiscoveryService:
       publicKey: PublicKey,
       localNode: Node,
       network: DiscoveryNetwork[InetSocketAddress],
-      sessions: Session.SessionCache,
-      bystanders: Discv5SyncResponder.BystanderEnrTable,
+      sessions: SessionStore,
+      bystanders: BystanderEnrTable,
       bootstrapNodes: Set[Node],
       config: DiscoveryConfig
   )(implicit
@@ -71,11 +69,11 @@ object DiscoveryService:
       enrContentCodec: Codec[EthereumNodeRecord.Content],
       temporal: Temporal[IO]
   ): Resource[IO, DiscoveryService] =
-    val localNodeId = Session.nodeIdFromPublicKey(publicKey.value.bytes)
+    val localNodeId = NodeId.fromPublicKey(publicKey.value.bytes)
     val initialEnr = EthereumNodeRecord.fromNode(localNode, privateKey, seq = 1).require
 
     val build = for
-      stateRef <- Ref[IO].of(State(initialEnr, Map.empty[ByteVector, EthereumNodeRecord]))
+      stateRef <- Ref[IO].of(State(initialEnr, Map.empty[NodeId, EthereumNodeRecord]))
       cancel <- Deferred[IO, Unit]
     yield new ServiceImpl(stateRef, localNodeId, network, sessions, bystanders, bootstrapNodes, config, cancel)
 
@@ -85,10 +83,10 @@ object DiscoveryService:
 
   final private class ServiceImpl(
       stateRef: Ref[IO, State],
-      localNodeId: ByteVector,
+      localNodeId: NodeId,
       network: DiscoveryNetwork[InetSocketAddress],
-      @annotation.unused sessions: Session.SessionCache,
-      bystanders: Discv5SyncResponder.BystanderEnrTable,
+      @annotation.unused sessions: SessionStore,
+      bystanders: BystanderEnrTable,
       bootstrapNodes: Set[Node],
       config: DiscoveryConfig,
       cancel: Deferred[IO, Unit]
@@ -116,9 +114,9 @@ object DiscoveryService:
     override def recordPeer(enr: EthereumNodeRecord): IO[Unit] = enrToNode(enr) match
       case None => IO.unit
       case Some(node) =>
-        val nodeIdBytes = node.id.value.bytes
-        stateRef.update(s => s.copy(nodes = s.nodes + (nodeIdBytes -> enr))) *>
-          IO(bystanders.add(nodeIdBytes, enr))
+        val nodeId = NodeId.fromPublicKey(node.id.value.bytes)
+        stateRef.update(s => s.copy(nodes = s.nodes + (nodeId -> enr))) *>
+          IO(bystanders.hold(nodeId, enr))
 
     override def localEnr: IO[EthereumNodeRecord] = stateRef.get.map(_.enr)
 
@@ -136,7 +134,7 @@ object DiscoveryService:
     private def enrollBootstrapNodes: IO[Unit] =
       bootstrapNodes.toList.traverse_ { node =>
         val addr = new InetSocketAddress(node.address.ip, node.address.udpPort)
-        val peer = DiscoveryNetwork.Peer(node.id.value.bytes, addr)
+        val peer = DiscoveryNetwork.Peer(NodeId.fromPublicKey(node.id.value.bytes), addr)
         stateRef.get
           .flatMap(s => network.ping(peer, s.enr.content.seq))
           .void
@@ -161,17 +159,15 @@ object DiscoveryService:
         .drain
 
     private def discoverRandomTarget: IO[Unit] =
-      val targetBytes = new Array[Byte](32)
-      random.nextBytes(targetBytes)
-      val target = ByteVector.view(targetBytes)
-      val distance = Discv5SyncResponder.logDistance(localNodeId, target)
+      val target = NodeId(Session.randomBytes(NodeId.Size))
+      val distance = NodeId.logDistance(localNodeId, target)
 
       stateRef.get.flatMap { s =>
         // Pick the k peers with the smallest XOR distance to `target`.
         val sorted = s.nodes.values.toList
           .flatMap(enr => enrToNode(enr).map(_ -> enr))
           .sortBy { case (node, _) =>
-            xorDistance(node.id.value.bytes, target)
+            xorDistance(NodeId.fromPublicKey(node.id.value.bytes), target)
           }
           .take(config.lookupParallelism)
 
@@ -179,7 +175,7 @@ object DiscoveryService:
         else
           sorted.traverse_ { case (node, _) =>
             val addr = new InetSocketAddress(node.address.ip, node.address.udpPort)
-            val peer = DiscoveryNetwork.Peer(node.id.value.bytes, addr)
+            val peer = DiscoveryNetwork.Peer(NodeId.fromPublicKey(node.id.value.bytes), addr)
             network.findNode(peer, List(distance)).flatMap {
               case Some(enrs) => enrs.traverse_(recordPeer)
               case None       => IO.unit
@@ -203,7 +199,7 @@ object DiscoveryService:
           val inetAddr = java.net.InetAddress.getByAddress(ipBytes.toArray)
           val udpPort = udpBytes.toInt(signed = false)
           val tcpPort = attrs.get(EthereumNodeRecord.Keys.tcp).map(_.toInt(signed = false)).getOrElse(udpPort)
-          val pubUncompressed = decompressSecp256k1(secpBytes)
+          val pubUncompressed = Session.decompressPublicKey(secpBytes).get
           Some(
             Node(
               id = com.chipprbots.scalanet.discovery.crypto.PublicKey(pubUncompressed.bits),
@@ -213,18 +209,8 @@ object DiscoveryService:
         catch case scala.util.control.NonFatal(_) => None
       }
 
-    /** Decompress a 33-byte compressed secp256k1 pubkey to 64-byte uncompressed (X || Y, no `0x04` prefix).
-      */
-    private def decompressSecp256k1(compressed: ByteVector): ByteVector =
-      val params = org.bouncycastle.asn1.sec.SECNamedCurves.getByName("secp256k1")
-      val point = params.getCurve.decodePoint(compressed.toArray)
-      val xBytes = point.getAffineXCoord.getEncoded
-      val yBytes = point.getAffineYCoord.getEncoded
-      ByteVector.view(xBytes ++ yBytes)
-
     /** XOR distance between two 32-byte nodeIds, returned as a BigInt for total-ordering. Smaller = closer in kademlia
       * space.
       */
-    private def xorDistance(a: ByteVector, b: ByteVector): BigInt =
-      require(a.size == 32L && b.size == 32L, "node IDs must be 32 bytes")
-      BigInt(1, a.xor(b).toArray)
+    private def xorDistance(a: NodeId, b: NodeId): BigInt =
+      BigInt(1, a.bytes.xor(b.bytes).toArray)
