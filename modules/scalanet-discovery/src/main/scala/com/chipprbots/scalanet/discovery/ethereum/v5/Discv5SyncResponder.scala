@@ -99,6 +99,9 @@ object Discv5SyncResponder extends LazyLogging:
       enrContentCodec: Codec[EthereumNodeRecord.Content],
       sigalg: SigAlg
   ): StaticUDPPeerGroup.SyncResponder =
+    // The first key pair takes some 400 ms, to load classes and seed the random source. Spend that here, and not on the
+    // network thread while the first node that challenges us waits: it forgets its challenge after a second.
+    val _ = sigalg.newKeyPair
     val responder =
       new Responder(privateKey, localNodeId, handler, sessions, bystanders, outboundSenderRef, limits, counters, calls)
     (sender, bits) => responder.handle(sender, bits.toByteVector)
