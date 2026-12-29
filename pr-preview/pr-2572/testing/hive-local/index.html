@@ -6617,9 +6617,9 @@ checkouts, queue up instead of testing each other's jar.</p>
 </tbody>
 </table>
 <p><code>devp2p</code>'s <code>eth</code> suite has two tests, <code>GetCells</code> and <code>BlobTxWithInvalidCells</code>, that wait
-without a timeout for a <code>GetCells</code> request fukuii cannot send until #1409. Run the suite with
-<code>--limit eth --skip 'GetCells|BlobTxWithInvalidCells'</code>, as <code>hive-devp2p.yml</code> does, or it hangs
-until the time limit.</p>
+without a timeout for a <code>GetCells</code> request. fukuii sends one since B-749; on an older build, or if
+that breaks, the suite hangs until the time limit. To leave them out, run it with
+<code>--limit eth --skip 'GetCells|BlobTxWithInvalidCells'</code>.</p>
 <p>Run it from a normal clone, not a <code>git worktree</code>: the build's sbt-git plugin fails to load in
 a linked worktree (<code>NoWorkTreeException</code>).</p>
 <p>Use a hive checkout at the same <code>master</code> that CI clones. The simulators change between
