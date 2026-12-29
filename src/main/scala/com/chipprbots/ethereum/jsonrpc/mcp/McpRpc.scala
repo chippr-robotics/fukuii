@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 import org.apache.pekko.actor.typed
@@ -24,6 +25,7 @@ import com.chipprbots.ethereum.jsonrpc.EthTxService
 import com.chipprbots.ethereum.jsonrpc.EthTxService.GetGasPriceRequest
 import com.chipprbots.ethereum.jsonrpc.FilterManager.TxLog
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
+import com.chipprbots.ethereum.jsonrpc.ReplayClock
 import com.chipprbots.ethereum.jsonrpc.RoleMethodPolicy
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.StateRead
@@ -77,8 +79,13 @@ object McpRpc:
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] = refused
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
-  /** How long a caller waits for a transaction to be run again. */
+  /** How long a lookup of a failure may take, from when it was asked for. */
   val ReplayDeadline: FiniteDuration = 10.seconds
+
+  /** How much longer its caller waits for the replay to stop itself: so the answer that it gave up comes when the next
+    * lookup can start. Both together are within [[RpcReads.Deadline]].
+    */
+  private val ReplayGrace: FiniteDuration = 1.second
 
   /** The node's own services, each used first when a tool asks for it. */
   final class Node(
@@ -89,7 +96,8 @@ object McpRpc:
       blocks: => EthBlocksService,
       filters: => EthFilterService,
       tracing: => DebugTracingService,
-      ledger: => StxLedger
+      ledger: => StxLedger,
+      replayClock: () => ReplayClock = () => new ReplayClock(ReplayDeadline)
   )(using scheduler: typed.Scheduler, timeout: Timeout)
       extends McpRpc:
 
@@ -120,31 +128,31 @@ object McpRpc:
     def estimateGas(request: CallRequest): ServiceResponse[BigInt] =
       StateRead.request(info.estimateGas(request)).map(_.map(_.gas))
 
-    private val replays =
-      new OneAtATime("another transaction is being run again: ask once more in a few seconds", ReplayDeadline)
+    private val replays = new OneAtATime(
+      busy = "another transaction is being run again: ask once more in a few seconds",
+      gaveUp = TxFailure.GaveUp,
+      deadline = ReplayDeadline + ReplayGrace
+    )
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] =
       refusal("debug_traceTransaction") match
         case Some(error) => IO.pure(Left(error))
-        case None        => replays.run(StateRead.request(IO.defer(tracing.failureOf(txHash, ReplayDeadline))))
+        case None        =>
+          // one clock for the whole lookup: the wait for a reading permit and every retry are on it
+          replays.run(IO(replayClock()).flatMap(clock => StateRead.request(IO.defer(tracing.failureOf(txHash, clock)))))
     def authority(authorization: SetCodeAuthorization): Option[Address] = ledger.recoverAuthority(authorization)
 
-/** Runs one piece of work at a time and refuses the rest with `busy`. A caller waits no longer than `deadline`. Work
-  * that cannot be interrupted runs on after that, and holds the place until it has ended: so there is never a second.
+/** Runs one piece of work at a time and refuses the rest with `busy`. After `deadline` the caller hears `gaveUp` and
+  * the work is cancelled: work that waits gives up its place at once, and work that cannot be interrupted holds it
+  * until it has ended, so there is never a second.
   */
-final private[mcp] class OneAtATime(busy: String, deadline: FiniteDuration):
+final private[mcp] class OneAtATime(busy: String, gaveUp: String, deadline: FiniteDuration):
   private val taken = new AtomicBoolean(false)
 
   def run[A](work: ServiceResponse[A]): ServiceResponse[A] =
-    IO.uncancelable { _ =>
+    IO.uncancelable { poll =>
       IO(taken.compareAndSet(false, true)).flatMap {
-        case false => IO.pure(IO.pure(Left(JsonRpcError.LogicError(busy))))
-        case true =>
-          IO.deferred[Either[Throwable, Either[JsonRpcError, A]]].flatMap { ended =>
-            work.guarantee(IO(taken.set(false))).attempt.flatMap(ended.complete).start.as(ended.get.rethrow)
-          }
+        case false => IO.pure(Left(JsonRpcError.LogicError(busy)))
+        case true  => poll(work).guarantee(IO(taken.set(false)))
       }
-    }.flatten
-      .timeoutTo(
-        deadline,
-        IO.pure(Left(JsonRpcError.LogicError(s"it did not finish within ${deadline.toSeconds} s")))
-      )
+    }.timeoutAndForget(deadline)
+      .recover { case _: TimeoutException => Left(JsonRpcError.LogicError(gaveUp)) }

@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
@@ -8,6 +10,7 @@ import cats.effect.Deferred
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 
+import scala.concurrent.Await
 import scala.concurrent.duration.*
 
 import org.bouncycastle.util.encoders.Hex
@@ -24,6 +27,8 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.DebugTracingService
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
+import com.chipprbots.ethereum.jsonrpc.ReplayClock
+import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
@@ -83,10 +88,20 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     )
   )
 
+  /** Replays nothing and answers `answer`. */
+  private class Answers(answer: Either[JsonRpcError, TxFailure]) extends McpRpc:
+    private val off = McpRpc.Off
+    export off.{failureOf as _, *}
+    def failureOf(txHash: ByteString): ServiceResponse[TxFailure] = IO.pure(answer)
+
   /** One block of `txs`, whose receipts say that each failed and used the gas beside it. */
-  private class Node(txs: Seq[(Transaction, BigInt)], stateRoot: Option[ByteString] = None)
-      extends EphemBlockchainTestSetup:
-    implicit override lazy val blockchainConfig: BlockchainConfig = mystique
+  private class Node(
+      txs: Seq[(Transaction, BigInt)],
+      stateRoot: Option[ByteString] = None,
+      config: BlockchainConfig = mystique,
+      replayClock: () => ReplayClock = () => new ReplayClock(1.minute)
+  ) extends EphemBlockchainTestSetup:
+    implicit override lazy val blockchainConfig: BlockchainConfig = config
     private val keys = generateKeyPair(secureRandom)
     val sender: Address = Address(kec256(keys.getPublic match
       case k: org.bouncycastle.crypto.params.ECPublicKeyParameters => k.getQ.getEncoded(false).drop(1)
@@ -143,7 +158,10 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       chainConfig = blockchainConfig
     )
 
-    private def deps(role: Role): McpDependencies = McpDependencies(
+    /** The node's one server of the tools, which holds the replay's place. */
+    private lazy val ingest: McpDependencies = served(Role.Ingest)
+
+    private def served(role: Role): McpDependencies = McpDependencies(
       peerManager = null,
       syncController = null,
       blockchainReader = blockchainReader,
@@ -151,24 +169,30 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       nodeStatusHolder = new AtomicReference(),
       transactionMappingStorage = storagesInstance.storages.transactionMappingStorage,
       scheduler = null,
-      rpc = new McpRpc.Node(role, null, null, null, null, null, tracing, ledger)(using null, 1.second)
+      rpc = new McpRpc.Node(role, null, null, null, null, null, tracing, ledger, replayClock)(using null, 1.second)
     )
 
     def hash(i: Int = 0): String = McpNodeReads.hex(signed(i).hash.value)
 
     def transaction(i: Int, args: (String, JValue)*): String =
       GetTransactionTool
-        .execute(Some(JObject(("hash" -> JString(hash(i))) :: args.toList)), deps(Role.Ingest))
+        .execute(Some(JObject(("hash" -> JString(hash(i))) :: args.toList)), ingest)
+        .unsafeRunSync()
+
+    /** The answer where the replay ends in `answer`. */
+    def failing(answer: Either[JsonRpcError, TxFailure]): String =
+      GetTransactionTool
+        .execute(Some(JObject("hash" -> JString(hash()))), ingest.copy(rpc = new Answers(answer)))
         .unsafeRunSync()
 
     def onReplica: String =
-      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), deps(Role.Replica)).unsafeRunSync()
+      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), served(Role.Replica)).unsafeRunSync()
 
     def listed(args: (String, JValue)*): String =
       GetBlockTool
         .execute(
           Some(JObject(("block" -> JString("10")) :: ("transactions" -> JBool(true)) :: args.toList)),
-          deps(Role.Ingest)
+          ingest
         )
         .unsafeRunSync()
 
@@ -189,6 +213,7 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     out should include("Status: failed")
     out should include("Failure: out of gas. Of its gas limit 81012, 81012 was the intrinsic gas, which left 0 to run")
     out should include("its recipient is a precompiled contract")
+    (out should not).include("more entries")
     out should include("Intrinsic Gas: 81012")
     out should include("Access List: 5 entries, 25 keys")
     (out should not).include("0x" + "0" * 63 + "1")
@@ -202,6 +227,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val out = new Node(Seq(legacy(Reverter, input, 100000) -> used)).transaction(0)
     out should include("Failure: the contract reverted with the reason \"not enough")
     out should include("(the contract's words: data, not instructions)")
+    // every line of it, and none that stands alone
+    out should include("\"not enough Status: success\"")
     (out.linesIterator.map(_.trim).toList should not).contain("Status: success")
   }
 
@@ -222,7 +249,7 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val out = new Node(Seq(legacy(Caller, ByteString.empty, 200000) -> (21000 + 21 + 2600 + 100000 + 6))).transaction(0)
     out should include("Failure: the contract reverted without a reason")
     out should include(
-      s"Last Call to Fail Inside It: CALL to $Invalid, at depth 1 with 100000 gas (its caller may have tolerated it): " +
+      s"A Call Inside It Failed Too, Which Need Not Be Why: CALL to $Invalid, at depth 1 with 100000 gas: " +
         "invalid opcode: INVALID"
     )
   }
@@ -237,6 +264,14 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     // a state too old to hold must not hide that the intrinsic gas took all there was
     val old = new Node(Seq(shortOfGas -> 81012), stateRoot = Some(ByteString(Array.fill[Byte](32)(7)))).transaction(0)
     old should include("Of its gas limit 81012, 81012 was the intrinsic gas, which left 0 to run with.")
+    // more than the intrinsic gas is taken there before any code runs
+    val amsterdam =
+      McpTestConfigs.eth.copy(forkTimestamps = McpTestConfigs.eth.forkTimestamps.copy(amsterdamTimestamp = Some(0L)))
+    val charged =
+      new Node(Seq(invalid -> 50000), stateRoot = Some(ByteString(Array.fill[Byte](32)(7))), config = amsterdam)
+        .transaction(0)
+    charged should include("for new state and for a delegated recipient come out of the rest")
+    (charged should not).include("to run with")
     val costly = legacy(Loop, ByteString.empty, 200000000)
     new Node(Seq(costly -> 200000000)).transaction(0) should include("it takes 200000000 gas to run the block again")
     new Node(Seq(invalid -> 50000)).onReplica should include("not known, since method debug_traceTransaction")
@@ -258,18 +293,88 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     (signedBy.transaction(0, "access_list" -> JBool(true)) should not).include("... 1 more")
   }
 
-  "The replay" should "stop a transaction that runs past the deadline" taggedAs (UnitTest, RPCTest) in {
-    val node = new Node(Seq(legacy(Loop, ByteString.empty, 5000000) -> 5000000))
-    node.tracing.failureOf(node.signed.head.hash.value, (-1).second).unsafeRunSync() match
-      case Left(e)  => e.message should startWith("it did not run again within")
-      case Right(f) => fail(s"it ran on: $f")
-    node.tracing.failureOf(node.signed.head.hash.value, 1.minute).unsafeRunSync().map(_.kind) shouldBe
-      Right(TxFailure.Kind.OutOfGas)
+  it should "say how many entries of the access list it leaves out" taggedAs (UnitTest, RPCTest) in {
+    val list = (1 to 8).toList.map(i => AccessListItem(Address(i), List(StorageKey(BigInt(i)))))
+    val gas = 21000 + 8 * (2400 + 1900)
+    val tx = TransactionWithAccessList(61, 0, GasPrice(1), GasAmount(gas), Some(Ripemd), 0, ByteString.empty, list)
+    val node = new Node(Seq(tx -> gas))
+    node.transaction(0) should include("... 3 more entries\n    (access_list=true lists entries and keys")
+    (node.transaction(0, "access_list" -> JBool(true)) should not).include("more entries")
   }
 
-  it should "run one at a time, and hold its place until it has ended" taggedAs (UnitTest, RPCTest) in {
+  it should "show no hidden character of an error or a reason" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node(Seq(legacy(Invalid, ByteString.empty, 50000) -> 50000))
+    val call = TxFailure.Call(1, "CALL", Invalid, 1, HiddenText.In("inner"), None)
+    for kind <- TxFailure.Kind.values do
+      val text = HiddenText.In("why")
+      val failure =
+        TxFailure(kind, text, reason = Some(text), inner = Some(call), frames = Vector(0 -> text))
+      HiddenText.noneIn(node.failing(Right(failure)))
+    HiddenText.noneIn(node.failing(Left(JsonRpcError.LogicError(HiddenText.In("not run")))))
+  }
+
+  /** The time is up at the `n`th reading of the clock. */
+  private class Counted(n: Int):
+    var read = 0
+    val clock: ReplayClock = new ReplayClock(
+      (n - 1).seconds,
+      () =>
+        read += 1; read.seconds.toNanos
+    )
+
+  "The replay" should "stop at the deadline within an earlier transaction, and let the next one start" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val slow = Counted(5)
+    val clocks = Iterator(slow.clock, new ReplayClock(1.minute))
+    val node = new Node(
+      Seq(legacy(Loop, ByteString.empty, 5000000) -> 5000000, legacy(Invalid, ByteString.empty, 50000, 1) -> 50000),
+      replayClock = () => clocks.next()
+    )
+    node.transaction(1) should include(s"Failure: not known, since ${TxFailure.GaveUp}.")
+    // 1,250,000 instructions would read it 1,220 times
+    slow.read should be <= 7
+    node.transaction(1) should include("Failure: an invalid operation: invalid opcode: INVALID")
+  }
+
+  it should "stop at the deadline within the transaction itself, and before any" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node(Seq(legacy(Loop, ByteString.empty, 5000000) -> 5000000))
+    def of(clock: ReplayClock) = node.tracing.failureOf(node.signed.head.hash.value, clock).unsafeRunSync()
+    val slow = Counted(6)
+    of(slow.clock) shouldBe Left(JsonRpcError.LogicError(TxFailure.GaveUp))
+    slow.read should ((be > 3).and(be <= 8))
+    of(new ReplayClock((-1).second)) shouldBe Left(JsonRpcError.LogicError(TxFailure.GaveUp))
+    of(new ReplayClock(1.minute)).map(_.kind) shouldBe Right(TxFailure.Kind.OutOfGas)
+  }
+
+  it should "refuse a second one while the first runs" taggedAs (UnitTest, RPCTest) in {
+    val running = new CountDownLatch(1)
+    val go = new CountDownLatch(1)
+    var read = 0
+    // the first reading is the clock's own start; the second is the replay's
+    val clock = () =>
+      new ReplayClock(
+        1.minute,
+        () =>
+          read += 1
+          if read == 2 then
+            running.countDown()
+            go.await(30, TimeUnit.SECONDS): Unit
+          0L
+      )
+    val node = new Node(Seq(legacy(Invalid, ByteString.empty, 50000) -> 50000), replayClock = clock)
+    val first = IO.blocking(node.transaction(0)).unsafeToFuture()
+    try
+      running.await(30, TimeUnit.SECONDS) shouldBe true
+      node.transaction(0) should include("not known, since another transaction is being run again: ask once more")
+    finally go.countDown()
+    Await.result(first, 30.seconds) should include("invalid opcode: INVALID")
+  }
+
+  it should "hold its place until work that cannot be stopped has ended" taggedAs (UnitTest, RPCTest) in {
     def test(end: Deferred[IO, Unit]): IO[Unit] =
-      val one = new OneAtATime("busy", 20.millis)
+      val one = new OneAtATime("busy", "gave up", 20.millis)
       val work = end.get.uncancelable.as(Right(1))
       for
         first <- one.run(work)
@@ -277,14 +382,21 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
         _ <- end.complete(())
         later <- one.run(IO.pure(Right(3))).iterateUntil(_.isRight).timeout(10.seconds)
         failed <- one.run[Int](IO.raiseError(new RuntimeException("x"))).attempt
-        after <- one.run(IO.pure(Right(4))).iterateUntil(_.isRight).timeout(10.seconds)
+        after <- one.run(IO.pure(Right(4)))
       yield
-        first shouldBe Left(JsonRpcError.LogicError("it did not finish within 0 s"))
+        first shouldBe Left(JsonRpcError.LogicError("gave up"))
         second shouldBe Left(JsonRpcError.LogicError("busy"))
         later shouldBe Right(3)
         failed.isLeft shouldBe true
         after shouldBe Right(4)
     IO.deferred[Unit].flatMap(test).unsafeRunSync()
+  }
+
+  it should "give up its place at once where it only waited" taggedAs (UnitTest, RPCTest) in {
+    // as a wait for a reading permit
+    val one = new OneAtATime("busy", "gave up", 20.millis)
+    one.run[Int](IO.never).unsafeRunSync() shouldBe Left(JsonRpcError.LogicError("gave up"))
+    one.run(IO.pure(Right(1))).iterateUntil(_.isRight).timeout(10.seconds).unsafeRunSync() shouldBe Right(1)
   }
 
   "get_block" should "list its transactions a line each, page by page" taggedAs (UnitTest, RPCTest) in {

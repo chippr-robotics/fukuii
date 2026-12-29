@@ -451,7 +451,8 @@ object GetTransactionTool:
     "input" -> Schema.prop("boolean", s"Show the whole input, up to ${McpTxText.MaxInput} bytes (default false)"),
     "access_list" -> Schema.prop(
       "boolean",
-      s"List the access list's keys, up to ${McpTxText.MaxKeys}, and every authorization (default false)"
+      s"List the access list's entries and keys, up to ${McpTxText.MaxLines} lines, and up to " +
+        s"${McpTxText.MaxAuthorizations} authorizations (default false)"
     )
   )
 
