@@ -69,8 +69,13 @@ object RegularSyncMetrics extends MetricsContainer:
   final private val ImportLockWaitSeconds = new AtomicDouble(0d)
   metrics.registry.gauge("regularsync.import.lock.wait.seconds.gauge", ImportLockWaitSeconds)
 
-  /** The last import that put blocks on the chain: how many, and how long the consensus call took. */
-  final case class LastImport(blocks: Int, nanos: Long)
+  /** The last import that put blocks on the chain: how many, how long the consensus call took, and the gas they used.
+    */
+  final case class LastImport(blocks: Int, nanos: Long, gas: Option[BigInt] = None)
+
+  /** How many imports [[recentImports]] holds. */
+  final val RecentImportsKept = 50
+  final private val recentImportsRef = new AtomicReference[Vector[LastImport]](Vector.empty)
 
   // Spec 027 (C-7): the last import's duration, timed in BlockImporter around the consensus call (not in ConsensusImpl),
   // for the TUI's Sync view and for /metrics. 0 until the first import.
@@ -101,14 +106,22 @@ object RegularSyncMetrics extends MetricsContainer:
     )
     .register(metrics.registry)
 
-  /** Called by BlockImporter after a consensus call that imported `blocks` blocks, taking `nanos`. */
-  def recordLastImport(blocks: Int, nanos: Long): Unit = lastImportRef.set(Some(LastImport(blocks, nanos)))
+  /** Called by BlockImporter after a consensus call that imported `blocks` blocks, which used `gas`, taking `nanos`. */
+  def recordLastImport(blocks: Int, nanos: Long, gas: Option[BigInt] = None): Unit =
+    val last = LastImport(blocks, nanos, gas)
+    lastImportRef.set(Some(last))
+    recentImportsRef.updateAndGet(kept => (kept :+ last).takeRight(RecentImportsKept)): Unit
 
   /** The last import BlockImporter timed, if any. Safe to read from any thread. */
   def lastImport: Option[LastImport] = lastImportRef.get()
 
   /** Back to "no import yet": for tests, which share this process-wide value. */
-  private[ethereum] def clearLastImport(): Unit = lastImportRef.set(None)
+  private[ethereum] def clearLastImport(): Unit =
+    lastImportRef.set(None)
+    recentImportsRef.set(Vector.empty)
+
+  /** The last imports BlockImporter timed, oldest first. Safe to read from any thread. */
+  def recentImports: Vector[LastImport] = recentImportsRef.get()
 
   def recordMinedBlockPropagationTimer(nanos: Long): Unit = MinedBlockPropagationTimer.record(nanos, NANOSECONDS)
   def recordImportNewBlockPropagationTimer(nanos: Long): Unit = NewBlockPropagationTimer.record(nanos, NANOSECONDS)
