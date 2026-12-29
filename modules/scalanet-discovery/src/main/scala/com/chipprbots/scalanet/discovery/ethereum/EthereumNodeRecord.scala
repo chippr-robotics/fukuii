@@ -115,9 +115,8 @@ object EthereumNodeRecord:
       // canonical-RLP, falls back to default 0, then `Node.UDP() <= 1024` triggers
       // `errLowPort` which makes geth/besu drop fukuii's NODES responses.
       // Closes #1221).
-      tcpKey -> encodePort(node.address.tcpPort),
       udpKey -> encodePort(node.address.udpPort)
-    )
+    ) ++ node.address.tcpPort.map(port => tcpKey -> encodePort(port))
 
     // Make sure a custom attribute doesn't overwrite a pre-defined one.
     val attrs = standardAttrs ++ customAttrs.filterNot(kv => Keys.Predefined(kv._1))

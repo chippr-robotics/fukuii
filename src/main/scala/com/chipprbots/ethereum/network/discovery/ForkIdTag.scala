@@ -12,6 +12,7 @@ import scodec.bits.ByteVector
 
 import com.chipprbots.ethereum.forkid.ForkId
 import com.chipprbots.ethereum.forkid.ForkId.*
+import com.chipprbots.ethereum.forkid.ForkIdValidationResult
 import com.chipprbots.ethereum.forkid.ForkIdValidationResult.Connect
 import com.chipprbots.ethereum.forkid.ForkIdValidator
 import com.chipprbots.ethereum.rlp.*
@@ -38,6 +39,9 @@ class ForkIdTag(
 
   private val ethKey: ByteVector = EthereumNodeRecord.Keys.key("eth")
 
+  private val rule =
+    new EthEntryRule(genesisHash, genesisTimestamp, blockchainConfig, currentBestBlock, currentBestBlockTimestamp)
+
   override def toAttr: Option[(ByteVector, ByteVector)] =
     // Must use the (head, headTimestamp) overload, not the 1-arg `create(head)` convenience (which fixes
     // headTimestamp at 0). A timestamp-fork chain advertised with headTimestamp=0 emits the pre-genesis-era
@@ -50,24 +54,44 @@ class ForkIdTag(
       )
     Some(ethKey -> ForkIdTag.encodeEthEntry(forkId))
 
-  override def toFilter: KeyValueTag.EnrFilter = enr =>
-    enr.content.attrs.get(ethKey) match
-      case None => Right(()) // no eth key — pre-EIP-2124 node, accept optimistically
-      case Some(ethBytes) =>
-        Try(ForkIdTag.decodeEthEntry(ethBytes.toArray)).toEither.left
-          .map(e => s"ENR eth key: cannot decode ForkId: ${e.getMessage}") match
-          case Left(err) => Left(err)
-          case Right(remoteForkId) =>
-            import ForkIdValidator.syncIoLogger
-            ForkIdValidator
-              .validatePeer[SyncIO](genesisHash(), genesisTimestamp(), blockchainConfig)(
-                currentBestBlock(),
-                currentBestBlockTimestamp(),
-                remoteForkId
-              )
-              .unsafeRunSync() match
-              case Connect => Right(())
-              case other   => Left(s"ENR fork ID incompatible ($other): $remoteForkId")
+  override def toFilter: KeyValueTag.EnrFilter = enr => rule.check(enr.content.attrs.get(ethKey).map(_.toArray))
+
+/** Whether a node's record is of a chain and fork we can sync with, going by its `eth` entry. One rule for all records,
+  * from discv4 and from DNS:
+  *
+  *   - no `eth` entry: accepted, the node may be older than EIP-2124 and the ETH Status decides;
+  *   - an entry that cannot be decoded: rejected, as in go-ethereum's node filter;
+  *   - else what [[ForkIdValidator]] says of the fork id.
+  */
+class EthEntryRule(
+    genesisHash: () => ByteString,
+    genesisTimestamp: () => Long,
+    blockchainConfig: BlockchainConfig,
+    currentBestBlock: () => BigInt,
+    currentBestBlockTimestamp: () => Long
+):
+  def accepts(remoteForkId: ForkId): Boolean = validate(remoteForkId) == Connect
+
+  /** `Left` says why the record is rejected. */
+  def check(ethEntry: Option[Array[Byte]]): Either[String, Unit] = ethEntry match
+    case None => Right(())
+    case Some(bytes) =>
+      for
+        remoteForkId <- Try(ForkIdTag.decodeEthEntry(bytes)).toEither.left
+          .map(e => s"ENR eth key: cannot decode ForkId: ${e.getMessage}")
+        result = validate(remoteForkId)
+        _ <- Either.cond(result == Connect, (), s"ENR fork ID incompatible ($result): $remoteForkId")
+      yield ()
+
+  private def validate(remoteForkId: ForkId): ForkIdValidationResult =
+    import ForkIdValidator.syncIoLogger
+    ForkIdValidator
+      .validatePeer[SyncIO](genesisHash(), genesisTimestamp(), blockchainConfig)(
+        currentBestBlock(),
+        currentBestBlockTimestamp(),
+        remoteForkId
+      )
+      .unsafeRunSync()
 
 object ForkIdTag:
 

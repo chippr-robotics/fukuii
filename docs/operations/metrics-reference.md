@@ -203,6 +203,18 @@ raise `block-cache-size` cautiously.
 | `app_network_peers_pending_gauge` | gauge | Connections in progress (not yet handshaked), from the peer manager's periodic stats. | Node Health: Peers |
 | `app_network_tried_peers_gauge` | gauge | Distinct discovered nodes this process has attempted to connect to. | — |
 | `app_network_discovery_foundPeers_gauge` | gauge | Nodes currently known to discovery (DHT + DNS). | Node Health: Peers |
+| `app_network_discovery_bootnodes` | gauge | Bootstrap and known nodes that discovery enrols with (label `protocol`, as on every row below). | — |
+| `app_network_discovery_bootnodes_answered` | gauge | Those of them that answered. 0 a minute after the start means that discovery has nobody to ask. | — |
+| `app_network_discovery_nodes` | gauge | Nodes with a valid record. | — |
+| `app_network_discovery_nodes_live` | gauge | Those of them that answered recently. | — |
+| `app_network_discovery_nodes_eth` | gauge | Those of them whose record names a compatible chain. | — |
+| `app_network_discovery_nodes_discovery_only` | gauge | Those of them without a TCP port: used for lookups, never dialled. | — |
+| `app_network_discovery_lookups_total` | counter | Lookups finished. | — |
+| `app_network_discovery_found_total` | counter | Nodes that lookups turned up and that answered; a node can count again in a later lookup. | — |
+| `app_network_discovery_rejected_total` | counter | Node records not used, or not in full, by `reason`: `no-tcp` (kept for lookups only), `no-eth`, `fork-id`, `signature`, `address`, `limit` (too many nodes from one network). | — |
+| `app_network_discovery_challenges_sent_total` | counter | discv5 challenges sent, repeats included. | — |
+| `app_network_discovery_handshakes_finished_total` | counter | discv5 handshakes that ended in a session. | — |
+| `app_network_discovery_dropped_total` | counter | discv5 packets dropped, by `reason`: over a limit (`challenge-limit`, `handshake-limit`, `request-limit`), `no-challenge`, `record`, `signature`, `undecryptable`, `unexpected-challenge`, `malformed`. | — |
 | `app_network_peers_blacklisted_gauge` | gauge | Current blacklist size (live entries in the blacklist cache). | Node Health: Peers; SNAP Sync: Peer Pool Health |
 | `app_network_peers_blacklisted_fastSyncGroup_counter_total` | counter | Blacklist events for bad chain-download responses (headers, bodies, receipts), from the SNAP chain downloader and the branch resolver. The name is left over from fast sync, which was removed. | — |
 | `app_network_peers_blacklisted_regularSyncGroup_counter_total` | counter | Blacklist events attributed to regular-sync reasons. | Node Health: Errors |

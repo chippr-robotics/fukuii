@@ -159,8 +159,8 @@ class RLPCodecsSpec extends AnyFlatSpec with Matchers:
 
       override val e: RLPEncodeable = RLPList(
         p.version,
-        RLPList(p.from.ip, p.from.udpPort, p.from.tcpPort),
-        RLPList(p.to.ip, p.to.udpPort, p.to.tcpPort),
+        RLPList(p.from.ip, p.from.udpPort, p.from.wireTcpPort),
+        RLPList(p.to.ip, p.to.udpPort, p.to.wireTcpPort),
         p.expiration,
         p.enrSeq.get
       )
@@ -177,7 +177,7 @@ class RLPCodecsSpec extends AnyFlatSpec with Matchers:
         RLPList(
           p.to.ip,
           p.to.udpPort,
-          p.to.tcpPort
+          p.to.wireTcpPort
         ),
         p.pingHash,
         p.expiration,
@@ -203,8 +203,8 @@ class RLPCodecsSpec extends AnyFlatSpec with Matchers:
 
       override val e: RLPEncodeable = RLPList(
         RLPList(
-          RLPList(p.nodes(0).address.ip, p.nodes(0).address.udpPort, p.nodes(0).address.tcpPort, p.nodes(0).id),
-          RLPList(p.nodes(1).address.ip, p.nodes(1).address.udpPort, p.nodes(1).address.tcpPort, p.nodes(1).id)
+          RLPList(p.nodes(0).address.ip, p.nodes(0).address.udpPort, p.nodes(0).address.wireTcpPort, p.nodes(0).id),
+          RLPList(p.nodes(1).address.ip, p.nodes(1).address.udpPort, p.nodes(1).address.wireTcpPort, p.nodes(1).id)
         ),
         p.expiration
       )
