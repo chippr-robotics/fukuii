@@ -47,46 +47,15 @@ env:
 #   create-release       collects both, writes SHA256SUMS.txt, creates the draft and publishes it
 # A failure in any of the first three stops the release before anything is public.
 jobs:
-  # fukuii's native library for every supported platform (B-872, B-1069), the matrix of native-crypto.yml. sbt puts what
-  # is in native/crypto/dist into the jar.
+  # fukuii's native library for every supported platform (B-872, B-1069). sbt puts what is in native/crypto/dist into the
+  # jar.
   native-crypto:
     if: ${{ !inputs.images_only }}
-    name: Native library (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
     permissions:
       contents: read
-    strategy:
-      matrix:
-        include:
-          - { platform: linux-x86_64, runner: ubuntu-22.04, file: libfukuii_crypto.so }
-          - { platform: linux-aarch64, runner: ubuntu-22.04-arm, file: libfukuii_crypto.so }
-          - { platform: macos-x86_64, runner: macos-15-intel, file: libfukuii_crypto.dylib }
-          - { platform: macos-aarch64, runner: macos-15, file: libfukuii_crypto.dylib }
-          - { platform: windows-x86_64, runner: windows-2025, file: fukuii_crypto.dll }
-    defaults:
-      run:
-        shell: bash
-        working-directory: native/crypto
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: v${{ inputs.version }}
-          persist-credentials: false
-
-      - name: Test and build
-        run: |
-          cargo test --release --locked
-          cargo build --release --locked
-
-      - name: Upload the library
-        uses: actions/upload-artifact@v7
-        with:
-          name: native-crypto-${{ matrix.platform }}
-          path: native/crypto/target/release/${{ matrix.file }}
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/native-crypto.yml
+    with:
+      ref: v${{ inputs.version }}
 
   build-distribution:
     if: ${{ !inputs.images_only }}

@@ -472,7 +472,7 @@ gates:
       shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
   # fukuii's native library on every platform a release carries it for. Path-filtered, so it cannot be required; the
-  # release workflow runs the same matrix and stops without all five.
+  # release workflow calls it and stops without all five.
   - id: native-crypto-linux-x86_64
     workflow: native-crypto.yml
     context: linux-x86_64
@@ -505,9 +505,10 @@ gates:
     issue: 2574
     promote_by: 2027-02-28
     covers: >-
-      The Rust tests and a release build of native/crypto (BN254 on arkworks,
-      signature recovery on libsecp256k1; B-872, B-1069) on macos-x86_64. Runs on pull
-      requests that touch the library or the release workflow.
+      A release build of native/crypto for macos-x86_64, cross-built on Linux, with checks of
+      its exports, linked libraries and signature. The Rust tests run on a Mac only when
+      native-crypto.yml is started by hand (GitHub gives no reliable macOS runner). Runs on
+      pull requests that touch the library or the release workflow.
 
   - id: native-crypto-macos-aarch64
     workflow: native-crypto.yml
@@ -517,9 +518,10 @@ gates:
     issue: 2574
     promote_by: 2027-02-28
     covers: >-
-      The Rust tests and a release build of native/crypto (BN254 on arkworks,
-      signature recovery on libsecp256k1; B-872, B-1069) on macos-aarch64. Runs on pull
-      requests that touch the library or the release workflow.
+      A release build of native/crypto for macos-aarch64, cross-built on Linux, with checks of
+      its exports, linked libraries and signature. The Rust tests run on a Mac only when
+      native-crypto.yml is started by hand (GitHub gives no reliable macOS runner). Runs on
+      pull requests that touch the library or the release workflow.
 
   - id: native-crypto-windows-x86_64
     workflow: native-crypto.yml

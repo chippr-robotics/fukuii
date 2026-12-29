@@ -1,7 +1,11 @@
 name: Native crypto library
 
-# fukuii's native library (native/crypto), built and tested on every platform fukuii supports. A pull request that touches
-# it proves all five; release.yml has the same matrix and puts the results into the jar.
+# fukuii's native library (native/crypto) for every platform fukuii supports. A pull request that touches it builds all
+# five; release.yml calls this workflow and puts the results into the jar.
+#
+# The macOS libraries are cross-built on Linux: on 2026-12-29 GitHub gave this repository no macOS runner in six tries,
+# and a release must not wait for one. Their tests therefore do not run here. The `macos-test` job runs them on a real
+# Mac when it is started by hand.
 on:
   pull_request:
     paths:
@@ -9,13 +13,19 @@ on:
       - '.github/workflows/native-crypto.yml'
       - '.github/workflows/release.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit or tag to build
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
   group: native-crypto-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -29,8 +39,8 @@ jobs:
         include:
           - { platform: linux-x86_64, runner: ubuntu-22.04, file: libfukuii_crypto.so }
           - { platform: linux-aarch64, runner: ubuntu-22.04-arm, file: libfukuii_crypto.so }
-          - { platform: macos-x86_64, runner: macos-15-intel, file: libfukuii_crypto.dylib }
-          - { platform: macos-aarch64, runner: macos-15, file: libfukuii_crypto.dylib }
+          - { platform: macos-x86_64, runner: ubuntu-24.04, file: libfukuii_crypto.dylib, cross: x86_64-apple-darwin }
+          - { platform: macos-aarch64, runner: ubuntu-24.04, file: libfukuii_crypto.dylib, cross: aarch64-apple-darwin }
           - { platform: windows-x86_64, runner: windows-2025, file: fukuii_crypto.dll }
     defaults:
       run:
@@ -39,16 +49,53 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
-      - name: Test
-        run: cargo test --release --locked
-
-      - name: Build
+      - name: Test and build
+        if: ${{ !matrix.cross }}
         run: |
+          cargo test --release --locked
           cargo build --release --locked
           mkdir -p "dist/${{ matrix.platform }}"
           cp "target/release/${{ matrix.file }}" "dist/${{ matrix.platform }}/"
-          ls -l "dist/${{ matrix.platform }}"
+
+      - name: Cross-build
+        if: ${{ matrix.cross }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          cat > "$RUNNER_TEMP/zig.txt" <<'EOF'
+          cargo-zigbuild==0.25.1 --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d
+          ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54
+          EOF
+          "$RUNNER_TEMP/zig/bin/pip" install --disable-pip-version-check --only-binary :all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
+          rustup target add "${{ matrix.cross }}"
+          rustup component add llvm-tools
+          PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --release --locked --target "${{ matrix.cross }}"
+          mkdir -p "dist/${{ matrix.platform }}"
+          cp "target/${{ matrix.cross }}/release/${{ matrix.file }}" "dist/${{ matrix.platform }}/"
+
+      # What can be checked without a Mac: the right kind of file, every function the JVM looks up, nothing linked but
+      # the system library, and on Apple silicon the signature without which macOS refuses to load it.
+      - name: Check the cross-built library
+        if: ${{ matrix.cross }}
+        run: |
+          lib="dist/${{ matrix.platform }}/${{ matrix.file }}"
+          tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          file "$lib" | tee kind.txt
+          arch=${{ matrix.platform == 'macos-aarch64' && 'arm64' || 'x86_64' }}
+          grep -Eq "Mach-O 64-bit.*$arch.*(dynamically linked )?shared library|Mach-O 64-bit $arch dynamically linked" kind.txt
+          "$tools/llvm-nm" --defined-only --extern-only "$lib" > symbols.txt
+          for f in $(grep -A1 no_mangle src/lib.rs | grep -oE 'fn fukuii_[a-z0-9_]+' | cut -d' ' -f2); do
+            grep -q " T _$f$" symbols.txt || { echo "::error::$lib does not export $f"; exit 1; }
+            echo "exports $f"
+          done
+          "$tools/llvm-objdump" --macho --dylibs-used "$lib" | tail -n +2 | tee linked.txt
+          if grep -vE '/usr/lib/libSystem|libfukuii_crypto|^$' linked.txt; then echo "::error::unexpected library"; exit 1; fi
+          "$tools/llvm-objdump" --macho --private-headers "$lib" > headers.txt
+          grep -A3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' headers.txt
+          [ "$arch" = x86_64 ] || grep -q LC_CODE_SIGNATURE headers.txt
 
       - name: Upload the library
         uses: actions/upload-artifact@v7
@@ -57,3 +104,23 @@ jobs:
           path: native/crypto/dist/${{ matrix.platform }}/${{ matrix.file }}
           if-no-files-found: error
           retention-days: 7
+
+  # Started by hand only: with no Mac free the job never starts, and it would block a pull request or a release.
+  macos-test:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    name: Test on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Test
+        working-directory: native/crypto
+        run: cargo test --release --locked
