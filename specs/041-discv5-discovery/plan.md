@@ -23,7 +23,8 @@ the filter "has a TCP port and a compatible fork id" applied.
 | Part | Answer | Why |
 |---|---|---|
 | `Packet`, `Session` (crypto), `Payload`, `V5RLPCodecs` | **Keep**, small repairs | Ran correctly against the published vectors: ping, WHOAREYOU and both handshake packets, ECDH, key derivation, id signature, AES-GCM (**T**) |
-| `Discv5SyncResponder`, `SessionCache`, `ChallengeCache` | **Repair in place** | Passes hive 11 of 11, but handles only a peer that is new to it (D3, D4) |
+| `Discv5SyncResponder` | **Repair in place** | Passes hive 11 of 11, but handles only a peer that is new to it (D3, D4) |
+| `SessionCache`, `ChallengeCache` | **Replace** by one `SessionStore` | Two small maps without real bounds |
 | `BystanderEnrTable` | **Replace** by a real table | A flat map of records it was sent; FR-006 forbids that |
 | `v5.DiscoveryNetwork`, `v5.DiscoveryService`, `v5.DiscoveryConfig` | **Rewrite** | See below |
 | `V5DemuxResponder` | **Replace** | Copies raw packets to a second decoder and blocks the netty thread when it does (`V5DemuxResponder.scala:53`, **V**) |
@@ -71,9 +72,34 @@ sizes. All **V**:
    `udp6` but no `ip6`, the v4 address gets the v6 port (**T**). 69 of the 910 records carry both addresses.
    Fixed in slice 1.
 4. **fukuii has two records for one node id.** The v4 service and the v5 responder (`DiscoveryServiceBuilder.scala:138-155`)
-   each build and number their own (**V**). Peers see a conflict. One record from slice 4 (D7).
+   each build and number their own (**V**). Peers that use both protocols would see a conflict (**I**). One record from slice 4 (D7).
 5. **An unknown address is advertised as if known.** The last fallback is `InetAddress.getLocalHost`
    (`DiscoveryServiceBuilder.scala:238-273`, **V**). The specification says to leave the address out.
+
+## Where the existing code differs
+
+The lookup service is listed above. These are the parts that stay. Paths are short names; `R` is
+`Discv5SyncResponder.scala`, `B` is `DiscoveryServiceBuilder.scala`.
+
+| Where | Difference | Basis | Slice |
+|---|---|---|---|
+| `R:326-332` | an unreadable packet under a held session gets no challenge, so a restarted peer stays out | T | S2 |
+| `R:479-481` | a record in a handshake is kept without the checks of D3 | T | S2 |
+| `R:581-588`, `B:383-391` | distances not made distinct, no limit of 16 records | T for `R`, V for `B` | S2 |
+| `R:60-72` | a challenge's age is not checked when it is used; no hard cap | V | S2 |
+| `R:200-202` | one limit for all sources; over it the packet goes on to v4 | T | S2 |
+| `R:460-461`, `R:419`, `R:366` | session stored before the message decrypts; challenge used up by any attempt; record sequence always 0 | V | S2 |
+| `R:293-299` | a challenge to us is dropped | V | S2 |
+| `Session.scala:256-279` | no hard cap, no least-recently-used order, last use never updated | V | S2 |
+| `Packet.scala:181` | nonces are only random; the text recommends a counter part | V | S2 |
+| `Payload.scala`, `V5RLPCodecs.scala` | sequence numbers signed; one distance above 256 refuses the whole message | V | S2 |
+| `R:493-510` | PING-back after a fixed 1 s instead of revalidation | V | S4 |
+| `Node.scala` (`fromEnr`), `v4/DiscoveryService.scala:729-732` | a record without `tcp` is refused, and the peer removed | T, V | S1 |
+| `v4/KBucketsWithSubnetLimits.scala` | LAN addresses count towards the /24 limits | V | S1 |
+| `PeerDiscoveryManager.scala:199-206` | nodes merged by whole value | V | S3 |
+| `ForkIdTag.scala:53-55` (`toFilter`) | no `eth` entry means accept; right for v4, wrong for a shared v5 network | V | S3 |
+| `B:138-155` | a second record for the same node id | V; that peers are confused by it, I | S4 |
+| the discovery thread | a queued challenge answer could miss go-ethereum's 1 s | I; D2 avoids it, T016 measures | S2 |
 
 ## Technical Context
 
@@ -150,8 +176,11 @@ a limit. go-ethereum tries v4 first; the order does not change which packets are
 
 ### D2. Who owns sessions and handshakes
 
-- The netty thread decodes and decrypts each packet once. It is the **only writer** of sessions and challenges, so
-  the two sides cannot race.
+- The netty thread decodes and decrypts each packet once. Only it creates, replaces or
+  removes a session or challenge, so two handshakes cannot interleave.
+- Requests are encrypted on the cats-effect side. They read the session through `SessionStore`, which is thread-safe:
+  a short lock covers the map and its order of use, each session's nonce counter is atomic, and no cryptography runs
+  under the lock. If the session is replaced in between, the peer cannot read the request and sends a challenge.
 - The lookup side has no decoder. To make a request it (1) registers a call under its nonce, with node id, address
   and public key, then (2) sends. If a session exists the packet is encrypted with it; otherwise it carries random
   data. Registration comes first, so an answer cannot overtake it.
@@ -241,11 +270,15 @@ static nodes stay `enode://`.
 One `LocalRecord` for both protocols: one sequence number, one signature per change.
 
 - Contents: `id`, `secp256k1`, `eth`, `tcp`; `ip`/`udp` or `ip6`/`udp6` when known. No `eth2`, no topic entries.
+- The sequence number is the larger of the time in milliseconds and the last one plus 1. v4 starts from the time
+  today (`v4/DiscoveryService.scala:117`, **V**). So it rises over a restart without being stored; a clock set back
+  between two runs is the one case it does not cover.
 - The fork id is refreshed by today's 15 s poll, for block-number and timestamp forks. A change raises the sequence
   number; peers learn it from the next PONG.
 - The address, in order: configured host; the address `ServerActor` detected; the address peers report in PONG, by
   go-ethereum's rule (10 statements in 5 minutes), counted once per /24 outside the LAN.
-- **No known address**: `ip` and `udp` are left out. The node still looks up and dials; others do not list it.
+- **No known address**: `ip` and `udp` are left out. The node should still look up and dial (**I**, T016 tests it
+  against go-ethereum); others do not list it.
   `getLocalHost` is no longer advertised.
 - A private network uses the configured host, as `--nat extip` does in go-ethereum.
 - An address learned from PONG assumes the UDP port in the report, not ours, because a router may change it.
@@ -297,7 +330,7 @@ FR-006 is met by S3's table and S4 switches the responder to it.
 |---|---|
 | Unit and module tests, `formatCheck` | CI. No sbt on the devnet host |
 | hive discv4 and discv5 | the `hive-devp2p` workflow, started by hand on the branch, or a local hive (`docs/testing/hive-local.md`) |
-| go-ethereum interop | `scripts/discv5-interop/`, Docker with a private network, on any host, with a jar built elsewhere. go-ethereum is pinned by digest |
+| go-ethereum interop | `scripts/discv5-interop/`, Docker with a private network, on any host, with a jar built elsewhere. `ethereum/client-go:v1.17.12@sha256:0574f31f…`, full digest in T016 |
 | hegota-devnet-1 | the devnet host, as a second node with its own data directory and ports, not `hd1-el`'s; `hd1-el`, `hd1-cl` and the validator are not touched |
 | Mordor | the Mordor test host, with the previous release beside it for SC-005 |
 
@@ -309,6 +342,13 @@ Rationale: every step from enrolment to answer is wrong or missing; repairs woul
 Chesterton's Fence: written as the outbound half of discv5; only tests construct them
 Alternative considered: wire in and fix one by one; rejected, its second decoder is what makes sessions race
 Recommend: DELETE, in the PRs that add the replacements (S2, S3)
+
+⚠️ DELETION REQUIRED — v5.DiscoveryConfig (93 lines), SessionCache and ChallengeCache (~45 lines), and the
+DiscoveryNetworkSpec and DiscoveryServiceSpec of v5 (446 lines), all rewritten
+Rationale: most settings are read by nothing; the maps have no real bounds; the specs pin the replaced behaviour with a mock key type
+Chesterton's Fence: hive and the responder's spec rely on session reuse and on one challenge per peer; both rules stay
+Alternative considered: extend them; possible for the maps, but one lock over both is simpler than two
+Recommend: DELETE, each in the PR that adds its replacement (S2, S3)
 
 ⚠️ DELETION REQUIRED — V5DemuxResponder (66 lines)
 Rationale: exists to copy raw packets to the second decoder, which goes; blocks the netty thread

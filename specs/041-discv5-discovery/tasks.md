@@ -21,6 +21,7 @@ Paths: `ROOT` = `src/main/scala/com/chipprbots/ethereum/network/discovery/`; `SD
 - [ ] T004 [P] [US1] LAN addresses do not count towards the /24 limits in SD/v4/KBucketsWithSubnetLimits.scala, as in go-ethereum
 - [ ] T005 [P] [US3] `DiscoveryMetrics` and the log lines of plan D9 for v4, with a protocol tag that v5 uses later (FR-009) in ROOT/DiscoveryMetrics.scala and PeerDiscoveryManager.scala; the 60 s warning tested with a manual clock
 - [ ] T006 [US3] Changelog; `formatCheck`; PR; `prism` review
+- [ ] T006a [US1] The acceptance runs below, recorded with date and build: devnet-1, hive discv4, Mordor beside the previous release
 
 **Acceptance**: on devnet-1 as a second node, the log shows both published bootnodes in use and not dropped, or names them in the
 warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers after 10 minutes than the previous release.
@@ -31,7 +32,7 @@ warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers af
 
 - [ ] T007 [P] [US1] The published vectors with real keys: id signature, AES-GCM, and both handshake packets down to the message (FR-011) in SessionSpec and PacketSpec (`Secp256k1SigAlg` lives in the root, so the signature cases go in V5RLPCodecsSpec's tree). `MockSigAlg` leaves the v5 specs
 - [ ] T008 [P] [US1] Wire repairs: `NodeId` as an opaque 32-byte type; unsigned 64-bit sequence numbers; a FINDNODE distance above 256 is skipped, not fatal; comments point to `ethereum/network-specs` and name the version read (FR-011) in SD/v5/Packet.scala, Payload.scala, ROOT/codecs/V5RLPCodecs.scala
-- [ ] T009 [US1] `SessionStore`: 1,024 sessions, least recently used; counter nonces; challenges of 1 s with a hard cap (plan D3) in SD/v5/SessionStore.scala, with a spec on an injected clock
+- [ ] T009 [US1] `SessionStore`: 1,024 sessions, least recently used; atomic counter nonces; challenges of 1 s with a hard cap (plan D2, D3) in SD/v5/SessionStore.scala. Spec on an injected clock, and one with two threads: one replaces sessions, one takes nonces; no nonce repeats under a key, no cap is passed
 - [ ] T010 [US1] The responder on `SessionStore`: challenge for every unreadable packet, repeat an open challenge, checked records in handshakes, session stored after decryption, true record sequence, 16 records and distinct distances per answer (plan D3, D4) in SD/v5/Discv5SyncResponder.scala; Discv5SyncResponderSpec: a peer that restarts recovers in one exchange; each refusal
 - [ ] T011 [US1] Limits per source prefix and in total; over a limit the packet is dropped and counted, never passed to v4 (plan D4, Q4). Spec: a flood from one prefix leaves another served; the state stays within its caps
 - [ ] T012 [US1] hive discv5 11 of 11 and discv4 16 of 16 (SC-004); changelog; PR; `prism` review
@@ -41,7 +42,7 @@ warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers af
 - [ ] T013 [US1] `ActiveCalls`: register before send, one per node, handshake right taken once, match by nonce and source, removed on every exit (plan D2) in SD/v5/ActiveCalls.scala. Spec: late challenge, second challenge, wrong source, cancelled call; `Queue.unsafeBounded` offered from another thread
 - [ ] T014 [US1] The responder answers a challenge to our call on the netty thread and publishes matched answers as typed events (FR-001) in SD/v5/Discv5SyncResponder.scala; `V5DemuxResponder` removed, its spec's cases moved
 - [ ] T015 [US1] `DiscoveryNetwork` rewritten: `ping`, `findNode` (up to 5 packets, checked records), `requestEnr`; 700 ms, restarted per packet in SD/v5/DiscoveryNetwork.scala. Spec: two fukuii endpoints on an in-memory network with real keys, both starting at once; one restarts; packets lost and reordered from a fixed seed
-- [ ] T016 [P] [US1] `scripts/discv5-interop/`: go-ethereum pinned by digest, discv5 only, on a private Docker network; a small driver sends PING and FINDNODE from fukuii's jar
+- [ ] T016 [P] [US1] `scripts/discv5-interop/`: go-ethereum `v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2`, discv5 only, on a private Docker network; the crawler from `alltools-v1.17.12@sha256:9f526045fda8d0623ccdb7da454312d5740673aece19c990d6d7dd1c80240fc1`. A small driver sends PING and FINDNODE from fukuii's jar, once with an address in its record and once without (plan D7); it reports the time to answer a challenge
 - [ ] T017 [US1] Wire both behind the responder in ROOT/DiscoveryServiceBuilder.scala, no lookups yet; changelog; PR; `flow` and `prism` review
 
 **Acceptance**: T016 against real go-ethereum: PING, FINDNODE and record request succeed; after go-ethereum restarts,
@@ -66,7 +67,7 @@ another chain, it does not dial it. hegota-devnet-1, discv5 only, no static node
 
 ## Phase 4: Slice S4 — being found (User Story 2)
 
-- [ ] T027 [US2] `LocalRecord`: one record, one sequence number for v4 and v5; the 15 s fork poll updates it (FR-007, plan D7) in ROOT/LocalRecord.scala; `ForkIdEnrRefreshSpec` over a block-number and a timestamp fork: both protocols serve the same new record
+- [ ] T027 [US2] `LocalRecord`: one record, one sequence number for v4 and v5; sequence number by the rule of plan D7, the 15 s fork poll updates it (FR-007, plan D7) in ROOT/LocalRecord.scala; `ForkIdEnrRefreshSpec` over a block-number and a timestamp fork: both protocols serve the same new record; a restart gives a higher number
 - [ ] T028 [P] [US2] Address votes from PONG: 10 statements in 5 minutes, once per /24 outside the LAN; a change of address; spec on an injected clock in ROOT/AddressVotes.scala
 - [ ] T029 [US2] The order of address sources; no `ip` or `udp` when none is known; `getLocalHost` gone; the separate HTTP lookup replaced by `ServerActor`'s detection in ROOT/DiscoveryServiceBuilder.scala
 - [ ] T030 [US2] FINDNODE answers from live nodes of `NodeTable`, never a private address to a public asker; `BystanderEnrTable` and the PING-back removed (FR-006). Spec: a record only heard of is not served; hive `FindnodeResults` green
