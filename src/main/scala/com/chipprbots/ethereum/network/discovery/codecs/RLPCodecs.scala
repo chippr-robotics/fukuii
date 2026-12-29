@@ -42,6 +42,15 @@ object RLPCodecs extends ContentCodecs with PayloadCodecs:
     )
 
 trait ContentCodecs:
+
+  /** The sequence number of a record is an unsigned 64-bit number; we hold its bits in a `Long`. */
+  private[codecs] def encodeUnsignedLong(value: Long): RLPEncodeable =
+    RLPEncoder.encode(BigInt(java.lang.Long.toUnsignedString(value)))
+
+  private[codecs] def decodeUnsignedLong(value: RLPEncodeable, subject: => String): Long =
+    // Takes at most 8 bytes, and keeps their bits.
+    value.decodeAs[Long](subject)
+
   given inetAddressRLPCodec: RLPCodec[InetAddress] =
     summon[RLPCodec[Array[Byte]]].xmap(InetAddress.getByAddress(_), _.getAddress)
 
@@ -116,7 +125,7 @@ trait ContentCodecs:
             val v: RLPEncodeable = if Predefined(key) then value else rlp.rawDecode(value.toArray)
             k +: v +: kvs
           }
-        seq +: kvs
+        encodeUnsignedLong(seq) +: kvs
       },
       { case RLPList(seq, kvs*) =>
         val attrs = kvs
@@ -132,7 +141,7 @@ trait ContentCodecs:
           .toSeq
 
         EthereumNodeRecord.Content(
-          seq.decodeAs[Long]("seq"),
+          decodeUnsignedLong(seq, "seq"),
           attrs*
         )
       }

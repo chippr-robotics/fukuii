@@ -62,8 +62,7 @@ object ForkBanner:
     BigInt(11155111L) -> "Sepolia",
     BigInt(560048) -> "Hoodi",
     BigInt(17000) -> "Holesky",
-    BigInt(7091047534L) -> "Plataberget",
-    BigInt(655271796) -> "wasp-devnet-0"
+    BigInt(7091047534L) -> "Plataberget"
   )
 
   private val Abbreviations: Map[String, String] = Map("etc" -> "Ethereum Classic", "eth" -> "Ethereum")

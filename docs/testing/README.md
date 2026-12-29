@@ -24,6 +24,7 @@ This directory contains comprehensive testing documentation for the Fukuii Ether
 ### KPI Baseline Documentation
 - **[KPI_BASELINES.md](KPI_BASELINES.md)** - Comprehensive KPI baseline definitions and targets
 - **[PERFORMANCE_BASELINES.md](PERFORMANCE_BASELINES.md)** - Performance benchmark baselines for critical operations
+- **[WASP_DEVNET_0_TEST_PLAN.md](WASP_DEVNET_0_TEST_PLAN.md)** - Transaction test plan for the ETC community's Wasp devnet
 - **[KPI_MONITORING_GUIDE.md](KPI_MONITORING_GUIDE.md)** - Practical guide for monitoring and maintaining KPIs
 
 ### Programmatic KPI Access

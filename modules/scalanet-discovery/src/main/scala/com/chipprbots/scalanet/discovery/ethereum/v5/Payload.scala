@@ -1,12 +1,14 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.security.SecureRandom
-
 import scodec.bits.ByteVector
 
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 
-/** Discovery v5 application-layer messages per discv5-wire.md.
+/** Discovery v5 application-layer messages, per
+  * https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5-wire.md (v5.1, read at 42ceb27d).
+  *
+  * Sequence numbers of records (`enrSeq`) are unsigned 64-bit numbers held in a `Long`: compare them with
+  * `java.lang.Long.compareUnsigned`.
   *
   * The wire form prepends a one-byte message-type discriminator followed by the RLP-encoded fields. The actual RLP
   * codec lives in fukuii main (`com.chipprbots.ethereum.network.discovery.codecs.V5RLPCodecs`) so that scalanet stays
@@ -51,7 +53,9 @@ object Payload:
     )
     val messageType: Byte = MessageType.Pong
 
-  /** FINDNODE — request ENRs at the given log-distances from our ID. */
+  /** FINDNODE — request ENRs at the given log-distances from our ID. The codec leaves out distances above 256, which no
+    * node has.
+    */
   final case class FindNode(requestId: ByteVector, distances: List[Int]) extends Request:
     require(requestId.size <= MaxRequestIdSize.toLong, s"requestId must be ≤ $MaxRequestIdSize bytes")
     require(distances.forall(d => d >= 0 && d <= 256), "distances must be in [0, 256]")
@@ -100,6 +104,4 @@ object Payload:
   /** Generate a random request-id of the given size (1–8 bytes). */
   def randomRequestId(size: Int = MaxRequestIdSize): ByteVector =
     require(size >= 1 && size <= MaxRequestIdSize, s"requestId size must be in [1, $MaxRequestIdSize]")
-    val bytes = Array.ofDim[Byte](size)
-    new SecureRandom().nextBytes(bytes)
-    ByteVector.view(bytes)
+    Session.randomBytes(size)

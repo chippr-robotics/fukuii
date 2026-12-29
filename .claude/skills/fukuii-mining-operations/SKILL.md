@@ -43,7 +43,8 @@ operator's cgminer miners (point-here, restore, restart), use
 
 ## Procedure
 1. **Status** (🟢) — `eth_mining` (bool), `miner_getStatus`, `eth_hashrate`,
-   `eth_coinbase`. MCP `mcp_mining_rpc_summary` gives a one-shot summary.
+   `eth_coinbase`. MCP `mcp_mining_status` answers all of it at once, with the
+   node's share of recent blocks and the DAG of this epoch and the next.
 2. **Confirm readiness** (🟢) — node synced (`eth_syncing == false`) and coinbase
    set to the intended address. Mining while unsynced wastes work.
 3. **Start** (🟡) — `miner_start` (params `[]`). Then re-check `eth_mining == true`

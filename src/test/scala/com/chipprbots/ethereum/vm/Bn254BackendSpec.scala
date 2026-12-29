@@ -133,6 +133,10 @@ class Bn254BackendSpec extends AnyFlatSpec with Matchers:
     val absent = resolve(None, Left("no native build for plan9-mips"))
     (absent.native, absent.warning) shouldBe ((None, None))
     absent.description should include("plan9-mips")
+
+    val broken = resolve(None, Left("the native library did not load: x"))
+    broken.native shouldBe None
+    broken.warning.getOrElse("") should include("did not load")
   }
 
   it should "refuse a library that fails, or is wrong on, its known answers" taggedAs (UnitTest, VMTest) in {

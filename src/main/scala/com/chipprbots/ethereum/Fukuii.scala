@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
+import com.chipprbots.ethereum.jsonrpc.mcp.RecentLogs
 import com.chipprbots.ethereum.nodebuilder.BaseNode
 import com.chipprbots.ethereum.nodebuilder.ChainTool
 import com.chipprbots.ethereum.nodebuilder.NodeStartup
@@ -93,6 +94,10 @@ object Fukuii extends Logger:
     // Placed here — after tmpdir is set, before any log.info() call — so the truncation notice
     // is the first line in each file and nothing from the current process is missed.
     if chainToolCommand.isEmpty then truncateLogs()
+
+    // The WARN and ERROR lines mcp_recent_logs shows (B-1279), from the configuration's own warnings on. After the
+    // Ephemery resolver, whose reload of the logging configuration drops every appender. A chain tool serves nothing.
+    if chainToolCommand.isEmpty then RecentLogs.Node.attachIfServed(Config.config)
 
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
     // The configuration's warnings with it.

@@ -54,7 +54,7 @@ Useful read-only methods for diagnostics (safe, no state change):
 `admin_nodeInfo`, `admin_peers`, `admin_datadir`, `admin_listBlockedIPs`,
 `miner_getStatus`. The in-process **MCP read tools** (`mcp_node_status`,
 `mcp_sync_status`, `mcp_peer_list`, `mcp_blockchain_info`, `mcp_node_info`,
-`mcp_mining_rpc_summary`, …) return the same data in agent-friendly form. On an
+`mcp_mining_status`, `mcp_recent_logs`, `mcp_chain_activity`, …) return the same data in agent-friendly form. On an
 ETC node with stratum enabled, the `stratum_*` MCP tools read the stratum
 service and its managed miners (`fukuii-stratum-operations`); the five
 `stratum_miner_*` write tools are 🟡 and are refused unless

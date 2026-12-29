@@ -91,7 +91,16 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     "list no proof-of-work tool, resource or prompt on an Ethereum chain, and answer none" in {
       val tools = toolNames(onEth)
       tools should contain("mcp_node_status")
-      tools.filter(n => n.startsWith("stratum_") || n.contains("etc_") || n.contains("mining")) shouldBe empty
+      tools.filter(n => n.startsWith("stratum_") || n.contains("etc_")) shouldBe empty
+      // but it answers whether it mines
+      onEth
+        .toolsCall(McpToolsCallRequest("mcp_mining_status", None))
+        .unsafeRunSync()
+        .toOption
+        .get
+        .content
+        .head
+        .text should startWith("Not a mining chain")
       onEth.toolsCall(McpToolsCallRequest("get_etc_emission", None)).unsafeRunSync().left.map(_.code) shouldBe
         Left(-32602)
       onEth
@@ -100,7 +109,7 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         .toOption
         .get
         .resources
-        .map(_.uri) should not contain "fukuii://mining/rpc"
+        .map(_.uri) should not contain "fukuii://mining/status"
       onEth.promptsList(McpPromptsListRequest()).unsafeRunSync().toOption.get.prompts.map(_.name) shouldBe List(
         "mcp_node_health_check",
         "mcp_sync_troubleshooting",
@@ -117,8 +126,8 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
-      // 15 node and chain tools, and the 11 stratum tools of B-896 (6 reads, 5 miner writes)
-      result.tools.length shouldBe 31
+      // 21 node and chain tools, and the 11 stratum tools of B-896 (6 reads, 5 miner writes)
+      result.tools.length shouldBe 32
       result.tools.map(_.name).distinct.length shouldBe result.tools.length
       (result.tools.map(_.name) should contain).allOf(
         "mcp_node_status",
