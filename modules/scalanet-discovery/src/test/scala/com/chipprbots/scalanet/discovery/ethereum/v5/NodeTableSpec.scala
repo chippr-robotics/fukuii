@@ -1,6 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.InetAddress
+import java.net.{InetAddress, InetSocketAddress}
 
 import scala.util.Random
 
@@ -20,12 +20,15 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
   private val Lan = InetAddress.getByName("192.168.1.9")
   private val Loopback = InetAddress.getByName("127.0.0.1")
 
+  /** From the node itself, at the address it is at. */
+  private def inbound(contact: Contact): Source = Source.Inbound(contact.udpAddress)
+
   private class Fixture(seed: Long = 1L):
     val random = new Random(seed)
     var table: NodeTable = NodeTable.empty(LocalId)
     var now = 0L
 
-    def add(contact: Contact, source: Source = Source.Found): Added =
+    def add(contact: Contact, source: Source = Source.Configured): Added =
       val (next, added) = table.add(contact, source, now, random)
       table = next
       added
@@ -43,33 +46,33 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
       nodes.foreach(addLive)
       nodes
 
+    def findNode(contact: Contact, useful: Boolean): Unit =
+      table = table.findNodeAnswered(contact, useful, now, random)
+
     def served(distances: Set[Int], asker: InetAddress = Wan, limit: Int = 1000): Int =
-      table.recordsFor(distances, limit, asker, random).size
+      table.recordsFor(distances.toSeq, limit, asker, random).size
 
   /** The caps, counted here without the table's help. */
   private def checkCaps(table: NodeTable): Unit =
     table.buckets.size shouldBe 17
-    def networks(slots: Vector[NodeTable.Slot], v6: Boolean, bytes: Int): Iterable[Int] =
+    // Counted by /24, for IPv4 and IPv6 alike.
+    def largestNetwork(slots: Vector[NodeTable.Slot]): Int =
       slots
         .map(_.contact.address.ip)
-        .filter(ip => !ip.isLAN && (ip.getAddress.length == 16) == v6)
-        .groupBy(ip => ByteVector(ip.getAddress.take(bytes)))
+        .filterNot(_.isLAN)
+        .groupBy(ip => (ip.getAddress.length, ByteVector(ip.getAddress.take(3))))
         .values
         .map(_.size)
-    def checkNetworks(slots: Vector[NodeTable.Slot], limits: (Int, Int, Int, Int)): Unit =
-      val (v4Narrow, v6Narrow, v6Wide, v6Provider) = limits
-      networks(slots, v6 = false, bytes = 3).foreach(_ should be <= v4Narrow)
-      networks(slots, v6 = true, bytes = 8).foreach(_ should be <= v6Narrow)
-      networks(slots, v6 = true, bytes = 6).foreach(_ should be <= v6Wide)
-      networks(slots, v6 = true, bytes = 3).foreach(_ should be <= v6Provider)
+        .maxOption
+        .getOrElse(0)
     table.buckets.foreach { bucket =>
       bucket.entries.size should be <= 16
       bucket.replacements.size should be <= 10
       if bucket.entries.size < 16 then bucket.replacements shouldBe empty
-      checkNetworks(bucket.all, (2, 2, 4, 50))
+      largestNetwork(bucket.all) should be <= 2
     }
     val all = table.buckets.flatMap(_.all)
-    checkNetworks(all, (10, 10, 20, 100))
+    largestNetwork(all) should be <= 10
     all.map(_.contact.id).distinct.size shouldBe all.size
     table.unsettledDueAt.isDefined shouldBe table.entries.exists(!_.settled)
     table.settledDueAt.isDefined shouldBe table.entries.exists(_.settled)
@@ -104,7 +107,7 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
               val (next, due) = table.takeDue(now, random)
               table = next
               due.foreach(check(_, answered = random.nextBoolean()))
-            case 1 => add(someone, Source.Inbound)
+            case 1 => add(someone, inbound(someone))
             case _ => add(someone)
           if step % 20 == 0 then withClue(s"seed $seed, step $step: ")(checkCaps(table))
         }
@@ -114,27 +117,79 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
 
   it should "not let a flood from one network push out live nodes, or take more than its part" in {
     // Networks as the flood may choose them; the last one has a whole provider's IPv6 block.
-    val floods = List[(Int, Random => String)](
-      10 -> (r => s"6.6.6.${1 + r.nextInt(254)}"),
-      10 -> (r => s"2a06:6:6:6::${1 + r.nextInt(9999)}"),
-      20 -> (r => s"2a06:6:6:${1 + r.nextInt(9999)}::1"),
-      100 -> (r => s"2a06:6:${1 + r.nextInt(9999)}::1")
+    val floods = List[Random => String](
+      r => s"6.6.6.${1 + r.nextInt(254)}",
+      r => s"2a06:6:6:6::${1 + r.nextInt(9999)}",
+      r => s"2a06:6:${1 + r.nextInt(9999)}::1"
     )
-    floods.zipWithIndex.foreach { case ((most, host), i) =>
+    floods.zipWithIndex.foreach { case (host, i) =>
       new Fixture(i.toLong):
         val honest = fillBucket(256) ++ fillBucket(255) :+ contact(idAt(254, 1), "7.7.7.7")
         addLive(honest.last)
         (1 to 5000).foreach { n =>
-          val source = if random.nextBoolean() then Source.Found else Source.Inbound
-          add(contact(idAt(256 - random.nextInt(30), 1000 + n), host(random), seq = n.toLong), source)
+          val someone = contact(idAt(256 - random.nextInt(30), 1000 + n), host(random), seq = n.toLong)
+          val source = if random.nextBoolean() then Source.Configured else inbound(someone)
+          add(someone, source)
         }
         honest.foreach(c => table.contains(c.id) shouldBe true)
         table.liveCount shouldBe honest.size
         val attackers = table.buckets.flatMap(_.all).filterNot(s => honest.exists(_.id == s.contact.id))
-        withClue(s"flood $i: ")(attackers.size shouldBe most)
+        withClue(s"flood $i: ")(attackers.size shouldBe 10)
         checkCaps(table)
     }
   }
+
+  it should "let one IPv6 provider push out two waiting nodes of a bucket at most" in new Fixture:
+    fillBucket(256)
+    val waiting = (1 to 10).map(n => contact(idAt(256, 100 + n), s"8.$n.1.1"))
+    waiting.foreach(add(_) shouldBe Added.Replacement)
+    (1 to 1000).foreach(n => add(contact(idAt(256, 1000 + n), f"2a06:6:$n::1")))
+    waiting.count(w => table.buckets.last.replacements.exists(_.contact.id == w.id)) shouldBe 8
+
+  it should "take a node that contacts us only at the address it does so from" in new Fixture:
+    val wan = contact(idAt(256, 1), "5.6.7.8")
+    val lan = contact(idAt(256, 2), "192.168.1.1")
+    def from(host: String, port: Int = 30303) = Source.Inbound(new InetSocketAddress(InetAddress.getByName(host), port))
+    List(from("5.6.7.9"), from("5.6.7.8", 30304), from("192.168.1.1")).foreach { source =>
+      withClue(source)(add(wan, source) shouldBe Added.Refused(RejectReason.Address))
+    }
+    add(lan, from("5.6.7.8")) shouldBe Added.Refused(RejectReason.Address)
+    // An address that is not the one in the record.
+    add(wan.copy(address = lan.address), from("192.168.1.1")) shouldBe Added.Refused(RejectReason.Address)
+    table.size shouldBe 0
+    add(wan, from("5.6.7.8")) shouldBe Added.Entry
+    add(lan, from("192.168.1.1")) shouldBe Added.Entry
+    // Nor does a node we know move to an address it is not seen at.
+    add(contact(wan.id, "192.168.1.2", seq = 2), from("5.6.7.8")) shouldBe Added.Refused(RejectReason.Address)
+
+  it should "take local addresses from local nodes and our settings only" in new Fixture:
+    val lan = contact(idAt(256, 1), "192.168.1.1")
+    val loopback = contact(idAt(256, 2), "127.0.0.1")
+    val refused = Added.Refused(RejectReason.Address)
+    add(lan, Source.Relayed(Wan)) shouldBe refused
+    add(lan, Source.Published) shouldBe refused
+    add(loopback, Source.Relayed(Lan)) shouldBe refused
+    add(lan, Source.Relayed(Lan)) shouldBe Added.Entry
+    add(loopback, Source.Relayed(Loopback)) shouldBe Added.Entry
+    add(contact(idAt(256, 3), "10.0.0.1"), Source.Configured) shouldBe Added.Entry
+    add(contact(idAt(256, 4), "5.6.7.8"), Source.Relayed(Wan)) shouldBe Added.Entry
+    add(contact(idAt(256, 5), "5.6.8.8"), Source.Published) shouldBe Added.Entry
+    add(contact(idAt(256, 6), "5.6.9.8").copy(record = None), Source.Relayed(Wan)) shouldBe refused
+
+  it should "drop a node that fails FINDNODE five times in a row, if its bucket can spare it" in new Fixture:
+    val nodes = (1 to 4).map(n => contact(idAt(256, n), s"5.$n.1.1"))
+    nodes.take(3).foreach(addLive)
+    val failing = nodes.head
+    (1 to 7).foreach(_ => findNode(failing, useful = false))
+    table.contains(failing.id) shouldBe true // one of three
+    addLive(nodes(3))
+    findNode(failing, useful = true)
+    (1 to 4).foreach(_ => findNode(failing, useful = false))
+    findNode(contact(failing.id, "5.9.9.9"), useful = false) // another address says nothing about this one
+    table.contains(failing.id) shouldBe true
+    findNode(failing, useful = false)
+    table.contains(failing.id) shouldBe false
+    table.size shouldBe 3
 
   it should "not limit the nodes of the local network, except by the size of a bucket" in new Fixture:
     (1 to 40)
@@ -162,14 +217,17 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     addLive(contact(node, "5.6.7.8", seq = 5))
     add(contact(node, "5.6.7.9", seq = 5)) shouldBe Added.Unchanged
     add(contact(node, "5.6.7.9", seq = 4)) shouldBe Added.Unchanged
-    add(contact(node, "5.6.7.8", seq = 5).copy(record = None), Source.Inbound) shouldBe Added.Unchanged
+    val withoutRecord = contact(node, "5.6.7.8", seq = 5).copy(record = None)
+    add(withoutRecord) shouldBe Added.Unchanged
+    add(withoutRecord, inbound(withoutRecord)) shouldBe Added.Refused(RejectReason.Address)
     served(Set(256)) shouldBe 1
 
     add(contact(node, "5.6.7.8", seq = 6)) shouldBe Added.Updated
     served(Set(256)) shouldBe 1 // the same address, which is checked
     add(contact(node, "5.6.7.9", seq = -1)) shouldBe Added.Updated // an unsigned number, the highest there is
     served(Set(256)) shouldBe 0
-    add(contact(node, "5.6.7.10", seq = 1), Source.Inbound) shouldBe Added.Updated
+    val moved = contact(node, "5.6.7.10", seq = 1)
+    add(moved, inbound(moved)) shouldBe Added.Updated
     table.entries.map(_.contact.address.ip.getHostAddress) shouldBe Vector("5.6.7.10")
 
   it should "keep a node where it was if the network it moves to is full" in new Fixture:
@@ -241,6 +299,47 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     served(Set(100, 200, 256)) shouldBe 3
     served(Set(100, 200, 256), limit = 2) shouldBe 2
     served(Set(0, 255, 257, -1)) shouldBe 0
+
+  it should "serve distances in the order asked, and each at random" in new Fixture:
+    val far = fillBucket(256).flatMap(_.record)
+    val near = (1 to 5).map(n => contact(idAt(255, n), s"6.$n.1.1"))
+    near.foreach(addLive)
+    def answer(distances: Int*) = table.recordsFor(distances, 16, Wan, random)
+    val answers = List.fill(10)(answer(255, 256, 255))
+    answers.foreach { records =>
+      records.take(5).toSet shouldBe near.flatMap(_.record).toSet
+      records.size shouldBe 16
+    }
+    answers.map(_.take(5)).distinct.size should be > 1
+    answers.map(_.drop(5).toSet).distinct.size should be > 1
+    answer(256, 255).toSet shouldBe far.toSet
+
+  /** The steps of hive's `FindnodeResults`: five nodes at one address contact us, each is PINGed within 60 seconds, and
+    * a sixth asks for all of their distances. One node of each of the ten tests before it may still be in the table,
+    * but is gone.
+    */
+  it should "give all nodes that hive's FindnodeResults expects" in {
+    (1 to 50).foreach { seed =>
+      new Fixture(seed.toLong):
+        def newNode(port: Int) = contact(idOf(BigInt(256, random)), "172.17.0.2", port)
+        (1 to 10).foreach { n =>
+          val gone = newNode(40000 + n)
+          add(gone, inbound(gone))
+        }
+        val bystanders = (1 to 5).map(n => newNode(50000 + n))
+        bystanders.foreach(b => add(b, inbound(b)))
+        while table.nextDueAt.exists(_ < 60_000_000_000L) do
+          now = math.max(now, table.nextDueAt.getOrElse(now))
+          val (next, due) = table.takeDue(now, random)
+          table = next
+          due.foreach(c => check(c, answered = bystanders.contains(c)))
+        val distances = bystanders.map(b => NodeId.logDistance(LocalId, b.id)).distinct
+        val asker = InetAddress.getByName("172.17.0.2")
+        withClue(s"seed $seed: ") {
+          table.recordsFor(distances, 16, asker, random).toSet shouldBe bystanders.flatMap(_.record).toSet
+        }
+    }
+  }
 
   it should "give local addresses to local askers only" in new Fixture:
     addLive(contact(idAt(256, 1), "192.168.1.1"))
