@@ -17,20 +17,29 @@ import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.console.ChainFacts
 import com.chipprbots.ethereum.console.ForkPoint
 import com.chipprbots.ethereum.console.ForkSchedule
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.LegacyTransaction
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
+import com.chipprbots.ethereum.domain.Transaction
+import com.chipprbots.ethereum.domain.TransactionWithAccessList
+import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
 import com.chipprbots.ethereum.forkbanner.ForkBanner
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam
+import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.jsonrpc.CanonicalTxLookup
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.StateRead
@@ -78,8 +87,17 @@ object McpNodeReads:
 
   def hex(bytes: ByteString): String = "0x" + Hex.toHexString(bytes.toArray)
 
-  /** One fork of the chain's schedule: at a block or at a time, and whether the head has passed it. */
-  final case class ForkState(name: String, at: Long, byTime: Boolean, active: Boolean):
+  /** One fork of the chain's schedule: at a block or at a time, and whether the head has passed it. `activatedAt` is
+    * the Unix time an active block fork's first block was made at, where this node has that header.
+    */
+  final case class ForkState(
+      name: String,
+      at: Long,
+      byTime: Boolean,
+      active: Boolean,
+      activatedAt: Option[Long] = None
+  ):
+    def summary: Option[String] = McpForkSummaries.of(name)
     def when: String = if byTime then ChainFacts.utc(at) else s"block $at"
 
   final case class Forks(scheduled: Seq[ForkState], notScheduled: Seq[String])
@@ -95,7 +113,14 @@ object McpNodeReads:
     def byTime(f: ForkPoint) = ForkState(f.name, f.at, byTime = true, active = BigInt(f.at) <= time)
     val main = facts.forks.map { f =>
       facts.schedule match
-        case ForkSchedule.ByBlock     => ForkState(f.name, f.at, byTime = false, active = BigInt(f.at) <= number)
+        case ForkSchedule.ByBlock =>
+          val active = BigInt(f.at) <= number
+          // block 0 is the genesis, whose time is no activation
+          val since = Option
+            .when(active && f.at > 0)(deps.blockchainReader.getBlockHeaderByNumber(f.at))
+            .flatten
+            .map(_.unixTimestamp.toLong)
+          ForkState(f.name, f.at, byTime = false, active, since)
         case ForkSchedule.ByTimestamp => byTime(f)
     }
     Forks(main ++ facts.byTimestamp.map(byTime), facts.notScheduled)
@@ -140,8 +165,12 @@ object McpNodeReads:
   ):
     def direction: String = if inbound then "inbound" else "outbound"
 
+  private val Handshaked = "handshaked"
+
   final case class PeersView(peers: List[PeerView]):
-    def handshaked: Int = peers.count(_.status == "handshaked")
+    /** The connected peers, and those the node is still dialling or shaking hands with. */
+    val connected: List[PeerView] = peers.filter(_.status == Handshaked)
+    val pending: List[PeerView] = peers.filterNot(_.status == Handshaked)
 
   /** The peers, each handshaked one with its client, protocol and advertised head. Those come from a second actor: the
     * list stands without them where it does not answer.
@@ -163,7 +192,7 @@ object McpNodeReads:
         val info = byId.get(peer.id)
         PeerView(
           id = peer.id.value,
-          address = peer.remoteAddress.toString,
+          address = peer.remoteAddress.toString.stripPrefix("/"),
           inbound = peer.incomingConnection,
           status = peerStatus(status),
           client = info.map(i => McpStratumTools.clean(i.remoteStatus.remoteClientId, ClientChars)).filter(_.nonEmpty),
@@ -177,7 +206,7 @@ object McpNodeReads:
   private val ClientChars = 96
 
   private def peerStatus(status: PeerActor.Status): String = status match
-    case PeerActor.Status.Handshaked     => "handshaked"
+    case PeerActor.Status.Handshaked     => Handshaked
     case PeerActor.Status.Connecting     => "connecting"
     case PeerActor.Status.Disconnected   => "disconnected"
     case _: PeerActor.Status.Handshaking => "handshaking"
@@ -255,8 +284,54 @@ object McpNodeReads:
       inputBytes: Int,
       gasUsed: Option[BigInt],
       succeeded: Option[Boolean],
-      logs: Option[Int]
+      logs: Option[Int],
+      payment: TxPayment,
+      created: Option[Address],
+      input: ByteString
   )
+
+  /** What a mined transaction offered and paid for gas, in wei.
+    *
+    * @param maxFee
+    *   the most it would pay per gas, and `maxTip` the most of that to the miner or proposer: of a transaction with a
+    *   fee cap, none for a plain gas price
+    * @param price
+    *   what it paid per gas, base fee included
+    * @param fee
+    *   what it paid in all, blobs included; none without a receipt
+    */
+  final case class TxPayment(
+      kind: String,
+      maxFee: Option[BigInt],
+      maxTip: Option[BigInt],
+      price: BigInt,
+      blobs: Int,
+      blobPrice: Option[BigInt],
+      fee: Option[BigInt]
+  )
+
+  private def payment(tx: Transaction, header: BlockHeader, gasUsed: Option[BigInt])(using
+      config: BlockchainConfig
+  ): TxPayment =
+    val blobs = Transaction.blobVersionedHashes(tx).size
+    val blobPrice = BlobGasUtils.blobBaseFeeOf(header, config)
+    val price = Transaction.effectiveGasPrice(tx, header.baseFee, blobPrice)
+    val (kind, maxFee, maxTip) = tx match
+      case _: LegacyTransaction         => ("0 (legacy)", None, None)
+      case _: TransactionWithAccessList => ("1 (access list)", None, None)
+      case t: TransactionWithDynamicFee => ("2 (fee cap and tip)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
+      case t: BlobTransaction           => ("3 (blobs)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
+      case t: SetCodeTransaction        => ("4 (set code)", Some(t.maxFeePerGas), Some(t.maxPriorityFeePerGas))
+      case t: FrameTransaction          => ("6 (frames)", Some(t.gasPrice.value), Some(t.maxPriorityFeePerGas))
+    TxPayment(
+      kind = kind,
+      maxFee = maxFee,
+      maxTip = maxTip,
+      price = price,
+      blobs = blobs,
+      blobPrice = Option.when(blobs > 0)(blobPrice),
+      fee = gasUsed.map(_ * price + BlobGasUtils.GAS_PER_BLOB * blobs * blobPrice)
+    )
 
   /** The transaction's 32-byte hash, or a refusal. */
   def txHash(text: String): ByteString = text.trim.toLowerCase match
@@ -272,21 +347,23 @@ object McpNodeReads:
       val stx = found.block.body.transactionList(found.txIndex)
       val receipts = deps.blockchainReader.getReceiptsByHash(found.block.header.hash).filter(_.sizeIs > found.txIndex)
       val receipt = receipts.map(_(found.txIndex))
+      val from = SignedTransaction.getSender(stx)
+      val gasUsed = receipts.map { all =>
+        val before = if found.txIndex == 0 then BigInt(0) else all(found.txIndex - 1).cumulativeGasUsed
+        all(found.txIndex).cumulativeGasUsed - before
+      }
       TxView(
         hash = hash,
         header = found.block.header,
         index = found.txIndex,
-        from = SignedTransaction.getSender(stx),
+        from = from,
         to = stx.tx.receivingAddress,
         creates = stx.tx.isContractInit,
         value = stx.tx.value,
         nonce = stx.tx.nonce,
         gasLimit = stx.tx.gasLimit.value,
         inputBytes = stx.tx.payload.size,
-        gasUsed = receipts.map { all =>
-          val before = if found.txIndex == 0 then BigInt(0) else all(found.txIndex - 1).cumulativeGasUsed
-          all(found.txIndex).cumulativeGasUsed - before
-        },
+        gasUsed = gasUsed,
         succeeded = receipt.flatMap(
           _.postTransactionStateHash match
             case SuccessOutcome => Some(true)
@@ -294,7 +371,10 @@ object McpNodeReads:
             case HashOutcome(_) => None
           // before EIP-658 a receipt carries a state root, not a status
         ),
-        logs = receipt.map(_.logs.size)
+        logs = receipt.map(_.logs.size),
+        payment = payment(stx.tx, found.block.header, gasUsed),
+        created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
+        input = stx.tx.payload
       )
     }
 

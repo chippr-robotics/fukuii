@@ -88,11 +88,17 @@ private[mcp] object RpcReads:
 object GetGasPriceTool:
   val name = "get_gas_price"
   val description: Some[String] = Some(
-    "What to pay for gas now: the suggested gas price and tip, the next block's base fee where the chain has one, blob " +
-      "gas on Ethereum, and how full recent blocks were"
+    "What to pay for gas now: the suggested gas price and tip, the next block's base fee or that the chain has none, " +
+      "blob gas on Ethereum, and how full recent blocks were"
   )
 
   private val Blocks = 20
+
+  /** Whether the next block carries a base fee: one of 0 is not the same as none. */
+  private def charged(deps: McpDependencies): Boolean =
+    deps.blockchainReader.getBestBlockHeader.exists { h =>
+      h.baseFee.isDefined || deps.blockchainConfig.isFeeMarketActive(h.number.value + 1, h.unixTimestamp)
+    }
 
   def execute(deps: McpDependencies): IO[String] =
     import RpcReads.*
@@ -109,9 +115,9 @@ object GetGasPriceTool:
       history <- answer(rpc.feeHistory(FeeHistoryRequest(Blocks, BlockParam.Latest, None)))
     yield
       val fees =
-        if base > 0 then s"""  Suggested Priority Fee: ${gwei(tip)}
+        if base > 0 || charged(deps) then s"""  Suggested Priority Fee: ${gwei(tip)}
             |  Next Base Fee: ${gwei(base)}""".stripMargin
-        else "  Base Fee: none, or 0, in the next block"
+        else "  Next Base Fee: none, blocks of this chain carry no base fee yet"
       val used = history.gasUsedRatio
       val full = if used.isEmpty then "unknown" else f"${used.sum / used.size * 100}%.1f%% (last ${used.size} blocks)"
       s"""Gas Price:
@@ -217,7 +223,7 @@ object GetLogsTool:
     "address" -> Schema.prop("string", "The contract that logged"),
     "event" -> Schema.prop("string", "The event's declaration, or its 32-byte topic hash"),
     "indexed" -> Schema.list(
-      "Values of the event's indexed parameters in order, null for any: an address, a whole number or a 32-byte hex word"
+      "Values of the event's indexed parameters in order, '*' for any: an address, a whole number or a 32-byte hex word"
     ),
     "from_block" -> Schema
       .prop("string", s"First block, number or hash (default $DefaultBlocks blocks before to_block)"),
@@ -272,9 +278,9 @@ object GetLogsTool:
     Query(address, event, topics, from, to, beforeLog, McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit))
 
   private def topic(value: JValue): Seq[ByteString] = value match
-    case JNull | JNothing              => Nil
-    case JInt(n) if n.bitLength <= 256 => Seq(McpAbi.word(n))
-    case JBool(b)                      => Seq(McpAbi.word(if b then 1 else 0))
+    case JNull | JNothing | JString("*") => Nil
+    case JInt(n) if n.bitLength <= 256   => Seq(McpAbi.word(n))
+    case JBool(b)                        => Seq(McpAbi.word(if b then 1 else 0))
     case JString(s) =>
       McpAbi.bytesOf(s) match
         case Some(b) if b.size == 32            => Seq(b)
@@ -285,7 +291,7 @@ object GetLogsTool:
 
   private def badTopic(shown: String): Nothing =
     throw new McpArgumentError(
-      s"not an indexed value: ${McpStratumTools.clean(shown, 80)} (an address, a whole number, a 32-byte hex word or null)"
+      s"not an indexed value: ${McpStratumTools.clean(shown, 80)} (an address, a whole number, a 32-byte hex word, or '*' for any)"
     )
 
   /** The logs found, newest first, and the oldest block read: above `q.from` where the reading stopped early. */

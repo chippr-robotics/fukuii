@@ -652,6 +652,7 @@ abstract class BaseNode extends Node:
   // the fork crossing observer (spec 036) first: it reads the head the node starts from, before the sync moves it
   private def startSyncController(): Unit =
     startForkCrossingObserver()
+    startChainActivityObserver()
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
   private def startMining(): Unit =

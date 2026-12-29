@@ -99,6 +99,11 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     val out = s.tool()
     out should include("Transaction Found")
     out should include(ByteStringUtils.hash2string(s.block.header.hash.value))
+    val tx = s.block.body.transactionList.head.tx
+    // the receipt's 42 gas at the transaction's own price (B-1279)
+    out should include("Type: 0 (legacy)")
+    out should include("Gas Used: 42")
+    out should include(s"Fee Paid: ${tx.gasPrice.value * 42} wei")
   }
 
   it should "report not found when the lookup names a block that is no longer canonical" taggedAs (
@@ -116,6 +121,7 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     s.storeCanonicalWithLookup()
     val found = s.resource()
     (found \ "transactionIndex") shouldBe JInt(0)
+    (found \ "feePaidWei") shouldBe JString((s.block.body.transactionList.head.tx.gasPrice.value * 42).toString)
   }
 
   it should "report not found when the lookup names a block that is no longer canonical" taggedAs (

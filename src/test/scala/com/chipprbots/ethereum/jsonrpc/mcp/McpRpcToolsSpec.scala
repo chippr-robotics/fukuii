@@ -186,13 +186,18 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       val rpc = new Rpc
       val etc = run(rpc)("get_gas_price")
       etc should include("Suggested Gas Price: 2.5 gwei")
-      etc should include("Base Fee: none, or 0")
+      etc should include("Next Base Fee: none")
       etc should include("50.0% (last 2 blocks)")
       (etc should not).include("Blob")
       rpc.base = 1000000000
       val eth = run(rpc, McpTestConfigs.eth)("get_gas_price")
       eth should include("Next Base Fee: 1 gwei")
       eth should include("Blob Base Fee: 7 wei")
+      // a base fee of 0 is a base fee: Ethereum's, or Ethereum Classic's from Wasp on
+      rpc.base = 0
+      val london = McpTestConfigs.eth.forkBlockNumbers.copy(londonBlockNumber = Head + 1)
+      run(rpc, McpTestConfigs.eth.copy(forkBlockNumbers = london))("get_gas_price") should
+        include("Next Base Fee: 0 gwei")
     }
   }
 
