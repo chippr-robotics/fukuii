@@ -152,8 +152,8 @@ def word_cases(funded):
         ("O10", "a cold account costs 2,600 (EIP-2929)", asm("GAS", absent, "BALANCE", "POP", "GAS", "SWAP1", "SUB"), 2607, 0),
         ("O11", "a cold slot costs 2,100 (EIP-2929)", asm("GAS", "PUSH0", "SLOAD", "POP", "GAS", "SWAP1", "SUB"), 2106, 0),
         ("O12", "DIFFICULTY is the block's difficulty, not a random value", asm("DIFFICULTY"), lambda b, a, n: int(b["difficulty"], 16), 0),
-        ("O13", "COINBASE, NUMBER, GASLIMIT", asm("GASLIMIT", "NUMBER", 64, "SHL", "ADD"),
-         lambda b, a, n: (int(b["number"], 16) << 64) + int(b["gasLimit"], 16), 0),
+        ("O13", "COINBASE, NUMBER, GASLIMIT", asm("GASLIMIT", "NUMBER", 64, "SHL", "ADD", "COINBASE", 96, "SHL", "ADD"),
+         lambda b, a, n: (int(b["miner"], 16) << 96) + (int(b["number"], 16) << 64) + int(b["gasLimit"], 16), 0),
         ("W1", "TSTORE then TLOAD (EIP-1153)", asm(42, 7, "TSTORE", 7, "TLOAD"), 42, 0),
         ("W2", "TLOAD of a slot never written (EIP-1153)", asm(7, "TLOAD"), 0, 0),
         ("W3", "TSTORE and TLOAD cost 100 each (EIP-1153)", asm("GAS", 1, 1, "TSTORE", 1, "TLOAD", "POP", "GAS", "SWAP1", "SUB"), 213, 0),
@@ -314,6 +314,9 @@ class Run:
             r = self.wait(h)
             if callable(want):
                 want = want(self.n("eth_getBlockByNumber", r["blockNumber"], False), self.me, nonce)
+            if id == "O9" and int(self.n("eth_getBlockByNumber", r["blockNumber"], False)["miner"], 16) == int(self.me, 16):
+                self.row(id, name, "NOTE", "our own block: the sender is the miner, and is warm anyway; run it again")
+                continue
             got = self.code(create(self.me, nonce))
             self.mined(id, name, r, extra=unhex(got) == b"\0" + w(want), note="" if unhex(got) == b"\0" + w(want) else f", left {got}, expected {want:#x}")
         bad = [(id, name, self.send(data=code + RESULT, gas=100_000)) for id, name, code in INVALID]
@@ -415,7 +418,7 @@ class Run:
         self.mined("C4", "code that starts with 0xEF fails and uses all gas (EIP-3541)", r["C4"], 100_000, 0, self.code(at["C4"]) == "0x")
         self.mined("C5", "a creation that reverts keeps the rest of its gas (EIP-140)", r["C5"], None, 0, int(r["C5"]["gasUsed"], 16) < 60_000)
         bal = lambda a: self.num("eth_getBalance", "0x" + a.hex(), "latest")
-        self.mined("W6", "SELFDESTRUCT in the creating transaction deletes the contract (EIP-6780)", r["sdnew"], extra=self.code(at["sdnew"]) == "0x" and bal(at["sdnew"]) == 0)
+        self.mined("W6", "SELFDESTRUCT in the creating transaction deletes the contract (EIP-6780)", r["sdnew"], extra=self.num("eth_getTransactionCount", "0x" + at["sdnew"].hex(), "latest") == 0 and bal(at["sdnew"]) == 0)  # a contract that stayed has nonce 1
         call = lambda k, **t: self.send(to=to_checksum_address(at[k]), **t)
         h = {"slot": call("slot"), "logs": call("logs"), "trans": call("trans"), "trans2": call("trans"), "sd": call("sd")}
         st = asm(0, 0, 0, 0, at["tstore"], 50_000, "STATICCALL") + RESULT
@@ -503,7 +506,8 @@ class Run:
         try:
             h2 = self.raw(s2.raw_transaction)
         except Refused as e:
-            self.row("M2", "a higher price replaces a pending transaction", "NOTE", f"the first was already mined, or: {e}")
+            raced = self.n("eth_getTransactionReceipt", h1) is not None
+            self.row("M2", "a higher price replaces a pending transaction", "NOTE" if raced else False, f"the first was already mined: {raced}; {e}")
         if h2:
             r = self.wait(h2, 300)
             self.txs.remove(h1)
@@ -533,6 +537,7 @@ class Run:
         for h in self.txs:
             r = self.n("eth_getTransactionReceipt", h)
             if not r:
+                missing.append(h)
                 continue
             blocks.setdefault(int(r["blockNumber"], 16), r["blockHash"])
             x = None
