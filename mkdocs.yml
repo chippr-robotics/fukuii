@@ -193,6 +193,7 @@ nav:
       - KPI Monitoring: testing/KPI_MONITORING_GUIDE.md
       - Performance Baselines: testing/PERFORMANCE_BASELINES.md
       - hegota-devnet-0 Test Plan: testing/HEGOTA_DEVNET_0_TEST_PLAN.md
+      - hegota-devnet-1 Test Plan: testing/HEGOTA_DEVNET_1_TEST_PLAN.md
   
   - API Reference:
     - api/README.md

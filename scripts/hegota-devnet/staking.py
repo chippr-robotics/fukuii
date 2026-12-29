@@ -1,4 +1,4 @@
-"""Staking and unstaking on hegota-devnet-0: deposits (EIP-6110), EIP-7002 withdrawals, EIP-7251 consolidations.
+"""Staking and unstaking on hegota-devnet-1: deposits (EIP-6110), EIP-7002 withdrawals, EIP-7251 consolidations.
 
 The validators' withdrawal credentials are 0x02 (compounding) to the funder, so the funder controls them by request.
 Their BLS keys derive from the wallet's seed and a fixed index, not from the run id: they outlive a run.
@@ -81,6 +81,7 @@ def fee(r, predeploy):
 
 
 def unstake(r):
+    r.need(0.01)
     vs = validators(r)
     now = int(beacon(r, "/eth/v1/beacon/headers/head")["header"]["message"]["slot"]) // 32
     period = int(beacon(r, "/eth/v1/config/spec")["SHARD_COMMITTEE_PERIOD"])
@@ -116,7 +117,7 @@ def status(r):
         print(f"  {i}: index {v['index']} {v['status']} balance {int(v['balance']) / 1e9:g} activation {x['activation_epoch']} exit {x['exit_epoch']} withdrawable {x['withdrawable_epoch']}")
     for q in ("pending_deposits", "pending_partial_withdrawals", "pending_consolidations"):
         print(f"  {q}: {len(beacon(r, '/eth/v1/beacon/states/head/' + q))} in the whole chain")
-    r.row("staking status read", True, f"{len(vs)} validators")
+    r.row("this wallet's validators", "INFO", "; ".join(f"{i}: {v['index']} {v['status']}" for i, v in sorted(vs.items())) or "none yet")
 
 
 def add_commands(sub):

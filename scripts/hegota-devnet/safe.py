@@ -1,16 +1,18 @@
-"""Safe multisig on hegota-devnet-0 when its owners move to leanSPHINCS (EIP-8141 frames, EIP-7851, EIP-8151).
+"""Safe multisig on hegota-devnet-1 when its owners move to leanSPHINCS (EIP-8141 frames, EIP-7851, EIP-8151).
 
 Safe has no post-quantum signature type. This finds out which of its owner paths still work once an owner's account
 is controlled by a leanSPHINCS key and its ECDSA key is revoked:
   - an ECDSA signature (v 27/28) by the revoked key: Safe recovers it with ecRecover, which EIP-8151 empties;
   - approveHash from a frame transaction proven by the leanSPHINCS key, then a v=1 signature naming the owner;
   - the owner sending execTransaction itself in a frame transaction (v=1, msg.sender is the owner);
+  - an ECDSA signature the owner vouches for (EIP-8565) in the same frame transaction: ecRecover accepts it there;
   - EIP-1271 (v=0): the test wallet does not implement it, so this is shown, not expected to work.
 A stock Safe cannot itself send a frame transaction: it has no APPROVE. That is out of scope.
 
 The contracts are Safe v1.4.1, unmodified, from the npm package pinned below (sha256 checked, read without running
-anything in it). No canonical deployer is on this chain, so they go to ordinary CREATE addresses; their runtime code is
-the canonical deployments' code. Addresses are kept in results/safe-1.4.1.json and reused while their code matches.
+anything in it). Safe's own factory, which the canonical addresses come from, is not on this chain, so they go to
+ordinary CREATE addresses; their runtime code is the canonical deployments' code. Addresses are kept in safe-1.4.1.json
+in the results directory and reused while their code matches.
 """
 
 import io
@@ -30,10 +32,11 @@ PACKAGE_SHA256 = "ad3a55db975210e411a324d0138d7c8cd31ada995cedb5eee646e9e7204930
 ARTIFACTS = {"Safe": "Safe.sol/Safe", "SafeProxyFactory": "proxies/SafeProxyFactory.sol/SafeProxyFactory",
              "CompatibilityFallbackHandler": "handler/CompatibilityFallbackHandler.sol/CompatibilityFallbackHandler",
              "MultiSendCallOnly": "libraries/MultiSendCallOnly.sol/MultiSendCallOnly"}
-# keccak256 of the runtime code at Safe's canonical v1.4.1 addresses (checked against Sepolia on 2026-12-16).
-CANONICAL = {"Safe": "0x41675C099F32341bf84BFc5382aF534df5C7461a", "SafeProxyFactory": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
-             "CompatibilityFallbackHandler": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99",
-             "MultiSendCallOnly": "0x9641d764fc13c8B624c04430C7356C1C7C8102e2"}
+# keccak256 of the runtime code at Safe's canonical v1.4.1 addresses, read from Ethereum mainnet and Sepolia on 2026-12-29.
+CANONICAL = {"Safe": "0x1fe2df852ba3299d6534ef416eefa406e56ced995bca886ab7a553e6d0c5e1c4",
+             "SafeProxyFactory": "0x50c3cdc4074750a7a974204a716c999edd37482f907608d960b2b025ee0b3317",
+             "CompatibilityFallbackHandler": "0x7c6007a5d711cea8dfd5d91f5940ec29c7f200fe511eb1fc1397b367af3c42f9",
+             "MultiSendCallOnly": "0xecd5bd14a08c5d2122379900b2f272bdf107a7e92423c10dd5fe3254386c9939"}
 W = 10**12
 
 
@@ -77,6 +80,7 @@ def contracts(r, art):
             a = rc["contractAddress"]
             r.row(f"{name}: runtime code equals the canonical deployment's", r.code(bytes.fromhex(a[2:])) == hx(runtime), a)
         out[name] = bytes.fromhex(a[2:])
+        r.row(f"{name}: its code hash is that of Safe's canonical v1.4.1 deployment", hx(keccak(bytes.fromhex(r.code(out[name])[2:]))) == CANONICAL[name], a)
     Path(r.args.out).mkdir(parents=True, exist_ok=True)
     book.write_text(json.dumps({k: hx(v) for k, v in out.items()}, indent=1))
     return out
@@ -125,7 +129,7 @@ def eth_call_both(r, frm, to, data):
 
 def safe(r):
     import check as C
-    r.need(3)
+    r.need(3, frames=True)
     art = artifacts()
     r.row("Safe v1.4.1 artifacts: pinned package, sha256 checked", True, PACKAGE_SHA256[:16])
     k = contracts(r, art)
@@ -176,8 +180,7 @@ def safe(r):
     # 2. Owners 1 and 2 move to leanSPHINCS: delegate to the test wallet, set the key, ECDSA off (EIP-7851).
     wallet = C.deploy(r, "deploy the leanSPHINCS test wallet")
     for e, l, n in ((e1, l1, 1), (e2, l2, 2)):
-        body = [C.self_verify(), F.Frame(F.SENDER, F.BATCH, None, 15000, F.AUTH_STATE, data=F.SET_DELEGATE + wallet),
-                F.Frame(F.SENDER, 0, None, 60000, 200000, data=b"\1" + l.key)]
+        body = C.upgrade(wallet, b"\1" + l.key)
         r.included(f"owner {n} moves to leanSPHINCS, ECDSA revoked", r.send(r.frame(e.address, [e, l], body).raw()), [1] * 5,
                    check=lambda _, e=e: C.indicator(r, e.address, "01", wallet))
 
@@ -197,6 +200,25 @@ def safe(r):
                r.send(r.frame(e1.address, [l1], [C.self_verify(), F.Frame(F.SENDER, 0, s, 100000, 100000, 0, call("approveHash(bytes32)", ["bytes32"], [tx.hash]))]).raw()), [1, 1, 1])
     execute("NO ECDSA: owner 2 executes in its leanSPHINCS frame tx, with owner 1's approval", tx,
             {e1.address: approved(e1.address), e2.address: approved(e2.address)}, by=(e2.address, l2), statuses=[1, 1, 1])
+
+    # Owner 3 becomes a keyed account of the default code, and vouches for its own ECDSA signature.
+    l3 = r.lean("safe-owner-3")
+    r.fund({e3.address: 5 * 10**16})
+    r.included("owner 3 becomes a keyed account, ECDSA revoked", r.send(r.frame(e3.address, [e3, l3], [C.self_verify(), C.set_key(l3.key)]).raw()), [1] * 4,
+               check=lambda _: C.indicator(r, e3.address, "01", F.DEFAULT_ACCOUNT))
+    tx = SafeTx(r, s, sink, W)
+    ah = call("approveHash(bytes32)", ["bytes32"], [tx.hash])
+    r.included("owner 1 approves a third Safe tx", r.send(r.frame(e1.address, [l1], [C.self_verify(), F.Frame(F.SENDER, 0, s, 100000, 100000, 0, ah)]).raw()), [1, 1, 1])
+    sig = ecdsa(e3, tx.hash)
+    data = tx.exec_data({e1.address: approved(e1.address), e3.address: sig})
+    got = eth_call_both(r, r.funder.address, s, data)
+    r.row("owner 3's ECDSA signature is refused while nobody vouches (GS026 on both)", got == ["GS026", "GS026"], f"node {got[0]} reference {got[1]}")
+    words = tx.hash + sig[64:].rjust(32, b"\0") + sig[:64]
+    vouch = F.Frame(F.SENDER, 0, None, 30000, data=F.VOUCH + keccak(words) + (1).to_bytes(32, "big"))
+    before = r.balance(sink)
+    r.included("VOUCH: the same signature executes once owner 3 vouches for it in the same transaction",
+               r.send(r.frame(e3.address, [l3], [C.self_verify(), vouch, F.Frame(F.SENDER, 0, s, 300000, 400000, 0, data)]).raw()), [1] * 4,
+               check=lambda _: [(r.balance(sink) - before == W, f"the sink got {r.balance(sink) - before}")])
 
     tx = SafeTx(r, s, sink, W)
     contract_sig = e1.address.rjust(32, b"\0") + (130).to_bytes(32, "big") + b"\0"  # data after both 65-byte parts
