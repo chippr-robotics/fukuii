@@ -56,6 +56,7 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
     }
     override def getNode(nodeId: ENode.Id): IO[Option[ENode]] = IO.pure(None)
     override def getNodes: IO[Set[ENode]] = IO.pure(Set.empty)
+    override def getRecord(nodeId: ENode.Id): IO[Option[EthereumNodeRecord]] = IO.none
     override def addNode(node: ENode) = IO.unit
     override def removeNode(nodeId: ENode.Id) = IO.unit
     override def updateExternalAddress(ip: InetAddress) = IO.unit
@@ -82,7 +83,7 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       val after = tag.toAttr.get._2
       after should not be before
 
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       v4s.current shouldBe Some(after)
       v5.get.content.seq shouldBe 2L
       v5.get.content.attrs(ethKey) shouldBe after
@@ -97,7 +98,7 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       val enr0 = v5.get
 
       head.set(BigInt(20000001)) // head advances, same fork id
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe false
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe false
       v4s.changes shouldBe 0
       v5.get shouldBe enr0
     }
@@ -113,10 +114,10 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       v4s.current = tag.toAttr.map(_._2)
 
       head.set(BigInt(15000000)) // past some ETC block forks
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       val seq1 = v5.get.content.seq
       head.set(BigInt(20000000)) // past more
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       val seq2 = v5.get.content.seq
       seq1 shouldBe seed + 1
       seq2 shouldBe seed + 2
@@ -134,13 +135,13 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       val seq0 = v5.get.content.seq
 
       head.set(BigInt(20000000)) // import past the forks
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       val after = v4s.current.get
       after should not be before
       v5.get.content.seq shouldBe seq0 + 1
 
       head.set(BigInt(1000)) // reorg to a branch that never crossed them
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       v4s.current shouldBe Some(before)
       v5.get.content.attrs(ethKey) shouldBe before
       v5.get.content.seq shouldBe seq0 + 2
@@ -148,7 +149,7 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
 
       // and back over the forks again: a new record each time, never a repeat of an older seq
       head.set(BigInt(20000000))
-      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, Some(v4s), v5, privateKey).unsafeRunSync() shouldBe true
       v4s.current shouldBe Some(after)
       v5.get.content.seq shouldBe seq0 + 3
     }
@@ -173,7 +174,7 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
         override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] =
           calls += 1
           if calls <= 2 then IO.raiseError(new RuntimeException("boom")) else super.updateLocalAttrs(attrs*)
-      def tick = DiscoveryServiceBuilder.safeRefresh(tag, flaky, v5, privateKey, failing).unsafeRunSync()
+      def tick = DiscoveryServiceBuilder.safeRefresh(tag, Some(flaky), v5, privateKey, failing).unsafeRunSync()
 
       tick shouldBe false
       failing.get shouldBe true // first failure: WARN, state recorded

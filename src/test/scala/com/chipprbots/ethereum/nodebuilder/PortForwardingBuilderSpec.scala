@@ -272,7 +272,11 @@ class PortForwardingBuilderSpec extends AnyFlatSpec with Matchers with BeforeAnd
       computeThreads = 1,
       dnsTrees = Seq.empty,
       dnsWalk = com.chipprbots.ethereum.network.discovery.DnsDiscovery.WalkSettings.Default,
-      discoveryStartNodes = Set.empty
+      discoveryStartNodes = Set.empty,
+      discv4Enabled = true,
+      discv5Enabled = false,
+      discv5RequestTimeout = 700.millis,
+      discv5LookupInterval = 1.second
     )
 
     // Override the portForwarding to use a mock implementation

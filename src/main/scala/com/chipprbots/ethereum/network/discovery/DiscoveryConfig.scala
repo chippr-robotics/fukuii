@@ -33,7 +33,14 @@ case class DiscoveryConfig(
     // How that walk is scheduled (per-tree deadline, queries in flight).
     dnsWalk: DnsDiscovery.WalkSettings,
     // Where discv5 starts: `bootstrapNodes` and the bootstrap nodes written as `enr:`. Never dialled for being here.
-    discoveryStartNodes: Set[BootstrapNode]
+    discoveryStartNodes: Set[BootstrapNode],
+    // Which protocols look for nodes. discv5 answers other nodes either way, while discovery is on.
+    discv4Enabled: Boolean,
+    discv5Enabled: Boolean,
+    // How long discv5 waits for the next packet of an answer.
+    discv5RequestTimeout: FiniteDuration,
+    // The pause between two discv5 lookups while they bring new nodes and peers are wanted.
+    discv5LookupInterval: FiniteDuration
 )
 
 object DiscoveryConfig extends Logger:
@@ -76,6 +83,11 @@ object DiscoveryConfig extends Logger:
         "Discovery is off because the node allowlist is on (network.discovery.discovery-enabled = true is ignored)"
       )
 
+    val discv4Enabled = discoveryConfig.getBoolean("discv4-enabled")
+    val discv5Enabled = discoveryConfig.getBoolean("discv5-enabled")
+    if configuredDiscovery && !discv4Enabled && !discv5Enabled then
+      log.warn("Discovery is off because both network.discovery.discv4-enabled and discv5-enabled are false")
+
     // An entry of `dns-discovery-domains` is an `enrtree://<key>@<domain>` URL or one of the shipped domains; any other
     // has no key to verify its tree with, so it is not walked (EIP-1459: a tree is trusted through its root signature).
     val dnsTrees: Seq[Eip1459.DnsTree] =
@@ -90,8 +102,15 @@ object DiscoveryConfig extends Logger:
         }
       else Seq.empty
 
-    // Bootstrap nodes written as records are kept apart: only discv5 is to start from them.
+    // Bootstrap nodes written as records are kept apart: only discv5 starts from them.
     val (records, enodes) = bootstrapNodes.filter(_ => useBootstrapNodes).partition(NodeParser.isRecord)
+    val parsedRecords = NodeParser.parseBootstrapNodes(records)
+    if records.nonEmpty && !discv5Enabled then
+      log.warn(
+        s"${records.size} bootstrap node(s) written as enr: are not used, because discv5 is off " +
+          "(network.discovery.discv5-enabled = false)"
+      )
+    val usableRecords = if discv5Enabled then parsedRecords.size else 0
 
     // Combine nodes based on configuration
     val allBootstrapNodes = if useBootstrapNodes then
@@ -100,9 +119,11 @@ object DiscoveryConfig extends Logger:
       val combined = enodes ++ staticNodes
       val sources = Seq(
         if enodes.nonEmpty then Some(s"${enodes.size} config") else None,
+        if usableRecords > 0 then Some(s"$usableRecords enr") else None,
         if staticNodes.nonEmpty then Some(s"${staticNodes.size} static") else None
       ).flatten
-      if sources.nonEmpty then log.info(s"Bootstrap nodes: ${combined.size} total (${sources.mkString(", ")})")
+      if sources.nonEmpty then
+        log.info(s"Bootstrap nodes: ${combined.size + usableRecords} total (${sources.mkString(", ")})")
       if dnsTrees.nonEmpty then
         log.info(
           s"DNS discovery: ${dnsTrees.size} tree(s) will be resolved and verified in the background: " +
@@ -117,18 +138,11 @@ object DiscoveryConfig extends Logger:
       staticNodes
 
     val parsedEnodes = NodeParser.parseNodes(allBootstrapNodes)
-    val parsedRecords = NodeParser.parseBootstrapNodes(records)
-    // Until the discv5 lookups are wired in (spec 041, T022 and T024), which remove this warning.
-    if records.nonEmpty then
-      log.warn(
-        s"${records.size} bootstrap node(s) written as enr: are not used yet, only those written as enode:// are. " +
-          s"Bootstrap nodes in use: ${parsedEnodes.size}"
-      )
 
     val defaultWalk = DnsDiscovery.WalkSettings.Default
 
     DiscoveryConfig(
-      discoveryEnabled = configuredDiscovery && !allowlistEnabled,
+      discoveryEnabled = configuredDiscovery && !allowlistEnabled && (discv4Enabled || discv5Enabled),
       host = ConfigUtils.getOptionalValue(discoveryConfig, _.getString, "host"),
       interface = discoveryConfig.getString("interface"),
       port = discoveryConfig.getInt("port"),
@@ -161,5 +175,9 @@ object DiscoveryConfig extends Logger:
             discoveryConfig.getDuration("dns-recheck-interval").toMillis.millis
           else defaultWalk.recheckInterval
       ),
-      discoveryStartNodes = NodeParser.toBootstrapNodes(parsedEnodes) ++ parsedRecords
+      discoveryStartNodes = NodeParser.toBootstrapNodes(parsedEnodes) ++ parsedRecords,
+      discv4Enabled = discv4Enabled,
+      discv5Enabled = discv5Enabled,
+      discv5RequestTimeout = discoveryConfig.getDuration("discv5.request-timeout").toMillis.millis,
+      discv5LookupInterval = discoveryConfig.getDuration("discv5.lookup-interval").toMillis.millis
     )

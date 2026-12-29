@@ -62,8 +62,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
     lazy val discoveryConfig: DiscoveryConfig = defaultConfig
     lazy val knownNodesStorage: KnownNodesStorage = mock[KnownNodesStorage]
     lazy val discoveryService: DiscoveryService = mock[DiscoveryService]
-    lazy val discoveryServiceResource: Resource[IO, DiscoveryService] =
-      Resource.pure[IO, DiscoveryService](discoveryService)
+    lazy val discoveryServiceResource: Resource[IO, NodeSource] =
+      Resource.pure[IO, NodeSource](NodeSource.discv4(discoveryService))
 
     // Never reached unless the config has DNS domains; the tests that give it some replace it with an in-memory tree.
     lazy val dnsLookup: DnsDiscovery.TxtLookup = DnsDiscovery.JndiTxtLookup
@@ -193,10 +193,10 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
 
       @volatile var started = false
 
-      override lazy val discoveryServiceResource: Resource[IO, DiscoveryService] =
+      override lazy val discoveryServiceResource: Resource[IO, NodeSource] =
         Resource.eval {
           IO { started = true } >>
-            IO.raiseError[DiscoveryService](new RuntimeException("Oh no!") with NoStackTrace)
+            IO.raiseError[NodeSource](new RuntimeException("Oh no!") with NoStackTrace)
         }
 
       (() => knownNodesStorage.getKnownNodes)
@@ -405,8 +405,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       override lazy val dnsLookup: DnsDiscovery.TxtLookup =
         new DnsTreeFixture.Stub(dnsTree.records)
 
-      override lazy val discoveryServiceResource: Resource[IO, DiscoveryService] =
-        Resource.eval(IO.blocking(serviceGate.await(30, TimeUnit.SECONDS)).as(discoveryService))
+      override lazy val discoveryServiceResource: Resource[IO, NodeSource] =
+        Resource.eval(IO.blocking(serviceGate.await(30, TimeUnit.SECONDS)).as(NodeSource.discv4(discoveryService)))
 
       override lazy val discoveryConfig: DiscoveryConfig =
         defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = true, dnsTrees = Seq(dnsTree.url))
@@ -475,8 +475,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       // left the feeder fiber looking up nodes for the life of the JVM, logging into whatever ran next.
       val released = new AtomicBoolean(false)
       val lookups = new AtomicInteger(0)
-      override lazy val discoveryServiceResource: Resource[IO, DiscoveryService] =
-        Resource.make(IO.pure(discoveryService))(_ => IO(released.set(true)))
+      override lazy val discoveryServiceResource: Resource[IO, NodeSource] =
+        Resource.make(IO.pure(NodeSource.discv4(discoveryService)))(_ => IO(released.set(true)))
       override lazy val discoveryConfig: DiscoveryConfig =
         defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
 
@@ -605,6 +605,50 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
           pass(1.second)
         }
         events.map(_.getLevel) shouldBe List(Level.INFO)
+  }
+
+  it should "report on each protocol that runs, and warn only if no bootstrap node answered over any" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new TimerFixture:
+      private val record = BootstrapNode(toENode(sampleKnownUris.map(uri => Node.fromUri(uri)).head), None)
+      override lazy val discoveryConfig: DiscoveryConfig = defaultConfig.copy(
+        discoveryEnabled = true,
+        reuseKnownNodes = false,
+        discv5Enabled = true,
+        bootstrapNodes = sampleNodes,
+        discoveryStartNodes = sampleNodes.map(n => BootstrapNode(toENode(n), None)) + record
+      )
+
+      override def test(): Unit =
+        val warning = logged(pass(60.seconds)).map(_.getFormattedMessage)
+        warning should have size 1
+        warning.head should include("protocols=v4,v5")
+        // The one that only discv5 can use is named too.
+        (sampleNodes.map(_.addr) + record.node.address.ip).foreach(ip => warning.head should include(ip.getHostAddress))
+
+        def answered(stats: DiscoveryStats): Unit =
+          stats.publish(DiscoveryStats.Table.Empty.copy(bootnodes = 3, bootnodesAnswered = 1))
+        val enrolments = logged {
+          answered(status.v5Nodes)
+          pass(1.second)
+          answered(status.v4)
+          pass(1.second)
+          pass(1.second)
+        }.map(_.getFormattedMessage)
+        enrolments should have size 2
+        enrolments.head should include("protocol=v5")
+        enrolments.last should include("protocol=v4")
+
+        val probe = testKit.createTestProbe[PeerDiscoveryManager.RandomNodeInfo]()
+        val statusLines = logged {
+          peerDiscoveryManager ! PeerDiscoveryManager.GetRandomNodeInfoReq(probe.ref)
+          pass(5.minutes)
+        }.map(_.getFormattedMessage)
+        statusLines should have size 2
+        statusLines.head should include("protocol=v4")
+        statusLines.last should include("protocol=v5")
   }
 
   it should "log its status every 5 minutes, but only while the node asks for peers" taggedAs (

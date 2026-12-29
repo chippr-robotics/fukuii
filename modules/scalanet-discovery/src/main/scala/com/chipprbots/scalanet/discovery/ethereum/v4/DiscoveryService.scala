@@ -44,6 +44,9 @@ trait DiscoveryService:
   /** Return all known nodes that can be dialled. Nodes without a TCP port serve lookups only. */
   def getNodes: IO[Set[Node]]
 
+  /** The signed record of a known node. */
+  def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]]
+
   /** Try to get the ENR record of the given node to add it to the cache. */
   def addNode(node: Node): IO[Unit]
 
@@ -348,6 +351,9 @@ object DiscoveryService:
 
     override def addNode(node: Node): IO[Unit] =
       maybeFetchEnr(toPeer(node), None)
+
+    override def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]] =
+      stateRef.get.map(_.enrMap.get(nodeId))
 
     override def getNodes: IO[Set[Node]] =
       stateRef.get.map(_.nodeMap.values.filter(canBeDialled).toSet)

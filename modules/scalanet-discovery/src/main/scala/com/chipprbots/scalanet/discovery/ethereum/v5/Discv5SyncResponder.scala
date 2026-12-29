@@ -83,6 +83,11 @@ object Discv5SyncResponder extends LazyLogging:
     */
   type OutboundSender = (InetSocketAddress, ByteVector, Long) => Unit
 
+  /** Told of a node that shook hands with us: its record, checked, and the address it did so from. Runs on the network
+    * thread, so it must not block.
+    */
+  type OnHandshake = (HandshakeRecord, InetSocketAddress) => Unit
+
   def apply(
       privateKey: PrivateKey,
       localNodeId: NodeId,
@@ -92,7 +97,8 @@ object Discv5SyncResponder extends LazyLogging:
       outboundSenderRef: AtomicReference[Option[OutboundSender]] = new AtomicReference(None),
       limits: Discv5Limits = Discv5Limits.default(),
       counters: Discv5Counters = new Discv5Counters,
-      calls: ActiveCalls = new ActiveCalls
+      calls: ActiveCalls = new ActiveCalls,
+      onHandshake: OnHandshake = (_, _) => ()
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
@@ -103,7 +109,18 @@ object Discv5SyncResponder extends LazyLogging:
     // network thread while the first node that challenges us waits: it forgets its challenge after a second.
     val _ = sigalg.newKeyPair
     val responder =
-      new Responder(privateKey, localNodeId, handler, sessions, bystanders, outboundSenderRef, limits, counters, calls)
+      new Responder(
+        privateKey,
+        localNodeId,
+        handler,
+        sessions,
+        bystanders,
+        outboundSenderRef,
+        limits,
+        counters,
+        calls,
+        onHandshake
+      )
     (sender, bits) => responder.handle(sender, bits.toByteVector)
 
   /** Split records over NODES messages by their encoded size. Records that do not fit into [[MaxNodesPackets]] are left
@@ -132,7 +149,8 @@ object Discv5SyncResponder extends LazyLogging:
       outboundSenderRef: AtomicReference[Option[OutboundSender]],
       limits: Discv5Limits,
       counters: Discv5Counters,
-      calls: ActiveCalls
+      calls: ActiveCalls,
+      onHandshake: OnHandshake
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
@@ -262,8 +280,8 @@ object Discv5SyncResponder extends LazyLogging:
       val idHash = Session.idNonceHash(challengeData, ephemeral, peerId)
       val record = handler.localEnr
       val peerHasOurRecord = java.lang.Long.compareUnsigned(challenge.recordSeq, record.content.seq) >= 0
-      // A node we contact first has no record here, so it is not PINGed back or passed on while this session lasts. The
-      // table of spec 041 (T022, T030) will check and pass on nodes without regard to sessions.
+      // A node we contact first has no record here, so the responder does not PING it back while this session lasts.
+      // [[DiscoveryService]], which makes our calls, checks it in its own table and then passes it on.
       val session = sessions.newSession(keys, bystanders.held(peerId))
       val header = Packet.Header.Handshake(
         iv = Packet.randomIv,
@@ -302,6 +320,7 @@ object Discv5SyncResponder extends LazyLogging:
         session = sessions.startSession(peer, keys, Some(checked.record))
         _ = bystanders.hold(peer.nodeId, checked.record)
         _ = counters.recordHandshake()
+        _ = onHandshake(checked, peer.addr)
         payload <- decodePayload(plaintext)
         reply <- payload match
           case request: Payload.Request => handleRequest(peer, session, request)

@@ -10,6 +10,7 @@ import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Content
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v5
+import com.typesafe.config.ConfigFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import scodec.Codec
@@ -123,14 +124,39 @@ class BootstrapNodeSpec extends AnyFlatSpec with Matchers:
       Set((None, true), (Some(30305), false))
   }
 
-  it should "warn once that nodes given as records are not used yet" taggedAs (UnitTest, NetworkTest) in {
-    def warnings(nodes: String*): List[String] =
+  it should "count nodes given as records as bootstrap nodes, and say so if discv5 is off" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    def lines(discv5: Boolean, nodes: String*): List[String] =
+      val switch = ConfigFactory.parseString(s"network.discovery.discv5-enabled = $discv5")
       val (_, events) = LogCapture.captureFrom(LogCapture.callingThread, DiscoveryConfig.getClass.getName) {
-        DiscoveryConfig(Config.config, nodes.toSet, useBootstrapNodes = true)
+        DiscoveryConfig(switch.withFallback(Config.config), nodes.toSet, useBootstrapNodes = true)
       }
-      LogCapture.atInfoOrAbove(events).filter(_.contains("enr:"))
-    warnings(enode("30305")) shouldBe empty
-    warnings(EipRecord) should have size 1
-    warnings(EipRecord).head should (include("not used yet").and(include("Bootstrap nodes in use: 0")))
-    warnings(EipRecord, enode("30305")).head should include("Bootstrap nodes in use: 1")
+      LogCapture.atInfoOrAbove(events)
+    val on = lines(discv5 = true, EipRecord, enode("30305")).filter(_.contains("enr"))
+    on should have size 1
+    on.head should include("Bootstrap nodes: 2 total (1 config, 1 enr")
+    lines(discv5 = false, enode("30305")).filter(_.contains("enr:")) shouldBe empty
+    val off = lines(discv5 = false, EipRecord, enode("30305"))
+    off.filter(_.contains("enr:")) should have size 1
+    off.filter(_.contains("enr:")).head should include("network.discovery.discv5-enabled = false")
+    off.filter(_.contains("Bootstrap nodes: 1 total")) should have size 1
+  }
+
+  it should "run discovery with either protocol, and not without both" taggedAs (UnitTest, NetworkTest) in {
+    def enabled(discv4: Boolean, discv5: Boolean): Boolean =
+      val switches = ConfigFactory.parseString(
+        s"network.discovery { discovery-enabled = true, discv4-enabled = $discv4, discv5-enabled = $discv5 }"
+      )
+      DiscoveryConfig(switches.withFallback(Config.config), Set.empty, useBootstrapNodes = true).discoveryEnabled
+    enabled(discv4 = true, discv5 = false) shouldBe true
+    enabled(discv4 = false, discv5 = true) shouldBe true
+    enabled(discv4 = false, discv5 = false) shouldBe false
+  }
+
+  it should "look for nodes over discv4 only unless told otherwise" taggedAs (UnitTest, NetworkTest) in {
+    val config = DiscoveryConfig(Config.config, Set.empty, useBootstrapNodes = true)
+    config.discv4Enabled shouldBe true
+    config.discv5Enabled shouldBe false
   }

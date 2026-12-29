@@ -14,29 +14,23 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 import cats.effect.Resource
-import cats.effect.std.Queue
 import cats.effect.unsafe.IORuntime
-import cats.syntax.parallel.*
+import cats.syntax.all.*
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 
-import com.chipprbots.scalanet.discovery.crypto.PublicKey
-import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.RejectReason
-import com.chipprbots.scalanet.discovery.ethereum.v4
 import org.bouncycastle.util.encoders.Hex
-import scodec.bits.BitVector
 
 import com.chipprbots.ethereum.db.storage.KnownNodesStorage
 
 object PeerDiscoveryManager:
 
-  // Buffer of random candidates, filled by the single [[RandomNodeFeeder]] and drained by GetRandomNodeInfoReq.
-  private type RandomNodes = Queue[IO, Node]
-  private type Discovery = (v4.DiscoveryService, RandomNodes)
+  // The candidates are filled by one [[RandomNodeFeeder]] for each protocol and drained by GetRandomNodeInfoReq.
+  private type Discovery = (NodeSource, DialCandidates)
 
   sealed trait Command
   case object Start extends Command
@@ -84,7 +78,7 @@ object PeerDiscoveryManager:
       localNodeId: ByteString,
       discoveryConfig: DiscoveryConfig,
       knownNodesStorage: KnownNodesStorage,
-      discoveryServiceResource: Resource[IO, v4.DiscoveryService],
+      discoveryServiceResource: Resource[IO, NodeSource],
       randomNodeBufferSize: Int = 0,
       dnsLookup: DnsDiscovery.TxtLookup = DnsDiscovery.JndiTxtLookup,
       dnsForkIdFilter: Option[DnsDiscovery.EnrForkIdFilter] = None,
@@ -106,19 +100,23 @@ object PeerDiscoveryManager:
             else knownNodesStorage.getKnownNodes.map(Node.fromUri)
           (bootstrapNodes ++ knownNodes).filterNot(n => n.id == localNodeId).toVector
 
-      val discoveryResources: Resource[IO, (v4.DiscoveryService, RandomNodes)] = for
-        service <- discoveryServiceResource
-        randomNodes <- Resource.eval(Queue.bounded[IO, Node](math.max(1, randomNodeBufferSize)))
-        // ONE feeder per running service, cancelled with it (task #52). It used to be a stream compiled afresh by every
+      val discoveryResources: Resource[IO, Discovery] = for
+        source <- discoveryServiceResource
+        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize)))
+        // ONE feeder per protocol of the running service, cancelled with it (task #52). It used to be a stream compiled afresh by every
         // GetRandomNodeInfoReq, i.e. one full Kademlia lookup per request with no bound on how many ran at once.
         // IO.defer: a fresh lookup per round, not one captured IO reused forever (PR #1090).
-        _ <- RandomNodeFeeder
-          .supervised(
-            lookup = IO.defer(service.getRandomNodes).map(_.flatMap(toNode).filter(n => n.id != localNodeId)),
-            offer = randomNodes.offer
-          )
-          .background
-      yield (service, randomNodes)
+        _ <- source.feeds.traverse_ { feed =>
+          RandomNodeFeeder
+            .supervised(
+              lookup = IO.defer(feed.lookup).map(_.filter(_.node.id != localNodeId)),
+              offer = (found: NodeSource.Found) => candidates.offer(feed.protocol, found).whenA(found.mayBeDialled),
+              idOf = _.node.id,
+              minDelay = feed.pause
+            )
+            .background
+        }
+      yield (source, candidates)
 
       // EIP-1459 candidates found so far by the background DNS walk, and how to cancel that walk. Actor-confined plain
       // vars (P10): the walk's threads only send DnsNodesFound, they never touch these.
@@ -159,17 +157,15 @@ object PeerDiscoveryManager:
         * each and fetch its ENR so it can join the routing table. Unbounded like enrollment; the walk delivers nodes
         * over seconds, not all at once.
         */
-      def enrollDnsNodes(service: v4.DiscoveryService, nodes: Set[Node]): Unit =
+      def enrollDnsNodes(source: NodeSource, nodes: Set[Node]): Unit =
         if nodes.nonEmpty then
           given IORuntime = runtime
-          nodes.toList
-            .parTraverse(node => service.addNode(toENode(node)).attempt)
+          source
+            .addPublished(nodes)
             .unsafeToFuture()
             .onComplete {
-              case Success(results) =>
-                val failed = results.count(_.isLeft)
-                if failed > 0 then
-                  log.debug("{} of {} DNS node(s) could not be added to discovery", failed, results.size)
+              case Success(failed) =>
+                if failed > 0 then log.debug("{} of {} DNS node(s) could not be added to discovery", failed, nodes.size)
               case Failure(ex) => log.warn("Failed to add DNS nodes to discovery: {}", ex.getMessage)
             }(using runtime.compute)
 
@@ -209,7 +205,7 @@ object PeerDiscoveryManager:
           }(using runtime.compute)
 
       def sendDiscoveredNodesInfo(
-          maybeService: Option[v4.DiscoveryService],
+          maybeSource: Option[NodeSource],
           replyTo: ActorRef[DiscoveredNodesInfo]
       ): Unit =
         given IORuntime = runtime
@@ -217,9 +213,7 @@ object PeerDiscoveryManager:
         // they are served exactly when the bootstrap nodes are.
         val dnsCandidates: Set[Node] = if discoveryConfig.reuseKnownNodes then dnsNodes else Set.empty
         val task: IO[DiscoveredNodesInfo] =
-          val base: IO[Set[Node]] = maybeService.fold(IO.pure(Set.empty[Node])) {
-            _.getNodes.map(_.flatMap(toNode))
-          }
+          val base: IO[Set[Node]] = maybeSource.fold(IO.pure(Set.empty[Node]))(_.nodes)
           base
             .map(_ ++ alreadyDiscoveredNodes ++ dnsCandidates)
             // A node without a TCP port takes part in discovery only. The configured nodes can have some too.
@@ -235,13 +229,13 @@ object PeerDiscoveryManager:
           }(using runtime.compute)
 
       def sendRandomNodeInfo(
-          randomNodes: RandomNodes,
+          candidates: DialCandidates,
           replyTo: ActorRef[RandomNodeInfo]
       ): Unit =
         given IORuntime = runtime
         val task: IO[Option[RandomNodeInfo]] =
-          // Queue.take is cancel-safe: a request that times out loses no node.
-          randomNodes.take.map(Option(_)).timeoutTo(RandomNodeWait, IO.pure(None)).flatMap {
+          // Cancel-safe: a request that times out loses no node.
+          candidates.take.map(Option(_)).timeoutTo(RandomNodeWait, IO.pure(None)).flatMap {
             case None =>
               IO(log.debug("No random node candidate within {}; the asker will retry", RandomNodeWait)).as(None)
             case Some(node) =>
@@ -260,43 +254,59 @@ object PeerDiscoveryManager:
       // Whether the peer manager asked for candidates since the last status line: it does while it wants peers.
       var peersWanted = false
 
+      val protocols = status.searching(discoveryConfig)
+      // Protocols whose enrolment is not reported yet.
+      var enrolling = protocols
+
       def checkEnrolment(timers: TimerScheduler[Command]): Unit =
-        val table = status.v4.table
-        if table.bootnodesAnswered > 0 then
-          timers.cancel(CheckEnrolment)
-          timers.cancel(EnrolmentOverdue)
+        val (done, waiting) = enrolling.partition { case (_, stats) => stats.table.bootnodesAnswered > 0 }
+        enrolling = waiting
+        if waiting.isEmpty then timers.cancel(CheckEnrolment)
+        if done.nonEmpty then timers.cancel(EnrolmentOverdue)
+        done.foreach { case (protocol, stats) =>
           log.info(
-            "Discovery enrolled: protocol=v4 bootnodesAnswered={} bootnodes={}",
-            table.bootnodesAnswered,
-            table.bootnodes
+            "Discovery enrolled: protocol={} bootnodesAnswered={} bootnodes={}",
+            protocol,
+            stats.table.bootnodesAnswered,
+            stats.table.bootnodes
           )
+        }
 
       def warnNotEnrolled(): Unit =
-        val bootnodes = discoveryConfig.bootstrapNodes.toList
+        // Those written as records are for discv5 only.
+        val bootnodes =
+          if discoveryConfig.discv5Enabled then
+            val start = discoveryConfig.discoveryStartNodes.map(b => NodeSource.toNode(b.node))
+            (start ++ discoveryConfig.bootstrapNodes.filter(_ => discoveryConfig.discv4Enabled)).toList.distinctBy(_.id)
+          else discoveryConfig.bootstrapNodes.toList
         // The answer may have come since the last look at it.
-        if bootnodes.nonEmpty && status.v4.table.bootnodesAnswered == 0 then
+        if bootnodes.nonEmpty && protocols.forall(_._2.table.bootnodesAnswered == 0) then
           val names = bootnodes.take(MaxNodesInLog).map(formatNodeForLogs).mkString(", ")
           val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
           log.warn(
-            "No bootstrap node answered within {}: protocols=v4 bootnodes=[{}{}]. Check that UDP is not blocked.",
+            "No bootstrap node answered within {}: protocols={} bootnodes=[{}{}]. Check that UDP is not blocked.",
             EnrolmentGrace,
+            protocols.map(_._1).mkString(","),
             names,
             more
           )
 
       def logStatus(): Unit =
         if peersWanted then
-          val table = status.v4.table
-          log.info(
-            "Discovery status: protocol=v4 nodes={} live={} withEth={} discoveryOnly={} lookups={} found={} rejected=[{}]",
-            table.nodes,
-            table.live,
-            table.withEth,
-            table.withoutTcp,
-            status.v4.lookups,
-            status.v4.nodesFound,
-            RejectReason.values.map(r => s"${r.label}=${status.v4.rejected(r)}").mkString(" ")
-          )
+          protocols.foreach { case (protocol, stats) =>
+            val table = stats.table
+            log.info(
+              "Discovery status: protocol={} nodes={} live={} withEth={} discoveryOnly={} lookups={} found={} rejected=[{}]",
+              protocol,
+              table.nodes,
+              table.live,
+              table.withEth,
+              table.withoutTcp,
+              stats.lookups,
+              stats.nodesFound,
+              RejectReason.values.map(r => s"${r.label}=${stats.rejected(r)}").mkString(" ")
+            )
+          }
         peersWanted = false
 
       // The service hasn't been started yet; serves static known nodes only.
@@ -382,6 +392,7 @@ object PeerDiscoveryManager:
         .receiveSignal(onPostStop)
 
       def started(discovery: Discovery): Behavior[Command] = Behaviors.withTimers { timers =>
+        enrolling = protocols
         timers.startTimerWithFixedDelay(CheckEnrolment, EnrolmentCheckPeriod)
         timers.startSingleTimer(EnrolmentOverdue, EnrolmentGrace)
         timers.startTimerWithFixedDelay(LogStatus, StatusLogPeriod)
@@ -473,23 +484,6 @@ object PeerDiscoveryManager:
 
       init()
     }
-
-  /** The node as a candidate to dial; None if it has no TCP port. */
-  private def toNode(enode: ENode): Option[Node] =
-    enode.address.tcpPort.map { tcpPort =>
-      Node(
-        id = ByteString(enode.id.value.toByteArray),
-        addr = enode.address.ip,
-        tcpPort = tcpPort,
-        udpPort = enode.address.udpPort
-      )
-    }
-
-  private def toENode(node: Node): ENode =
-    ENode(
-      id = PublicKey(BitVector(node.id.toArray[Byte])),
-      address = ENode.Address(ip = node.addr, udpPort = node.udpPort, tcpPort = node.tcpPort)
-    )
 
   private def formatNodeForLogs(node: Node): String =
     val id = Hex.toHexString(node.id.take(6).toArray)

@@ -89,6 +89,8 @@ Key configuration parameters (in `base.conf`):
 fukuii.network {
   discovery {
     discovery-enabled = true
+    discv4-enabled = true            # Look for nodes over discv4
+    discv5-enabled = false           # Look for nodes over discv5 too; needed for enr: bootstrap nodes
     reuse-known-nodes = true
     scan-interval = 2.minutes        # Reduced network overhead
     request-timeout = 3.seconds      # More tolerant of latency
