@@ -26,9 +26,11 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
 
   /** A network on which nobody answers. */
   private val silentNetwork: DiscoveryNetwork = new DiscoveryNetwork:
-    override def ping(node: Contact): IO[Option[DiscoveryNetwork.PingResult]] = IO.none
-    override def findNode(node: Contact, distances: List[Int]): IO[Option[DiscoveryNetwork.FoundNodes]] = IO.none
-    override def requestEnr(node: Contact): IO[Option[CheckedNode]] = IO.none
+    override def ping(node: Contact): IO[CallResult[DiscoveryNetwork.PingResult]] =
+      IO.pure(CallResult.NoAnswer)
+    override def findNode(node: Contact, distances: List[Int]): IO[CallResult[DiscoveryNetwork.FoundNodes]] =
+      IO.pure(CallResult.NoAnswer)
+    override def requestEnr(node: Contact): IO[CallResult[Option[CheckedNode]]] = IO.pure(CallResult.NoAnswer)
 
   // ---- Test fixtures ------------------------------------------------------
 

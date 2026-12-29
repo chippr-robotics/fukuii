@@ -172,8 +172,8 @@ object DiscoveryService:
         else
           sorted.traverse_ { case (node, _) =>
             network.findNode(Contact.of(node), List(distance)).flatMap {
-              case Some(found) => found.nodes.traverse_(n => recordPeer(n.record))
-              case None        => IO.unit
+              case CallResult.Answered(found)               => found.nodes.traverse_(n => recordPeer(n.record))
+              case CallResult.NoAnswer | CallResult.NotSent => IO.unit
             }
           }
       }

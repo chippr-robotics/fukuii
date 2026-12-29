@@ -42,7 +42,8 @@ object Discv5Interop extends IOApp:
   private given sigalg: SigAlg = new Secp256k1SigAlg
   private given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
   private given recordCodec: Codec[EthereumNodeRecord] = V5RLPCodecs.codecFromRLPCodec(using V5RLPCodecs.enrRLPCodec)
-  private given contentCodec: Codec[EthereumNodeRecord.Content] = RLPCodecs.codecFromRLPCodec(using RLPCodecs.enrContentRLPCodec)
+  private given contentCodec: Codec[EthereumNodeRecord.Content] =
+    RLPCodecs.codecFromRLPCodec(using RLPCodecs.enrContentRLPCodec)
   // The type of the peer group asks for one; no discv4 packet is sent or read.
   private given v4PacketCodec: Codec[v4.Packet] = v4.Packet.packetCodec(allowDecodeOverMaxPacketSize = true)
 
@@ -114,13 +115,14 @@ object Discv5Interop extends IOApp:
               .map(_.map { found =>
                 s"complete=${found.complete} ids=${found.nodes.map(_.id.bytes.toHex).mkString(",")}"
               })
-          case "enr" => network.requestEnr(node).map(_.map(found => s"record=${text(found.record)}"))
+          case "enr" =>
+            network.requestEnr(node).map(_.map(found => s"record=${found.fold("")(node => text(node.record))}"))
           case other => IO.raiseError(new IllegalArgumentException(s"unknown request: $other"))
         answer.timed.flatMap { case (took, result) =>
           val c = challenges.get
           print(
-            s"ok=${result.isDefined} ms=${took.toMillis} challenges=${c.answered} micros=${c.lastMicros} " +
-              result.getOrElse("")
+            s"ok=${result.toOption.isDefined} ms=${took.toMillis} challenges=${c.answered} micros=${c.lastMicros} " +
+              result.toOption.getOrElse("")
           )
         } *> serve(network, node, challenges)
     }

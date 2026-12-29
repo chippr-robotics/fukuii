@@ -22,6 +22,8 @@ import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
 import com.chipprbots.scalanet.discovery.ethereum.v5.ActiveCalls
 import com.chipprbots.scalanet.discovery.ethereum.v5.BystanderEnrTable
+import com.chipprbots.scalanet.discovery.ethereum.v5.CallResult
+import com.chipprbots.scalanet.discovery.ethereum.v5.CheckedNode
 import com.chipprbots.scalanet.discovery.ethereum.v5.Contact
 import com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryNetwork
 import com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryNetwork.FoundNodes
@@ -188,8 +190,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       sentForFirst = wire.packets.size
       _ <- a.network.ping(b.contact)
     yield
-      first.map(_.enrSeq) shouldBe Some(5L)
-      first.flatMap(_.observed) shouldBe Some(a.at)
+      first.map(_.enrSeq) shouldBe CallResult.Answered(5L)
+      first.toOption.flatMap(_.observed) shouldBe Some(a.at)
       sentForFirst shouldBe 4 // unreadable, challenge, handshake, PONG
       wire.packets.size shouldBe 6
       b.counters.handshakesFinished shouldBe 1
@@ -205,7 +207,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       before = wire.packets.size
       back <- b.network.ping(a.contact)
     yield
-      back should not be empty
+      back.toOption should not be empty
       wire.packets.size shouldBe before + 2
   }
 
@@ -217,8 +219,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       (a, b) <- endpoints(new Wire)
       found <- a.network.requestEnr(b.contact)
     yield
-      found.map(_.record) shouldBe Some(b.record)
-      found.map(_.contact) shouldBe Some(b.contact)
+      found.map(_.map(_.record)) shouldBe CallResult.Answered(Some(b.record))
+      found.map(_.map(_.contact)) shouldBe CallResult.Answered(Some(b.contact))
   }
 
   they should "bring back an answer of several packets, whatever their order" taggedAs (
@@ -237,8 +239,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       found <- a.network.findNode(b.contact, (0 to 256).toList)
     yield
       // Sixteen records, the node's own among them.
-      val records = found.toList.flatMap(_.nodes).map(_.record)
-      found.map(_.complete) shouldBe Some(true)
+      val records = found.toOption.toList.flatMap(_.nodes).map(_.record)
+      found.map(_.complete) shouldBe CallResult.Answered(true)
       records should contain(b.record)
       records.toSet.diff(known.toSet) shouldBe Set(b.record)
       records.size should be > 12
@@ -259,8 +261,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       fromB <- b.network.ping(a.contact)
     yield
       accepted shouldBe List(1L, 1L)
-      fromA should not be empty
-      fromB should not be empty
+      fromA.toOption should not be empty
+      fromB.toOption should not be empty
       List(a, b).map(_.calls.size) shouldBe List(0, 0)
   }
 
@@ -274,7 +276,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       afterA <- a.network.ping(b.contact)
       _ <- a.restart()
       toRestarted <- b.network.ping(a.contact)
-    yield List(afterB, afterA, toRestarted).count(_.nonEmpty) shouldBe 3
+    yield List(afterB, afterA, toRestarted).count(_.toOption.nonEmpty) shouldBe 3
   }
 
   they should "survive packets that are lost and overtake each other" taggedAs (UnitTest, NetworkTest) in
@@ -297,13 +299,13 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
         _ <- IO.sleep(3.seconds)
         last <- a.network.ping(b.contact)
       yield
-        val answered = rounds.count(_._2.isDefined)
+        val answered = rounds.count(_._2.toOption.isDefined)
         info(s"$answered of ${rounds.size} requests answered")
         answered should be > rounds.size / 2
         answered should be < rounds.size
         // At most a handshake and an answer, each within the timeout, and the pause.
         rounds.map(_._1).max should be < 4.seconds
-        last should not be empty
+        last.toOption should not be empty
         List(a, b).map(_.calls.size) shouldBe List(0, 0)
         // No nonce goes out twice, but for challenges, which name the nonce of another packet.
         val nonces = wire.packets.toList.flatMap { case (from, to, packet) =>
@@ -317,9 +319,11 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
   // ---- One endpoint against a scripted node --------------------------------
 
   /** The node is number 2 at 81.3.70.2, in a session with us; the test sees what we send and says what comes. */
-  private class Scripted(send: (InetSocketAddress, ByteVector) => IO[Unit] = (_, _) => IO.unit):
+  private class Scripted(
+      send: (InetSocketAddress, ByteVector) => IO[Unit] = (_, _) => IO.unit,
+      val calls: ActiveCalls = new ActiveCalls
+  ):
     val sessions = new SessionStore()
-    val calls = new ActiveCalls
     val node: Contact = Contact(keyPair(2)._1, address("81.3.70.2"))
     private val key = ByteVector.low(16)
     val sent: ListBuffer[Payload] = ListBuffer.empty
@@ -360,7 +364,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       result <- network.ping(f.node).timed
       late <- f.pong
     yield
-      result shouldBe ((700.millis, None))
+      result shouldBe ((700.millis, CallResult.NoAnswer))
       late shouldBe false
       f.calls.size shouldBe 0
   }
@@ -376,10 +380,10 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       _ <- IO.sleep(690.millis) *> f.nodes(total = 3, f.recordOf(10))
       part <- again.joinWithNever
     yield
-      whole shouldBe ((2070.millis, Some(FoundNodes(Vector.empty, complete = true))))
+      whole shouldBe ((2070.millis, CallResult.Answered(FoundNodes(Vector.empty, complete = true))))
       part._1 shouldBe 1390.millis
       part._2.map(found => (found.nodes.map(_.record), found.complete)) shouldBe
-        Some((Vector(f.recordOf(10)), false))
+        CallResult.Answered((Vector(f.recordOf(10)), false))
   }
 
   it should "read no more than 5 packets, whatever the node announces" taggedAs (
@@ -394,8 +398,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       _ <- (1 to 5).toList.traverse_(n => f.nodes(total = if n == 1 then 200 else 1, f.recordOf(n + 10)))
       found <- asked.joinWithNever
     yield
-      found.map(_.nodes.size) shouldBe Some(5)
-      found.map(_.complete) shouldBe Some(true)
+      found.map(_.nodes.size) shouldBe CallResult.Answered(5)
+      found.map(_.complete) shouldBe CallResult.Answered(true)
   }
 
   it should "refuse records that fail a check, and keep the others" taggedAs (UnitTest, NetworkTest) in onVirtualTime {
@@ -429,8 +433,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       found <- asked.joinWithNever
     yield
       f.sent.collect { case ask: Payload.FindNode => ask.distances } shouldBe List(List(distance))
-      found.map(_.nodes.map(_.record)) shouldBe Some(Vector(good))
-      found.toList.flatMap(_.nodes).map(_.id) shouldBe List(nodeId(genuine))
+      found.map(_.nodes.map(_.record)) shouldBe CallResult.Answered(Vector(good))
+      found.toOption.toList.flatMap(_.nodes).map(_.id) shouldBe List(nodeId(genuine))
   }
 
   it should "accept at most 16 nodes at a distance" taggedAs (UnitTest, NetworkTest) in onVirtualTime {
@@ -442,7 +446,74 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       asked <- network.findNode(f.node, List(256)).start
       _ <- IO.sleep(1.milli) *> f.nodes(total = 1, records*)
       found <- asked.joinWithNever
-    yield found.map(_.nodes.map(_.record)) shouldBe Some(records.take(16).toVector)
+    yield found.map(_.nodes.map(_.record)) shouldBe CallResult.Answered(records.take(16).toVector)
+  }
+
+  it should "check no more than 32 records of an answer, good or bad" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    val f = new Scripted
+    val good = f.recordOf(10)
+    val forged = good.copy(content = good.content.copy(seq = 99L))
+    def ask(network: DiscoveryNetwork, bad: Int) =
+      for
+        asked <- network.findNode(f.node, everywhere).start
+        _ <- IO.sleep(1.milli)
+        // Refused at no cost, so they do not count.
+        _ <- f.nodes(total = 2, List.fill(40)(signedRecord(11, 1L))*)
+        _ <- f.nodes(total = 2, (List.fill(bad)(forged) :+ good)*)
+        found <- asked.joinWithNever
+      yield found.map(_.nodes.size)
+    for
+      network <- f.create
+      within <- ask(network, bad = CheckedNode.MaxChecks - 1)
+      over <- ask(network, bad = CheckedNode.MaxChecks)
+    yield (within, over) shouldBe ((CallResult.Answered(1), CallResult.Answered(0)))
+  }
+
+  it should "say that a request was not sent when too many are open" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    val f = new Scripted(calls = new ActiveCalls(maxCalls = 1))
+    val other = Contact(keyPair(3)._1, address("81.5.1.1"))
+    for
+      network <- f.create
+      silent <- network.ping(f.node).start
+      _ <- IO.sleep(1.milli)
+      refused <- network.ping(other).timed
+      result <- silent.joinWithNever
+    yield
+      refused shouldBe ((Duration.Zero, CallResult.NotSent))
+      result shouldBe CallResult.NoAnswer
+  }
+
+  it should "let only a few requests wait for one node" taggedAs (UnitTest, NetworkTest) in onVirtualTime {
+    val f = new Scripted
+    val most = DiscoveryNetwork.MaxRequestsPerNode
+    for
+      network <- f.create
+      results <- List.fill(most + 5)(network.ping(f.node)).parSequence
+      again <- network.ping(f.node)
+    yield
+      results.count(_ == CallResult.NotSent) shouldBe 5
+      results.count(_ == CallResult.NoAnswer) shouldBe most
+      f.sent should have size (most + 1).toLong
+      again shouldBe CallResult.NoAnswer
+  }
+
+  it should "tell a node that answers with nothing of use from a silent one" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    val f = new Scripted
+    for
+      network <- f.create
+      asked <- network.requestEnr(f.node).start
+      _ <- IO.sleep(1.milli) *> f.nodes(total = 2)
+      found <- asked.joinWithNever
+    yield found shouldBe CallResult.Answered(None)
   }
 
   it should "have one request at a time to a node, and others beside it" taggedAs (
@@ -466,7 +537,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       _ <- beside.join
     yield
       (sentBefore, open, sentAfter) shouldBe ((1, 2, 2))
-      List(results._1, results._2).map(_.map(_.enrSeq)) shouldBe List(Some(9L), Some(9L))
+      List(results._1, results._2).map(_.map(_.enrSeq)) shouldBe List.fill(2)(CallResult.Answered(9L))
       f.calls.size shouldBe 0
   }
 
@@ -490,10 +561,10 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
     yield
       left shouldBe 0
       f.sent should have size 2
-      result should not be empty
+      result.toOption should not be empty
   }
 
-  it should "have no answer, and leave nothing behind, if the packet cannot be sent" taggedAs (
+  it should "say so, and leave nothing behind, if the packet cannot be sent" taggedAs (
     UnitTest,
     NetworkTest
   ) in onVirtualTime {
@@ -502,7 +573,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       network <- f.create
       result <- network.ping(f.node).timed
     yield
-      result shouldBe ((Duration.Zero, None))
+      result shouldBe ((Duration.Zero, CallResult.NotSent))
       f.calls.size shouldBe 0
   }
 

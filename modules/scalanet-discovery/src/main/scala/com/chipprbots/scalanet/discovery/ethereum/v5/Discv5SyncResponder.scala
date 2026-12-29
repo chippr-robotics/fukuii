@@ -262,6 +262,8 @@ object Discv5SyncResponder extends LazyLogging:
       val idHash = Session.idNonceHash(challengeData, ephemeral, peerId)
       val record = handler.localEnr
       val peerHasOurRecord = java.lang.Long.compareUnsigned(challenge.recordSeq, record.content.seq) >= 0
+      // A node we contact first has no record here, so it is not PINGed back or passed on while this session lasts. The
+      // table of spec 041 (T022, T030) will check and pass on nodes without regard to sessions.
       val session = sessions.newSession(keys, bystanders.held(peerId))
       val header = Packet.Header.Handshake(
         iv = Packet.randomIv,

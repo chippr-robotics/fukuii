@@ -8,6 +8,7 @@ import scala.util.control.NonFatal
 
 import cats.effect.{IO, Ref}
 import cats.effect.std.Mutex
+import cats.syntax.applicative.*
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.typesafe.scalalogging.LazyLogging
@@ -20,19 +21,39 @@ import scodec.bits.ByteVector
   * which also answers a challenge to a request; the two meet in [[ActiveCalls]], so both must be given the same
   * [[ActiveCalls]] and [[SessionStore]].
   *
-  * There is one request at a time to a node; others to the same node wait for their turn. None as a result means that
-  * no answer came in time or that the request could not be sent. A request is not repeated.
+  * There is one request at a time to a node; a few others to the same node may wait for their turn. A request is not
+  * repeated.
   */
 trait DiscoveryNetwork:
 
   /** PING. */
-  def ping(node: Contact): IO[Option[DiscoveryNetwork.PingResult]]
+  def ping(node: Contact): IO[CallResult[DiscoveryNetwork.PingResult]]
 
   /** FINDNODE: the nodes that `node` knows at these log-distances (0 to 256) from itself. */
-  def findNode(node: Contact, distances: List[Int]): IO[Option[DiscoveryNetwork.FoundNodes]]
+  def findNode(node: Contact, distances: List[Int]): IO[CallResult[DiscoveryNetwork.FoundNodes]]
 
-  /** The node's own record, checked as every other one is. */
-  def requestEnr(node: Contact): IO[Option[CheckedNode]]
+  /** The node's own record, checked as every other one is. None if the node answered without one that we accept. */
+  def requestEnr(node: Contact): IO[CallResult[Option[CheckedNode]]]
+
+/** What came of a request. */
+enum CallResult[+A]:
+  /** The node answered. */
+  case Answered(value: A)
+
+  /** The request went out, and no answer came in time: a failed check of the node. */
+  case NoAnswer
+
+  /** The request did not go out, because too many are open or the network failed. It says nothing about the node. */
+  case NotSent
+
+  def map[B](f: A => B): CallResult[B] = this match
+    case Answered(value) => Answered(f(value))
+    case NoAnswer        => NoAnswer
+    case NotSent         => NotSent
+
+  def toOption: Option[A] = this match
+    case Answered(value)    => Some(value)
+    case NoAnswer | NotSent => None
 
 object DiscoveryNetwork extends LazyLogging:
 
@@ -41,6 +62,9 @@ object DiscoveryNetwork extends LazyLogging:
 
   /** The most NODES packets we read of an answer, as in go-ethereum. */
   val MaxNodesPackets: Int = 5
+
+  /** The most requests to one node at a time, the one that has its turn included. */
+  val MaxRequestsPerNode: Int = 8
 
   /** @param enrSeq
     *   the sequence number of the node's record, unsigned
@@ -89,43 +113,42 @@ object DiscoveryNetwork extends LazyLogging:
       SigAlg
   ) extends DiscoveryNetwork:
 
-    override def ping(node: Contact): IO[Option[PingResult]] =
+    override def ping(node: Contact): IO[CallResult[PingResult]] =
       request(node, Payload.Ping(_, localEnrSeq())) { call =>
         nextAnswer(call).map(_.collect { case pong: Payload.Pong => PingResult(pong.enrSeq, observed(pong)) })
       }
 
-    override def findNode(node: Contact, distances: List[Int]): IO[Option[FoundNodes]] =
+    override def findNode(node: Contact, distances: List[Int]): IO[CallResult[FoundNodes]] =
       val asked = distances.distinct
       request(node, Payload.FindNode(_, asked))(readNodes(_, CheckedNode.Answer(node, asked.toSet)))
 
-    override def requestEnr(node: Contact): IO[Option[CheckedNode]] =
+    override def requestEnr(node: Contact): IO[CallResult[Option[CheckedNode]]] =
       // Only the node itself is at distance 0.
-      findNode(node, List(0)).map(_.flatMap(_.nodes.headOption))
+      findNode(node, List(0)).map(_.map(_.nodes.headOption))
 
     private def observed(pong: Payload.Pong): Option[InetSocketAddress] =
       Try(new InetSocketAddress(InetAddress.getByAddress(pong.recipientIp.toArray), pong.recipientPort)).toOption
 
     // ---- Answers ------------------------------------------------------------
 
+    /** None if no packet came at all. */
     private def readNodes(call: Call, soFar: CheckedNode.Answer): IO[Option[FoundNodes]] =
-      def loop(answer: CheckedNode.Answer, packets: Int, total: Option[Int]): IO[FoundNodes] =
-        if total.exists(packets >= _) then IO.pure(FoundNodes(answer.nodes, complete = true))
+      def loop(answer: CheckedNode.Answer, packets: Int, total: Option[Int]): IO[Option[FoundNodes]] =
+        if total.exists(packets >= _) then IO.pure(Some(FoundNodes(answer.nodes, complete = true)))
         else
           nextAnswer(call).flatMap {
             case Some(nodes: Payload.Nodes) =>
               // The first packet says how many there are.
               val announced = total.getOrElse(math.min(nodes.total, MaxNodesPackets))
               IO(nodes.enrs.foldLeft(answer)(accept)).flatMap(loop(_, packets + 1, Some(announced)))
-            case _ => IO.pure(FoundNodes(answer.nodes, complete = false))
+            case _ => IO.pure(Option.when(packets > 0)(FoundNodes(answer.nodes, complete = false)))
           }
-      loop(soFar, packets = 0, total = None).map(found => Option.when(found.complete || found.nodes.nonEmpty)(found))
+      loop(soFar, packets = 0, total = None)
 
     private def accept(answer: CheckedNode.Answer, record: EthereumNodeRecord): CheckedNode.Answer =
-      answer.add(record) match
-        case Right(more) => more
-        case Left(why) =>
-          logger.debug(s"discv5 record refused: from=${answer.sender.address} why=$why")
-          answer
+      val (next, refused) = answer.add(record)
+      refused.foreach(why => logger.debug(s"discv5 record refused: from=${answer.sender.address} why=$why"))
+      next
 
     /** The next packet of the answer; None if nothing happens for as long as a request may take. */
     private def nextAnswer(call: Call): IO[Option[Payload.Response]] =
@@ -142,15 +165,21 @@ object DiscoveryNetwork extends LazyLogging:
       */
     private def request[A](node: Contact, payload: ByteVector => Payload.Request)(
         read: Call => IO[Option[A]]
-    ): IO[Option[A]] =
-      turns.waitFor(node.id) {
-        prepare(node, payload).flatMap { case (call, packet) =>
-          IO(calls.register(call)).bracket {
-            case true  => sendOrLog(node, packet).ifM(read(call), IO.none)
-            case false => IO(logger.debug(s"discv5 request not sent, too many open: peer=${node.address}")).as(None)
-          }(_ => IO(calls.remove(call)))
+    ): IO[CallResult[A]] =
+      def notSent(why: String): IO[CallResult[A]] =
+        IO(logger.debug(s"discv5 request not sent: peer=${node.address} why=$why")).as(CallResult.NotSent)
+      def answer(call: Call): IO[CallResult[A]] =
+        read(call).map(_.fold(CallResult.NoAnswer)(CallResult.Answered(_)))
+      turns
+        .waitFor(node.id) {
+          prepare(node, payload).flatMap { case (call, packet) =>
+            IO(calls.register(call)).bracket {
+              case true  => sendOrLog(node, packet).ifM(answer(call), IO.pure(CallResult.NotSent))
+              case false => notSent("too many open")
+            }(_ => IO(calls.remove(call)))
+          }
         }
-      }
+        .flatMap(_.fold(notSent("too many to this node"))(IO.pure))
 
     /** The packet for a request. Without a session it is one that nobody can read, for the node to challenge; the
       * request then goes out in the handshake.
@@ -184,21 +213,28 @@ object DiscoveryNetwork extends LazyLogging:
   private val UnreadableMessageSize: Int = 20
 
   /** One turn at a time for each node, in the order of asking. Remembers a node only while somebody has or awaits a
-    * turn.
+    * turn, [[MaxRequestsPerNode]] at most.
     */
   final private[v5] class Turns private (nodes: Ref[IO, Map[NodeId, Turns.Line]]):
     import Turns.Line
 
-    def waitFor[A](node: NodeId)(use: IO[A]): IO[A] =
+    /** None if too many have or await a turn already. */
+    def waitFor[A](node: NodeId)(use: IO[A]): IO[Option[A]] =
       Mutex[IO].flatMap { unused =>
         nodes
           .modify { all =>
             val line = all.getOrElse(node, Line(unused, users = 0))
-            (all.updated(node, line.copy(users = line.users + 1)), line.mutex)
+            if line.users >= MaxRequestsPerNode then (all, None)
+            else (all.updated(node, line.copy(users = line.users + 1)), Some(line.mutex))
           }
-          .bracket(_.lock.surround(use))(_ =>
-            nodes.update(_.updatedWith(node)(_.map(l => l.copy(users = l.users - 1)).filter(_.users > 0)))
-          )
+          .bracket {
+            case Some(turn) => turn.lock.surround(use).map(Option(_))
+            case None       => IO.none
+          } { turn =>
+            nodes
+              .update(_.updatedWith(node)(_.map(l => l.copy(users = l.users - 1)).filter(_.users > 0)))
+              .whenA(turn.isDefined)
+          }
       }
 
     def size: IO[Int] = nodes.get.map(_.size)

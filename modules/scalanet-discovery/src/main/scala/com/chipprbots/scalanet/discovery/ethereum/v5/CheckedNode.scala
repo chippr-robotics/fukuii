@@ -27,26 +27,47 @@ object CheckedNode:
     * @param distances
     *   what we asked for
     */
-  final case class Answer(sender: Contact, distances: Set[Int], nodes: Vector[CheckedNode] = Vector.empty):
+  final case class Answer(
+      sender: Contact,
+      distances: Set[Int],
+      nodes: Vector[CheckedNode] = Vector.empty,
+      private val checksLeft: Int = MaxChecks
+  ):
 
-    /** Accept the record, or say why not. */
+    /** The answer after this record: with the node, or without it and the reason why. */
     def add(record: EthereumNodeRecord)(using
         Codec[EthereumNodeRecord],
         Codec[EthereumNodeRecord.Content],
         SigAlg
-    ): Either[String, Answer] =
-      // The signature costs most, so it comes last.
-      for
+    ): (Answer, Option[String]) =
+      // The key and the signature cost elliptic-curve operations. So they come last, and only so often.
+      val worthChecking = for
         address <- Node.Address.fromEnr(record).toRight("no address")
         _ <- Either.cond(address.udpPort > HighestSystemPort, (), s"port ${address.udpPort}")
         _ <- Either.cond(isRelayable(address), (), "an address the sender may not pass on")
+        _ <- Either.cond(checksLeft > 0, (), s"more than $MaxChecks records to check")
+      yield address
+      worthChecking match
+        case Left(why) => (this, Some(why))
+        case Right(address) =>
+          val counted = copy(checksLeft = checksLeft - 1)
+          check(record, address) match
+            case Left(why)   => (counted, Some(why))
+            case Right(node) => (counted.copy(nodes = nodes :+ node), None)
+
+    private def check(record: EthereumNodeRecord, address: Node.Address)(using
+        Codec[EthereumNodeRecord],
+        Codec[EthereumNodeRecord.Content],
+        SigAlg
+    ): Either[String, CheckedNode] =
+      for
         candidate <- HandshakeRecord.passedOn(record)
         distance = NodeId.logDistance(sender.id, candidate.nodeId)
         _ <- Either.cond(distances.contains(distance), (), s"distance $distance, which we did not ask for")
         _ <- Either.cond(!nodes.exists(_.id == candidate.nodeId), (), "the node is in the answer already")
         _ <- Either.cond(hasRoom(distance), (), s"more than $MaxPerDistance nodes at distance $distance")
         checked <- candidate.verified
-      yield copy(nodes = nodes :+ CheckedNode(candidate.nodeId, checked.publicKey, address, checked.record))
+      yield CheckedNode(candidate.nodeId, checked.publicKey, address, checked.record)
 
     private def isRelayable(address: Node.Address): Boolean =
       Node.Address.checkRelay(
@@ -59,3 +80,6 @@ object CheckedNode:
 
   /** The size of a bucket: no node knows more at one distance. */
   val MaxPerDistance: Int = 16
+
+  /** The records we check of one answer, good or bad: twice as many as go-ethereum and fukuii send. */
+  val MaxChecks: Int = 32
