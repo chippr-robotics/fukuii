@@ -600,7 +600,7 @@ waivers:
       The reference client fails the same test, so there is no conformant answer to
       match. fukuii passes every other graphql test (51/52). Lift this waiver when
       upstream updates the fixture.
-    expires: 2026-12-31
+    expires: 2027-03-31
 
   - id: graphql-sendraw-38-underpriced-replacement
     gate: hive-graphql
@@ -623,7 +623,7 @@ waivers:
 
       Waived by user decision (2026-10-19) to keep geth's replacement behaviour. Lift
       this waiver when upstream gives test 38 its own nonce or a bumped price.
-    expires: 2026-12-31
+    expires: 2027-03-31
 
   - id: devp2p-getcells-needs-sparse-blobpool
     gate: hive-devp2p
