@@ -6800,7 +6800,7 @@ B2 on live transactions.</p>
   the run.</li>
 </ul>
 <h2 id="cases">Cases<a class="headerlink" href="#cases" title="Permanent link">&para;</a></h2>
-<p>Results are from 2026-12-29, in the first 25 minutes after Bogotá, with the image <code>chipprbots/fukuii:hegota-devnet-1-d3e71bf</code> and Lighthouse. Status: <strong>not run</strong> means the case is written and has not run against the devnet. Section S needs no devnet.</p>
+<p>Results are from 2026-12-29, after Bogotá except E1 (before it), with the image <code>chipprbots/fukuii:hegota-devnet-1-d3e71bf</code> and Lighthouse. Status: <strong>not run</strong> means the case is written and has not run against the devnet. Section S needs no devnet.</p>
 <h3 id="s-self-check-selfcheck-offline">S. Self-check (<code>selfcheck</code>, offline)<a class="headerlink" href="#s-self-check-selfcheck-offline" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -6865,7 +6865,7 @@ B2 on live transactions.</p>
 <td>A1</td>
 <td>Execute every block from genesis, across Bogotá</td>
 <td>no block refused</td>
-<td>pass: from genesis to the head on 2 nodes, with the same block as the reference at Bogotá (block 640)</td>
+<td>pass: imported from genesis to the head. From near the head on, a separate watcher compared it with the reference, including block 640, the first Bogotá block</td>
 </tr>
 <tr>
 <td>A2</td>
@@ -6985,8 +6985,8 @@ B2 on live transactions.</p>
 </tr>
 <tr>
 <td>C9</td>
-<td>One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof</td>
-<td>refused</td>
+<td>One bit changed in a leanSPHINCS signature; a leanSPHINCS claim that names another key; one bit changed in a secp256k1 proof</td>
+<td>refused, naming the proof frame at fault</td>
 <td>pass</td>
 </tr>
 <tr>
@@ -7023,7 +7023,7 @@ B2 on live transactions.</p>
 <td>C15</td>
 <td>Frame transaction that carries a blob, without its sidecar</td>
 <td>refused</td>
-<td>pass</td>
+<td>pass: refused as a kind this pool does not take yet, so the sidecar rule itself was not reached</td>
 </tr>
 <tr>
 <td>C16</td>
@@ -7034,7 +7034,7 @@ B2 on live transactions.</p>
 <tr>
 <td>C17</td>
 <td>Sponsored: another account pays</td>
-<td>the node's simulation names the sponsor as payer; the transaction is not relayed, see <a href="#limits">Limits</a></td>
+<td>the node's simulation names the sponsor as payer; the node keeps the transaction and does not relay it, see <a href="#limits">Limits</a></td>
 <td>pass</td>
 </tr>
 </tbody>
@@ -7245,7 +7245,7 @@ which the canonical addresses come from, is not, so the contracts go to ordinary
 <tr>
 <td>G1</td>
 <td>Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly</td>
-<td>runtime code equals the canonical deployments'</td>
+<td>runtime code equals the pinned npm package's, and its hash equals that of Safe's canonical v1.4.1 deployments</td>
 <td>pass</td>
 </tr>
 <tr>
@@ -7302,7 +7302,7 @@ which the canonical addresses come from, is not, so the contracts go to ordinary
 <p><code>LeanSphincsOwner</code> (<code>scripts/hegota-devnet/contracts/</code>) verifies a 160-bit leanSPHINCS signature in EVM code. It signs
 the 32-byte hash and eight zero bytes. That padding is the contract's own rule. A Python mirror of the algorithm agrees
 with <code>py_lean_pq</code> on 324 cases. A trial of H1 and H2 on the fukuii node on 2026-12-29, before Bogotá, gave the expected
-answers, at 903,952 gas for one verification, calldata included.</p>
+answers, at about 904,000 gas for one verification, calldata included.</p>
 <table>
 <thead>
 <tr>
@@ -7432,7 +7432,7 @@ genesis balance, gave the expected answers on both.</p>
 <td>I8</td>
 <td>I5 for a validator of E1 (<code>pq --validator N</code>)</td>
 <td>the consensus layer records the key; read it from the beacon state by hand</td>
-<td>pass: block 761; the beacon state lists the key for validator 4400</td>
+<td>pass: block 761; the key for validator 4400 was read from the beacon state by hand</td>
 </tr>
 </tbody>
 </table>
