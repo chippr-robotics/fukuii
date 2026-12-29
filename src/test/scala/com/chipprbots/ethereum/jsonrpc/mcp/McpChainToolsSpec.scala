@@ -196,7 +196,7 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
       val deps = new Chain(1, config = McpTestConfigs.eth).deps()
       val out = call(deps, "get_fork_schedule")
       out should startWith("Fork Schedule of Sepolia (Chain ID 11155111):")
-      (out should include).regex("Shanghai: +1970-01-01T00:16:40Z \\[ACTIVE\\]")
+      (out should include).regex("Shanghai: +1970-01-01T00:16:40Z \\[ACTIVE\\] validator withdrawals")
       (out should include).regex("Cancun: +2255-03-14T16:00:00Z \\[PENDING\\]")
       val json = ForkScheduleResource.read(deps)(using askTimeout).unsafeRunSync()
       (json \ "forks").children.map(f => (f \ "name", f \ "active")) shouldBe List(
@@ -236,7 +236,7 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
       an[McpToolError] should be thrownBy callWithin(short, deps, "mcp_sync_status")
       an[McpToolError] should be thrownBy callWithin(short, deps, "mcp_peer_list")
       val json = NodeStatusResource.read(deps)(using short).unsafeRunSync()
-      (json \ "peerCount") shouldBe JNull
+      (json \ "connectedPeers") shouldBe JNull
       (json \ "sync") shouldBe JNull
     }
 
@@ -279,10 +279,12 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
       }
       val c = new Chain(1)
       val out = call(c.deps(peers = manager, details = Some(details)), "mcp_peer_list")
-      out.linesIterator.size shouldBe 2
+      // the peer's line break makes no line of its own
+      out.linesIterator.toList.take(3).map(_.trim.takeWhile(_ != ':')) shouldBe
+        List("Connected Peers", "p1", "Not Connected Yet (being dialled or in the handshake)")
       out should (include("client Geth/v1?Ignore").and(include("inbound, handshaked")).and(include("head 77")))
       // the list stands without the details
       val bare = call(c.deps(peers = manager), "mcp_peer_list")
-      bare should (include("Connected Peers: 1 (1 handshaked)").and(not).include("client"))
+      bare should (include("Connected Peers: 1 (0 outbound, 1 inbound)").and(not).include("client"))
     }
   }

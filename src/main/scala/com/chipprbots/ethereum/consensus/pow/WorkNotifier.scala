@@ -13,6 +13,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.util.Failure
 import scala.util.Success
+import scala.util.Try
 
 import org.bouncycastle.util.encoders.Hex
 
@@ -44,10 +45,20 @@ object WorkNotifier extends Logger:
       implicit val ec: ExecutionContext = system.dispatcher
       urls.foreach { url =>
         send(url, work, https).onComplete {
-          case Success(status) => log.debug("Work notification sent to {} (HTTP {})", url, status)
-          case Failure(ex)     => log.warn("Work notification to {} failed: {}", url, ex.getMessage)
+          case Success(status) => log.debug("Work notification sent to {} (HTTP {})", hostOf(url), status)
+          case Failure(ex) =>
+            val reason = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName).replace(url, hostOf(url))
+            log.warn("Work notification to {} failed: {}", hostOf(url), reason)
         }
       }
+
+  /** What the log says of a configured URL: its scheme, host and port. The rest can hold an access key. */
+  private[pow] def hostOf(url: String): String =
+    (for
+      uri <- Try(java.net.URI(url)).toOption
+      host <- Option(uri.getHost)
+      port = if uri.getPort >= 0 then s":${uri.getPort}" else ""
+    yield s"${uri.getScheme}://$host$port").getOrElse("a configured URL that has no host")
 
   /** One POST of `work` to `url`: the HTTP status it was answered with, or the failure. */
   def send(url: String, work: WorkPackage, https: HttpsConnectionContext)(implicit

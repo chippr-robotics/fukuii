@@ -1711,11 +1711,207 @@ trait FukuiiServiceBuilder:
 
   lazy val fukuiiService = new FukuiiService(transactionHistoryService, jsonRpcConfig)
 
+/** What the MCP tools show of this process beside its chain (B-1279): reads of state other parts of the node hold, none
+  * of which changes it. Nothing it hands over is a key, a path or a configured secret.
+  */
+trait McpNodeFactsBuilder:
+  self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
+    InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
+    PeerManagerActorBuilder & SyncConfigBuilder =>
+
+  import com.chipprbots.ethereum.jsonrpc.RpcCallStats
+  import com.chipprbots.ethereum.jsonrpc.mcp.*
+  import com.chipprbots.ethereum.tls.BindPolicy
+  import com.chipprbots.ethereum.tls.ListenerId
+
+  /** Where the node serves `mcp`: what only its tools read is recorded on such a node, and on no other. */
+  private lazy val mcpServing: McpServing = McpServing.of(instanceConfig.config)
+
+  lazy val chainActivity: Option[ChainActivity] = Option.when(mcpServing.any)(new ChainActivity)
+
+  /** Starts the record of reorganisations and of the head's advance, where `mcp` is served; before the sync imports, as
+    * the fork crossing observer is.
+    */
+  def startChainActivityObserver(): Unit = chainActivity.foreach { activity =>
+    import com.chipprbots.ethereum.jsonrpc.NewBlockImported
+    val observer = classicSystem.spawn(
+      ChainActivityObserver(
+        activity,
+        () => blockchainReader.getBestBlockNumber,
+        // the bound of block import; the fork choice of the Engine API tells of more (AdoptedChainWeights.MaxWalk)
+        toldAtMost = syncConfig.maxQueuedBlockNumberBehind
+          .min(com.chipprbots.ethereum.consensus.ConsensusImpl.OldBranchToldAtMost)
+      ),
+      "chain-activity-observer"
+    )
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(observer.narrow[NewBlockImported])
+  }
+
+  lazy val mcpNodeFacts: McpNodeFacts =
+    val limits = peerConfiguration
+    val datadir = java.nio.file.Path.of(instanceConfig.config.getString("datadir"))
+    McpNodeFacts(
+      mining = () => mcpMiningFacts,
+      transports = () => mcpTransports,
+      crypto = () => mcpCrypto,
+      disk = McpNodeFacts.diskOf(datadir),
+      databaseBytes = McpNodeFacts.bounded("the database") {
+        com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
+          .rocksDb(storagesInstance.dataSource)
+          .flatMap(_.properties())
+          .flatMap(_.sstBytes)
+      },
+      peerLimits = Some(
+        PeerLimits(limits.minOutgoingPeers, limits.maxOutgoingPeers, limits.maxIncomingPeers, limits.maxPendingPeers)
+      ),
+      peerTrouble = () =>
+        import com.chipprbots.ethereum.network.rlpx.RLPxConnectionHandler as Dials
+        Some(
+          PeerTrouble(
+            com.chipprbots.ethereum.network.PeerChurnStats.global.recent,
+            tcpFailed = Dials.tcpFailedCount.get,
+            authFailed = Dials.authFailedCount.get,
+            authTimedOut = Dials.authTimeoutCount.get
+          )
+        )
+      ,
+      discovery = () =>
+        import com.chipprbots.ethereum.network.NetworkMetrics
+        Some(DiscoveryFacts(NetworkMetrics.DiscoveredPeersSize.get, NetworkMetrics.BlacklistedPeersSize.get))
+      ,
+      // EngineApiMetrics is started by a node that serves the Engine API, and by no other
+      lastForkchoice = () =>
+        Option
+          .when(engineApiConfig.enabled)(
+            com.chipprbots.ethereum.consensus.engine.EngineApiMetrics.lastForkchoiceUpdated
+          )
+          .flatten,
+      activity = chainActivity,
+      logs = Option.when(mcpServing.any)(RecentLogs.Node)
+    )
+
+  /** The miner's state. It reads what `eth_mining` and `eth_hashrate` read, but not through them: they forget the
+    * miners that have gone quiet as they answer, and a read-only tool must not.
+    */
+  private def mcpMiningFacts: Option[MiningFacts] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
+    mining.ifEthash[Option[MiningFacts]] { pow =>
+      val activeFor = jsonRpcConfig.minerActiveTimeout
+      val since = System.currentTimeMillis() - activeFor.toMillis
+      // the epoch first and the loaded flag last, as they are written (PoWMiningMetrics.recordDagStarted)
+      val epoch = PoWMiningMetrics.dagEpoch.value.toLong
+      val phase = PoWMiningMetrics.dagPhase.value.toInt match
+        case 1 => "loading it from its file"
+        case 2 => "generating it"
+        case _ => "making its cache"
+      val percent = PoWMiningMetrics.dagProgress.value.toInt
+      val loaded = PoWMiningMetrics.dagLoaded.value > 0
+      val foundAt = PoWMiningMetrics.lastBlockMinedAt.value.toLong
+      Some(
+        MiningFacts(
+          enabled = pow.config.miningEnabled,
+          builtIn = pow.hasInternalMiner,
+          builtInRunning = pow.isMinerRunning,
+          coinbase = coinbaseProvider.workEtherbase,
+          externalAt = ethMiningService.externalLastActive.get.map(_.toInstant),
+          activeFor = activeFor,
+          hashRates = ethMiningService.hashRate.values.collect {
+            case (rate, at) if at.getTime >= since => rate
+          }.toList,
+          blocksFound = PoWMiningMetrics.blocksMinedTotal.value.toLong,
+          lastFoundAt = Option.when(foundAt > 0)(java.time.Instant.ofEpochSecond(foundAt)),
+          staleSolutions = PoWMiningMetrics.staleSharesTotal.value.toLong,
+          dag = Option.when(epoch >= 0)(DagFacts(epoch, loaded, phase, percent))
+        )
+      )
+    }(None)
+
+  // resolved once: the interface may be a name
+  private lazy val rpcOnLoopback: String => Boolean =
+    import com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck
+    val known = Seq(
+      jsonRpcConfig.httpServerConfig.interface,
+      jsonRpcConfig.wsServerConfig.interface,
+      engineApiConfig.interface
+    ).distinct.map(i => i -> RpcExposureCheck.isLoopback(i)).toMap
+    known.getOrElse(_, false)
+
+  private def mcpTransports: Seq[TransportFacts] =
+    val http = jsonRpcConfig.httpServerConfig
+    val ws = jsonRpcConfig.wsServerConfig
+    val tls = BindPolicy.listeners(instanceConfig.config).filter(_.tls).map(_.id).toSet
+    val calls = RpcCallStats.Node.snapshot
+    def state(transport: String): String =
+      if calls.stopped.contains(transport) then "stopped by the operator"
+      else
+        calls.listening.get(transport) match
+          case Some(true)  => "listening"
+          case Some(false) => "not listening (it could not bind, or closed)"
+          case None        => "not started"
+    val engine = Option.when(blockchainConfig.networkType == NetworkType.ETH || engineApiConfig.enabled)(
+      TransportFacts(
+        "Engine API",
+        engineApiConfig.enabled,
+        Some(s"${engineApiConfig.interface}:${engineApiConfig.port}"),
+        tls.contains(ListenerId.EngineApi),
+        Seq("engine", "eth", "net", "web3"),
+        state(RpcCallStats.Engine),
+        loopback = rpcOnLoopback(engineApiConfig.interface),
+        servesMcp = false,
+        auth = Some("JWT required")
+      )
+    )
+    Seq(
+      TransportFacts(
+        "HTTP RPC",
+        http.enabled,
+        Some(s"${http.interface}:${http.port}"),
+        tls.contains(ListenerId.RpcHttp),
+        jsonRpcConfig.httpApis,
+        state(RpcCallStats.Http),
+        loopback = rpcOnLoopback(http.interface),
+        servesMcp = mcpServing.http
+      ),
+      TransportFacts(
+        "WebSocket RPC",
+        ws.enabled,
+        Some(s"${ws.interface}:${ws.port}"),
+        tls.contains(ListenerId.RpcWs),
+        jsonRpcConfig.wsApis,
+        state(RpcCallStats.Ws),
+        loopback = rpcOnLoopback(ws.interface),
+        servesMcp = mcpServing.ws
+      ),
+      TransportFacts(
+        "IPC RPC",
+        jsonRpcConfig.ipcServerConfig.enabled,
+        None,
+        tls = false,
+        jsonRpcConfig.ipcApis,
+        state(RpcCallStats.Ipc),
+        loopback = true,
+        servesMcp = mcpServing.ipc
+      )
+    ) ++ engine
+
+  /** The libraries the start-up check chose, and a native one that failed since. */
+  private def mcpCrypto: Seq[String] =
+    import com.chipprbots.ethereum.crypto.Secp256k1Backend
+    import com.chipprbots.ethereum.vm.NativeBackends
+    val required = NativeBackends.required(blockchainConfig)
+    val failed = Secp256k1Backend.nativeFailure.fold("")(_ => " (the native library failed since: see mcp_recent_logs)")
+    Seq(s"secp256k1 recovery on ${Secp256k1Backend.description}$failed") ++
+      Option.when(required.contains(NativeBackends.Backend.Bls12381))(
+        s"BLS12-381 on ${NativeBackends.blsBackendName}"
+      ) ++
+      Option.when(required.contains(NativeBackends.Backend.Kzg))("KZG on c-kzg-4844 (native)")
+
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & NetworkPeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder &
     BlockchainBuilder & BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder &
     MiningBuilder & InstanceConfigProvider & PendingTransactionsManagerBuilder & EthInfoServiceBuilder &
-    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder =>
+    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder & McpNodeFactsBuilder =>
 
   /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
     * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
@@ -1751,7 +1947,8 @@ trait McpServiceBuilder:
       ethTxService,
       ethBlocksService,
       ethFilterService
-    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds))
+    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds)),
+    mcpNodeFacts
   )(using classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:
@@ -2961,6 +3158,7 @@ trait Node
     with DebugServiceBuilder
     with QaServiceBuilder
     with FukuiiServiceBuilder
+    with McpNodeFactsBuilder
     with McpServiceBuilder
     with AdminServiceBuilder
     with TxPoolServiceBuilder
