@@ -13,7 +13,7 @@ final case class CheckedNode private (
     address: Node.Address,
     record: EthereumNodeRecord
 ):
-  def contact: Contact = Contact.of(Node(publicKey, address))
+  def contact: Contact = Contact(id, publicKey, address, Some(record))
 
 object CheckedNode:
 
@@ -71,7 +71,7 @@ object CheckedNode:
 
     private def isRelayable(address: Node.Address): Boolean =
       Node.Address.checkRelay(
-        sender = SourceNetwork.withoutScope(sender.address.getAddress),
+        sender = SourceNetwork.withoutScope(sender.address.ip),
         address = SourceNetwork.withoutScope(address.ip)
       )
 

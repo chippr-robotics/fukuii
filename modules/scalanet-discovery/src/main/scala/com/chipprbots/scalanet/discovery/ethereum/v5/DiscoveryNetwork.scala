@@ -147,7 +147,7 @@ object DiscoveryNetwork extends LazyLogging:
 
     private def accept(answer: CheckedNode.Answer, record: EthereumNodeRecord): CheckedNode.Answer =
       val (next, refused) = answer.add(record)
-      refused.foreach(why => logger.debug(s"discv5 record refused: from=${answer.sender.address} why=$why"))
+      refused.foreach(why => logger.debug(s"discv5 record refused: from=${answer.sender.udpAddress} why=$why"))
       next
 
     /** The next packet of the answer; None if nothing happens for as long as a request may take. */
@@ -167,7 +167,7 @@ object DiscoveryNetwork extends LazyLogging:
         read: Call => IO[Option[A]]
     ): IO[CallResult[A]] =
       def notSent(why: String): IO[CallResult[A]] =
-        IO(logger.debug(s"discv5 request not sent: peer=${node.address} why=$why")).as(CallResult.NotSent)
+        IO(logger.debug(s"discv5 request not sent: peer=${node.udpAddress} why=$why")).as(CallResult.NotSent)
       def answer(call: Call): IO[CallResult[A]] =
         read(call).map(_.fold(CallResult.NoAnswer)(CallResult.Answered(_)))
       turns
@@ -205,8 +205,8 @@ object DiscoveryNetwork extends LazyLogging:
 
     /** Whether the packet was handed to the network. */
     private def sendOrLog(node: Contact, packet: ByteVector): IO[Boolean] =
-      send(node.address, packet).as(true).recoverWith { case NonFatal(ex) =>
-        IO(logger.debug(s"discv5 send failed: peer=${node.address} error=${ex.getClass.getSimpleName}")).as(false)
+      send(node.udpAddress, packet).as(true).recoverWith { case NonFatal(ex) =>
+        IO(logger.debug(s"discv5 send failed: peer=${node.udpAddress} error=${ex.getClass.getSimpleName}")).as(false)
       }
 
   /** As in go-ethereum. */
