@@ -242,6 +242,41 @@ class EthConfigEtcSpec
       (rendered should not).include("de0b6b3a7640000") // the retired 10^18 placeholder
   )
 
+  // elysium-devnet-0 (B-803, devnet branch only): the shipped entry, Elysium at block 300.
+  private lazy val ElysiumDevnet0: BlockchainConfig = Config.blockchains.blockchains("elysium-devnet-0")
+
+  private val ElysiumNames: Set[String] =
+    SpiralNames ++ Set("VERIFY_MLDSA44", "VERIFY_MLDSA65", "VERIFY_MLDSA87")
+
+  "eth_config on the elysium-devnet-0 devnet" should "report Elysium at block 300 as next before it" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(ElysiumDevnet0, head = 299):
+    val response: ConfigResponse = config()
+    response.current.value.chainId shouldBe BigInt(618355)
+    val next = response.next.value
+    next.activationBlock shouldBe Some(BigInt(300))
+    response.current.value.precompiles.keySet shouldBe SpiralNames
+    next.activationTime shouldBe None
+    next.precompiles.keySet shouldBe ElysiumNames
+    response.last.value shouldBe next
+  )
+
+  it should "report Elysium as current from block 300, with nothing after it" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(
+    ElysiumDevnet0,
+    head = 300
+  ):
+    val response: ConfigResponse = config()
+    response.current.value.activationBlock shouldBe Some(BigInt(300))
+    response.current.value.chainId shouldBe BigInt(618355)
+    response.current.value.precompiles.keySet shouldBe ElysiumNames
+    response.next shouldBe None
+    response.last shouldBe None
+  )
+
   class TestSetup(config0: BlockchainConfig, head: BigInt = 21_884_102, headTime: Long = 1_700_000_000L)(implicit
       system: ActorSystem
   ) extends EphemBlockchainTestSetup:

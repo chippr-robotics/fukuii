@@ -111,10 +111,10 @@ object ChainFacts:
   val MainNetworks: Set[BigInt] = Set(BigInt(1), BigInt(61))
 
   /** The chain ids of the public test networks the node ships a configuration for, or is likely to be pointed at:
-    * Mordor, Sepolia, Holesky, Hoodi and Platåberget.
+    * Mordor, Sepolia, Holesky, Hoodi and Platåberget, and on the elysium-devnet-0 branch its devnet (618355).
     */
   val TestNetworks: Set[BigInt] =
-    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L))
+    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L), BigInt(618355))
 
   /** The facts of a chain's configuration. The family comes from `networkType` (C-4), not from whether timestamp forks
     * are configured.
