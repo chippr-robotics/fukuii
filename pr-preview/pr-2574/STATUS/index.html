@@ -6738,7 +6738,7 @@ must become required or be formally re-scoped in a reviewed PR.</p>
 <td>devp2p discovery and RLPx wire conformance.</td>
 <td>2027-03-31</td>
 <td>#1402</td>
-<td>Two jobs since 2026-09-24. One runs discv4, discv5, snap and snap2 in full; the other runs eth without GetCells and BlobTxWithInvalidCells, which are skipped via sim_skip and waived until #1409 because they hang the suite. Local hive on 4dc5b77af: discv4 16/16, discv5 11/11, snap 6/6, snap2 4/4, eth 22/24.</td>
+<td>Two jobs: discv4, discv5, snap and snap2 in one, eth in the other, each in full. GetCells and BlobTxWithInvalidCells were skipped until 2026-12-29; they pass since B-749, and eth passes 27/27 (run 52581501128, staging f3409b61fd).</td>
 </tr>
 <tr>
 <td><code>ethereum-tests-nightly</code></td>
@@ -6770,14 +6770,14 @@ must become required or be formally re-scoped in a reviewed PR.</p>
 </tr>
 <tr>
 <td><code>native-crypto-macos-x86_64</code></td>
-<td>The Rust tests and a release build of native/crypto (BN254 on arkworks, signature recovery on libsecp256k1; B-872, B-1069) on macos-x86_64. Runs on pull requests that touch the library or the release workflow.</td>
+<td>A release build of native/crypto for macos-x86_64, cross-built on Linux, with checks of its exports, linked libraries and signature. The Rust tests run on a Mac only when native-crypto.yml is started by hand (GitHub gives no reliable macOS runner). Runs on pull requests that touch the library or the release workflow.</td>
 <td>2027-02-28</td>
 <td>#2574</td>
 <td></td>
 </tr>
 <tr>
 <td><code>native-crypto-macos-aarch64</code></td>
-<td>The Rust tests and a release build of native/crypto (BN254 on arkworks, signature recovery on libsecp256k1; B-872, B-1069) on macos-aarch64. Runs on pull requests that touch the library or the release workflow.</td>
+<td>A release build of native/crypto for macos-aarch64, cross-built on Linux, with checks of its exports, linked libraries and signature. The Rust tests run on a Mac only when native-crypto.yml is started by hand (GitHub gives no reliable macOS runner). Runs on pull requests that touch the library or the release workflow.</td>
 <td>2027-02-28</td>
 <td>#2574</td>
 <td></td>
@@ -6851,7 +6851,7 @@ bypass — extending a waiver means editing the matrix in a reviewed PR.</p>
 <td><code>07_eth_gasPrice</code></td>
 <td>realcodywburns</td>
 <td>#1407</td>
-<td>2026-12-31</td>
+<td>2027-03-31</td>
 </tr>
 <tr>
 <td><code>graphql-sendraw-38-underpriced-replacement</code></td>
@@ -6859,23 +6859,7 @@ bypass — extending a waiver means editing the matrix in a reviewed PR.</p>
 <td><code>38_eth_sendRawTransaction_transferEther</code></td>
 <td>realcodywburns</td>
 <td>#1629</td>
-<td>2026-12-31</td>
-</tr>
-<tr>
-<td><code>devp2p-getcells-needs-sparse-blobpool</code></td>
-<td><code>hive-devp2p</code></td>
-<td><code>GetCells</code></td>
-<td>realcodywburns</td>
-<td>#1409</td>
-<td>2026-12-31</td>
-</tr>
-<tr>
-<td><code>devp2p-invalid-cells-needs-sparse-blobpool</code></td>
-<td><code>hive-devp2p</code></td>
-<td><code>BlobTxWithInvalidCells</code></td>
-<td>realcodywburns</td>
-<td>#1409</td>
-<td>2026-12-31</td>
+<td>2027-03-31</td>
 </tr>
 <tr>
 <td><code>legacy-7610-initcollision</code></td>
