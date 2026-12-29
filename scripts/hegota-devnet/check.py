@@ -324,14 +324,11 @@ def preflight(r: Run):
                     claims += 1
                     if not F.verify_claim(f, tx.sig_hash()):
                         bad.append("claim " + t["hash"])
-            # What the transaction pays for beyond its frames is the intrinsic gas or the floor; a storage refund, which
-            # no receipt shows, may take off up to a fifth.
             rc = r.node("eth_getTransactionReceipt", t["hash"])
             e, st = (sum(int(f[k], 16) for f in rc["frameReceipts"]) for k in ("executionGasUsed", "stateGasUsed"))
-            intrinsic, floor, _ = tx.gas()
-            used, most = int(rc["gasUsed"], 16), max(intrinsic + e, floor) + st
+            used, (least, most) = int(rc["gasUsed"], 16), F.gas_bounds(tx, e, st)
             exact += used == most
-            if not max((intrinsic + e + st) * 4 // 5 - st, floor) + st <= used <= most:
+            if not least <= used <= most:
                 gas.append(f"{t['hash']} used {used}, at most {most}")
     if active:
         r.row(f"{seen} live frame txs re-encode and re-hash; {claims} claims verify outside fukuii", seen > 0 and not bad, str(bad[:3]) if bad else "")

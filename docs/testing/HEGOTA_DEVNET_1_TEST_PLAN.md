@@ -36,7 +36,8 @@ whose README has the setup.
 | EIP-8483 | 80 or 40 bytes of key data, proof of possession, a fixed 0.0005 ETH fee, a separate leanXMSS verifier |
 
 EIP-8141's text at the pin has 9,000 gas for `FRAME_TX_INTRINSIC_COST`. The devnet runs 12,000: its specification page
-says so, and the execution specs have it. The scripts use 12,000, and B2 checks it on live transactions.
+says so, and the execution specs have it. The scripts use 12,000. S5 checks it against the execution specs' blocks, and
+B2 on live transactions.
 
 ## Method
 
@@ -62,7 +63,8 @@ Status: **not run** means the case is written and has not run against the devnet
 | S2 | 291 transactions from the `tests-hegota-devnet@v1.0.0` fixtures | valid claims, failing claims and static violations told apart as in the fixtures | pass, 2026-12-29 |
 | S3 | 152 leanVM cases and the EIP's input for the leanSPHINCS verifier | the same answers | pass, 2026-12-29 |
 | S4 | The execution specs' five EIP-8483 proofs of possession | valid for chain 1, not for chain 2 | pass, 2026-12-29 |
-| S5 | The test wallet's code in a small interpreter, 15 cases | approves, rotates and redelegates only when it must | pass, 2026-12-29 |
+| S5 | The gas of the two frame transactions in the repository's execution-specs blocks | exact, with an intrinsic base of 12,000 and not with 9,000 | pass, 2026-12-29 |
+| S6 | The test wallet's code in a small interpreter, 15 cases | approves, rotates and redelegates only when it must | pass, 2026-12-29 |
 
 ### A. Follow
 
@@ -176,12 +178,13 @@ which the canonical addresses come from, is not, so the contracts go to ordinary
 
 `LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) verifies a 160-bit leanSPHINCS signature in EVM code. It signs
 the 32-byte hash and eight zero bytes. That padding is the contract's own rule. A Python mirror of the algorithm agrees
-with `py_lean_pq` on 324 cases.
+with `py_lean_pq` on 324 cases. A trial of H1 and H2 on the fukuii node on 2026-12-29, before Bogotá, gave the expected
+answers, at 903,952 gas for one verification, calldata included.
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pass, 2026-12-29, before Bogotá; 903,952 gas, calldata included |
-| H2 | A byte flipped in each part of the proof; another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pass, 2026-12-29, before Bogotá |
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | not run |
+| H2 | A byte flipped in each part of the proof; another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | not run |
 | H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | not run |
 | H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | not run |
 | H5 | The same Safe with the owner's signature | executes | not run |
@@ -195,15 +198,15 @@ with `py_lean_pq` on 324 cases.
 | Validator registration | `0x8874C93c00294137fc7f76089058d1cdf40A8483` |
 | Builder registration | `0xB02e5E352e1aBbD14eBB6968110CAc90270b8483` |
 
-I1 to I4 are calls, made on fukuii and the reference. They passed on both on 2026-12-29 before Bogotá, called from an
-address with a genesis balance. They run again with the transactions.
+I1 to I4 are calls, made on fukuii and the reference. A trial on 2026-12-29, before Bogotá, from an address with a
+genesis balance, gave the expected answers on both.
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| I1 | The code of the three contracts | the code printed in the EIP | pass, 2026-12-29, before Bogotá |
-| I2 | The verifier on a proof of possession made by `py_lean_pq`, and with a change in its key, message, leaf index, randomness, chain value, sibling or length | 1, then 0 each time, as `py_lean_pq` | pass, 2026-12-29, before Bogotá |
-| I3 | The fee | 0.0005 ETH; a query that carries value reverts | pass, 2026-12-29, before Bogotá |
-| I4 | One wei under the fee; one byte short; a changed proof; a proof for another BLS key; a key that starts with 32 zero bytes; a malformed consolidation; a consolidation sent to the builder contract | each reverts | pass, 2026-12-29, before Bogotá |
+| I1 | The code of the three contracts | the code printed in the EIP | not run |
+| I2 | The verifier on a proof of possession made by `py_lean_pq`, and with a change in its key, message, leaf index, randomness, chain value, sibling or length | 1, then 0 each time, as `py_lean_pq` | not run |
+| I3 | The fee | 0.0005 ETH; a query that carries value reverts | not run |
+| I4 | One wei under the fee; one byte short; a changed proof; a proof for another BLS key; a key that starts with 32 zero bytes; a malformed consolidation; a consolidation sent to the builder contract | each reverts | not run |
 | I5 | Validator registration | the 150-byte record in an anonymous log, a request in the block, an empty queue after it | not run |
 | I6 | Validator consolidation, which needs no proof | as I5, with a zero sweep threshold | not run |
 | I7 | Builder registration | as I5, with a 108-byte record | not run |

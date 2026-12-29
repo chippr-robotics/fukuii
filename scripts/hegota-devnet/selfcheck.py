@@ -1,6 +1,6 @@
 """Offline checks of this runner: no node, no wallet, no funds.
 
-Its codec, hashes, gas, claims and proofs must reproduce the hegota-devnet-1 vectors, and the test wallet's code is run
+Its codec, hashes, claims, proofs and gas formula must reproduce the hegota-devnet-1 vectors, and the test wallet's code is run
 in a small interpreter. A difference is a finding about the runner, the vectors or the EIP text: read the case before
 changing anything.
 """
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import frames as F
 import pqreg
+import rlp
 from eth_hash.auto import keccak
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +67,27 @@ def pool_vectors(row):
         if got != label:
             wrong.append(f"{source}: {got} ({why}), expected {label}")
     row(f"fixture transactions judged as the fixtures do: {count}", bool(count) and not wrong, "; ".join(wrong[:5]) + (f" and {len(wrong) - 5} more" if len(wrong) > 5 else ""))
+
+
+def gas_vectors(row):
+    """The gas of the frame transactions in the EELS blocks the repository keeps, from their receipts."""
+    seen, exact, wrong = 0, 0, []
+    fixtures = json.loads((VECTORS.parent / "eest-regression/bogota-frame-pool.json").read_text())
+    for name, test in fixtures.items():
+        for block in test["blocks"]:
+            before = 0
+            for raw, receipt in zip(rlp.decode(unhex(block["rlp"]))[1], block.get("receipts", [])):
+                total = int(receipt["cumulativeGasUsed"], 16)
+                used, before = total - before, total
+                if not isinstance(raw, bytes) or raw[0] != 6:
+                    continue
+                tx, frame_receipts = F.decode(raw), rlp.decode(unhex(receipt["rlp"])[1:])[2]
+                execution, state = (sum(F.uint(f[1][i]) for f in frame_receipts) for i in (0, 1))
+                least, most = F.gas_bounds(tx, execution, state)
+                seen, exact = seen + 1, exact + (used == most)
+                if not least <= used <= most:
+                    wrong.append(f"{name.split('::')[-1]}: used {used}, computed {least} to {most}")
+    row(f"the gas of {seen} frame transactions in EELS blocks", exact > 0 and not wrong, "; ".join(wrong) or f"{exact} exactly")
 
 
 def lean_vectors(row):
@@ -219,5 +241,5 @@ def addresses(row):
 
 
 def run(row):
-    for part in (hash_vectors, pool_vectors, lean_vectors, xmss_vectors, round_trip, wallet, addresses):
+    for part in (hash_vectors, pool_vectors, gas_vectors, lean_vectors, xmss_vectors, round_trip, wallet, addresses):
         part(row)

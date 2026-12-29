@@ -118,6 +118,14 @@ class FrameTx:
         return intrinsic, floor, max(intrinsic + sum(f.execution for f in self.frames), floor) + state
 
 
+def gas_bounds(tx: FrameTx, execution: int, state: int):
+    """The least and the most gas `tx` may be charged when its frames used this much. Between them lies the storage
+    refund, which no receipt shows: at most a fifth of the gas used, and never below the floor."""
+    intrinsic, floor, _ = tx.gas()
+    used = intrinsic + execution
+    return max((used + state) - (used + state) // 5 - state, floor) + state, max(used, floor) + state
+
+
 # --- claims -----------------------------------------------------------------------------------------------------------
 
 
