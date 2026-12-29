@@ -2,9 +2,9 @@ package com.chipprbots.ethereum.jsonrpc.mcp
 
 import java.nio.file.Files
 
+import ch.qos.logback.classic.LoggerContext
 import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
-import ch.qos.logback.classic.LoggerContext
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.Logger
