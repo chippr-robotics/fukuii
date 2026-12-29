@@ -439,6 +439,24 @@ class EthMiningServiceSpec
     val response: ServiceResponse[GetHashRateResponse] = ethMiningService.getHashRate(GetHashRateRequest())
     response.unsafeRunSync() shouldEqual Right(GetHashRateResponse(rate))
 
+  it should "tell an external miner from the built-in one's reports" taggedAs (UnitTest, RPCTest) in new TestSetup:
+
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, BuiltInMinerId)).unsafeRunSync()
+    ethMiningService.lastActive.get should not be empty
+    ethMiningService.externalLastActive.get shouldBe None
+
+    // work handed in, by a miner that never reports a hash rate; none of it is this node's
+    val submitted: SubmitWorkRequest =
+      SubmitWorkRequest(ByteString("nonce"), ByteString("unknown"), ByteString("mix"))
+    (blockGenerator.getPrepared).expects(submitted.powHeaderHash).returning(None)
+    ethMiningService.submitWork(submitted).unsafeRunSync()
+    val seen: Option[java.util.Date] = ethMiningService.externalLastActive.get
+    seen should not be empty
+
+    // the built-in miner's next report does not hide it
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, BuiltInMinerId)).unsafeRunSync()
+    ethMiningService.externalLastActive.get shouldBe seen
+
   it should "combine hashrates from many miners and remove timed out rates" taggedAs (
     UnitTest,
     RPCTest

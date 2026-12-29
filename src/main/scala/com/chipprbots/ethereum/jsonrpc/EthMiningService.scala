@@ -61,6 +61,9 @@ object EthMiningService:
   /** How often the refusal for want of an etherbase is logged at most: a pool asks for work several times a second. */
   private[jsonrpc] val NoEtherbaseLogEvery: FiniteDuration = 1.minute
 
+  /** What the built-in miner names itself as it reports its hash rate (`Miner.submitHashRate`). */
+  val BuiltInMinerId: ByteString = ByteString("fukuii-miner")
+
   private val Two256: BigInt = BigInt(2).pow(256)
 
   /** The boundary of `eth_getWork`'s third element, 2^256 / difficulty, as 32 bytes: core-geth's
@@ -156,6 +159,11 @@ class EthMiningService(
 
   val hashRate: ConcurrentMap[ByteString, (BigInt, Date)] = new TrieMap[ByteString, (BigInt, Date)]()
   val lastActive = new AtomicReference[Option[Date]](None)
+
+  /** When a miner other than the built-in one last asked for work, handed some in or reported its hash rate: the
+    * built-in one reports through this service too, which moves `lastActive`.
+    */
+  val externalLastActive = new AtomicReference[Option[Date]](None)
 
   // when the refusal for want of an etherbase was last logged, by `nanoTime`
   private val noEtherbaseLoggedAt = new AtomicReference[Option[Long]](None)
@@ -355,7 +363,7 @@ class EthMiningService(
 
   def submitHashRate(req: SubmitHashRateRequest): ServiceResponse[SubmitHashRateResponse] =
     whenEthash(req) { req =>
-      reportActive()
+      if req.id == BuiltInMinerId then lastActive.set(Some(new Date)) else reportActive()
       val now = new Date
       removeObsoleteHashrates(now)
       hashRate.put(req.id, req.hashRate -> now)
@@ -454,6 +462,7 @@ class EthMiningService(
 
   private def reportActive(): Option[Date] =
     val now = new Date()
+    externalLastActive.set(Some(now))
     lastActive.updateAndGet(_ => Some(now))
 
   // Not named `ifEthash` (B-087): that name shadowed the imported `Mining.ifEthash` extension inside this class.
