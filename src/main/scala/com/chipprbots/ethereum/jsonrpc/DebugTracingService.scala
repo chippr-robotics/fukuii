@@ -4,6 +4,8 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 
+import scala.concurrent.duration.FiniteDuration
+
 import org.json4s.JNull
 import org.json4s.JValue
 
@@ -16,6 +18,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.InvalidFrameTransaction
@@ -188,12 +191,35 @@ class DebugTracingService(
     *      chosen tracer 5. Return tracer.getResult
     */
   def traceTransaction(req: TraceTransactionRequest): ServiceResponse[TraceTransactionResponse] =
+    replaying(req.txHash) { (block, txIndex, targetStx, world) =>
+      // the logs of the block's earlier transactions are the receipts' (a block has them stored)
+      val logsBefore =
+        if !req.config.withLog then BigInt(0)
+        else
+          blockchainReader
+            .getReceiptsByHash(block.header.hash)
+            .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
+            .getOrElse(BigInt(0))
+      val tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
+      replayOrInvalid(targetStx, block.header, world, tracer).map(_ => TraceTransactionResponse(tracer.getResult))
+    }
+
+  /** Runs `run` with a mined transaction of the canonical chain, its block and index, and the state just before it. A
+    * block `refuse` has an error for is not replayed.
+    */
+  private def replaying[A](
+      txHash: ByteString,
+      refuse: (Block, Int) => Option[JsonRpcError] = (_, _) => None
+  )(
+      run: (Block, Int, SignedTransactionWithSender, InMemoryWorldStateProxy) => Either[JsonRpcError, A]
+  ): ServiceResponse[A] =
     StateRead
       .reading {
         for
-          found <- CanonicalTxLookup(transactionMappingStorage, blockchainReader, req.txHash)
+          found <- CanonicalTxLookup(transactionMappingStorage, blockchainReader, txHash)
             .toRight(JsonRpcError.LogicError("Transaction not found"))
           CanonicalTxLookup.Found(block, txIndex) = found
+          _ <- refuse(block, txIndex).toLeft(())
           parentHeader <- blockchainReader
             .getBlockHeaderByHash(block.header.parentHash)
             .toRight(JsonRpcError.LogicError("Parent block not found"))
@@ -203,23 +229,57 @@ class DebugTracingService(
             (),
             JsonRpcError.InvalidParams(s"Transaction index $txIndex out of range")
           )
-          targetStx = stxs(txIndex)
           world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-          // the logs of the block's earlier transactions are the receipts' (a block has them stored)
-          logsBefore =
-            if !req.config.withLog then BigInt(0)
-            else
-              blockchainReader
-                .getReceiptsByHash(block.header.hash)
-                .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
-                .getOrElse(BigInt(0))
-          tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
-          _ <- replayOrInvalid(targetStx, block.header, world, tracer)
-        yield TraceTransactionResponse(tracer.getResult)
+          result <- run(block, txIndex, stxs(txIndex), world)
+        yield result
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
       }
+
+  /** What a mined transaction failed of (B-1279), by the replay `debug_traceTransaction` makes. It is refused where it
+    * would spend more than [[TxFailure.MaxGas]], given up once the transaction has run for `deadline`, and not told
+    * where the replay did not end as the receipt says the transaction did.
+    */
+  def failureOf(txHash: ByteString, deadline: FiniteDuration): ServiceResponse[TxFailure] =
+    def refuse(block: Block, txIndex: Int): Option[JsonRpcError] =
+      val before = if txIndex == 0 then BigInt(0) else cumulativeGas(block, txIndex - 1)
+      val gas = before + block.body.transactionList(txIndex).tx.gasLimit.value
+      Option.when(gas > TxFailure.MaxGas)(
+        JsonRpcError.LogicError(s"it takes $gas gas to run the block again up to it, more than ${TxFailure.MaxGas}")
+      )
+    replaying(txHash, refuse) { (block, txIndex, stx, world) =>
+      val tracer = new FailureTracer(deadline)
+      try
+        val result = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+        val before = if txIndex == 0 then BigInt(0) else cumulativeGas(block, txIndex - 1)
+        val recorded = cumulativeGas(block, txIndex) - before
+        val failure = result.vmError
+          .map(TxFailure.of(_, result.vmReturnData, tracer))
+          .orElse(
+            Option.when(tracer.frames.nonEmpty)(
+              TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = tracer.frames)
+            )
+          )
+        // before Amsterdam the replay leaves the calldata floor out of the gas used
+        def floor = stx.tx.tx match
+          case _: FrameTransaction => None
+          case tx                  => StxLedger.intrinsicAndFloor(tx, stx.senderAddress, block.header)._2
+        val same = result.gasUsed == recorded || floor.exists(f => result.gasUsed.max(f) == recorded)
+        failure
+          .filter(_ => same)
+          .toRight(JsonRpcError.LogicError("run again here it did not end as its receipt says it did"))
+      catch
+        case TxFailure.TooLong => Left(JsonRpcError.LogicError(s"it did not run again within ${deadline.toSeconds} s"))
+        case e: InvalidFrameTransaction => Left(JsonRpcError.LogicError(e.getMessage))
+    }
+
+  /** The gas `block` used up to and with transaction `txIndex`, by its receipts; 0 where they are not held. */
+  private def cumulativeGas(block: Block, txIndex: Int): BigInt =
+    blockchainReader
+      .getReceiptsByHash(block.header.hash)
+      .flatMap(_.lift(txIndex))
+      .fold(BigInt(0))(_.cumulativeGasUsed)
 
   /** Implements debug_traceCall.
     *
