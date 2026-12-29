@@ -19,8 +19,9 @@ so a fault in one of those is not also ours. gnark stays the oracle in the tests
 
 sbt puts this host's `target/release` build into fukuii's jar, and any other platform's from `dist/<os>-<arch>/`
 (`linux`, `macos` or `windows`; `x86_64` or `aarch64`). `-Dfukuii.crypto.library=<file>` overrides it. With
-`FUKUII_NATIVE_CRYPTO_REQUIRED=1` the tests fail, not skip, when it is missing. No release build carries the library
-yet, on any platform: the jar, the packages and the Docker images run the JVM code until that is set up.
+`FUKUII_NATIVE_CRYPTO_REQUIRED=1` the tests fail, not skip, when it is missing. Releases carry it for Linux and macOS on x86_64
+and aarch64 and for Windows on x86_64 (`.github/workflows/release.yml`), and `docker/Dockerfile` builds it for the image's
+own platform. The Linux builds need glibc 2.35 or later. Elsewhere the JVM code runs.
 
 ## Rules at the boundary
 

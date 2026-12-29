@@ -1,0 +1,59 @@
+name: Native crypto library
+
+# fukuii's native library (native/crypto), built and tested on every platform fukuii supports. A pull request that touches
+# it proves all five; release.yml has the same matrix and puts the results into the jar.
+on:
+  pull_request:
+    paths:
+      - 'native/crypto/**'
+      - '.github/workflows/native-crypto.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-crypto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-22.04 for its older glibc: the library then loads on Debian 12 and Ubuntu 22.04 and later.
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-22.04, file: libfukuii_crypto.so }
+          - { platform: linux-aarch64, runner: ubuntu-22.04-arm, file: libfukuii_crypto.so }
+          - { platform: macos-x86_64, runner: macos-15-intel, file: libfukuii_crypto.dylib }
+          - { platform: macos-aarch64, runner: macos-15, file: libfukuii_crypto.dylib }
+          - { platform: windows-x86_64, runner: windows-2025, file: fukuii_crypto.dll }
+    defaults:
+      run:
+        shell: bash
+        working-directory: native/crypto
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          mkdir -p "dist/${{ matrix.platform }}"
+          cp "target/release/${{ matrix.file }}" "dist/${{ matrix.platform }}/"
+          ls -l "dist/${{ matrix.platform }}"
+
+      - name: Upload the library
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-crypto-${{ matrix.platform }}
+          path: native/crypto/dist/${{ matrix.platform }}/${{ matrix.file }}
+          if-no-files-found: error
+          retention-days: 7
