@@ -10,7 +10,7 @@ with the network's explorer, which another client feeds.
 
 Needs eth_account 0.13 or later and rlp. Keys are read from --accounts, and never printed.
 """
-import argparse, hashlib, json, sys, time, urllib.error, urllib.request
+import argparse, hashlib, json, re, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 import rlp
@@ -240,7 +240,8 @@ class Run:
         want = f", expected {gas}" if gas is not None and used != gas else ""
         self.row(id, name, bool(ok), f"block {int(r['blockNumber'], 16)}, status {int(r['status'], 16)}, gas {used}{want}{note}  {r['transactionHash']}")
 
-    def refused(self, id, name, make):
+    def refused(self, id, name, why, make):
+        """Refused, and for the reason the case is about: `why` is a pattern the error message has to match."""
         before = self.nonce
         try:
             s = make()
@@ -249,7 +250,7 @@ class Run:
             self.row(id, name, False, f"accepted: {h}")
         except Refused as e:
             self.nonce = before
-            self.row(id, name, True, str(e)[:160])
+            self.row(id, name, bool(re.search(why, str(e), re.I)), str(e)[:160])
 
     def code(self, a):
         return self.n("eth_getCode", a if isinstance(a, str) else "0x" + a.hex(), "latest")
@@ -284,22 +285,21 @@ class Run:
 
     def preflight(self):
         """The one-word programs through eth_call: a contract creation's result is the code it would leave."""
-        block = self.n("eth_getBlockByNumber", "latest", False)
         for id, name, code, want, value in self.words():
             if callable(want):
                 continue
             tx = {"from": self.me, "data": "0x" + code.hex(), "value": hex(value), "gas": hex(1_000_000)}
             try:
-                got = self.n("eth_call", tx, block["number"])
+                got = self.n("eth_call", tx, "latest")
                 self.row(id, name + " [eth_call]", unhex(got) == b"\0" + w(want), "" if unhex(got) == b"\0" + w(want) else f"{got}, expected {want:#x}")
             except Refused as e:
                 self.row(id, name + " [eth_call]", "NOTE" if value else False, str(e)[:160])
         for id, name, code in INVALID:
             try:
-                got = self.n("eth_call", {"from": self.me, "data": "0x" + (code + RESULT).hex(), "gas": hex(100_000)}, block["number"])
+                got = self.n("eth_call", {"from": self.me, "data": "0x" + (code + RESULT).hex(), "gas": hex(100_000)}, "latest")
                 self.row(id, name + " is an invalid opcode [eth_call]", False, got)
             except Refused as e:
-                self.row(id, name + " is an invalid opcode [eth_call]", True, str(e)[:120])
+                self.row(id, name + " is an invalid opcode [eth_call]", bool(re.search("invalid ?op", str(e), re.I)), str(e)[:120])
 
     def words(self):
         cs = [(i, n, c + RESULT, x, v) for i, n, c, x, v in word_cases(self.me)]
@@ -361,19 +361,19 @@ class Run:
     def refusals(self):
         to = self.me
         s = lambda **t: self.sign(to=to, **t)
-        self.refused("R1", "type 2, tip above maxFee", lambda: s(type=2, maxFeePerGas=GWEI, maxPriorityFeePerGas=2 * GWEI))
-        self.refused("R2", "another chain's id (Mordor, 63)", lambda: s(chainId=63))
-        self.refused("R3", "a nonce already used", lambda: s(nonce=0))
-        self.refused("R4", "gas below the intrinsic cost", lambda: s(gas=20_999))
-        self.refused("R5", "gas above the block's limit", lambda: s(gas=60_000_000))
-        self.refused("R6", "more value than the balance", lambda: s(value=10**27, gas=21_000))
+        self.refused("R1", "type 2, tip above maxFee", "priority|tip", lambda: s(type=2, maxFeePerGas=GWEI, maxPriorityFeePerGas=2 * GWEI))
+        self.refused("R2", "another chain's id (Mordor, 63)", "chain ?id|signer|signature", lambda: s(chainId=63))
+        self.refused("R3", "a nonce already used", "nonce", lambda: s(nonce=0))
+        self.refused("R4", "gas below the intrinsic cost", "intrinsic|gas", lambda: s(gas=20_999))
+        self.refused("R5", "gas above the block's limit", "gas ?limit|block", lambda: s(gas=60_000_000))
+        self.refused("R6", "more value than the balance", "insufficient|balance|funds", lambda: s(value=10**27, gas=21_000))
         blob = [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 21_000, unhex(to), 0, b"", [], 1, [b"\1" + bytes(31)]]
-        self.refused("R7", "type 3, a blob transaction (EIP-4844 is not on ETC)", lambda: self.typed(3, blob))
-        self.refused("R8", "type 6, a frame transaction (Stinger is not active)", lambda: b"\x06" + rlp.encode([CHAIN_ID, [], self.nonce, unhex(to), [], [], 0, 0, 0, 0, []]))
-        self.refused("R9", "type 4 with an empty authorization list (EIP-7702)", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, unhex(to), 0, b"", [], []]))
+        self.refused("R7", "type 3, a blob transaction (EIP-4844 is not on ETC)", "blob|type", lambda: self.typed(3, blob))
+        self.refused("R8", "type 6, a frame transaction (Stinger is not active)", "frame|type", lambda: b"\x06" + rlp.encode([CHAIN_ID, [], self.nonce, unhex(to), [], [], 0, 0, 0, 0, []]))
+        self.refused("R9", "type 4 with an empty authorization list (EIP-7702)", "authorization", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, unhex(to), 0, b"", [], []]))
         auth = [CHAIN_ID, bytes(20), 0, 0, 1, 1]
-        self.refused("R10", "type 4 that creates a contract (EIP-7702)", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, b"", 0, b"", [], [auth]]))
-        self.refused("R11", "initcode of 49,153 bytes (EIP-3860)", lambda: self.sign(data=bytes(49_153), gas=2_000_000))
+        self.refused("R10", "type 4 that creates a contract (EIP-7702)", "authorization|creat|contract", lambda: self.typed(4, [CHAIN_ID, self.nonce, 2 * GWEI, 2 * GWEI, 100_000, b"", 0, b"", [], [auth]]))
+        self.refused("R11", "initcode of 49,153 bytes (EIP-3860)", "init ?code|size", lambda: self.sign(data=bytes(49_153), gas=2_000_000))
 
     def typed(self, t, fields):
         sig = eth_keys.PrivateKey(self.key).sign_msg_hash(keccak(bytes([t]) + rlp.encode(fields)))
