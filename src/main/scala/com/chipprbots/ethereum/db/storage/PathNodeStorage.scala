@@ -3,10 +3,12 @@ package com.chipprbots.ethereum.db.storage
 import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.db.dataSource.DataSource
+import com.chipprbots.ethereum.db.dataSource.DataSourceRangeDelete
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
+import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.mpt.HexPrefix
 
-/** Path-keyed trie node storage for PathScheme SNAP sync.
+/** Path-keyed trie node storage: the state of a node on the unified layout, and what SNAP sync writes.
   *
   * Provides separate column families for account-trie nodes and storage-trie nodes, both keyed by their nibble path
   * rather than their keccak256 hash. This matches go-ethereum's path-scheme layout (`rawdb.PathScheme`):
@@ -16,9 +18,8 @@ import com.chipprbots.ethereum.mpt.HexPrefix
   *     [[Namespaces.StorageTriePathNamespace]])
   *
   * Path-keyed storage enables inline pruning: old nodes at a path are overwritten when the trie is updated, so no
-  * reference-count or garbage-collection phase is needed. The trade-off is that switching between HashScheme and
-  * PathScheme on an existing DB is forbidden; [[com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController]]
-  * enforces this with a startup guard.
+  * reference-count or garbage-collection phase is needed. A data directory of the older hash-keyed layout cannot be
+  * opened over it ([[StateLayoutGuard]]).
   *
   * ==Key encoding==
   *
@@ -40,6 +41,15 @@ class PathNodeStorage(val dataSource: DataSource):
   private val acctNs: IndexedSeq[Byte] = Namespaces.StateTriePathNamespace
   private val storageNs: IndexedSeq[Byte] = Namespaces.StorageTriePathNamespace
 
+  // what every direct write of a row goes through, and `rowUpdates`, the state store's own, does not
+  private lazy val directWrites = DirectRowWrites.of(dataSource)
+
+  /** Writes `updates` in one batch: what a direct writer that groups updates commits them with, and not with
+    * `dataSource.update`. An archive that holds a state is asked here, as they are written: they may have been made
+    * before it held one ([[DirectRowWrites]]).
+    */
+  def commitDirect(updates: Seq[DataUpdate]): Unit = directWrites.write(dataSource.update(updates))
+
   // ---- account trie (STATE_TRIE_PATH column family) ----
 
   /** Write an account-trie node at `nibblePath`.
@@ -53,13 +63,14 @@ class PathNodeStorage(val dataSource: DataSource):
     *   RLP-encoded node bytes
     */
   def writeAccountNode(nibblePath: Array[Byte], rlp: Array[Byte]): Unit =
-    dataSource.update(Seq(accountNodeUpsert(nibblePath, rlp)))
+    commitDirect(Seq(accountNodeUpsert(nibblePath, rlp)))
 
   /** The single-node update [[writeAccountNode]] commits, for a caller that groups several updates into one write batch
     * (`dataSource.update` applies the updates of one call in order, in one RocksDB WriteBatch). Same key and value
     * bytes as [[writeAccountNode]]; the account-trie mirror of [[storageNodeUpsert]].
     */
   def accountNodeUpsert(nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Nil, toUpsert = Seq(encodePath(nibblePath) -> rlp))
 
   /** Read an account-trie node by nibble path. Returns `None` if no node is stored at that path. */
@@ -69,10 +80,11 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** Delete the single account-trie node at exactly `nibblePath`. No-op if the path does not exist. */
   def deleteAccountNode(nibblePath: Array[Byte]): Unit =
-    dataSource.update(Seq(accountNodeRemoval(nibblePath)))
+    commitDirect(Seq(accountNodeRemoval(nibblePath)))
 
   /** The single-node update [[deleteAccountNode]] commits; see [[accountNodeUpsert]]. */
   def accountNodeRemoval(nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Seq(encodePath(nibblePath)), toUpsert = Nil)
 
   // ---- storage trie (STORAGE_TRIE_PATH column family) ----
@@ -89,13 +101,14 @@ class PathNodeStorage(val dataSource: DataSource):
     *   RLP-encoded node bytes
     */
   def writeStorageNode(accountHash: ByteString, nibblePath: Array[Byte], rlp: Array[Byte]): Unit =
-    dataSource.update(Seq(storageNodeUpsert(accountHash, nibblePath, rlp)))
+    commitDirect(Seq(storageNodeUpsert(accountHash, nibblePath, rlp)))
 
   /** The single-node update [[writeStorageNode]] commits, for a caller that groups many nodes into one write batch
     * (`dataSource.update` applies the updates of one call in order, in one RocksDB WriteBatch). Same key and value
     * bytes as [[writeStorageNode]].
     */
   def storageNodeUpsert(accountHash: ByteString, nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Nil,
@@ -109,10 +122,11 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** Delete the single storage-trie node for `accountHash` at exactly `nibblePath`. No-op if absent. */
   def deleteStorageNode(accountHash: ByteString, nibblePath: Array[Byte]): Unit =
-    dataSource.update(Seq(storageNodeRemoval(accountHash, nibblePath)))
+    commitDirect(Seq(storageNodeRemoval(accountHash, nibblePath)))
 
   /** The single-node update [[deleteStorageNode]] commits; see [[storageNodeUpsert]]. */
   def storageNodeRemoval(accountHash: ByteString, nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Seq(storageKey(accountHash, nibblePath)),
@@ -161,7 +175,7 @@ class PathNodeStorage(val dataSource: DataSource):
     val upserts = nodes.map { case (o, path, rlp) =>
       o.fold(accountNodeUpsert(path, rlp))(storageNodeUpsert(_, path, rlp))
     }
-    if removals.nonEmpty || upserts.nonEmpty then dataSource.update(removals ++ upserts)
+    if removals.nonEmpty || upserts.nonEmpty then commitDirect(removals ++ upserts)
 
   /** True if the StateTriePathNamespace column family has at least one entry. Used by the startup guard. */
   def hasAccountData: Boolean = hasAnyEntry(acctNs)
@@ -170,7 +184,8 @@ class PathNodeStorage(val dataSource: DataSource):
   def isEmpty: Boolean = !hasAnyEntry(acctNs) && !hasAnyEntry(storageNs)
 
   /** Stream every stored `(key, rlp)` of the account-trie CF (`key` = HP-encoded path) in key order, in chunks of
-    * `chunkSize`, calling `f` once per chunk. Used to publish a Path-scheme trie to the hash-keyed store.
+    * `chunkSize`, calling `f` once per chunk. Only the crash-safety audits of the tests read the rows this way since
+    * the publish went (spec 018 C8a).
     */
   def foreachAccountNodeChunk(chunkSize: Int)(f: Seq[(Array[Byte], Array[Byte])] => Unit): Unit =
     foreachChunk(acctNs, chunkSize)(f)
@@ -256,7 +271,7 @@ class PathNodeStorage(val dataSource: DataSource):
   ): Option[Seq[(pathstate.PositionKey, ByteString)]] =
     require(owner.length == pathstate.PositionKey.OwnerLength, "the owner of a storage trie is a 32-byte account hash")
     require(chunkRows > 0, "a chunk of the scan holds at least one row")
-    val until = owner.toArray :+ 0xff.toByte
+    val until = afterRowsOf(owner)
     val listed = Vector.newBuilder[(pathstate.PositionKey, ByteString)]
     @annotation.tailrec
     def scan(from: Array[Byte], rowsSoFar: Long, bytesSoFar: Long): Boolean =
@@ -281,6 +296,20 @@ class PathNodeStorage(val dataSource: DataSource):
   /** As [[accountRowsBetween]] for the storage tries: the owner followed by the hex-prefix path, and the node. */
   def storageRowsBetween(from: Array[Byte], until: Array[Byte], limit: Int): Vector[(Array[Byte], Array[Byte])] =
     dataSource.scanRangeLimit(storageNs, from, until, limit).toVector
+
+  /** The first key past every row of `owner`, and before any other owner's ([[storageRows]] says why). */
+  private def afterRowsOf(owner: ByteString): Array[Byte] = owner.toArray :+ 0xff.toByte
+
+  /** Whether any row of the storage trie of `owner` is there: one seek. */
+  def hasRowsOf(owner: ByteString): Boolean =
+    storageRowsBetween(owner.toArray, afterRowsOf(owner), 1).nonEmpty
+
+  /** The update that deletes every row of the storage trie of `owner`, for a caller's batch: one range tombstone
+    * whatever the number of rows. What the same batch writes after it stays.
+    */
+  def removalOfRowsOf(owner: ByteString): DataSourceRangeDelete =
+    directWrites.check()
+    DataSourceRangeDelete(storageNs, owner.toArray, afterRowsOf(owner))
 
   /** The updates that leave each of `positions` holding the node given for it, or no row for `None`: for a caller's
     * batch. A position is written once: the caller gives each at most once.

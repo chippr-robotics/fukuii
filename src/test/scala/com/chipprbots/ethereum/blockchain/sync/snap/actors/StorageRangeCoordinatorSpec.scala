@@ -28,11 +28,10 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -41,8 +40,6 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetStorageRanges.GetSto
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.StorageRanges
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
-import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 class StorageRangeCoordinatorSpec
     extends ScalaTestWithActorTestKit()
@@ -60,7 +57,6 @@ class StorageRangeCoordinatorSpec
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: TestMptStorage,
       flatSlotStorage: FlatSlotStorage,
       maxAccountsPerBatch: Int,
       maxInFlightRequests: Int,
@@ -78,7 +74,6 @@ class StorageRangeCoordinatorSpec
         stateRoot = stateRoot,
         networkPeerManager = networkPeerManager,
         requestTracker = requestTracker,
-        mptStorage = mptStorage,
         maxAccountsPerBatch = maxAccountsPerBatch,
         maxInFlightRequests = maxInFlightRequests,
         requestTimeout = requestTimeout,
@@ -86,7 +81,7 @@ class StorageRangeCoordinatorSpec
         initialMaxInFlightPerPeer = initialMaxInFlightPerPeer,
         backpressureHighWatermark = backpressureHighWatermark,
         backpressureLowWatermark = backpressureLowWatermark,
-        stateIngest = hashSchemeIngest(flatSlotStorage),
+        stateIngest = ingestOver(flatSlotStorage),
         deferredMerkleization = deferredMerkleization,
         recordStorageDone = recordStorageDone,
         recordExcluded = recordExcluded
@@ -110,20 +105,20 @@ class StorageRangeCoordinatorSpec
   private def excluded(account: ByteString): Option[com.chipprbots.ethereum.db.storage.ExcludedAccount] =
     progressStore.excludedPage(None, 100000).find(_.subject == account)
 
-  // The coordinator's StateIngest (spec 016 C-S2, C-S3): these tests run the Hash scheme, so the coordinator reads only
-  // `pathNodes` (None) and `flatSlots` (the test's flat-slot store) from it; every other member throws.
-  private def hashSchemeIngest(flatSlotStore: FlatSlotStorage): StateIngest =
+  // The coordinator's StateIngest (spec 016 C-S2, C-S3): the coordinator reads only
+  // `pathNodes` (a store of its own) and `flatSlots` (the test's flat-slot store) from it; every other member throws.
+  private def ingestOver(
+      flatSlotStore: FlatSlotStorage,
+      nodeStore: PathNodeStorage = new PathNodeStorage(EphemDataSource())
+  ): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = taskFilePointer.getOrElse(notReached("appState"))
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = flatSlotStore
-      def pathNodes: Option[PathNodeStorage] = None
+      val pathNodes: Option[PathNodeStorage] = Some(nodeStore)
       def bytecode: EvmCodeStorage = notReached("bytecode")
       def chainReader: BlockchainReader = notReached("chainReader")
       def chainWriter: BlockchainWriter = notReached("chainWriter")
-      def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
       def durability: StateIngest.Durability = StateIngest.Durability.Default
-      def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
       def snapProgress: SnapSyncProgressStorage = progressStore
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
@@ -140,16 +135,15 @@ class StorageRangeCoordinatorSpec
   // White-box helper: build the `StorageRangeCoordinatorImpl` directly through a synchronous `BehaviorTestKit`,
   // capturing the Impl instance so tests can drive `private[actors]` accumulator/counter logic in isolation (the
   // Typed coordinator has no `.underlyingActor`). `kit.run(msg)` processes a Command synchronously on the same Impl.
-  // `flatBatchEcOverride` defaults to `Some(parasitic)` because `StorageRangeCoordinatorImpl` evaluates
-  // `flatBatchEc` eagerly in its constructor; under BehaviorTestKit `context.system.classicSystem` is unavailable,
-  // so the production `storage-writer-dispatcher` lookup must never be reached. Parasitic also keeps any flush the
-  // test does trigger synchronous (see `newCoordWithFlatBatch`).
+  // `writerEcOverride` defaults to `Some(parasitic)` because `StorageRangeCoordinatorImpl` evaluates
+  // `writerEc` eagerly in its constructor; under BehaviorTestKit `context.system.classicSystem` is unavailable,
+  // so the production `storage-writer-dispatcher` lookup must never be reached. Parasitic also keeps any marker
+  // write the test does trigger synchronous.
   private def newImpl(
       stateRoot: ByteString,
       flatSlotStorage: FlatSlotStorage,
       snapSyncControllerRef: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
-      flatBatchEntryThreshold: Int = 1000,
-      flatBatchEcOverride: Option[scala.concurrent.ExecutionContext] = Some(
+      writerEcOverride: Option[scala.concurrent.ExecutionContext] = Some(
         scala.concurrent.ExecutionContext.parasitic
       ),
       maxAccountsPerBatch: Int = 8,
@@ -159,12 +153,13 @@ class StorageRangeCoordinatorSpec
       // Defaults to the constructor's own default (true) to keep every EXISTING caller of newImpl
       // unchanged. Tests that need to inspect `pendingAccountTries` (the ordering-gate tests) must
       // pass `false` explicitly — with deferred merkleization on, applyReadyStorageChunk never
-      // builds a trie at all (flat-slot writes only).
+      // builds a trie at all.
       deferredMerkleization: Boolean = true,
       recordStorageDone: Boolean = false,
       requestTimeout: FiniteDuration = 30.seconds,
       recordExcluded: Boolean = true,
-      restartedIncarnation: Boolean = false
+      restartedIncarnation: Boolean = false,
+      nodeStore: PathNodeStorage = new PathNodeStorage(EphemDataSource())
   ): (StorageRangeCoordinatorImpl, BehaviorTestKit[StorageRangeCoordinator.Command]) =
     var captured: StorageRangeCoordinatorImpl = null
     val behavior = Behaviors.setup[StorageRangeCoordinator.Command] { ctx =>
@@ -175,17 +170,15 @@ class StorageRangeCoordinatorSpec
           initialStateRoot = stateRoot,
           networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
           requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-          mptStorage = new TestMptStorage(),
           maxAccountsPerBatch = maxAccountsPerBatch,
           maxInFlightRequests = maxInFlightRequests,
           requestTimeout = requestTimeout,
           snapSyncController = snapSyncControllerRef,
-          flatBatchEntryThreshold = flatBatchEntryThreshold,
-          flatBatchEcOverride = flatBatchEcOverride,
+          writerEcOverride = writerEcOverride,
           backpressureHighWatermark = backpressureHighWatermark,
           backpressureLowWatermark = backpressureLowWatermark,
           deferredMerkleization = deferredMerkleization,
-          stateIngest = hashSchemeIngest(flatSlotStorage),
+          stateIngest = ingestOver(flatSlotStorage, nodeStore),
           recordStorageDone = recordStorageDone,
           recordExcluded = recordExcluded,
           restartedIncarnation = restartedIncarnation
@@ -198,7 +191,6 @@ class StorageRangeCoordinatorSpec
 
   "StorageRangeCoordinator" should "initialize correctly" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -207,7 +199,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -220,7 +211,6 @@ class StorageRangeCoordinatorSpec
 
   it should "handle peer availability" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -232,7 +222,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -250,7 +239,6 @@ class StorageRangeCoordinatorSpec
 
   it should "handle task completion" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -259,7 +247,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -276,7 +263,6 @@ class StorageRangeCoordinatorSpec
 
   it should "report completion when no storage tasks" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -285,7 +271,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -306,7 +291,6 @@ class StorageRangeCoordinatorSpec
 
   it should "handle task failures" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -315,7 +299,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -332,7 +315,6 @@ class StorageRangeCoordinatorSpec
 
   it should "accept AddStorageTasks and remain operational" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -341,7 +323,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -362,7 +343,6 @@ class StorageRangeCoordinatorSpec
 
   it should "accept StoragePivotRefreshed and update state root" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("old-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -371,7 +351,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -391,7 +370,6 @@ class StorageRangeCoordinatorSpec
     // Verifies the sentinel pattern: when account download finishes with no storage accounts,
     // the coordinator must complete immediately on NoMoreStorageTasks + StorageCheckCompletion.
     val stateRoot = kec256(ByteString("empty-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -400,7 +378,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -426,7 +403,6 @@ class StorageRangeCoordinatorSpec
     // about the account's storage (spec 022 T050a, H1): "A completion with no trie" below pins what it leaves behind.
     // This spec's `srcProps` runs the coordinator's default `deferredMerkleization = true`, which builds no trie.
     val stateRoot = kec256(ByteString("proof-of-absence-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -449,7 +425,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 1,
       maxInFlightRequests = 2,
@@ -495,7 +470,6 @@ class StorageRangeCoordinatorSpec
 
   it should "signal StorageRangeSyncForceCompleted immediately on ForceCompleteStorage even with pending tasks" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("force-complete-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -504,7 +478,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 4,
@@ -534,7 +507,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 4,
@@ -618,7 +590,6 @@ class StorageRangeCoordinatorSpec
     // During the account-range phase (before any storage tasks arrive), a StorageCheckCompletion
     // tick must be a no-op — not trigger a spurious pivot refresh that aborts the sync.
     val stateRoot = kec256(ByteString("no-stall-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -630,7 +601,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 1,
       maxInFlightRequests = 1,
@@ -706,183 +676,10 @@ class StorageRangeCoordinatorSpec
     snapSyncController.expectNoMessage(300.millis)
   }
 
-  // ========================================
-  // Flat-batch aggregator (issue #1165)
-  // ========================================
-
-  /** Helper: build the Impl synchronously (via `newImpl`/BehaviorTestKit) with an override EC and small threshold so
-    * flat-batch behaviour is observable without spinning up the storage-writer-dispatcher. Returns the Impl (for
-    * white-box field access), the BehaviorTestKit (for synchronous `kit.run(msg)` message processing), and the
-    * controller probe.
-    */
-  private def newCoordWithFlatBatch(
-      flatSlotStorage: FlatSlotStorage,
-      threshold: Int,
-      stateRootArg: ByteString = kec256(ByteString("flat-batch-test-root"))
-  ): (
-      StorageRangeCoordinatorImpl,
-      BehaviorTestKit[StorageRangeCoordinator.Command],
-      org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[SNAPSyncController.Command]
-  ) =
-    val controller = testKit.createTestProbe[SNAPSyncController.Command]()
-    // `parasitic` runs the flush Future + its onComplete callback inline, so the resulting
-    // `FlatBatchFlushComplete` is already in the BehaviorTestKit self-inbox when the staging call returns.
-    // `kit.runOne()` then processes it synchronously (decrementing inFlightFlatBatches).
-    val (impl, kit) = newImpl(
-      stateRoot = stateRootArg,
-      flatSlotStorage = flatSlotStorage,
-      snapSyncControllerRef = controller.ref,
-      flatBatchEntryThreshold = threshold,
-      flatBatchEcOverride = Some(scala.concurrent.ExecutionContext.parasitic)
-    )
-    (impl, kit, controller)
-
-  /** Helper: synthesize an account-hash + slots payload of `slotsPerAccount` entries. */
-  private def fakeContract(
-      seed: Int,
-      slotsPerAccount: Int
-  ): (ByteString, mutable.ArrayBuffer[(ByteString, ByteString)]) =
-    val accountHash = kec256(ByteString(s"acct-$seed"))
-    val slots = mutable.ArrayBuffer.empty[(ByteString, ByteString)]
-    var i = 0
-    while i < slotsPerAccount do
-      val slotHash = kec256(ByteString(s"slot-$seed-$i"))
-      val slotValue = ByteString(s"value-$seed-$i".getBytes)
-      slots += ((slotHash, slotValue))
-      i += 1
-    (accountHash, slots)
-
-  // Drain all self-sent Commands sitting in the BehaviorTestKit's self-inbox (e.g. FlatBatchFlushComplete
-  // produced by the parasitic flush, plus chained StorageCheckCompletion ticks), processing each on the Impl.
+  // Drain all self-sent Commands sitting in the BehaviorTestKit's self-inbox (e.g. DoneMarkersWritten
+  // produced by the parasitic write, plus chained StorageCheckCompletion ticks), processing each on the Impl.
   private def drainSelf(kit: BehaviorTestKit[StorageRangeCoordinator.Command]): Unit =
     while kit.selfInbox().hasMessages do kit.runOne()
-
-  it should "buffer small-contract slots in the accumulator without immediate commit" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, _, _) = newCoordWithFlatBatch(flatSlots, threshold = 100)
-
-    val (accountHash, slots) = fakeContract(seed = 1, slotsPerAccount = 3)
-    impl.stageFlatSlotChunk(accountHash, slots.toSeq)
-
-    impl.pendingFlatBatchEntries shouldBe 3
-    impl.pendingFlatBatchAccounts.size shouldBe 1
-    impl.inFlightFlatBatches shouldBe 0
-
-    // Nothing was committed — FlatSlotStorage is still empty for our keys.
-    flatSlots.getSlot(accountHash, slots.head._1) shouldBe None
-  }
-
-  it should "flush exactly once when the threshold is crossed and persist all buffered slots" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, kit, _) = newCoordWithFlatBatch(flatSlots, threshold = 5)
-
-    // Three contracts, 2 slots each = 6 total slots, crossing the 5-entry threshold.
-    val contracts = (1 to 3).map(i => fakeContract(seed = i, slotsPerAccount = 2))
-    contracts.foreach { case (h, s) => impl.stageFlatSlotChunk(h, s.toSeq) }
-
-    // The parasitic flush already persisted the batch and enqueued FlatBatchFlushComplete; drain it.
-    drainSelf(kit)
-    impl.inFlightFlatBatches shouldBe 0
-
-    // After flush, all 6 slots are durable.
-    contracts.foreach { case (accountHash, slots) =>
-      slots.foreach { case (slotHash, value) =>
-        flatSlots.getSlot(accountHash, slotHash) shouldBe Some(value)
-      }
-    }
-
-    // Accumulator was reset.
-    impl.pendingFlatBatchAccounts shouldBe empty
-    impl.pendingFlatBatchEntries shouldBe 0
-  }
-
-  it should "not trigger a flush when accumulator stays below threshold" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, _, _) = newCoordWithFlatBatch(flatSlots, threshold = 1000)
-
-    val (accountHash, slots) = fakeContract(seed = 42, slotsPerAccount = 50)
-    impl.stageFlatSlotChunk(accountHash, slots.toSeq)
-
-    impl.pendingFlatBatchEntries shouldBe 50
-    impl.inFlightFlatBatches shouldBe 0
-    flatSlots.getSlot(accountHash, slots.head._1) shouldBe None
-  }
-
-  it should "flush remaining accumulator on ForceCompleteStorage" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, kit, controller) = newCoordWithFlatBatch(flatSlots, threshold = 1000)
-
-    val (accountHash, slots) = fakeContract(seed = 99, slotsPerAccount = 4)
-    impl.stageFlatSlotChunk(accountHash, slots.toSeq)
-    impl.pendingFlatBatchEntries shouldBe 4
-
-    kit.run(StorageRangeCoordinator.ForceCompleteStorage)
-
-    drainSelf(kit)
-    impl.inFlightFlatBatches shouldBe 0
-    slots.foreach { case (slotHash, value) =>
-      flatSlots.getSlot(accountHash, slotHash) shouldBe Some(value)
-    }
-    controller.expectMessage(SNAPSyncController.StorageRangeSyncForceCompleted)
-  }
-
-  it should "drop bookkeeping for FlatBatchFlushComplete from a stale state root" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, kit, _) = newCoordWithFlatBatch(flatSlots, threshold = 1000)
-
-    impl.inFlightFlatBatches = 1
-    val staleRoot = kec256(ByteString("a-stale-root"))
-
-    kit.run(StorageRangeCoordinator.FlatBatchFlushComplete(staleRoot, entryCount = 7, elapsedMs = 5L))
-
-    impl.inFlightFlatBatches shouldBe 0
-  }
-
-  it should "flush the accumulator before mutating stateRoot on StoragePivotRefreshed" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val oldRoot = kec256(ByteString("old-root"))
-    val newRoot = kec256(ByteString("new-root"))
-    val (impl, kit, _) = newCoordWithFlatBatch(flatSlots, threshold = 1000, stateRootArg = oldRoot)
-
-    // Buffer some data while stateRoot == oldRoot.
-    val (accountHash, slots) = fakeContract(seed = 7, slotsPerAccount = 4)
-    impl.stageFlatSlotChunk(accountHash, slots.toSeq)
-    impl.pendingFlatBatchEntries shouldBe 4
-
-    // Pivot refresh: must commit the accumulator THEN advance the root.
-    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(newRoot))
-
-    drainSelf(kit)
-    impl.inFlightFlatBatches shouldBe 0
-
-    // Data made it to disk despite the pivot refresh.
-    slots.foreach { case (slotHash, value) =>
-      flatSlots.getSlot(accountHash, slotHash) shouldBe Some(value)
-    }
-    impl.pendingFlatBatchAccounts shouldBe empty
-  }
-
-  it should "decrement in-flight count on FlatBatchFlushFailed and stay operational" taggedAs UnitTest in {
-    val flatSlots = new FlatSlotStorage(EphemDataSource())
-    val (impl, kit, _) = newCoordWithFlatBatch(flatSlots, threshold = 1000)
-
-    impl.inFlightFlatBatches = 2
-
-    kit.run(
-      StorageRangeCoordinator.FlatBatchFlushFailed(
-        forStateRoot = kec256(ByteString("flat-batch-test-root")),
-        entryCount = 11,
-        error = "synthetic write failure"
-      )
-    )
-
-    impl.inFlightFlatBatches shouldBe 1
-
-    // Still operational: a progress query yields a reply via the typed replyTo probe.
-    val probe = org.apache.pekko.actor.testkit.typed.scaladsl.TestInbox[StorageRangeCoordinator.SyncStatistics]()
-    kit.run(StorageRangeCoordinator.StorageGetProgress(probe.ref))
-    probe.receiveMessage()
-  }
 
   // -----------------------------------------------------------------------
   // StackTrie write-path (Step 4 of `snap-stacktrie-port` plan)
@@ -894,7 +691,6 @@ class StorageRangeCoordinatorSpec
 
   it should "construct and accept lifecycle messages" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("storage-stacktrie-construct-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -903,7 +699,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -931,7 +726,6 @@ class StorageRangeCoordinatorSpec
   // AccountRangeCoordinator so account workers stop producing new tasks.
   it should "emit StorageBackpressureChanged when the pending queue crosses watermarks" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("backpressure-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -941,7 +735,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 8,
       maxInFlightRequests = 8,
@@ -1003,14 +796,6 @@ class StorageRangeCoordinatorSpec
     kit.run(StorageRangeCoordinator.StorageCheckCompletion)
     snapSyncController.expectMessage(SNAPSyncController.StorageBackpressureChanged(paused = false))
   }
-
-  // ========================================
-  // Streaming storage-trie memory bound
-  // ========================================
-  //
-  // Verifies the per-account `SnapHashTrie` stays bounded across continuation responses
-  // for a single contract: even with thousands of slots, the in-memory batch never crosses
-  // the 8 MiB flush threshold (it auto-flushes), and `commit()` returns a stable root.
 
   // ========================================
   // Spec 005 — Storage subtask parallelism
@@ -1107,37 +892,41 @@ class StorageRangeCoordinatorSpec
   }
 
   it should "bound per-account streaming trie memory across continuation responses" taggedAs UnitTest in {
-    import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
+    import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
+    import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+    import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
+    import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
 
-    val accumulated = mutable.ArrayBuffer.empty[(ByteString, Array[Byte])]
-    val trie = new SnapHashTrie(batch => accumulated ++= batch)
-
-    // Three "responses" of 1000 slots each, strictly ascending — mirrors the wire-level
-    // monotonicity that `SNAPRequestTracker.validateStorageRanges` enforces.
-    val totalSlots = 3000
-    val sortedSlotKeys = (0 until totalSlots).map { i =>
-      // Use big-endian-encoded 32-byte keys so sort order = numeric order
-      val keyBytes = new Array[Byte](32)
-      java.nio.ByteBuffer.wrap(keyBytes).putInt(28, i)
-      ByteString(keyBytes)
+    // Three "responses" of 1000 slots each, strictly ascending: the wire-level monotonicity that
+    // `SNAPRequestTracker.validateStorageRanges` enforces. Big-endian keys, so that key order is numeric order.
+    val slots = (0 until 3000).map { i =>
+      val key = new Array[Byte](32)
+      java.nio.ByteBuffer.wrap(key).putInt(28, i)
+      key -> kec256(ByteString(s"slotvalue-$i")).toArray
     }
-    val slotsByResponse = sortedSlotKeys.grouped(1000).toSeq
 
-    slotsByResponse.foreach { batch =>
-      batch.foreach { slotHash =>
-        val value = ByteString(s"slotvalue-${slotHash.takeRight(4).toHex}".getBytes)
-        trie.update(slotHash.toArray, value.toArray)
+    /** The nodes written while the first `count` slots arrive, the nodes only the commit writes, and the root. */
+    def streamed(count: Int): (Int, Int, ByteString) =
+      var written = 0
+      val trie = new SnapPathTrie(ByteString.empty, skipLeftBoundary = false, (_, _, _) => written += 1, _ => ())
+      slots.take(count).foreach { case (key, value) => trie.update(key, value) }
+      val whileStreaming = written
+      val root = trie.commit()
+      (whileStreaming, written - whileStreaming, root)
+
+    // The trie holds a node until it is written, and writes it as soon as no later key can change it. So what it still
+    // holds after each response is the path to its last key: at most one node a nibble, however many slots came before.
+    Seq(1000, 2000, 3000).foreach { count =>
+      withClue(s"after $count slots: ") {
+        val (whileStreaming, held, root) = streamed(count)
+        held should be <= 65
+        whileStreaming should be >= count - 1 // every leaf but the last
+        val reference = slots.take(count).foldLeft(MerklePatriciaTrie[Array[Byte], Array[Byte]](new ReferenceStore)) {
+          case (trie, (key, value)) => trie.put(key, value)
+        }
+        root shouldBe ByteString(reference.getRootHash)
       }
-      // After each "response", the in-heap batch should never exceed the flush threshold.
-      trie.pendingBatchBytes should be <= SnapHashTrie.DefaultBatchSizeBytes.toLong
     }
-
-    val root = trie.commit()
-    root should not be ByteString.empty
-    root.size shouldBe 32
-
-    // After commit, all nodes have been emitted to the accumulator.
-    accumulated.nonEmpty shouldBe true
   }
 
   // ========================================
@@ -1209,7 +998,7 @@ class StorageRangeCoordinatorSpec
   }
 
   it should "buffer an out-of-order chunk and drain it once its predecessor lands, producing the same root as true in-order arrival" taggedAs UnitTest in {
-    import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
+    import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 
     val accountHash = kec256(ByteString("root-check-account"))
     val storageRoot = kec256(ByteString("root-check-root"))
@@ -1248,7 +1037,7 @@ class StorageRangeCoordinatorSpec
     val actualRoot = impl.pendingAccountTries(accountHash).commit()
 
     // Independently-built reference: the SAME slots inserted in TRUE ascending order.
-    val reference = new SnapHashTrie(_ => ())
+    val reference = TestTries.rootOnly()
     (slots0 ++ slots1 ++ slots2).foreach { case (k, v) => reference.update(k.toArray, v.toArray) }
     val expectedRoot = reference.commit()
 
@@ -1290,6 +1079,177 @@ class StorageRangeCoordinatorSpec
     // chunkLo was never buffered or active, so — like today's pre-fix trie discard — it is
     // abandoned rather than fabricated from nothing; healing reconciles).
     impl.storageTrieCursor.get(accountHash) shouldBe Some(chunkHi.next)
+  }
+
+  /** An account split in two, whose low range is still open, with the coordinator and a peer to answer for it. */
+  private def splitAccount(name: String, high: Seq[(ByteString, ByteString)], low: Seq[(ByteString, ByteString)]) =
+    val (impl, kit) = newImpl(
+      stateRoot = kec256(ByteString(s"$name-state")),
+      flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
+      snapSyncControllerRef = testKit.createTestProbe[SNAPSyncController.Command]().ref,
+      deferredMerkleization = false
+    )
+    val reference = TestTries.rootOnly()
+    (low ++ high).foreach { case (k, v) => reference.update(k.toArray, v.toArray) }
+    val root = reference.commit()
+    val account = kec256(ByteString(s"$name-account"))
+    val chunkLo = StorageTask(account, root, next = slotKey(0x01), last = slotKey(0x1f))
+    val chunkHi = StorageTask(account, root, next = slotKey(0x20), last = slotKey(0x3f))
+    impl.accountSubtaskCounters(account) = (2, 0)
+    impl.storageTrieCursor(account) = chunkLo.next
+    val peer = PeerTestHelpers.createTestPeer(s"$name-peer", testKit.createTestProbe[Any]().ref.toClassic)
+    (impl, kit, peer, chunkLo, chunkHi)
+
+  it should "start again from a range that is still queued when a pivot refresh finds a higher one buffered" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("queued-low", high, low)
+    impl.tasks.enqueue(chunkLo)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("queued-low-pivot"))))
+
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
+    impl.tasks.map(_.next).toSet shouldBe Set(chunkLo.next, chunkHi.next)
+
+    // Both are answered, the high one first. The account completes, with the root it claims.
+    impl.tasks.clear()
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkLo, low, Seq.empty)
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.completedAccountCount shouldBe 1L
+    impl.excludedRecorder.flush() shouldBe true
+    excluded(chunkLo.accountHash) shouldBe None
+  }
+
+  it should "keep the range order across a pivot refresh when every open range is queued" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("all-queued", high, low)
+    impl.tasks.enqueueAll(Seq(chunkHi, chunkLo)) // the low one last, as a continuation is
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("all-queued-pivot"))))
+
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
+    impl.tasks.clear()
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingAccountTries shouldBe empty // buffered: it is not the first of this trie
+    impl.applyOrderedStorageChunk(peer, chunkLo, low, Seq.empty)
+    impl.completedAccountCount shouldBe 1L
+    impl.pendingAccountTries shouldBe empty
+  }
+
+  it should "finish an account whose only work left is a buffered chunk, and leave the gap to healing" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded", high, low)
+    impl.accountSubtaskCounters(chunkLo.accountHash) = (2, 1)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.storageTrieCursor shouldBe empty
+    impl.completedAccountCount shouldBe 1L
+    impl.slotsDownloaded shouldBe 1L
+    excluded(chunkLo.accountHash).map(_.reason) shouldBe
+      Some(com.chipprbots.ethereum.db.storage.ExcludedReason.StorageRootMismatch)
+  }
+
+  it should "record a rescued account whose chunk has no slots, drop its old trie, and end the phase" taggedAs UnitTest in {
+    val low = Seq(slotKey(0x10) -> ByteString("value-10"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-empty", Seq.empty, low)
+    val account = chunkLo.accountHash
+    // The low range is served; the one after it was lost without being counted, and the last one proves an absence.
+    impl.accountSubtaskCounters(account) = (3, 0)
+    impl.applyOrderedStorageChunk(peer, chunkLo.copy(last = slotKey(0x11)), low, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, Seq.empty, Seq(ByteString("absence")))
+    impl.pendingAccountTries.contains(account) shouldBe true
+    impl.pendingOrderedChunks(account) should have size 1
+
+    kit.run(StorageRangeCoordinator.NoMoreStorageTasks)
+    excluded(account) shouldBe None // the phase has not ended over the buffered chunk
+    drainSelf(kit)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.storageTrieCursor shouldBe empty
+    excluded(account).map(e => (e.reason, e.claimedStorageRoot)) shouldBe
+      Some((com.chipprbots.ethereum.db.storage.ExcludedReason.StorageRootMismatch, chunkHi.storageRoot))
+    impl.isComplete shouldBe true
+  }
+
+  it should "move an account on over each gap between its buffered chunks" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-gaps", high, Seq.empty)
+    val account = chunkLo.accountHash
+    val chunkTop = chunkHi.copy(next = slotKey(0x60), last = slotKey(0x7f))
+    impl.accountSubtaskCounters(account) = (4, 1)
+    impl.applyOrderedStorageChunk(peer, chunkTop, Seq(slotKey(0x70) -> ByteString("value-70")), Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+    impl.slotsDownloaded shouldBe 1L // the lowest one; the gap above it holds the other back
+    impl.pendingOrderedChunks(account).keySet shouldBe Set(chunkTop.next)
+    drainSelf(kit)
+
+    impl.slotsDownloaded shouldBe 2L
+    impl.pendingOrderedChunks shouldBe empty
+    impl.pendingAccountTries shouldBe empty
+    impl.accountSubtaskCounters shouldBe empty
+    impl.trieNodeWrites shouldBe empty
+    excluded(account) shouldBe defined
+  }
+
+  it should "not ask again, after a pivot refresh, for a range of an account it gave up on" taggedAs UnitTest in {
+    val slots = Seq(slotKey(0x30) -> ByteString("v"))
+    val (impl, kit, peer, chunkLo, _) = splitAccount("given-up-in-flight", slots, Seq.empty)
+    val other = StorageTask.createStorageTask(kec256(ByteString("given-up-other")), kec256(ByteString("other-root")))
+    impl.activeTasks(BigInt(900001)) = (peer, Seq(chunkLo), BigInt(1024))
+    impl.activeTasks(BigInt(900002)) = (peer, Seq(other), BigInt(1024))
+    impl.storageTrieCursor.clear()
+    impl.abandonedAccounts += chunkLo.accountHash
+
+    kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("given-up-pivot"))))
+
+    impl.tasks.toList shouldBe List(other)
+    impl.storageTrieCursor shouldBe empty
+    impl.completedTaskCount shouldBe 1L
+  }
+
+  it should "go on downloading from a stranded chunk that does not reach the end of its range" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("stranded-more", high, Seq.empty)
+    impl.accountSubtaskCounters(chunkLo.accountHash) = (2, 1)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq(ByteString("more-follows")))
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks shouldBe empty
+    impl.tasks.toList shouldBe List(chunkHi.copy(next = slotKey(0x31)))
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(slotKey(0x31))
+    // Nothing is buffered any more, so a second check has nothing to rescue and asks for nothing twice.
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+    impl.tasks should have size 1
+    impl.slotsDownloaded shouldBe 1L
+  }
+
+  it should "leave a buffered chunk alone while a range of any account can still be answered" taggedAs UnitTest in {
+    val high = Seq(slotKey(0x30) -> ByteString("value-30"))
+    val (impl, kit, peer, chunkLo, chunkHi) = splitAccount("not-stranded", high, Seq.empty)
+    impl.applyOrderedStorageChunk(peer, chunkHi, high, Seq.empty)
+    impl.tasks.enqueue(chunkLo)
+
+    kit.run(StorageRangeCoordinator.StorageCheckCompletion)
+
+    impl.pendingOrderedChunks(chunkLo.accountHash) should have size 1
+    impl.storageTrieCursor.get(chunkLo.accountHash) shouldBe Some(chunkLo.next)
   }
 
   it should "force-complete cleanly (StorageRangeSyncForceCompleted) even with a buffered out-of-order storage chunk pending" taggedAs UnitTest in {
@@ -1382,7 +1342,7 @@ class StorageRangeCoordinatorSpec
   }
 
   it should "produce the correct storage root when a sparse account's out-of-order middle sub-range is empty" taggedAs UnitTest in {
-    import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
+    import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 
     val accountHash = kec256(ByteString("sparse-empty-middle-root-check"))
     val storageRoot = kec256(ByteString("sparse-empty-middle-root-check-root"))
@@ -1423,7 +1383,7 @@ class StorageRangeCoordinatorSpec
     val actualRoot = impl.pendingAccountTries(accountHash).commit()
 
     // Reference: ONLY chunk0's and chunk2's slots (chunk1 contributes nothing), true ascending order.
-    val reference = new SnapHashTrie(_ => ())
+    val reference = TestTries.rootOnly()
     (slots0 ++ slots2).foreach { case (k, v) => reference.update(k.toArray, v.toArray) }
     val expectedRoot = reference.commit()
 
@@ -1442,7 +1402,7 @@ class StorageRangeCoordinatorSpec
   // this test reproduce the exact `IllegalArgumentException` from the log.)
 
   it should "silently drop an exact repeat of the last-applied boundary slot instead of tripping StackTrie's ascending-order invariant" taggedAs UnitTest in {
-    import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
+    import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 
     val accountHash = kec256(ByteString("boundary-duplicate-account"))
     val storageRoot = kec256(ByteString("boundary-duplicate-root"))
@@ -1492,7 +1452,7 @@ class StorageRangeCoordinatorSpec
     // Reference: the TRUE deduplicated slot set (boundaryKey inserted ONCE, not twice), true
     // ascending order. If the duplicate had been inserted twice (or dropped along with a NEIGHBOUR),
     // this would not match.
-    val reference = new SnapHashTrie(_ => ())
+    val reference = TestTries.rootOnly()
     val dedupedExpected = Seq(
       slotKey(0x10) -> ByteString("value-10"),
       boundaryKey -> boundaryValue,
@@ -1563,7 +1523,7 @@ class StorageRangeCoordinatorSpec
   // `handleResponse` always removes its entry before `processServedTasks` runs.
 
   private def computeCompleteRangeRoot(slots: Seq[(ByteString, ByteString)]): ByteString =
-    val t = new SnapHashTrie(_ => ())
+    val t = TestTries.rootOnly()
     slots.foreach { case (k, v) => t.update(k.toArray, v.toArray) }
     t.commit()
 
@@ -1604,6 +1564,8 @@ class StorageRangeCoordinatorSpec
       impl.tasks.clear()
       impl.activeTasks.clear()
 
+    confirmRoot(impl, badTask)
+
     // Attempts 1-2: below K=3 — retried each time, not yet given up on.
     feedBadAttempt(peerA, 1)
     impl.staleRootFailuresByAccount(badAccountHash) should have size 1
@@ -1642,7 +1604,7 @@ class StorageRangeCoordinatorSpec
 
     // Both accounts are resolved (one via healing hand-off, one normally) — the phase completes.
     kit.run(StorageRangeCoordinator.NoMoreStorageTasks)
-    drainSelf(kit) // NoMoreStorageTasks may itself trigger the flat-batch flush + FlatBatchFlushComplete
+    drainSelf(kit) // NoMoreStorageTasks may itself write the staged markers
     kit.run(StorageRangeCoordinator.StorageCheckCompletion)
     drainSelf(kit)
     snapSyncController.expectMessage(SNAPSyncController.StorageRangeSyncComplete)
@@ -1749,6 +1711,12 @@ class StorageRangeCoordinatorSpec
     impl.completedAccountCount shouldBe 1L
   }
 
+  /** The account's record was already read at the current state root, and gave the root the task has: a failure is then
+    * the replies' fault, and only the give-up rule is left.
+    */
+  private def confirmRoot(impl: StorageRangeCoordinatorImpl, task: StorageTask): Unit =
+    impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(impl.stateRoot)) shouldBe empty
+
   // ── forge review follow-ups on the K-cap ──────────────────────────────────────────────────────
 
   private def feedStaleRootAttempt(
@@ -1779,6 +1747,7 @@ class StorageRangeCoordinatorSpec
     val peerA = PeerTestHelpers.createTestPeer("kcap-single-a", testKit.createTestProbe[Any]().ref.toClassic)
     val acct = kec256(ByteString("kcap-single-account"))
     val task = StorageTask.createStorageTask(acct, kec256(ByteString("kcap-single-stale-root")))
+    confirmRoot(impl, task)
     (1 to 5).foreach(i => feedStaleRootAttempt(impl, peerA, task, i))
     // Past K=3 but no diversity: could be one bad peer, so the account is still being retried.
     impl.staleRootFailuresByAccount(acct) should have size 5
@@ -1799,6 +1768,7 @@ class StorageRangeCoordinatorSpec
     feedStaleRootAttempt(impl, peerA, task, 2)
     impl.abandonedAccounts should not contain acct
     kit.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("kcap-roots-2"))))
+    confirmRoot(impl, task)
     feedStaleRootAttempt(impl, peerA, task, 3) // 3rd failure, 2nd distinct root, still ONE peer
     impl.abandonedAccounts should contain(acct)
     impl.staleRootFailuresByAccount.get(acct) shouldBe None
@@ -1845,6 +1815,7 @@ class StorageRangeCoordinatorSpec
     val sub = impl.tasks.find(_.accountHash == acct).get
     impl.tasks.count(_.accountHash == acct) should be > 1
 
+    confirmRoot(impl, sub)
     // 3 stale-root failures across 2 peers on ONE subtask (queues deliberately not cleared).
     feedStaleRootAttempt(impl, peerA, sub, 1, clearQueues = false)
     feedStaleRootAttempt(impl, peerB, sub, 2, clearQueues = false)
@@ -1878,7 +1849,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = new TestMptStorage(),
       flatSlotStorage = new FlatSlotStorage(EphemDataSource()),
       maxAccountsPerBatch = 1,
       maxInFlightRequests = 2,
@@ -2092,30 +2062,36 @@ class StorageRangeCoordinatorSpec
   private val doneRootArg = kec256(ByteString("done-marker-root"))
   private val doneSlots = Seq(slotKey(0x10) -> ByteString("value-10"), slotKey(0x30) -> ByteString("value-30"))
 
+  /** The slots the download is given are stored in the trie alone. */
+  private def flatSlotRows(source: EphemDataSource): Int =
+    source.scanRange(Namespaces.FlatSlotNamespace, Array.emptyByteArray, Array.fill(65)(0xff.toByte)).size
+
+  // Trie nodes and markers over one source, as in production, where both are in one database.
   private def doneMarkerFixture(
       recordStorageDone: Boolean = true,
-      flatBatchEc: scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.parasitic,
-      flatBatchEntryThreshold: Int = 1000,
-      dataSource: EphemDataSource = EphemDataSource()
+      writerEc: scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.parasitic,
+      dataSource: EphemDataSource = EphemDataSource(),
+      recordExcluded: Boolean = true
   ): (
       StorageRangeCoordinatorImpl,
       BehaviorTestKit[StorageRangeCoordinator.Command],
-      FlatSlotStorage,
+      PathNodeStorage,
       SnapStorageDoneStorage
   ) =
-    val flatSlots = new FlatSlotStorage(dataSource)
+    val nodes = new PathNodeStorage(dataSource)
     val (impl, kit) = newImpl(
       stateRoot = doneRootArg,
-      flatSlotStorage = flatSlots,
+      flatSlotStorage = new FlatSlotStorage(dataSource),
       snapSyncControllerRef = testKit.createTestProbe[SNAPSyncController.Command]().ref,
-      flatBatchEntryThreshold = flatBatchEntryThreshold,
-      flatBatchEcOverride = Some(flatBatchEc),
+      writerEcOverride = Some(writerEc),
       deferredMerkleization = false, // production default: the storage trie is built and committed
-      recordStorageDone = recordStorageDone
+      recordStorageDone = recordStorageDone,
+      recordExcluded = recordExcluded,
+      nodeStore = nodes
     )
-    (impl, kit, flatSlots, new SnapStorageDoneStorage(flatSlots.dataSource))
+    (impl, kit, nodes, new SnapStorageDoneStorage(dataSource))
 
-  /** A flat-batch writer that runs nothing until told to: lets a test hold a batch "in flight". */
+  /** A marker writer that runs nothing until told to: lets a test hold a batch "in flight". */
   final private class ManualEc extends scala.concurrent.ExecutionContext:
     private val queue = mutable.Queue.empty[Runnable]
     def execute(runnable: Runnable): Unit = queue.enqueue(runnable)
@@ -2123,7 +2099,7 @@ class StorageRangeCoordinatorSpec
     def runAll(): Unit = while queue.nonEmpty do queue.dequeue().run()
 
   private def storageRootOf(slots: Seq[(ByteString, ByteString)]): ByteString =
-    val reference = new SnapHashTrie(_ => ())
+    val reference = TestTries.rootOnly()
     slots.foreach { case (k, v) => reference.update(k.toArray, v.toArray) }
     reference.commit()
 
@@ -2132,108 +2108,132 @@ class StorageRangeCoordinatorSpec
     val peer = PeerTestHelpers.createTestPeer("done-marker-peer", testKit.createTestProbe[Any]().ref.toClassic)
     impl.applyOrderedStorageChunk(peer, StorageTask.createStorageTask(account, claimedRoot), doneSlots, Seq.empty)
 
-  it should "make a completion marker durable only together with the account's flat slots" taggedAs UnitTest in {
-    val (impl, kit, flatSlots, done) = doneMarkerFixture()
-    val account = kec256(ByteString("done-account"))
-    val root = storageRootOf(doneSlots)
-
-    completeAccount(impl, account, root)
-    impl.completedAccountCount shouldBe 1L
-    // Its last slots are still buffered, so the marker waits on batch 1, the batch that will carry them.
-    impl.pendingDoneMarkers.toSeq shouldBe Seq((account, root, 1L))
-    // A crash at this point loses the marker together with the slots: the task is re-queued on resume, never skipped.
-    done.isDone(account, root) shouldBe false
-    flatSlots.getSlot(account, doneSlots.head._1) shouldBe None
-
-    kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers)
-    drainSelf(kit)
-    impl.pendingDoneMarkers shouldBe empty
-    done.isDone(account, root) shouldBe true
-    doneSlots.foreach { case (k, v) => flatSlots.getSlot(account, k) shouldBe Some(v) }
-    done.isDone(account, kec256(ByteString("some-other-root"))) shouldBe false
-  }
-
-  it should "hold a completion marker back until the batch carrying the account's slots has committed" taggedAs UnitTest in {
-    val writer = new ManualEc
-    // Threshold 1: the account's slots go out in their own batch the moment they are staged, before the marker.
-    val (impl, kit, flatSlots, done) = doneMarkerFixture(flatBatchEc = writer, flatBatchEntryThreshold = 1)
-    val account = kec256(ByteString("done-account-inflight"))
-    val root = storageRootOf(doneSlots)
-    completeAccount(impl, account, root)
-    impl.inFlightFlatBatches shouldBe 1 // batch 1 (the slots) submitted, not yet run
-
-    // Batch 1 has not committed: the marker must not ride in any batch yet (a crash now loses the slots).
-    kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers)
-    impl.pendingDoneMarkers should have size 1
-    done.isDone(account, root) shouldBe false
-
-    writer.runAll() // batch 1 commits; its FlatBatchFlushComplete lands in the inbox
-    drainSelf(kit)
-    impl.flatBatchesDoneThrough shouldBe 1L
-    doneSlots.foreach { case (k, v) => flatSlots.getSlot(account, k) shouldBe Some(v) }
-    done.isDone(account, root) shouldBe false
-
-    kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers) // the marker may ride now
-    impl.pendingDoneMarkers shouldBe empty
-    writer.runAll()
-    drainSelf(kit)
-    done.isDone(account, root) shouldBe true
-  }
-
-  /** An in-memory store whose writes can be made to fail, to drive a real flat-batch commit failure. */
-  final private class FailingWritesDataSource extends EphemDataSource(Map.empty):
+  /** An in-memory store that shows what is in it just before a completion marker is written, and whose writes can be
+    * made to fail.
+    */
+  final private class MarkerWatchDataSource extends EphemDataSource(Map.empty):
     @volatile var failWrites: Boolean = false
+    var beforeMarkers: () => Unit = () => ()
     override def update(
         dataSourceUpdates: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate]
     ): Unit =
       if failWrites then throw new java.io.IOException("synthetic write failure")
-      else super.update(dataSourceUpdates)
+      val marks = dataSourceUpdates.exists {
+        case u: com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized =>
+          u.namespace == Namespaces.AppStateNamespace && u.toUpsert.nonEmpty
+        case _ => false
+      }
+      if marks then beforeMarkers()
+      super.update(dataSourceUpdates)
 
-  it should "never make a staged marker durable when the batch carrying it and the account's slots fails" taggedAs UnitTest in {
-    val ds = new FailingWritesDataSource
-    val (impl, kit, flatSlots, done) = doneMarkerFixture(dataSource = ds)
+  private def storedRoot(nodes: PathNodeStorage, account: ByteString): Option[ByteString] =
+    nodes.readStorageNode(account, Array.emptyByteArray).map(rlp => kec256(ByteString(rlp)))
+
+  // Each way a staged marker gets written: its account's trie is on disk first, and no slot is stored apart from it.
+  Seq[(String, BehaviorTestKit[StorageRangeCoordinator.Command] => Unit)](
+    ("the periodic flush", _.run(StorageRangeCoordinator.FlushStorageDoneMarkers)),
+    ("the end of the download", _.run(StorageRangeCoordinator.NoMoreStorageTasks)),
+    ("a force-complete", _.run(StorageRangeCoordinator.ForceCompleteStorage)),
+    ("a pivot refresh", _.run(StorageRangeCoordinator.StoragePivotRefreshed(kec256(ByteString("done-new-root"))))),
+    ("a stop", _.signal(org.apache.pekko.actor.typed.PostStop))
+  ).foreach { case (way, write) =>
+    it should s"write a completion marker after the account's trie nodes, and no flat slot, at $way" taggedAs UnitTest in {
+      val source = new MarkerWatchDataSource
+      // No excluded set: with it, a force-complete in the account phase reads the task file first.
+      val (impl, kit, nodes, done) = doneMarkerFixture(dataSource = source, recordExcluded = false)
+      val account = kec256(ByteString(s"done-account-$way"))
+      val root = storageRootOf(doneSlots)
+      var rootsAtMarkers = Vector.empty[Option[ByteString]]
+      source.beforeMarkers = () => rootsAtMarkers = rootsAtMarkers :+ storedRoot(nodes, account)
+
+      completeAccount(impl, account, root)
+      impl.completedAccountCount shouldBe 1L
+      impl.slotsDownloaded shouldBe doneSlots.size.toLong
+      impl.pendingDoneMarkers.toSeq shouldBe Seq((account, root))
+      // A crash at this point loses the marker with the nodes: the task is queued again on a resume, never skipped.
+      done.isDone(account, root) shouldBe false
+      storedRoot(nodes, account) shouldBe None
+
+      write(kit)
+      drainSelf(kit)
+      rootsAtMarkers shouldBe Vector(Some(root))
+      impl.pendingDoneMarkers shouldBe empty
+      impl.inFlightMarkerBatches shouldBe 0
+      done.isDone(account, root) shouldBe true
+      done.isDone(account, kec256(ByteString("some-other-root"))) shouldBe false
+      flatSlotRows(source) shouldBe 0
+    }
+  }
+
+  it should "write no marker while its trie nodes cannot be written" taggedAs UnitTest in {
+    val source = new MarkerWatchDataSource
+    val (impl, kit, nodes, done) = doneMarkerFixture(dataSource = source)
+    val account = kec256(ByteString("done-account-nodes-fail"))
+    val root = storageRootOf(doneSlots)
+    completeAccount(impl, account, root)
+
+    source.failWrites = true
+    an[java.io.IOException] should be thrownBy impl.flushDoneMarkers()
+    source.failWrites = false
+    impl.inFlightMarkerBatches shouldBe 0
+    impl.pendingDoneMarkers should have size 1
+    done.isDone(account, root) shouldBe false
+
+    impl.flushDoneMarkers()
+    drainSelf(kit)
+    storedRoot(nodes, account) shouldBe Some(root)
+    done.isDone(account, root) shouldBe true
+  }
+
+  it should "hold the end of the phase until the last markers are written" taggedAs UnitTest in {
+    val writer = new ManualEc
+    val (impl, kit, _, done) = doneMarkerFixture(writerEc = writer)
+    val account = kec256(ByteString("done-account-inflight"))
+    val root = storageRootOf(doneSlots)
+    completeAccount(impl, account, root)
+
+    kit.run(StorageRangeCoordinator.NoMoreStorageTasks)
+    drainSelf(kit)
+    impl.inFlightMarkerBatches shouldBe 1
+    impl.isComplete shouldBe false
+    done.isDone(account, root) shouldBe false
+
+    writer.runAll()
+    drainSelf(kit)
+    impl.inFlightMarkerBatches shouldBe 0
+    impl.isComplete shouldBe true
+    done.isDone(account, root) shouldBe true
+  }
+
+  it should "write no further marker once a batch of them has failed, and stay operational" taggedAs UnitTest in {
+    val source = new MarkerWatchDataSource
+    val (impl, kit, nodes, done) = doneMarkerFixture(dataSource = source)
     val root = storageRootOf(doneSlots)
     val account = kec256(ByteString("done-account-failed-batch"))
     completeAccount(impl, account, root)
-    impl.pendingDoneMarkers should have size 1 // staged; its slots are still buffered
+    impl.flushTrieNodeWrites()
 
-    // The write batch (slots + marker) fails to commit.
-    ds.failWrites = true
+    source.failWrites = true
     kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers)
-    drainSelf(kit) // FlatBatchFlushFailed
+    source.failWrites = false
+    impl.inFlightMarkerBatches shouldBe 1
+    drainSelf(kit) // DoneMarkersFailed
+    impl.inFlightMarkerBatches shouldBe 0
     impl.doneMarkersDisabled shouldBe true
     impl.pendingDoneMarkers shouldBe empty
-    ds.failWrites = false
     done.isDone(account, root) shouldBe false
-    flatSlots.getSlot(account, doneSlots.head._1) shouldBe None
+    storedRoot(nodes, account) shouldBe Some(root)
 
-    // Later completions are not marked either: the failed batch's slots are gone for good.
     val later = kec256(ByteString("done-account-after-failed-batch"))
     completeAccount(impl, later, root)
     impl.pendingDoneMarkers shouldBe empty
     kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers)
     drainSelf(kit)
     done.isDone(later, root) shouldBe false
-  }
 
-  it should "stop writing completion markers once a flat batch has failed" taggedAs UnitTest in {
-    val (impl, kit, _, done) = doneMarkerFixture()
-    val root = storageRootOf(doneSlots)
-    val first = kec256(ByteString("done-account-before-failure"))
-    completeAccount(impl, first, root)
-
-    impl.inFlightFlatBatches = 1
-    kit.run(StorageRangeCoordinator.FlatBatchFlushFailed(doneRootArg, entryCount = 2, error = "synthetic"))
-    impl.doneMarkersDisabled shouldBe true
-    impl.pendingDoneMarkers shouldBe empty
-
-    val second = kec256(ByteString("done-account-after-failure"))
-    completeAccount(impl, second, root)
-    impl.pendingDoneMarkers shouldBe empty
-    kit.run(StorageRangeCoordinator.FlushStorageDoneMarkers)
-    drainSelf(kit)
-    done.isDone(first, root) shouldBe false
-    done.isDone(second, root) shouldBe false
+    val probe = org.apache.pekko.actor.testkit.typed.scaladsl.TestInbox[StorageRangeCoordinator.SyncStatistics]()
+    kit.run(StorageRangeCoordinator.StorageGetProgress(probe.ref))
+    probe.receiveMessage().slotsDownloaded shouldBe 2L * doneSlots.size
   }
 
   it should "not mark an account whose computed storage root differs from the claimed one, nor when markers are off" taggedAs UnitTest in {
@@ -2275,7 +2275,7 @@ class StorageRangeCoordinatorSpec
       .copy(next = kec256(ByteString("excluded-later")))
     impl.applyOrderedStorageChunk(peer, late, doneSlots, Seq.empty)
     // A trie with no task left in any queue.
-    impl.pendingAccountTries(partial) = new com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie(_ => ())
+    impl.pendingAccountTries(partial) = TestTries.rootOnly()
 
     kit.run(StorageRangeCoordinator.ForceCompleteStorage)
 
@@ -2314,6 +2314,9 @@ class StorageRangeCoordinatorSpec
       times: Int
   ): Unit =
     val peer = PeerTestHelpers.createTestPeer(peerId, testKit.createTestProbe[Any]().ref.toClassic)
+    // Refreshed at one state root after another without getting further: only then do empty replies give an account up.
+    for task <- batch; i <- 1 to com.chipprbots.ethereum.blockchain.sync.snap.StorageRootRefresh.MaxWithoutProgress do
+      impl.rootRefresh.settle(task.accountHash, task.storageRoot, Some(kec256(ByteString(s"state-$i")))) shouldBe empty
     (1 to times).foreach { i =>
       val response = StorageRanges(i, Seq.empty, Seq.empty)
       val job =
@@ -2386,13 +2389,12 @@ class StorageRangeCoordinatorSpec
             stateRoot = kec256(ByteString("excluded-restart-root")),
             networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
             requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-            mptStorage = new TestMptStorage(),
             maxAccountsPerBatch = 8,
             maxInFlightRequests = 8,
             requestTimeout = 30.seconds,
             snapSyncController = controller,
-            flatBatchEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
-            stateIngest = hashSchemeIngest(flatSlots),
+            writerEcOverride = Some(scala.concurrent.ExecutionContext.parasitic),
+            stateIngest = ingestOver(flatSlots),
             recordStorageDone = recordStorageDone,
             recordExcluded = true
           )
@@ -2587,7 +2589,7 @@ class StorageRangeCoordinatorSpec
     // Exactly two chunks of the replay's size.
     val entries = (0 until 2 * com.chipprbots.ethereum.blockchain.sync.snap.GatedTaskFileReplay.DefaultChunkEntries)
       .map(i => fileAccount(s"slow-$i") -> fileRoot(s"slow-$i"))
-    val rig = new TaskFileRig(entries, flatBatchEc = offTheActor, sourceOverride = Some(gated))
+    val rig = new TaskFileRig(entries, writerEc = offTheActor, sourceOverride = Some(gated))
     try
       val before = reads.get()
       withClue("the rig's own reads: ")(before shouldBe 0)
@@ -2715,7 +2717,7 @@ class StorageRangeCoordinatorSpec
     val hung = new HungRead
     val rig = new TaskFileRig(
       Seq(fileAccount("hung") -> fileRoot("hung")),
-      flatBatchEc = hung.ec,
+      writerEc = hung.ec,
       sourceOverride = Some(hung.source)
     )
     try
@@ -2729,12 +2731,12 @@ class StorageRangeCoordinatorSpec
       taskFilePointer = None
   }
 
-  // spec 022 T050a (beacon F4): a sweep queued behind more than the watchdog's look of flat-batch writes was called hung
+  // spec 022 T050a (beacon F4): a sweep queued behind more than the watchdog's look of marker writes was called hung
   // before it read anything, which costs a walk and a scan. Held here on an executor nothing has run.
   it should "not call a sweep hung that has not begun: the clock starts when the work starts" taggedAs UnitTest in {
     val ec = new com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.ManualExecutionContext
     val account = fileAccount("queued-behind-writes")
-    val rig = new TaskFileRig(Seq(account -> fileRoot("queued-behind-writes")), flatBatchEc = ec)
+    val rig = new TaskFileRig(Seq(account -> fileRoot("queued-behind-writes")), writerEc = ec)
     try
       rig.appState.stampSnapHealInvariant().commit()
       rig.kit.run(StorageRangeCoordinator.ForceCompleteStorage)
@@ -2834,7 +2836,7 @@ class StorageRangeCoordinatorSpec
     val hung = new HungRead
     val rig = new TaskFileRig(
       Seq(fileAccount("lost-hung") -> fileRoot("lost-hung")),
-      flatBatchEc = hung.ec,
+      writerEc = hung.ec,
       sourceOverride = Some(hung.source)
     )
     try
@@ -2959,7 +2961,7 @@ class StorageRangeCoordinatorSpec
   it should "stop reading the task file when it stops" taggedAs UnitTest in {
     val ec = new com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.ManualExecutionContext
     val entries = (0 until 10).map(i => fileAccount(s"cancel-$i") -> fileRoot(s"cancel-$i"))
-    val rig = new TaskFileRig(entries, flatBatchEc = ec)
+    val rig = new TaskFileRig(entries, writerEc = ec)
     try
       rig.kit.run(StorageRangeCoordinator.ForceCompleteStorage)
       rig.kit.signal(org.apache.pekko.actor.typed.PostStop)
@@ -2981,7 +2983,7 @@ class StorageRangeCoordinatorSpec
   final private class TaskFileRig(
       entries: Seq[(ByteString, ByteString)],
       recordStorageDone: Boolean = true,
-      flatBatchEc: scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.parasitic,
+      writerEc: scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.parasitic,
       restartedIncarnation: Boolean = false,
       sourceOverride: Option[EphemDataSource] = None
   ):
@@ -2998,7 +3000,7 @@ class StorageRangeCoordinatorSpec
       flatSlotStorage = new FlatSlotStorage(source),
       snapSyncControllerRef = controller.ref,
       recordStorageDone = recordStorageDone,
-      flatBatchEcOverride = Some(flatBatchEc),
+      writerEcOverride = Some(writerEc),
       restartedIncarnation = restartedIncarnation
     )
     val done = new SnapStorageDoneStorage(source)
@@ -3105,6 +3107,7 @@ class StorageRangeCoordinatorSpec
     val peers = Seq("gu-a", "gu-b", "gu-a").map(id =>
       PeerTestHelpers.createTestPeer(id, testKit.createTestProbe[Any]().ref.toClassic)
     )
+    confirmRoot(impl, task)
     peers.zipWithIndex.foreach { case (p, i) =>
       impl.processServedTasks(
         p,
@@ -3148,7 +3151,7 @@ class StorageRangeCoordinatorSpec
     impl.applyOrderedStorageChunk(peer, StorageTask.createStorageTask(account, root), Seq.empty, absenceProof)
     // As the coordinator's message loop does at the end of every message.
     impl.excludedRecorder.flush() shouldBe true
-    impl.flushPendingFlatBatch()
+    impl.flushDoneMarkers()
 
     impl.pendingDoneMarkers shouldBe empty
     done.isDone(account, root) shouldBe false
@@ -3171,7 +3174,6 @@ class StorageRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       flatSlotStorage = flatSlots,
       maxAccountsPerBatch = 1,
       maxInFlightRequests = 2,
@@ -3243,7 +3245,7 @@ class StorageRangeCoordinatorSpec
 
     impl.applyOrderedStorageChunk(peer, upper, Seq.empty, absenceProof)
     impl.excludedRecorder.flush() shouldBe true
-    impl.flushPendingFlatBatch()
+    impl.flushDoneMarkers()
 
     impl.accountSubtaskCounters.get(account) shouldBe None
     impl.pendingDoneMarkers shouldBe empty
@@ -3258,7 +3260,7 @@ class StorageRangeCoordinatorSpec
 
     impl.applyOrderedStorageChunk(peer, StorageTask.createStorageTask(account, emptyRoot), Seq.empty, Seq.empty)
 
-    impl.pendingDoneMarkers.map(m => (m._1, m._2)).toSeq shouldBe Seq((account, emptyRoot))
+    impl.pendingDoneMarkers.toSeq shouldBe Seq((account, emptyRoot))
     impl.excludedRecorder.pending shouldBe false
     excluded(account) shouldBe None
   }
@@ -3276,12 +3278,12 @@ class StorageRangeCoordinatorSpec
     impl.applyOrderedStorageChunk(peer, lower, slots, Seq.empty)
     impl.applyOrderedStorageChunk(peer, upper, Seq.empty, absenceProof)
 
-    impl.pendingDoneMarkers.map(m => (m._1, m._2)).toSeq shouldBe Seq((account, root))
+    impl.pendingDoneMarkers.toSeq shouldBe Seq((account, root))
     impl.excludedRecorder.pending shouldBe false
     excluded(account) shouldBe None
   }
 
-  it should "leave deferred merkleization as it is: no trie is built there, and the marker vouches for flat slots alone" taggedAs UnitTest in {
+  it should "leave deferred merkleization as it is: no trie is built there, and the marker vouches for nothing stored" taggedAs UnitTest in {
     val flatSlots = new FlatSlotStorage(EphemDataSource())
     val (impl, _) = newImpl(
       stateRoot = kec256(ByteString("trie-less-deferred-state-root")),
@@ -3296,7 +3298,7 @@ class StorageRangeCoordinatorSpec
 
     impl.applyOrderedStorageChunk(peer, StorageTask.createStorageTask(account, root), Seq.empty, absenceProof)
 
-    impl.pendingDoneMarkers.map(m => (m._1, m._2)).toSeq shouldBe Seq((account, root))
+    impl.pendingDoneMarkers.toSeq shouldBe Seq((account, root))
     excluded(account) shouldBe None
   }
 

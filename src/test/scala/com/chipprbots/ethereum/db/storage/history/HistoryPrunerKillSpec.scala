@@ -3,7 +3,6 @@ package com.chipprbots.ethereum.db.storage.history
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.history.HistoryKillPoints.Point
 import com.chipprbots.ethereum.testing.Tags.*
@@ -30,7 +29,7 @@ class HistoryPrunerKillSpec extends AnyFlatSpec with Matchers:
       seen(p) += 1
       if point.contains(p) && seen(p) == occurrence then throw Killed
 
-  private class Node(chain: String, layout: Boolean) extends HistoryExpiryNode(chain, layout):
+  private class Node(chain: String) extends HistoryExpiryNode(chain):
     val blocks: Vector[SeededBlock] = seed(Last)
     cutoffAt(blocks(CutoffNumber), BigInt(CutoffNumber) + HistoryPruner.ImmutabilityThreshold)
     def everything: Map[(Seq[Byte], Seq[Byte]), Seq[Byte]] =
@@ -66,20 +65,18 @@ class HistoryPrunerKillSpec extends AnyFlatSpec with Matchers:
         case other                       => fail(s"the restart did not begin: $other")
 
   /** The state an uninterrupted prune ends in, and how often each kill point is reached on the way. */
-  private def uninterrupted(chain: String, layout: Boolean): (Map[(Seq[Byte], Seq[Byte]), Seq[Byte]], Kill) =
-    val node = new Node(chain, layout)
+  private def uninterrupted(chain: String): (Map[(Seq[Byte], Seq[Byte]), Seq[Byte]], Kill) =
+    val node = new Node(chain)
     val counting = new Kill(None, 0)
     node.run(counting)
     (node.everything, counting)
 
-  for
-    chain <- Seq("sepolia", "etc")
-    pathLive <- EphemOnLayout.Both
+  for chain <- Seq("sepolia", "etc")
   do
-    val (baseline, reached) = uninterrupted(chain, pathLive)
+    val (baseline, reached) = uninterrupted(chain)
     val points = HistoryKillPoints.Point.values.toSeq.filter(reached.seen.contains)
 
-    behavior of s"a prune killed at every step ($chain) ${EphemOnLayout.name(pathLive)}"
+    behavior of s"a prune killed at every step ($chain)"
 
     it should "reach every kill point of the prune the matrix covers" taggedAs UnitTest in {
       points.toSet shouldBe Set(
@@ -97,8 +94,7 @@ class HistoryPrunerKillSpec extends AnyFlatSpec with Matchers:
       occurrence <- 1 to reached.seen(point)
     do
       it should s"resume to the end of an uninterrupted run, killed at $point #$occurrence" taggedAs UnitTest in new Node(
-        chain,
-        pathLive
+        chain
       ):
         val killed = new Kill(Some(point), occurrence)
         an[Killed.type] should be thrownBy run(killed)
@@ -128,8 +124,7 @@ class HistoryPrunerKillSpec extends AnyFlatSpec with Matchers:
         appState.getHistoryPruneCursor() shouldBe None
 
     it should "end a prune whose end write was made without running the work again" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       run(HistoryKillPoints.None)
       val done = everything

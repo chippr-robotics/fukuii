@@ -33,6 +33,11 @@ import com.chipprbots.ethereum.utils.Config.*
   * 0xcba2a1c0 and now 0x07c9462e, and it ran none of Osaka's rules on mainnet. The table below is go-ethereum's own
   * mainnet table, copied row for row from `core/forkid/forkid_test.go` at master 5b5c9d06810f (2026-09-22), so a fork
   * dropped from — or never added to — the shipped config fails here.
+  *
+  * AMSTERDAM (B-1089). go-ethereum's table stops at BPO2 (master, checked 2026-12-22), so the Amsterdam rows are not
+  * copied from it: they are Erigon's (main, `p2p/forkid/forkid_test.go`: "Last BPO2 block" 0x07c9462e next 1800974423,
+  * "First Amsterdam block" 0xb58019c7 next 0). 0xb58019c7 is also recomputed with Python's zlib.crc32 over the whole
+  * chain; the same run reproduces geth's 0xcba2a1c0 and 0x07c9462e.
   */
 class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
 
@@ -48,7 +53,9 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
   private def create(head: BigInt, ts: Long): ForkId =
     ForkId.create(mainnetGenesisHash, GenesisTimestamp, ethConf)(head, ts)
 
-  /** go-ethereum `core/forkid/forkid_test.go` TestCreation, mainnet: (head, time, hash, next, geth's comment). */
+  /** go-ethereum `core/forkid/forkid_test.go` TestCreation, mainnet: (head, time, hash, next, geth's comment); from
+    * "First BPO2 block" on, with Amsterdam scheduled (see the class comment).
+    */
   private val gethMainnetTable: Seq[(Long, Long, Long, Option[Long], String)] = Seq(
     (0L, 0L, 0xfc64ec04L, Some(1150000L), "Unsynced"),
     (1149999L, 0L, 0xfc64ec04L, Some(1150000L), "Last Frontier block"),
@@ -86,8 +93,10 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
     (30000000L, 1765290070L, 0x5167e2a6L, Some(1765290071L), "Last Osaka block"),
     (30000000L, 1765290071L, 0xcba2a1c0L, Some(1767747671L), "First BPO1 block"),
     (30000000L, 1767747670L, 0xcba2a1c0L, Some(1767747671L), "Last BPO1 block"),
-    (30000000L, 1767747671L, 0x07c9462eL, None, "First BPO2 block"),
-    (50000000L, 2000000000L, 0x07c9462eL, None, "Future BPO2 block")
+    (30000000L, 1767747671L, 0x07c9462eL, Some(1800974423L), "First BPO2 block"),
+    (30000000L, 1800974422L, 0x07c9462eL, Some(1800974423L), "Last BPO2 block"),
+    (30000000L, 1800974423L, 0xb58019c7L, None, "First Amsterdam block"),
+    (50000000L, 2000000000L, 0xb58019c7L, None, "Future Amsterdam block")
   )
 
   "ForkId for ETH mainnet" must {
@@ -100,14 +109,18 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "enumerate the timestamp forks through BPO2, as go-ethereum does" taggedAs (UnitTest, NetworkTest) in {
+    "enumerate the timestamp forks through Amsterdam, as go-ethereum's gatherForks does" taggedAs (
+      UnitTest,
+      NetworkTest
+    ) in {
       ForkId.gatherTimestampForks(ethConf, GenesisTimestamp) shouldBe List[BigInt](
         1681338455L, // Shanghai
         1710338135L, // Cancun
         1746612311L, // Prague
         1764798551L, // Osaka
         1765290071L, // BPO1
-        1767747671L // BPO2
+        1767747671L, // BPO2
+        1800974423L // Amsterdam
       )
     }
 
@@ -119,8 +132,12 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
       create(30000000, 1765290071L) shouldBe ForkId(0xcba2a1c0L, Some(1767747671L))
     }
 
-    "announce 0x07c9462e at a BPO2 head, with no fork left to announce" taggedAs (UnitTest, NetworkTest) in {
-      create(30000000, 1767747671L) shouldBe ForkId(0x07c9462eL, None)
+    "announce 0x07c9462e at a BPO2 head, with Amsterdam next" taggedAs (UnitTest, NetworkTest) in {
+      create(30000000, 1767747671L) shouldBe ForkId(0x07c9462eL, Some(1800974423L))
+    }
+
+    "announce 0xb58019c7 at an Amsterdam head, with no fork left to announce" taggedAs (UnitTest, NetworkTest) in {
+      create(30000000, 1800974423L) shouldBe ForkId(0xb58019c7L, None)
     }
 
     "add each scheduled BPO3, BPO4 and BPO5 timestamp to the checksum chain (B-443)" taggedAs (
@@ -130,9 +147,11 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
       // Hypothetical schedule on top of mainnet's: no network schedules BPO3+ yet. go-ethereum's gatherForks takes
       // every `*Time` field, BPO3Time..BPO5Time included. Expected hashes are CRC32(previous, uint64be(fork)) from
       // 0x07c9462e (mainnet's BPO2 checksum), computed outside this implementation (Python zlib.crc32); the same
-      // computation reproduces 0xcba2a1c0 -> 0x07c9462e for BPO2 at 1767747671.
+      // computation reproduces 0xcba2a1c0 -> 0x07c9462e for BPO2 at 1767747671. Amsterdam is dropped to keep the
+      // vectors on the BPO2 checksum.
       val withBpo3to5 = ethConf.copy(forkTimestamps =
         ethConf.forkTimestamps.copy(
+          amsterdamTimestamp = None,
           bpo3Timestamp = Some(2000000000L),
           bpo4Timestamp = Some(2100000000L),
           bpo5Timestamp = Some(2200000000L)
@@ -147,11 +166,15 @@ class ForkIdEthMainnetSpec extends AnyWordSpec with Matchers:
       ForkId.gatherTimestampForks(withBpo3to5, GenesisTimestamp).takeRight(3) shouldBe
         List[BigInt](2000000000L, 2100000000L, 2200000000L)
     }
-    "regress to the stale Prague checksum if Osaka, BPO1 and BPO2 are dropped" taggedAs (UnitTest, NetworkTest) in {
+    "regress to the stale Prague checksum if Osaka and every later fork are dropped" taggedAs (
+      UnitTest,
+      NetworkTest
+    ) in {
       // Negative control pinning the exact symptom: this is what fukuii announced at every
       // mainnet head after 2025-12-03 — the Prague hash, and no next fork at all.
       val withoutFusaka = ethConf.copy(forkTimestamps =
-        ethConf.forkTimestamps.copy(osakaTimestamp = None, bpo1Timestamp = None, bpo2Timestamp = None)
+        ethConf.forkTimestamps
+          .copy(osakaTimestamp = None, bpo1Timestamp = None, bpo2Timestamp = None, amsterdamTimestamp = None)
       )
       ForkId.create(mainnetGenesisHash, GenesisTimestamp, withoutFusaka)(30000000, 1767747671L) shouldBe
         ForkId(0xc376cf8bL, None)

@@ -162,7 +162,7 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
     NativeBackends.required(shipped("sepolia")) shouldBe Set(Backend.Bls12381, Backend.Kzg)
   }
 
-  it should "be none on ETC and Mordor while ETC Fork 1 is not scheduled" taggedAs (
+  it should "be none on ETC and Mordor while Wasp is not scheduled" taggedAs (
     UnitTest,
     VMTest
   ) in {
@@ -170,15 +170,15 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
     NativeBackends.required(shipped("mordor")) shouldBe empty
   }
 
-  it should "stay none on ETC and Mordor once ETC Fork 1 is scheduled: Fork 1 defers EIP-2537 (B-924), and ETC defers EIP-4844" taggedAs (
+  it should "stay none on ETC and Mordor once Wasp is scheduled: Wasp defers EIP-2537 (B-924), and ETC defers EIP-4844" taggedAs (
     UnitTest,
     VMTest
   ) in {
-    def fork1At(at: ForkActivation) = EtcForkSchedule(fork1 = Some(at))
-    NativeBackends.required(withSchedule(shipped("etc"), fork1At(ForkActivation.AtBlock(25_000_000)))) shouldBe empty
-    NativeBackends.required(withSchedule(shipped("mordor"), fork1At(ForkActivation.AtBlock(15_000_000)))) shouldBe empty
+    def waspAt(at: ForkActivation) = EtcForkSchedule(wasp = Some(at))
+    NativeBackends.required(withSchedule(shipped("etc"), waspAt(ForkActivation.AtBlock(25_000_000)))) shouldBe empty
+    NativeBackends.required(withSchedule(shipped("mordor"), waspAt(ForkActivation.AtBlock(15_000_000)))) shouldBe empty
     NativeBackends.required(
-      withSchedule(shipped("mordor"), fork1At(ForkActivation.AtTimestamp(1_900_000_000L)))
+      withSchedule(shipped("mordor"), waspAt(ForkActivation.AtTimestamp(1_900_000_000L)))
     ) shouldBe empty
   }
 

@@ -4,8 +4,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 import com.chipprbots.ethereum.metrics.MetricsContainer
 
-/** Progress gauges for the post-SNAP bytecode + storage recovery scan (see [[BytecodeRecoveryActor]] and
-  * [[StorageRecoveryActor]]).
+/** Progress gauges for the post-SNAP bytecode + storage recovery scan (see [[CombinedRecoveryScanActor]] and
+  * [[BytecodeRecoveryActor]]). Missing storage is counted and not downloaded, so that phase ends with the scan.
   *
   * The recovery scan walks the entire state trie once after SNAP sync to find — and re-fetch — any contract bytecode or
   * storage sub-tries the streaming/deferred-merkleization build left out. On a large chain (ETC mainnet, ~16.8M
@@ -43,8 +43,6 @@ object RecoveryMetrics extends MetricsContainer:
     metrics.registry.gauge("recovery.storage.contractsFound.gauge", new AtomicLong(0L))
   final private val StorageMissing =
     metrics.registry.gauge("recovery.storage.missing.gauge", new AtomicLong(0L))
-  final private val StorageDownloaded =
-    metrics.registry.gauge("recovery.storage.downloaded.gauge", new AtomicLong(0L))
   final private val StoragePhase =
     metrics.registry.gauge("recovery.storage.phase.gauge", new AtomicLong(0L))
 
@@ -60,4 +58,3 @@ object RecoveryMetrics extends MetricsContainer:
     StorageContractsFound.set(contractsFound)
     StorageMissing.set(missing)
   def setStoragePhase(phase: Long): Unit = StoragePhase.set(phase)
-  def setStorageDownloaded(count: Long): Unit = StorageDownloaded.set(count)

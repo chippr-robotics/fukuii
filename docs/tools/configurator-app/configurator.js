@@ -32,12 +32,6 @@
       chainId: "7091047534",
       note: "Public Glamsterdam testnet · needs a consensus client",
     },
-    "hegota-devnet-0": {
-      label: "hegota-devnet-0",
-      family: "eth",
-      chainId: "705632405",
-      note: "Short-lived Hegotá devnet (ethPandaOps) · needs a consensus client",
-    },
   };
 
   const SECTIONS = {
@@ -50,8 +44,6 @@
     "history.conf": ["History expiry", "Which block bodies and receipts the node keeps."],
     "state.conf": ["State", "State storage, recovery and verification."],
     "state-read-caches.conf": ["State read caches", "Code and trie-node caches on the execution path."],
-    "node-caching.conf": ["Node caching", "Trie node cache for basic pruning."],
-    "inmemory-pruning-node-caching.conf": ["In-memory pruning cache", "Cache for pruning.mode = inmemory."],
     "txpool.conf": ["Transaction pool", "Pending transaction limits and timeouts."],
     "mining.conf": ["Mining", "Block production (ETC proof of work)."],
     "pow.conf": ["Ethash", "DAG location and mining threads."],
@@ -67,6 +59,16 @@
 
   // Keys the node reads that conf/base leaves unset (they appear there only as comments).
   const EXTRA = [
+    {
+      key: "fukuii.sync.do-snap-sync",
+      file: "sync.conf",
+      type: "boolean",
+      // the chain entry's own value (conf/base/chains): true on every network here but the private one, see start()
+      default: "true",
+      doc:
+        "SNAP sync: download a recent state from peers, then import blocks from there. false: execute every block from " +
+        "genesis. Unset, the chain decides: on for every network here except Gorgoroth.",
+    },
     {
       key: "fukuii.network.rpc.apis",
       file: "network.conf",
@@ -109,15 +111,6 @@
         "Path to the JWT secret the consensus client authenticates with (64 hex characters). Unset: " +
         "<datadir>/jwt.hex, created (0600) when missing. Give the consensus client the same file " +
         "(--execution-jwt). Use an absolute path to share the secret or keep it when the datadir moves.",
-    },
-    {
-      key: "fukuii.sync.snap-sync.storage-scheme",
-      file: "sync.conf",
-      type: "string",
-      default: '"hash"',
-      doc:
-        "How SNAP sync lays out the state trie: hash (one node per hash) or path (one node per trie path, which " +
-        "allows inline pruning). The ETH-family presets set path. Changing it on an existing datadir needs a resync.",
     },
     {
       key: "fukuii.db.rocksdb.memory-budget",
@@ -732,9 +725,8 @@
       group(
         "Sync & storage",
         null,
-        field("fukuii.sync.do-snap-sync", "SNAP sync", isEth() ? "ETH chains follow the consensus client; the presets turn SNAP off and sync blocks the CL sends." : "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
-        field("fukuii.sync.snap-sync.storage-scheme", "Trie storage scheme", "hash or path. Changing it on an existing datadir needs a fresh sync.", { kind: "select", options: [["hash", "hash"], ["path", "path"]] }),
-        field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — reference-counted"], ["archive", "archive — keep all state"], ["inmemory", "inmemory — in-memory reference counting"]] }),
+        field("fukuii.sync.do-snap-sync", "SNAP sync", "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
+        field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — recent state"], ["archive", "archive — keep all state"]] }),
         field("fukuii.history.chain", "History expiry", "Which block bodies and receipts to keep. A prune is one-way.", { kind: "select", options: historyOptions() }),
         budgetRow,
         launcherField("JVM heap", "Passed as -J-Xmx to the launcher. Leave room for RocksDB and the OS page cache.", heap)
@@ -995,7 +987,6 @@
         apply: () => set("fukuii.sync.do-snap-sync", "false"),
       });
     if ("fukuii.pruning.mode" in state.values) info("Changing pruning.mode on an existing datadir needs a fresh database.");
-    if ("fukuii.sync.snap-sync.storage-scheme" in state.values) info("Changing the storage scheme on an existing datadir needs a fresh sync.");
 
     const hist = getText("fukuii.history.chain");
     const GETH_ALIASES = { all: "none", postmerge: "merge", postprague: "prague", postosaka: "osaka" };
@@ -1195,8 +1186,7 @@
       const port = getText("fukuii.network.engine-api.port");
       const own = getText("fukuii.network.engine-api.jwt-secret-path");
       const net = state.network === "eth" ? "mainnet" : state.network;
-      // A devnet is no Lighthouse built-in: its testnet directory is the published metadata (ethpandaops/hegota-devnets).
-      const lhNet = state.network === "hegota-devnet-0" ? "--testnet-dir <hegota-devnets/network-configs/devnet-0/metadata>" : `--network ${net}`;
+      const lhNet = `--network ${net}`;
       const cl = (endpoint, jwt) => `lighthouse bn ${lhNet} --execution-endpoint ${endpoint} --execution-jwt ${jwt} --checkpoint-sync-url <a checkpoint sync provider>`;
       parts.push("");
       if (own) {
@@ -1364,7 +1354,7 @@
     state.network = net;
     state.values = kept;
     if (NETWORKS[net].family !== prevFamily) {
-      for (const k of ["fukuii.mining.mining-enabled", "fukuii.mining.coinbase", "fukuii.network.engine-api.enabled", "fukuii.mining.protocol", "fukuii.sync.do-snap-sync", "fukuii.sync.snap-sync.storage-scheme", "fukuii.history.chain"]) delete state.values[k];
+      for (const k of ["fukuii.mining.mining-enabled", "fukuii.mining.coinbase", "fukuii.network.engine-api.enabled", "fukuii.mining.protocol", "fukuii.sync.do-snap-sync", "fukuii.history.chain"]) delete state.values[k];
     }
     rebuild();
   }
@@ -1658,6 +1648,7 @@
     SETTINGS = settings;
     BY_KEY = Object.fromEntries(settings.map((s) => [s.key, s]));
     PRESETS = schema.presets || {};
+    if (PRESETS.gorgoroth) PRESETS.gorgoroth["fukuii.sync.do-snap-sync"] = "false";
     HISTORY_POINTS = schema.historyPoints || {};
     const restored = restore();
     if (restored) state = restored;

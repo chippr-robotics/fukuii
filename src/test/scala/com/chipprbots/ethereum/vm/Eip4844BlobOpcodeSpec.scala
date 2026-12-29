@@ -31,9 +31,9 @@ import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
   */
 class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
-  // ETC Bastion + Olympia Zero config (EtcFork1OpCodes: BLOBHASH/BLOBBASEFEE excluded). It was the Olympia
+  // ETC Bastion + Olympia Zero config (WaspOpCodes: BLOBHASH/BLOBBASEFEE excluded). It was the Olympia
   // config, the same table, until spec 032 slice 6 retired Olympia.
-  val etcOlympiaConfig: EvmConfig = Fixtures.etcFork1Config
+  val etcOlympiaConfig: EvmConfig = Fixtures.waspConfig
 
   // ETH Cancun config — CancunOpCodes (BLOBHASH/BLOBBASEFEE included). It used the Olympia ETH-shaped list, CLZ and
   // all, which no fork ran; that list went with Olympia (spec 032 slice 6).
@@ -181,34 +181,34 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       blobVersionedHashes = blobVersionedHashes
     )
 
-  "EtcFork1OpCodes list" should {
+  "WaspOpCodes list" should {
 
     "exclude BLOBHASH (0x49)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(BLOBHASH) shouldBe false
+      OpCodes.WaspOpCodes.contains(BLOBHASH) shouldBe false
     }
 
     "exclude BLOBBASEFEE (0x4a)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(BLOBBASEFEE) shouldBe false
+      OpCodes.WaspOpCodes.contains(BLOBBASEFEE) shouldBe false
     }
 
-    "exclude CLZ (EIP-7939, deferred by the Fork 1 Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(CLZ) shouldBe false
+    "exclude CLZ (EIP-7939, deferred by the Wasp Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      OpCodes.WaspOpCodes.contains(CLZ) shouldBe false
     }
 
     "include TLOAD (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(TLOAD) shouldBe true
+      OpCodes.WaspOpCodes.contains(TLOAD) shouldBe true
     }
 
     "include TSTORE (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(TSTORE) shouldBe true
+      OpCodes.WaspOpCodes.contains(TSTORE) shouldBe true
     }
 
     "include MCOPY (EIP-5656)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(MCOPY) shouldBe true
+      OpCodes.WaspOpCodes.contains(MCOPY) shouldBe true
     }
 
-    "exclude BASEFEE (EIP-3198, deferred by the Fork 1 Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(BASEFEE) shouldBe false
+    "exclude BASEFEE (EIP-3198, deferred by the Wasp Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      OpCodes.WaspOpCodes.contains(BASEFEE) shouldBe false
     }
   }
 
@@ -233,7 +233,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       etcOlympiaConfig.byteToOpCode.get(0x4a.toByte) shouldBe None
     }
 
-    "not include CLZ in jump table (EIP-7939, deferred by the Fork 1 Meta draft, B-924)" taggedAs (
+    "not include CLZ in jump table (EIP-7939, deferred by the Wasp Meta draft, B-924)" taggedAs (
       UnitTest,
       VMTest,
       OlympiaTest

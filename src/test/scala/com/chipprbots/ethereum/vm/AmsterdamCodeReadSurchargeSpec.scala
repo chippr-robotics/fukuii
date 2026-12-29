@@ -42,9 +42,11 @@ class AmsterdamCodeReadSurchargeSpec extends AnyFunSuite with Matchers:
   private def gasCharged(op: OpCode, config: EvmConfig, stack: Stack, warm: Boolean): BigInt =
     val in = stateWith(config, stack, warm)
     in.accessedAddresses.contains(target) shouldBe warm
+    // read before the step: an opcode may charge its gas on the state it is given (InPlaceStepOp)
+    val before = in.gas
     val out = op.execute(in)
     out.error shouldBe None
-    in.gas - out.gas
+    before - out.gas
 
   // a def: each execution consumes its operand from the frame's live stack (spec 021 S3)
   private def addressOnly = Stack.of(target.toUInt256)

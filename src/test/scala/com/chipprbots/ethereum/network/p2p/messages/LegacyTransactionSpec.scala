@@ -88,7 +88,10 @@ class LegacyTransactionSpec extends AnyFlatSpec with Matchers:
     signature = ByteString(Hex.decode("57db8998114fae3c337e99dbd8573d4085691880f4576c6c1f6c5bbfe67d6cf0"))
   )
 
-  it should "not recover sender public key for new sign encoding schema if there is no chain_id taggedAs (UnitTest, NetworkTest) in signed data" in {
+  it should "not recover sender public key for new sign encoding schema if there is no chain_id in signed data" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
     SignedTransaction.getSender(invalidTransactionSignatureNewSchema) shouldNot be(Some(address))
   }
 
@@ -96,7 +99,10 @@ class LegacyTransactionSpec extends AnyFlatSpec with Matchers:
     SignedTransaction.getSender(validTransactionSignatureOldSchema) shouldEqual Some(address)
   }
 
-  it should "recover sender for new sign encoding schema if there is chain_id taggedAs (UnitTest, NetworkTest) in signed data" in {
+  it should "recover sender for new sign encoding schema if there is chain_id in signed data" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
     SignedTransaction.getSender(validSignedTransactionForNewSigningScheme) shouldBe Some(addreesForNewSigningScheme)
   }
 
@@ -108,7 +114,7 @@ class LegacyTransactionSpec extends AnyFlatSpec with Matchers:
     SignedTransaction.getSender(stxWithInvalidPointSign) shouldBe None
   }
 
-  it should "recover the correct sender for tx taggedAs (UnitTest, NetworkTest) in block 46147" in {
+  it should "recover the correct sender for tx in block 46147" taggedAs (UnitTest, NetworkTest) in {
     val stx: SignedTransaction = SignedTransaction(
       tx = LegacyTransaction(
         nonce = BigInt(0),

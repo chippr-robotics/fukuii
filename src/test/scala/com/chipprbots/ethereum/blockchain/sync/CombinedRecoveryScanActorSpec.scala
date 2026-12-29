@@ -15,7 +15,9 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.*
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.TrieRoot
@@ -28,6 +30,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializab
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** The scan-actor wrapper must run the combined parallel scan once and emit BOTH gap sets to its parent, exactly as the
   * underlying scanner computes them — so the controller can drive the downloads.
@@ -36,13 +39,30 @@ class CombinedRecoveryScanActorSpec extends ScalaTestWithActorTestKit() with Any
 
   implicit private val classicSystem: org.apache.pekko.actor.ActorSystem = system.classicSystem
 
+  /** The state at `root` as a node holds it: the nodes of `build` as rows by position, under an anchor, but for what
+    * `faults` says the disk holds in place of some. What `build` lacks is a hole.
+    */
+  private def positionsOf(
+      build: TestMptStorage,
+      root: ByteString,
+      faults: Map[ByteString, Option[Array[Byte]]] = Map.empty
+  ): PathStateStorage =
+    val source = EphemDataSource()
+    val whole = positionsOfPart(root, hash => scala.util.Try(build.get(hash.toArray).encode).toOption)
+    val held = whole.map((trie, rows) =>
+      trie -> rows.flatMap((row, bytes) =>
+        faults.getOrElse(ByteString(kec256(bytes.toArray)), Some(bytes.toArray)).map(kept => row -> ByteString(kept))
+      )
+    )
+    seedPositions(source, held, block(1, root))
+    new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source))
+
   private def fixtures()
-      : (StateStorage, EvmCodeStorage, AppStateStorage, ByteString, Set[ByteString], Set[ByteString]) =
+      : (PathStateStorage, EvmCodeStorage, AppStateStorage, ByteString, Set[ByteString], Set[ByteString]) =
     val ds = EphemDataSource()
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(ds)
     val evm = new EvmCodeStorage(ds)
     val appState = new AppStateStorage(EphemDataSource())
-    val build = stateStorage.getBackingStorage(0)
+    val build = new TestMptStorage
 
     def presentCode(seed: Int): ByteString =
       val code = Array.fill[Byte](8)(seed.toByte)
@@ -78,20 +98,19 @@ class CombinedRecoveryScanActorSpec extends ScalaTestWithActorTestKit() with Any
         }
         .getRootHash
     )
-    (stateStorage, evm, appState, root, Set(mCode2, mCode5), Set(mStor3))
+    (positionsOf(build, root), evm, appState, root, Set(mCode2, mCode5), Set(mStor3))
 
   "CombinedRecoveryScanActor" should "scan once and emit both gap sets to its parent" taggedAs (UnitTest, SyncTest) in {
-    val (stateStorage, evm, appState, root, expectedCode, expectedStorageRoots) = fixtures()
+    val (positions, evm, appState, root, expectedCode, expectedStorageRoots) = fixtures()
     val parent = TestProbe("parent")
 
     testKit.spawn(
       CombinedRecoveryScanActor(
         stateRoot = root,
-        stateStorage = stateStorage,
+        positions = positions,
         evmCodeStorage = evm,
         appStateStorage = appState,
         syncController = parent.ref.toTyped[Any],
-        pivotBlockNumber = BigInt(0),
         snapSyncConfig = SNAPSyncConfig(recoveryScanConcurrency = 2, recoveryScanShardDepth = 1)
       ),
       "combined-recovery-scan-spec-t1"
@@ -109,9 +128,10 @@ class CombinedRecoveryScanActorSpec extends ScalaTestWithActorTestKit() with Any
   // failure read as empty gap sets, and the controller wrote both flags over nothing.
   private class Holes:
     private val ds = EphemDataSource()
-    private val (stateStorage, nodes, _) = StateStorage.createTestStateStorage(ds)
     private val evm = new EvmCodeStorage(ds)
-    private val build = stateStorage.getBackingStorage(0)
+    private val build = new TestMptStorage
+    // what the disk holds in place of a node: nothing, or other bytes
+    private val faults = scala.collection.mutable.Map.empty[ByteString, Option[Array[Byte]]]
 
     private def key(nibble: Int, tag: Int): Array[Byte] =
       Array.tabulate[Byte](32)(i => if i == 0 then (nibble << 4).toByte else if i == 1 then tag.toByte else 0)
@@ -147,26 +167,22 @@ class CombinedRecoveryScanActorSpec extends ScalaTestWithActorTestKit() with Any
 
     def depthOneChild(n: Int): ByteString = hashOf(rootBranch.children(n))
     def deeperNode: ByteString = hashOf(branchAtOrBelow(rootBranch.children(1)).children(2))
-    def drop(hash: ByteString): Unit =
-      nodes.update(Seq(hash), Nil)
-      ()
+    def drop(hash: ByteString): Unit = faults(hash) = None
     def corrupt(hash: ByteString): Unit =
       val threeItems = rlp.encode(
         rlp.RLPList(rlp.RLPValue(Array[Byte](1)), rlp.RLPValue(Array[Byte](2)), rlp.RLPValue(Array[Byte](3)))
       )
-      nodes.update(Nil, Seq(hash -> threeItems))
-      ()
+      faults(hash) = Some(threeItems)
 
     def scan(name: String): CombinedRecoveryScanActor.CombinedScanComplete =
       val parent = TestProbe(s"parent-$name")
       testKit.spawn(
         CombinedRecoveryScanActor(
           stateRoot = root,
-          stateStorage = stateStorage,
+          positions = positionsOf(build, root, faults.toMap),
           evmCodeStorage = evm,
           appStateStorage = new AppStateStorage(EphemDataSource()),
           syncController = parent.ref.toTyped[Any],
-          pivotBlockNumber = BigInt(0),
           snapSyncConfig = SNAPSyncConfig(recoveryScanConcurrency = 2, recoveryScanShardDepth = 1)
         ),
         s"combined-recovery-scan-spec-$name"
@@ -216,16 +232,14 @@ class CombinedRecoveryScanActorSpec extends ScalaTestWithActorTestKit() with Any
 
   it should "report an empty trie as a pass with nothing in it, not as failed" taggedAs (UnitTest, SyncTest) in {
     val ds = EphemDataSource()
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(ds)
     val parent = TestProbe("parent-empty")
     testKit.spawn(
       CombinedRecoveryScanActor(
-        stateRoot = ByteString(MerklePatriciaTrie.EmptyRootHash),
-        stateStorage = stateStorage,
+        stateRoot = EmptyRoot,
+        positions = positionsOf(new TestMptStorage, EmptyRoot),
         evmCodeStorage = new EvmCodeStorage(ds),
         appStateStorage = new AppStateStorage(EphemDataSource()),
         syncController = parent.ref.toTyped[Any],
-        pivotBlockNumber = BigInt(0),
         snapSyncConfig = SNAPSyncConfig()
       ),
       "combined-recovery-scan-spec-empty"

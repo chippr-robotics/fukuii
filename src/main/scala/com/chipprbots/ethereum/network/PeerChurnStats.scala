@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.network
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.LongAdder
 
 import scala.jdk.CollectionConverters.*
@@ -21,6 +22,7 @@ final class PeerChurnStats:
   private val forkIdRejected = new LongAdder
   private val blacklisted = new LongAdder
   private val closed = new ConcurrentHashMap[String, LongAdder]
+  private val lastWindow = new AtomicReference(Snapshot(0, Map.empty, 0, 0))
 
   def recordConnected(): Unit = connected.increment()
 
@@ -51,7 +53,15 @@ final class PeerChurnStats:
       val n = adder.sumThenReset()
       if n > 0 then Some(reason -> n) else None
     }
-    Snapshot(connected.sumThenReset(), byReason, forkIdRejected.sumThenReset(), blacklisted.sumThenReset())
+    val window =
+      Snapshot(connected.sumThenReset(), byReason, forkIdRejected.sumThenReset(), blacklisted.sumThenReset())
+    lastWindow.set(window)
+    window
+
+  /** The last window drained and the counts since: one to two minutes of the node's life, drained once a minute. For a
+    * reader that comes at any moment (`mcp_peer_list`), to whom [[current]] may be a second old.
+    */
+  def recent: Snapshot = lastWindow.get().plus(current)
 
 object PeerChurnStats:
 
@@ -90,6 +100,16 @@ object PeerChurnStats:
       blacklisted: Long
   ):
     def closed: Long = closedByReason.values.sum
+
+    def plus(other: Snapshot): Snapshot =
+      Snapshot(
+        connected + other.connected,
+        (closedByReason.keySet ++ other.closedByReason.keySet).iterator
+          .map(reason => reason -> (closedByReason.getOrElse(reason, 0L) + other.closedByReason.getOrElse(reason, 0L)))
+          .toMap,
+        forkIdRejected + other.forkIdRejected,
+        blacklisted + other.blacklisted
+      )
 
     /** Every handshake this window failed on fork id or was refused as useless, and none succeeded. */
     def allRejecting(active: Int): Boolean =

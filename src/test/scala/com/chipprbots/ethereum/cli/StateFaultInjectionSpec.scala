@@ -26,10 +26,8 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.FetchedState
 import com.chipprbots.ethereum.blockchain.sync.regular.StateNodeFetcher
 import com.chipprbots.ethereum.cli.StateFaultInjection.*
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
-import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairFixture
@@ -56,7 +54,10 @@ class StateFaultInjectionSpec
   /** A path-live datadir that finished SNAP, with the audit not owed (as after a clean pass). */
   private def datadir(): PositionRepairFixture =
     val f = new PositionRepairFixture
-    f.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    f.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(f.appState.markDatadirCreated(countsExact = false))
+      .commit()
     f.appState.putSnapSyncPivotBlock(5).commit()
     f.appState.snapSyncDone().commit()
     f.appState.recoveryDone().commit()
@@ -186,7 +187,7 @@ class StateFaultInjectionSpec
     f.appState.getSnapAuditCleanAnchor() shouldBe None
     f.appState.getSnapSyncPivotBlock() shouldBe pivot
     f.appState.getStateAnchor() shouldBe Some(f.anchor)
-    f.appState.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+    f.appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
   }
 
   it should "refuse a datadir that is not on the live unified layout" taggedAs UnitTest in {
@@ -194,10 +195,16 @@ class StateFaultInjectionSpec
     StateFaultInjection.pathLiveProblem(f.appState) should not be empty // no layout stamp
     f.appState.put(StateLayout.Key, "path-live-0").commit()
     StateFaultInjection.pathLiveProblem(f.appState).value should include("path-live-0")
-    f.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    f.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(f.appState.markDatadirCreated(countsExact = false))
+      .commit()
     StateFaultInjection.pathLiveProblem(f.appState) shouldBe None
     val noAnchor = new PositionRepairFixture(withAnchor = false)
-    noAnchor.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    noAnchor.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(noAnchor.appState.markDatadirCreated(countsExact = false))
+      .commit()
     StateFaultInjection.pathLiveProblem(noAnchor.appState).value should include("no anchor")
   }
 
@@ -333,12 +340,11 @@ class StateFaultInjectionSpec
           BackgroundAudit.Deps(
             f.appState,
             new SnapSyncProgressStorage(f.source),
-            new ArchiveStateStorage(new NodeStorage(f.source)),
+            f.state,
             code,
             // a head whose block is not old, so that the audit is not held back for import
             new BackgroundAudit.PositionReader(_ => Some(now.get / 1000 + 1_000_000L), f.state, code),
             fetcher,
-            positions = Some(f.state),
             nowMillis = () => now.addAndGet(1500),
             readEc = Some(ExecutionContext.parasitic),
             settings = BackgroundAudit.Settings(readFactor = 0, passBackoff = 10.millis)

@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
@@ -29,6 +30,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -65,14 +67,14 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   private def refOf(header: BlockHeader): BlockRef =
     BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
 
-  // The chain on the hash store: it says what each block's state is.
-  private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode
+  // The chain with every state readable: it says what each block's state is.
+  private lazy val reference: RpcCompatNode & EveryStateReadable =
+    val node = new RpcCompatNode with EveryStateReadable
     node.importChain()
     node
 
   private def stateOf(header: BlockHeader): Disk =
-    val nodes = reference.storagesInstance.storages.nodeStorage
+    val nodes = reference.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
@@ -199,11 +201,11 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // the first two are on the chain with their records; the third has none, and the last two were never stored
       batch.take(2).foreach { block =>
         on.node.blockchainReader.getCanonicalHashByNumber(block.header.number.value) shouldBe Some(block.header.hash)
-        on.records.get(block.header.hash.value).map(_.isRight) shouldBe Some(true)
+        on.records.undoOf(block.header.hash.value).map(_.isRight) shouldBe Some(true)
       }
       on.node.blockchainReader.getCanonicalHashByNumber(batch(2).header.number.value) shouldBe
         Some(competing.header.hash)
-      on.records.get(batch(2).header.hash.value) shouldBe None
+      on.records.undoOf(batch(2).header.hash.value) shouldBe None
       batch.drop(3).foreach { block =>
         on.node.blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
         on.node.blockchainReader.getCanonicalHashByNumber(block.header.number.value) shouldBe None
@@ -230,7 +232,7 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on.pathState.anchor shouldBe Some(refOf(competing.header))
       on.best.map(_.hash) shouldBe Some(competing.header.hash)
       on.disk shouldBe stateOf(batch(2).header)
-      on.records.get(batch(2).header.hash.value) shouldBe None
+      on.records.undoOf(batch(2).header.hash.value) shouldBe None
     }
 
   "Any fault of the state met in a batch" should "end it with the blocks before adopted and the fault itself, not thrown" taggedAs

@@ -50,7 +50,7 @@ class StagedChangesSpec extends AnyFlatSpec with Matchers:
     private val view = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source)).view(anchor)
 
     val changes = new StagedChanges
-    val staged: MptStorage = PathMptStorage.staged(view, changes)
+    val staged: MptStorage = PathMptStorage.staged(view, changes, None)
 
     /** The worlds after each transaction, each persisted before the next begins, as execution does. */
     private def run(start: World): Seq[World] =
@@ -124,6 +124,34 @@ class StagedChangesSpec extends AnyFlatSpec with Matchers:
       val evesRows = run.diff.filter((position, _) => position.owner.contains(owner(eve)))
       evesRows should not be empty
       all(evesRows.values.map(_.prior)) shouldBe None
+    }
+
+  // B-1257: a persist writes only the storage tries its transaction changed. alice and bob start with one storage root.
+  it should "be the state's own where the block holds storage tries that later transactions leave alone" taggedAs
+    UnitTest in {
+      def emptied(address: Address): Tx = world => world.saveStorage(address, world.getStorage(address))
+      // a self-destruct that keeps the balance (EIP-8246), and a simulation's `state: {}`: a new account, no storage
+      def cleared(address: Address): Tx =
+        world => emptied(address)(world.deleteAccount(address).saveAccount(address, Account(0, 5)))
+      val run = new Run(
+        Seq(
+          slots(alice, 1 -> 5).andThen(slots(bob, 1 -> 5)).andThen(slots(carol, 1 -> 1)),
+          slots(bob, 2 -> 8),
+          account(alice, 3, 3).andThen(emptied(carol)),
+          cleared(alice),
+          account(alice, 1, 6).andThen(account(dave, 9, 9)),
+          slots(alice, 4 -> 4),
+          delete(carol),
+          account(carol, 0, 1).andThen(emptied(carol)),
+          account(dave, 10, 10)
+        )
+      )
+      run.check()
+      val last = run.onPositions.last
+      last.getGuaranteedAccount(carol).storageRoot shouldBe Account.EmptyStorageRootHash
+      last.getStorage(alice).load(BigInt(4)) shouldBe BigInt(4)
+      last.getStorage(alice).load(BigInt(1)) shouldBe BigInt(0)
+      last.getStorage(bob).load(BigInt(2)) shouldBe BigInt(8)
     }
 
   it should "list a position that held a node and holds none: a slot zeroed, a trie emptied, an account gone" taggedAs
@@ -306,7 +334,7 @@ class StagedChangesSpec extends AnyFlatSpec with Matchers:
     seedPositions(source, Map(Option(trieOwner) -> parentRows.map((position, node) => position.hp -> node)), anchor)
     private val view = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source)).view(anchor)
     val changes = new StagedChanges
-    private val staged = PathMptStorage.staged(view, changes).forOwner(Some(trieOwner))
+    private val staged = PathMptStorage.staged(view, changes, None).forOwner(Some(trieOwner))
 
     private val onPositions =
       steps.foldLeft(MerklePatriciaTrie[ByteString, ByteString](parentTrie.getRootHash, staged))((trie, step) =>

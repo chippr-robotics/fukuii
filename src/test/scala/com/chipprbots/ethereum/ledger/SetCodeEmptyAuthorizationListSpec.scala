@@ -136,13 +136,13 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
     }
   }
 
-  // ETC (B-760): EIP-7702 is in ETC Fork 1, activated by block number here (`forBlock`), never by ETH's Prague
-  // timestamp. From Fork 1 a type-4 transaction executes as on ETH (the designator is written, intrinsic gas 21,000 +
+  // ETC (B-760): EIP-7702 is in Wasp, activated by block number here (`forBlock`), never by ETH's Prague
+  // timestamp. From Wasp a type-4 transaction executes as on ETH (the designator is written, intrinsic gas 21,000 +
   // 25,000 per authorization) and an empty authorization list is TYPE_4_EMPTY_AUTHORIZATION_LIST; one block before, the
   // type itself is invalid.
-  private val EtcFork1At: BigInt = 40
+  private val WaspAt: BigInt = 40
 
-  private val etcFork1Config: BlockchainConfig =
+  private val waspConfig: BlockchainConfig =
     com.chipprbots.ethereum.utils.Config.blockchains
       .blockchains("etc")
       .withUpdatedForkBlocks(
@@ -164,7 +164,7 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
       )
       .copy(
         daoForkConfig = None,
-        etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(EtcFork1At)))
+        etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(WaspAt)))
       )
 
   private def etcHeader(number: BigInt): BlockHeader =
@@ -174,21 +174,21 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
       gasUsed = GasAmount.Zero,
       beneficiary = Coinbase.bytes,
       extraFields =
-        if number >= EtcFork1At then HefPostOlympia(BigInt(0))
+        if number >= WaspAt then HefPostOlympia(BigInt(0))
         else com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
     )
 
-  "ETC Fork 1 (forBlock)" should "execute a set-code transaction from its block: designator written, 46,000 gas" taggedAs (
+  "Wasp (forBlock)" should "execute a set-code transaction from its block: designator written, 46,000 gas" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    etcFork1Config.networkType shouldBe NetworkType.ETC
-    etcFork1Config.forkTimestamps.pragueTimestamp shouldBe None
-    val stx = setCodeTx(etcFork1Config, List(validAuthorization(etcFork1Config.chainId.value)))
-    for n <- Seq(EtcFork1At, EtcFork1At + 1) do
+    waspConfig.networkType shouldBe NetworkType.ETC
+    waspConfig.forkTimestamps.pragueTimestamp shouldBe None
+    val stx = setCodeTx(waspConfig, List(validAuthorization(waspConfig.chainId.value)))
+    for n <- Seq(WaspAt, WaspAt + 1) do
       val br = preparator
-        .executeTransactions(Seq(stx), world, etcHeader(n))(using etcFork1Config)
+        .executeTransactions(Seq(stx), world, etcHeader(n))(using waspConfig)
         .fold(err => fail(s"[ETC block $n] rejected: ${err.reason}"), identity)
       withClue(s"block $n: ") {
         br.receipts.size shouldBe 1
@@ -199,22 +199,22 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
       }
   }
 
-  it should "refuse the type one block before Fork 1, whatever the authorization list" taggedAs (
+  it should "refuse the type one block before Wasp, whatever the authorization list" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    for auths <- Seq(List(validAuthorization(etcFork1Config.chainId.value)), Nil) do
+    for auths <- Seq(List(validAuthorization(waspConfig.chainId.value)), Nil) do
       val pre = world
-      preparator.executeTransactions(Seq(setCodeTx(etcFork1Config, auths)), pre, etcHeader(EtcFork1At - 1))(using
-        etcFork1Config
+      preparator.executeTransactions(Seq(setCodeTx(waspConfig, auths)), pre, etcHeader(WaspAt - 1))(using
+        waspConfig
       ) match
         case Left(err) =>
           err.reason should include("TYPE_4_TX_NOT_SUPPORTED")
           (err.reason should not).include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
           err.stateBeforeError.worldState.getCode(authority) shouldBe ByteString.empty
         case Right(br) =>
-          fail(s"expected TYPE_4_TX_NOT_SUPPORTED before ETC Fork 1, but executed (gasUsed ${br.gasUsed})")
+          fail(s"expected TYPE_4_TX_NOT_SUPPORTED before Wasp, but executed (gasUsed ${br.gasUsed})")
   }
 
   it should "reject an empty authorization list from its block (TYPE_4_EMPTY_AUTHORIZATION_LIST)" taggedAs (
@@ -223,8 +223,8 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
     OlympiaTest
   ) in {
     val pre = world
-    preparator.executeTransactions(Seq(setCodeTx(etcFork1Config, Nil)), pre, etcHeader(EtcFork1At))(using
-      etcFork1Config
+    preparator.executeTransactions(Seq(setCodeTx(waspConfig, Nil)), pre, etcHeader(WaspAt))(using
+      waspConfig
     ) match
       case Left(err) =>
         err.reason should include("TYPE_4_EMPTY_AUTHORIZATION_LIST")

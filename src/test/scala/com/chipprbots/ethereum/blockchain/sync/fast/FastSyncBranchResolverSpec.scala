@@ -18,8 +18,6 @@ import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolver.Searc
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
-import com.chipprbots.ethereum.domain.Blockchain
-import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerActor
@@ -33,9 +31,6 @@ class FastSyncBranchResolverSpec extends AnyWordSpec with Matchers with MockFact
   private def blocksMap(amount: Int, parent: Block): Map[BigInt, Block] =
     BlockHelpers.generateChain(amount, parent).map(b => (b.number.value, b)).toMap
 
-  private def headersMap(amount: Int, parent: Block): Map[BigInt, BlockHeader] =
-    BlockHelpers.generateChain(amount, parent).map(b => (b.number.value, b.header)).toMap
-
   private def headersList(blocksMap: Map[BigInt, Block]): List[BlockHeader] =
     blocksMap.values.map(_.header).toList
 
@@ -48,35 +43,6 @@ class FastSyncBranchResolverSpec extends AnyWordSpec with Matchers with MockFact
     "calculate parentOf block number" taggedAs (UnitTest) in {
       import FastSyncBranchResolver.parentOf
       assert(parentOf(7) === 6)
-    }
-    "correctly discard all blocks after a certain block number" taggedAs (UnitTest) in {
-      val mockedBlockchain = mock[BlockchainImpl]
-      val mockedBlockchainReader = mock[BlockchainReader]
-
-      val headers =
-        headersMap(amount = 3, parent = Block(ValidBlock.header.copy(number = BlockNumber(97)), ValidBlock.body))
-
-      inSequence {
-        (() => mockedBlockchainReader.getBestBlockNumber).expects().returning(BigInt(100)).once()
-        mockedBlockchainReader.getBlockHeaderByNumber.expects(BigInt(100)).returning(headers.get(100))
-        mockedBlockchain.removeBlock.expects(headers(100).hash).returning(())
-        mockedBlockchainReader.getBlockHeaderByNumber.expects(BigInt(99)).returning(headers.get(99))
-        mockedBlockchain.removeBlock.expects(headers(99).hash).returning(())
-        mockedBlockchainReader.getBlockHeaderByNumber.expects(BigInt(98)).returning(headers.get(98))
-        mockedBlockchain.removeBlock.expects(headers(98).hash).returning(())
-      }
-
-      val resolver = new FastSyncBranchResolver:
-        override val blockchain: Blockchain = mockedBlockchain
-        override val blockchainReader: BlockchainReader = mockedBlockchainReader
-      // B-248: what it removed, read before each block's index entry went
-      assert(
-        resolver.discardBlocksAfter(97) == Seq(
-          BigInt(100) -> headers(100).hash.value,
-          BigInt(99) -> headers(99).hash.value,
-          BigInt(98) -> headers(98).hash.value
-        )
-      )
     }
   }
 

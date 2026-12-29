@@ -15,17 +15,13 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
   * confused with anything else there; `clear` is one range tombstone over exactly the prefix.
   *
   * What a marker guarantees: the previous run downloaded every slot of this account's storage at this storage root
-  * (every chunk applied in order, none given up), and ALL of those flat slots are in RocksDB — the marker is written in
-  * the same WriteBatch as the account's last flat slots, or in a later one after every batch carrying its slots has
-  * committed, so it can never outlive them (the WAL replays as a prefix). Beyond that it depends on the mode:
-  *   - `deferredMerkleization = false` (production, sync.conf): additionally, the account's storage trie was built from
-  *     those slots, its computed root equalled `storageRoot`, and its nodes were handed to node storage before the
-  *     marker was staged. They are on disk under the Path scheme (PathNodeStorage writes through) and under the Hash
-  *     scheme with archive/basic pruning. Under Hash + cached ("inmemory") pruning they would sit in an in-memory
-  *     cache, so SNAPSyncController does not record markers in that combination.
-  *   - `deferredMerkleization = true` (the constructor default): no trie is built during the download and no root is
-  *     checked; the marker vouches for the flat slots only. The storage trie nodes come from healing (a resume always
-  *     forces the full healing walk), exactly as they would have without a restart.
+  * (every chunk applied in order, none given up). Beyond that it depends on the mode:
+  *   - `deferredMerkleization = false` (production, sync.conf): the account's storage trie was built from those slots,
+  *     its computed root equalled `storageRoot`, and its nodes were written before the marker was, to the same RocksDB.
+  *     So the marker can never outlive them (the WAL replays as a prefix).
+  *   - `deferredMerkleization = true` (the constructor default): no trie is built during the download, no root is
+  *     checked, and nothing of the storage is stored. The storage trie nodes come from healing (a resume always forces
+  *     the full healing walk), exactly as they would have without a restart.
   * A resume uses the markers to re-queue only the storage tasks that were not finished (see
   * AccountRangeCoordinator.replayCarriedChunk and the accounts-complete recovery stream in SNAPSyncController).
   *
@@ -33,14 +29,14 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
   * are scoped to one SNAP cycle: [[clear]] runs whenever the account phase starts without carried task files and when
   * the storage phase completes, so a later cycle never trusts an earlier cycle's markers.
   *
-  * Must share its DataSource with FlatSlotStorage (`DataSourceBatchUpdate.and` requires it).
+  * Must share its database with the storage trie nodes (`PathNodeStorage`), whose order against the markers it keeps.
   */
 class SnapStorageDoneStorage(val dataSource: DataSource):
   import SnapStorageDoneStorage.*
 
   private val namespace: IndexedSeq[Byte] = Namespaces.AppStateNamespace
 
-  /** Batch update writing one marker per `(accountHash, storageRoot)`; to be combined with the flat-slot batch. */
+  /** Batch update writing one marker per `(accountHash, storageRoot)`. */
   def markDone(done: Seq[(ByteString, ByteString)]): DataSourceBatchUpdate =
     DataSourceBatchUpdate(
       dataSource,
@@ -62,6 +58,15 @@ class SnapStorageDoneStorage(val dataSource: DataSource):
         }
       )
       items.zip(flags).collect { case (t, None) => t }
+
+  /** Take back every marker of `accountHash`, whatever its root: its storage is about to be downloaded again over what
+    * a marker vouches for. One seek, and a write only when there is a marker. Written when it returns, so a write the
+    * caller makes afterwards is never on disk without it (the WAL replays as a prefix).
+    */
+  def forget(accountHash: ByteString): Unit =
+    val from = Prefix ++ accountHash.toArray
+    val markers = dataSource.scanRange(namespace, from, from ++ Array.fill(33)(0xff.toByte)).map(_._1).toList
+    if markers.nonEmpty then dataSource.update(Seq(DataSourceUpdateOptimized(namespace, markers, Nil)))
 
   /** Drop every marker (one range tombstone; cheap, safe on an actor thread). */
   def clear(): Unit = dataSource.deleteRange(namespace, LowestKey, AboveHighestKey)

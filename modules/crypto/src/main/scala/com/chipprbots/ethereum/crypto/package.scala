@@ -27,8 +27,12 @@ package object crypto:
   val curve: ECDomainParameters =
     new ECDomainParameters(curveParams.getCurve, curveParams.getG, curveParams.getN, curveParams.getH)
 
-  private val keccakSize = 512
-  val kec512 = new KeccakDigest(keccakSize)
+  // One KeccakDigest(512) per thread (B-1049), as kec256Digest below. It was one digest for the process behind a lock:
+  // a seal check hashes with it about 257 times (`EthashUtils.calcDatasetItem`), so checks run in parallel queued on
+  // that lock. Reset on entry, as kec256's, so a hash aborted between update and doFinal cannot leak into the next.
+  // The same rules hold: the digest never leaves `kec512`'s body.
+  private val kec512Digest: ThreadLocal[KeccakDigest] =
+    ThreadLocal.withInitial(() => new KeccakDigest(512))
 
   // Spec 007 US1 (FR-001/FR-002): reuse one KeccakDigest(256) per thread instead of allocating
   // one per hash (keccak is the single hottest op — once per trie node across millions of nodes).
@@ -129,12 +133,13 @@ package object crypto:
     d.doFinal(output, 0)
     output
 
-  def kec512(input: Array[Byte]): Array[Byte] = kec512.synchronized {
-    val out = Array.ofDim[Byte](kec512.getDigestSize)
-    kec512.update(input, 0, input.length)
-    kec512.doFinal(out, 0)
+  def kec512(input: Array[Byte]): Array[Byte] =
+    val d = kec512Digest.get()
+    d.reset() // reset-on-entry (INV-1/FR-002), as kec256
+    val out = Array.ofDim[Byte](d.getDigestSize)
+    d.update(input, 0, input.length)
+    d.doFinal(out, 0)
     out
-  }
 
   def generateKeyPair(secureRandom: SecureRandom): AsymmetricCipherKeyPair =
     val generator = new ECKeyPairGenerator

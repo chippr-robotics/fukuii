@@ -239,11 +239,21 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
         Some(JArray(List(fcs, attrs))),
         Some(JInt(1))
       )
-      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
+      // -38005 is answered after the forkchoice state is applied, on a VALID head (B-1206)
+      val applied = new java.util.concurrent.atomic.AtomicInteger(0)
+      val service = new EngineApiService(null, null, null, null, None)(using null, null):
+        override def forkchoiceUpdated(
+            forkChoiceState: ForkChoiceState,
+            payloadAttributes: Option[PayloadAttributes]
+        ): IO[Either[String, ForkchoiceUpdatedResponse]] =
+          applied.incrementAndGet()
+          IO.pure(Right(ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, None), payloadId = None)))
+      val controller = new EngineApiController(service, None, EngineTestChain.config)
       val response = controller.handleRequest(request).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
       response.result shouldBe None
+      applied.get() shouldBe 1
       response.error.map(_.message).exists(_.contains("Cancun")) shouldBe true
     }
   }

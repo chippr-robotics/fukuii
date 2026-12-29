@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.utils.KeyStoreConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.PrivateFile
 
 object KeyStore:
   sealed trait KeyStoreError
@@ -26,6 +27,9 @@ object KeyStore:
   case object InvalidKeyFormat extends KeyStoreError
   case class IOError(msg: String) extends KeyStoreError
   case object DuplicateKeySaved extends KeyStoreError
+
+  /** The key file of an account decrypts, but to the key of another account (B-1126). */
+  case object KeyAddressMismatch extends KeyStoreError
 
 import com.chipprbots.ethereum.keystore.KeyStore.*
 
@@ -87,22 +91,42 @@ class KeyStoreImpl(
     }.toEither.left.map(ioError).flatMap(identity)
 
   def unlockAccount(address: Address, passphrase: String): Either[KeyStoreError, Wallet] =
-    load(address).flatMap(_.decrypt(passphrase).left.map(_ => DecryptionFailed)).map(key => Wallet(address, key))
+    load(address).flatMap(decrypt(_, passphrase)).map(key => Wallet(address, key))
+
+  /** The private key in `encKey`, once it is shown to be the key of the account the file names. A file can decrypt
+    * under the right passphrase and still hold another account's key (it was edited, or written by a faulty tool);
+    * signing with that key would send from an account the caller did not name.
+    */
+  private def decrypt(encKey: EncryptedKey, passphrase: String): Either[KeyStoreError, ByteString] =
+    encKey
+      .decrypt(passphrase)
+      .left
+      .map(_ => DecryptionFailed)
+      .filterOrElse(key => Try(EncryptedKey.addressOf(key)).toOption.contains(encKey.address), KeyAddressMismatch)
 
   def changePassphrase(address: Address, oldPassphrase: String, newPassphrase: String): Either[KeyStoreError, Unit] =
     for
       _ <- validateNewPassPhrase(newPassphrase)
       oldEncKey <- load(address)
-      prvKey <- oldEncKey.decrypt(oldPassphrase).left.map(_ => DecryptionFailed)
+      prvKey <- decrypt(oldEncKey, oldPassphrase)
       keyFileName <- findKeyFileName(address)
       newEncKey = EncryptedKey(prvKey, newPassphrase, secureRandom)
       _ <- overwrite(keyFileName, newEncKey)
     yield ()
 
+  /** Creates the keystore directory if it is absent, for its owner only, and takes group and other access away from the
+    * key files an earlier version wrote with the default permissions (B-1126).
+    */
   private def init(): Unit =
     val dir = new File(keyStoreConfig.keyStoreDir)
-    val res = Try(dir.isDirectory || dir.mkdirs()).filter(identity)
+    val res = Try {
+      PrivateFile.createDirectory(dir.toPath)
+      dir.isDirectory
+    }.filter(identity)
     require(res.isSuccess, s"Could not initialise keystore directory ($dir): ${res.failed.get}")
+    Option(dir.listFiles()).toList.flatten
+      .filter(_.isFile)
+      .foreach(file => PrivateFile.restrict(file.toPath, "The keystore file"))
 
   private def save(encKey: EncryptedKey): Either[KeyStoreError, Unit] =
     val json = EncryptedKeyJsonCodec.toJson(encKey)
@@ -111,20 +135,13 @@ class KeyStoreImpl(
 
     containsAccount(encKey).flatMap { alreadyInKeyStore =>
       if alreadyInKeyStore then Left(DuplicateKeySaved)
-      else
-        Try {
-          Files.write(path, json.getBytes(StandardCharsets.UTF_8))
-          ()
-        }.toEither.left.map(ioError)
+      else Try(PrivateFile.create(path, json.getBytes(StandardCharsets.UTF_8))).toEither.left.map(ioError)
     }
 
   private def overwrite(name: String, encKey: EncryptedKey): Either[KeyStoreError, Unit] =
     val json = EncryptedKeyJsonCodec.toJson(encKey)
     val path = Paths.get(keyStoreConfig.keyStoreDir, name)
-    Try {
-      Files.write(path, json.getBytes(StandardCharsets.UTF_8))
-      ()
-    }.toEither.left.map(ioError)
+    Try(PrivateFile.replace(path, json.getBytes(StandardCharsets.UTF_8))).toEither.left.map(ioError)
 
   private def load(address: Address): Either[KeyStoreError, EncryptedKey] =
     for

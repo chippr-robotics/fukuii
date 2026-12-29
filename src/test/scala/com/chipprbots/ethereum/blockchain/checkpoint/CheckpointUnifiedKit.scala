@@ -55,6 +55,35 @@ object CheckpointUnifiedKit:
   val StateRows: IndexedSeq[Byte] = Namespaces.StateTriePathNamespace
   val StorageRows: IndexedSeq[Byte] = Namespaces.StorageTriePathNamespace
 
+  /** What an import into `component`'s datadir is handed, as the node hands it. */
+  def targetOver(
+      component: EphemDataSourceComponent & Storages.DefaultStorages,
+      genesis: BlockRef
+  ): CheckpointImporter.UnifiedTarget =
+    val s = component.storages
+    val state = s.pathStateStorage.get
+    val rows = new PathNodeStorage(component.dataSource)
+    val handoff = new SyncHandoff(
+      state,
+      rows,
+      s.appStateStorage,
+      s.blockHeadersStorage,
+      s.blockNumberMappingStorage,
+      s.chainWeightStorage,
+      s.blockBodiesStorage,
+      s.evmCodeStorage
+    )
+    new CheckpointImporter.UnifiedTarget(state, rows, handoff, s.appStateStorage, () => genesis, () => 1L)
+
+  /** Every row of the position families, trie by trie, as the specs of the exporter give the positions. */
+  def storedIn(rows: PathNodeStorage): Map[Option[ByteString], Rows] =
+    val acc = mutable.ArrayBuffer.empty[(Option[ByteString], ByteString, ByteString)]
+    rows.foreachAccountNodeChunk(1000)(_.foreach((k, v) => acc += ((None, ByteString(k), ByteString(v)))))
+    rows.foreachStorageNodeChunk(1000)(
+      _.foreach((k, v) => acc += ((Some(ByteString(k.take(32))), ByteString(k.drop(32)), ByteString(v))))
+    )
+    acc.groupBy(_._1).map((owner, rs) => owner -> rs.map(r => r._2 -> r._3).toMap)
+
   /** A datadir of the unified layout over `source`: a restart is a new one over the same source. */
   final class Datadir(val source: Faulty, val genesis: BlockHeader, batch: Int = CheckpointImporter.NodeBatchSize):
     val component: EphemDataSourceComponent & ArchivePruningConfig & Storages.DefaultStorages =
@@ -69,17 +98,7 @@ object CheckpointUnifiedKit:
     val state = storages.pathStateStorage.get
     val rows = new PathNodeStorage(source)
     val genesisRef: BlockRef = BlockRef(genesis.hash.value, 0, genesis.stateRoot.value)
-    val handoff = new SyncHandoff(
-      state,
-      rows,
-      appState,
-      storages.blockHeadersStorage,
-      storages.blockNumberMappingStorage,
-      storages.chainWeightStorage,
-      storages.blockBodiesStorage,
-      storages.evmCodeStorage
-    )
-    val target = new CheckpointImporter.UnifiedTarget(state, rows, handoff, appState, () => genesisRef, () => 1L)
+    val target: CheckpointImporter.UnifiedTarget = targetOver(component, genesisRef)
 
     /** The first state of a datadir, as a node commits it. */
     def commitGenesis(): Unit = state.commitGenesis(state.genesisLayer(), genesisRef, None)
@@ -87,11 +106,10 @@ object CheckpointUnifiedKit:
     def importer(trust: Trust, retryRefused: Boolean = false, smallBatches: Boolean = false): CheckpointImporter =
       new CheckpointImporter(
         BlockchainWriter(storages),
-        storages.stateStorage,
         storages.evmCodeStorage,
         appState,
         trust,
-        unified = Some(target),
+        unified = target,
         sinkFor = Option.when(smallBatches)((_: BigInt) => new SmallBatches(rows, batch)),
         retryRefused = retryRefused
       )
@@ -104,14 +122,7 @@ object CheckpointUnifiedKit:
     ): Either[ImportError, ImportResult] =
       importer(trust, retryRefused, smallBatches).importFromStream(new java.io.ByteArrayInputStream(bytes))
 
-    /** Every row of the position families, trie by trie, as the specs of the exporter give the positions. */
-    def stored: Map[Option[ByteString], Rows] =
-      val acc = mutable.ArrayBuffer.empty[(Option[ByteString], ByteString, ByteString)]
-      rows.foreachAccountNodeChunk(1000)(_.foreach((k, v) => acc += ((None, ByteString(k), ByteString(v)))))
-      rows.foreachStorageNodeChunk(1000)(
-        _.foreach((k, v) => acc += ((Some(ByteString(k.take(32))), ByteString(k.drop(32)), ByteString(v))))
-      )
-      acc.groupBy(_._1).map((owner, rs) => owner -> rs.map(r => r._2 -> r._3).toMap)
+    def stored: Map[Option[ByteString], Rows] = storedIn(rows)
 
     def rowCount: Int = stored.values.map(_.size).sum
 
@@ -123,7 +134,7 @@ object CheckpointUnifiedKit:
       if buf.size >= size then flush()
     def flush(): Unit =
       if buf.nonEmpty then
-        rows.dataSource.update(buf.toSeq)
+        rows.commitDirect(buf.toSeq)
         buf.clear()
 
   /** Every key and value of a source, to show that a refused import wrote nothing. */

@@ -252,8 +252,8 @@ class HeadReadsBehindAnchorSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     }
     val resource = AccountByAddressResource.read(sender.toString, mcp).unsafeRunSync()
     withClue(resource) {
-      resource should include(s""""block": $number""")
-      resource should include(s""""nonce": $nonce""")
+      (resource \ "block") shouldBe JInt(number)
+      (resource \ "nonce") shouldBe JInt(nonce)
     }
     state(node).readsBehindInFlight shouldBe 0
   }

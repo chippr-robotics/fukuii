@@ -41,7 +41,7 @@ private[snap] trait SnapControllerEnv:
   /** Plain SLF4J logger, safe off the actor thread (Future callbacks). On-thread logging uses `ctx.log`. */
   def asyncLog: org.slf4j.Logger
 
-  /** The dedicated dispatcher for the long trie walks (`snap-validation-dispatcher`, see `pekko.conf`). */
+  /** The dedicated dispatcher for long blocking work off the actor (`snap-validation-dispatcher`, see `pekko.conf`). */
   def snapValidationEc: ExecutionContext
 
   /** The peer manager: the handshaked-peer poll, snap-server dialling, and the child spawns. */

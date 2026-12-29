@@ -112,6 +112,7 @@ class SNAPBudgetWatchdogPinSpec
     val snap = f.enterStorageResume(SNAPSyncConfig(deferredMerkleization = true, heapWatchdogEnabled = true))
     f.heapWatchdogStarts.get() shouldBe 1
     // Deferred merkleization + storage force-completed: lazy-healing handoff, finalizeSnapSync → stopSnapOnlySchedules.
+    f.placeRoot()
     snap ! SNAPSyncController.StorageRangeSyncForceCompleted
     f.parent.fishForMessage(10.seconds) {
       case SNAPSyncController.SnapSyncFinalized(SnapControllerFixture.Pivot) => FishingOutcomes.complete

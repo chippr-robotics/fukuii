@@ -49,6 +49,22 @@ object MissingAncestorProbe:
   /** A block we lack on the path to the CL head. `number` is exact: it is one below its child, whose header we hold. */
   final case class Target(hash: ByteString, number: BigInt)
 
+  /** The number of the lowest block regular sync has to import to reach `head`, a head this node holds but never
+    * executed: its lowest ancestor not executed, held or not. `None` past `maxWalk` headers.
+    */
+  def lowestToImport(
+      head: BlockHeader,
+      reader: BlockchainReader,
+      maxWalk: Int = DesignatedHead.MaxAncestryWalk
+  ): Option[BigInt] =
+    @tailrec
+    def walk(header: BlockHeader, hopsLeft: Int): Option[BigInt] =
+      reader.getBlockHeaderByHash(header.parentHash) match
+        case None                                     => Some(header.number.value - 1)
+        case Some(parent) if executed(parent, reader) => Some(header.number.value)
+        case Some(parent)                             => if hopsLeft <= 0 then None else walk(parent, hopsLeft - 1)
+    if head.number.value == 0 || executed(head, reader) then None else walk(head, maxWalk)
+
   /** The first block missing from the ancestry of the CL head described by `beaconHead`, if the head is one we hold but
     * never executed. See the object comment for every `None`.
     */
@@ -71,4 +87,4 @@ object MissingAncestorProbe:
     */
   private def executed(header: BlockHeader, reader: BlockchainReader): Boolean =
     reader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash) ||
-      reader.getReceiptsByHash(header.hash).isDefined
+      reader.hasReceipts(header.hash)

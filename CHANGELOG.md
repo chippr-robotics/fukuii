@@ -7,6 +7,923 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
+### Security
+- **Private key files are their owner's alone, and a key file is checked before it is used (B-1126).**
+  - **File permissions.** `node.key`, the keystore directory and every keystore file are created for their owner only
+    (0600 and 0700, as go-ethereum does). They were written with the process's default permissions, so on a host with
+    the usual umask every local user could read the node's private key and the encrypted account keys. At start the
+    node also takes group and other access away from a `node.key` or keystore file that has it, and logs the change;
+    it leaves a symbolic link's target alone and says so. A filesystem without POSIX permissions (Windows) gets one
+    warning instead. These lines are logged at the default log level. A process that read the keystore through its
+    group's permissions (a backup job under another user) loses that access: give it the files' owner instead.
+  - **No half-written key.** A new key file is written and synced under a temporary name and then put in place, and a
+    passphrase change replaces the file in one step. `personal_changePassphrase` used to truncate the only copy of
+    the key and write it again. The replacement is a new file owned by the node's user, so a passphrase change fails
+    on a key file that is itself a bind mount (mount the keystore directory instead).
+  - **Keystore version.** A key file whose `version` is not 3 is refused. The field was read and never checked, so a
+    file of another version was parsed as if it were version 3.
+  - **Key and address must match.** Unlocking an account, and changing its passphrase, now fail when the file's key is
+    not the key of the address the file names. Such a file used to unlock, and the node then signed for the named
+    address with another account's key.
+  - **Secrets off the command line.** `fukuii cli derive-address` and `encrypt-key` read the private key from
+    `--key-file <path>`, and `encrypt-key` reads the passphrase from `--passphrase-file <path>`; `-` means standard
+    input. An argument is visible in the shell history and, while the command runs, in the process list. An empty
+    passphrase file is refused rather than read as "no passphrase", and a usage error no longer repeats the argument
+    it could not place, which is often the key.
+
+### Breaking
+- **The unified state layout is the only layout: an existing node must sync again (spec 018 C8a, B-069).** SNAP, block
+  execution and serving read and write one set of rows, keyed by trie position, on every network. There is no
+  conversion and no fallback. This is a one-time requirement of 1.0.0: later releases will not ask for a resync.
+  - **A data directory from 0.16.x or earlier is refused at start**, and nothing in it is changed. Move or delete its
+    `rocksdb` directory and start again: the node syncs from the beginning (SNAP, a version 2 checkpoint archive, or
+    block import). Keep the node key and the keystore; they are not in that directory.
+  - **`fukuii.sync.snap-sync.storage-scheme` is removed.** A configuration that sets it, to any value, is refused at
+    start with a message that names the key. Delete the line.
+  - **`fukuii.state.path-live = false` is refused at start.** The key is shipped no more: `true` is ignored, with a
+    warning. Do not set it.
+  - **`fukuii.pruning.mode = "inmemory"` is refused at start**, with the keys above. Use `basic` (the default) or
+    `archive`.
+  - **A deep reorg on a proof-of-work chain makes a non-archive node sync its state again.** The node keeps the
+    changeset records of the last `state.retention.without-finality` blocks (512 by default, about two hours of ETC).
+    A reorg deeper than that cannot be followed in place: the node syncs its state again.
+
+### Changed
+- **`engine_getPayloadBodiesByRangeV1` and `V2` refuse more than 1,024 blocks** with `-38004 Too large request`, as
+  go-ethereum does. They used to answer the first 1,024.
+- **SNAP header download: several ranges in flight (B-522).** The chain downloader asked for one range of headers at a
+  time, so the header download from genesis ran at one round trip per 1,024 headers and outlasted the state download
+  on ETC mainnet (state ready at 133 min, headers at 206). It now keeps up to
+  `sync.chain-download-header-window` ranges outstanding (default 8, within the existing request budgets),
+  each asked of another peer. A response that arrives before the ranges below it is held in memory and stored when
+  the cursor reaches it; headers are still checked and stored in order, each against its stored parent, with the same
+  seal sampling and the same blame. The range right above the cursor is asked of a second peer when it has had no
+  answer for 2 s. `chain-download-header-window = 1` restores one range at a time. The request budgets
+  (`snap-sync.chain-download-max-concurrent-requests = 2` during state sync) are unchanged; once bodies and receipts are
+  fetched too, headers take at most half the budget.
+- **The Semgrep check reports on every pull request (spec 037 T024).** `sast.yml` had a `paths:` filter, so making
+  `SAST (Semgrep)` required would have blocked every docs-only PR on a check that never starts. It now starts on every
+  PR and skips its jobs when nothing they read changed; if that detection fails, the jobs run.
+- **JSON-RPC batches have go-ethereum's limits.** On the public HTTP port a batch may have at most 1,000 requests
+  (`network.rpc.http.batch-request-limit`) and 25 MB of answers (`network.rpc.http.batch-response-max-size`); on the
+  Engine API port, 2,000 requests and 250 MB. A batch with more requests is answered with one error, `-32600 batch too
+  large`; once its answers pass the size, the calls left are answered `-32003 response too large`. The Engine API now
+  runs a batch's calls one after another, for at most 29 s. Set a limit to 0 on the public port to remove it.
+- **Performance: the offline chain import executes on one EVM thread and computes senders and seals ahead (B-1092).**
+  `fukuii <network> import` and `admin_importChain` (`ChainImporter.importChainFileStrict`) now run the whole file on
+  one 16 MiB-stack EVM thread (B-1054), so a block's transactions no longer hop to an EVM thread one by one; the
+  v0.16.0 profile had the import thread parked in that hop for 34% of its time. The import reads up to 256 blocks,
+  32 MiB or 50,000 transactions of the file ahead of the block it imports, and has their senders (B-1050), and their
+  Ethash seals where the node checks them (B-1049), computed on the verification pool meanwhile, as regular sync does.
+  Blocks are still imported one at a time, in file order, under the same locks, with the same checks, results, error
+  text and stored bytes; a file's undecodable block, gap or truncation is met at the same block as before, and
+  whatever was computed ahead for a block that is not imported is released. No consensus change.
+- **The offline chain import buffers its database writes (B-1128).** `fukuii <network> import` merges the writes of
+  many blocks in memory and writes them as one atomic batch, at 256 MiB (at most -Xmx / 8) or after 5 minutes, instead
+  of writing every block's state rows and pruning writes as it goes. What is stored is the same, byte for byte, and the
+  database on disk is always at a point the import passed through: a crash costs the blocks since the last flush, and
+  each flush logs the block that is now durable. A running node still writes every block as it is imported. Keys:
+  `fukuii.db.write-back-buffer.enabled`, `max-bytes`, `max-age`; metrics `db.write_back.*`.
+- **The unified state layout keeps the trie nodes it has verified in memory**. A read
+  of a node this process already read from its row skips the RocksDB read, the keccak check and the decode. Stretches of
+  random account lookups, such as ETH mainnet's 2016 EXTCODESIZE blocks, no longer read the account trie's top levels
+  from RocksDB on every lookup. Every row that a block commit, head move or repair writes is evicted before the write,
+  so the cache only answers with the row that is on disk. The audit, the recovery scans and repairs still read the rows
+  directly. The size is `state-read-caches.path-node-cache-bytes`: 512 MiB by default, at most 12.5% of the heap unless
+  set. 40% of it is kept for the top five levels of the account trie, decoded; deeper nodes are kept as their row's
+  bytes. Its metrics are `db.state.node-cache.*`.
+- **Faster account reads on the unified state layout**. The read path's maps hash
+  their keys as arrays with a mixing hash instead of as byte sequences, a block's own trie nodes are decoded once, and
+  the node cache keeps deeper nodes as their row's bytes, so it holds ETH mainnet's account trie to depth 6 through the
+  2016 EXTCODESIZE blocks on a 4 GB heap. No stored byte and no state root changes.
+- **The offline chain import leaves out undo records no reorganisation can reach (B-1145).** On the unified state layout
+  `fukuii <network> import` reads its files' last block first and writes no changeset
+  record for a block that will be below the retention floor when it ends. On state-heavy blocks those records were most
+  of what the import wrote. A finished import leaves the same database as before.
+  - An import that stops early leaves a head that cannot be moved back, and a node now refuses to start on it: run an
+    interrupted import again, give one that stopped at a bad block a corrected or longer file, or sync again. `fukuii.state.import.accept-incomplete = true` starts the node anyway.
+  - `fukuii.state.import.skip-changeset-records = false` writes every record, as before. `admin_importChain` and
+    synced blocks always do. An archive leaves records out below the depth it keeps them for (B-1149).
+- **The records behind a reorganisation have a new, smaller format, and the database has a format number (B-1145).** A
+  block's record now holds what was there before the block and a checksum of what the block left; what the block left
+  is itself written only when a reorganisation takes the block back.
+  - A data directory with the unified state layout of a build before 1.0.0 (`state.layout = path-live-1`) is refused:
+    1.0.0 needs one sync from the beginning.
+  - A damaged record of what a block left costs the execution of blocks again, not a new sync of the state. With a
+    consensus client, a branch with more than `fukuii.state.recovery.max-blocks` such blocks still needs one. On proof
+    of work there is no such limit: the node executes every block of its old chain whose record cannot be used, as deep
+    as the reorganisation went.
+  - After a fork choice is answered INVALID, the head is the last one the consensus client was answered VALID for since
+    the node started, if there is one, also when the node had gone part of the way up the invalid branch.
+  - A fork choice back to a branch longer than `fukuii.state.recovery.max-blocks`, to a block the branch got since the
+    node left it, is followed: the node goes back by its records and executes only the new blocks. It used to be refused
+    as too long.
+  - The database carries `db.format = 1`. A build refuses a database of a higher number. From 1.0.0 on, a release that
+    changes a stored format reads the earlier ones and upgrades the database in place.
+- **The EVM interpreter builds no new frame state for instructions that only change the stack (B-1164, spec 039).**
+  Arithmetic, comparison, bitwise, PUSH, DUP, SWAP, POP, JUMPDEST and taken jumps now advance the program counter and
+  gas in place; every other instruction and every halt is unchanged. No consensus rule changes: 5,959 recorded
+  per-step and final-state digests across eleven ETC eras and four ETH forks are identical before and after. On hive's
+  `loopMul_d2g0v0_Cancun` (544 Mgas in one transaction) a 4-core machine went from about 7 s a run (medians 6.6 to 7.7 s) to
+  about 4.5 s (4.1 to 4.7 s); a call-heavy transaction is no faster.
+- **Constant instruction costs are read from a table (B-1164, spec 039).** The 108 to 110 EVM instructions that only
+  touch the stack and always cost the same (arithmetic, comparisons, PUSH, DUP, SWAP, POP, JUMPDEST and the
+  environment reads) now take their cost as a 64-bit value from a table built once per fork configuration, instead
+  of computing it as an arbitrary-precision number on every step. Costs with a variable part, and every out-of-gas
+  outcome, run as before. No consensus rule changes: 6,070 recorded per-step and final-state digests across eleven
+  ETC eras and four ETH forks are identical before and after. On hive's `loopMul_d2g0v0_Cancun` (544 Mgas in one
+  transaction) a 4-core machine went from about 3.2 s a run (medians 3.2 to 3.4 s) to about 2.6 s (2.6 to 2.7 s);
+  a call-heavy transaction is no faster.
+- **An EVM frame's gas is a 64-bit integer (B-1164, spec 039).** Gas left in a frame was an arbitrary-precision
+  number updated on every instruction; it is now a signed 64-bit field, while every cost is computed as before. No
+  consensus rule changes: 6,012 recorded per-step and final-state digests across eleven ETC eras and four ETH forks
+  are identical before and after, including calls made with 2^63 − 1 gas and halts that leave gas below zero.
+  On hive's `loopMul_d2g0v0_Cancun` (544 Mgas in one transaction) a 4-core machine went from about 4.2 s a run
+  (medians 4.2 to 4.4 s) to about 3.2 s (3.2 to 3.3 s); a call-heavy transaction is no faster.
+- **An RPC call runs with at most 2^63−1 gas (B-1164, spec 039).** With `network.rpc.gas-cap = 0`, a `gas` argument (or,
+  for `eth_estimateGas`, an overridden block gas limit) above 2^63−1 is now lowered to 2^63−1, where go-ethereum passes
+  it through: the GAS opcode, traces, the gas × price balance check and error texts see the lower figure. Every other
+  input, and any node with a gas cap set (the default is 50,000,000), is unaffected.
+- **The EVM interpreter no longer tells tracers and debug logs of each instruction when none is set.** A call frame
+  with no tracer, with the interpreter's TRACE log off and with no `DebugTrace` for its block runs a loop that only
+  fetches, looks up and executes. Block import, mining and `eth_call` take it; `debug_trace*`, `trace_*` and
+  `eth_createAccessList` are unchanged. No consensus rule changes. On hive's `loopMul_d2g0v0_Cancun` (544 Mgas in one
+  transaction) a 4-core machine went from about 10.0 s to between 6.8 and 7.8 s a run (54 to about 70–80 Mgas/s).
+- **A block the consensus client delivered is usually no longer executed a second time (B-1243).** A peer's copy of a
+  block whose payload `engine_newPayload` has already executed waits for the fork choice instead of being executed again.
+  A block that is one step behind the batch is also fetched again with that batch, not from 64 blocks back.
+  - Known limit (B-1262): a copy that arrives while the fork choice is moving the head onto that block is still
+    executed again beside it: 32 of 526 blocks on a Sepolia node. The result is the same; it costs CPU time.
+- **Faster SNAP account download (B-1244, B-1245).** The trie nodes of an account chunk are written as one database batch
+  instead of one write each, and a peer that has answered a request for contract code gets its next one at once instead
+  of up to a second later.
+- **The SNAP header download checks its proof-of-work seals on several threads, and builds Ethash caches ahead
+  (B-1246).** Both ran on the download's own thread. The sampled seals of a response are now computed on the block
+  verification pool (one thread fewer than the processors), as block import has done since 0.16.0. The light cache of
+  the next epoch is built on a thread of its own while the headers of the current one are stored, at the cost of one
+  more cache in memory: about 53 MiB at Mordor's head, 70 MiB at ETC's. The same seals are checked with the same
+  outcome: the first header that fails is refused, for the same reason. Chains without proof of work are unchanged.
+- **SNAP sync no longer stores contract storage twice (B-1252).** The storage download wrote every slot into the storage
+  tries and again into a flat copy (column family `d`) that nothing in the node reads. The flat copy was 19% of all
+  bytes written in a Sepolia sync and 25% on Hoodi. It is no longer written. The column family stays, empty on a new
+  datadir, the database format does not change, and no resync is needed. Rows an earlier version left in a datadir stay
+  until its state is cleared. With `deferred-merkleization = true`, which is not the default, the storage download now
+  stores no slots at all: as before, healing or block execution fetches the storage tries.
+- **Faster block execution: a transaction saves only the contract storage it changed (B-1257).** After every transaction
+  the storage of each contract the block had touched so far was saved again, so the cost grew with the square of the
+  block. On a Sepolia node following the head, the median block went from 2.24 s to 1.25 s and the 95th percentile from
+  4.31 s to 1.98 s, together with B-1243. No state root, receipt or stored byte changes.
+- **MCP tools, resources and prompts follow the node's chain (B-1258).** An Ethereum node no longer lists mining,
+  stratum and ETC emission tools. `get_fork_schedule` replaces `get_etc_forks` and covers every chain, timestamp forks
+  included; `check_chain_links` replaces `detect_reorg`, which could not detect a reorganization. `get_transaction`,
+  `get_block` and `mcp_peer_list` say more, `get_etc_emission` uses the chain's own era length, the prompts name the
+  tools to call, and `fukuii://chain/forks` is new. The JSON resources changed some fields: see `docs/MCP.md`.
+- **SNAP sync is on by default on Ethereum mainnet, Sepolia, Hoodi and Platåberget (B-1264).** A fresh node there
+  downloads a recent state and then follows the chain, as on Ethereum Classic and Mordor. Before, it executed every
+  block from genesis unless `fukuii.sync.do-snap-sync = true` was set. A node that already holds the state of its
+  chain goes on as before. **An archive node (`pruning.mode = "archive"`) now gets its history from the block its sync
+  ends at, unless it sets `fukuii.sync.do-snap-sync = false`. Set that before the first start:** a first start with
+  SNAP on clears the genesis state, even before a consensus client connects, and the data directory then has to be
+  deleted to sync from genesis. Ephemery, Gorgoroth and custom chains keep their own default.
+
+### Added
+- **Ethereum mainnet schedules Amsterdam (Glamsterdam) (B-1089).** `eth-chain.conf` sets
+  `amsterdam-timestamp = 1800974423` (2027-01-26 14:40:23 UTC, Gloas epoch 505600), the value in eth-clients/mainnet,
+  consensus-specs and Besu 26.12.1. From that time a mainnet node runs the Amsterdam rules and advertises fork id
+  `0xb58019c7` (next 0); before it, BPO2 heads advertise `0x07c9462e` with next `1800974423`. Blob parameters stay at
+  BPO2's 14 / 21 / 11684671. A mainnet node must run this release before the activation time: 0.16.0 and older stop
+  following the chain at the first Amsterdam block. On mainnet, `debug_*`
+  and `trace_*` replays of pre-Prague blocks no longer drop transactions below EIP-7623's calldata floor.
+- **ETH mainnet peer discovery over DNS (B-1100).** The `eth` chain now walks the Ethereum Foundation's signed node tree,
+  `all.mainnet.ethdisco.net`, as Sepolia and Hoodi already did, and ships all four of go-ethereum's mainnet enode
+  bootnodes instead of two.
+- **Installers on every release: a `.deb` for Ubuntu and an `.msi` for Windows (B-1112).** Each GitHub release now
+  carries `fukuii_<version>_all.deb` (`sudo apt install ./fukuii_<version>_all.deb`; the PPA's package, for Ubuntu
+  24.04 and 22.04) and `fukuii-<version>-windows-x64.msi`, which installs fukuii with a Java 25 runtime of its own,
+  puts `fukuii` on the PATH and adds a Start menu entry. The release workflow builds both and installs, runs and
+  removes each before the release is published. The `.msi` is not code-signed yet.
+- **An archive node answers for the state of every block again, at any depth (B-1149).** With
+  `pruning.mode = "archive"` each block now also stores what every trie node it changed held before, by trie position
+  and block number, in two new column families (`y`, `z`), and `eth_getBalance`, `eth_getStorageAt`, `eth_getCode`,
+  `eth_getProof`, `eth_call`, traces, GraphQL and every other state read at an older block are answered from them. A
+  read costs one seek for each trie node on its way, however far behind the head the block is, and every node is checked
+  against its hash. `state.archive.view-reach` no longer bounds reads. At most `state.archive.max-history-reads`
+  requests (64) read the history at once; one more is refused with -32005, to be asked again.
+  - The history begins at the genesis, at the block a sync handed off at, or, on a data directory that was no archive,
+    at its head on the first start as one. A state read of an earlier block is refused (-32000), and the message names
+    the block the history begins at. Traces begin one block later, since a block is traced on its parent's state.
+  - A read by block number whose block is replaced by a reorganisation meanwhile is answered with the block that took
+    its place, and one made while the head is being moved is refused with -32005 and no longer as not held.
+  - `eth_getProof` and `eth_getStorageValues` take at most 1,024 storage slots in one request, as in
+    go-ethereum (-32602 and -38026 above it).
+  - New metrics: `app_db_state_history_rows`, `_bytes`, `_seeks`, `_live`, `_faults` (by `kind`) and `_first`.
+  - The storage of a destroyed contract is no longer deleted by an archive, and its block can be reorganised whatever
+    the size of that storage.
+  - **A data directory with a history is refused under `pruning.mode = "basic"`.** To give the history up for good, start
+    once with `fukuii.state.archive.drop-history = true`. Storage rows of contracts destroyed meanwhile stay on disk.
+  - Both families exist in every 1.0.0 database and stay empty under `basic`, which stores what it stored before.
+  - **An archive keeps the changeset records of its last 65,536 blocks** (`state.archive.record-blocks`, 512 to 65,536),
+    and no longer of every block; with a finalized block, those down to it and 16 further, at least 64. They bound how
+    far back its head can be moved, and old states do not need them. An archive that has more
+    drops them, at most 1,024 heights with each block, and the offline import writes none that would be dropped.
+  - **A heavier proof-of-work branch of more than 512 blocks is followed by itself**, on an archive and on a `basic`
+    node, where it leaves the chain within the node's records: its headers are checked first, seals included, and its
+    blocks are fetched only if they outweigh the head. New setting `sync.max-deep-branch-bytes`, 128 MiB: the most that
+    the branch and the node's own blocks above the fork may take. Above it an archive stops and waits, and a `basic`
+    node syncs again, as both did at 512 blocks. 0 turns it off. The node imports nothing else from its peers while the
+    blocks are fetched. An archive also stops at a heavier branch that takes more than 8,192 headers to outweigh its
+    head; it reads up to 73,728 to know. New metrics: `app_regularsync_deepbranch_headers_gauge`, `_bytes_gauge`,
+    `_blocks_missing_gauge`, `_fetches_total` and `_headerfetches_total` (by `ended`), and `_undecided_total`, to alert
+    on: a branch that goes on past what this node weighs, and may be the heavier. Nothing stops for it.
+  - **An archive that cannot follow its chain stops and waits for its operator.** Where a `basic` node clears its state
+    and syncs again, it keeps its head, state and history, stops sealing and handing out work, and reports why at
+    `[STATE-HOLD]` in the log, in `eth_syncing`, in the health and readiness endpoints and in
+    `app_db_state_archive_held`; a consensus client is answered SYNCING, and `eth_syncing` on the Engine API port goes
+    on answering a sync object. `eth_submitWork` answers false and stratum jobs are withdrawn. The hold outlasts a
+    restart and ends by itself when the chain is followed again. Where the branch was refused for its size alone, the
+    log gives the setting with which it is followed and the history kept. `state.archive.allow-clear`, set to the block hash the log names, permits one
+    clear for that chain.
+  - The admin health body of an `ingest` node has a new field, `syncStopped`; and `/readiness` and
+    `/healthcheck` of the JSON-RPC port fail with the reason when the sync has stopped, where `syncStatus` said `SYNCED`.
+    `/health` still answers 200: use that one for liveness, since a restart ends no stop.
+  - A reorganisation deeper than about 1,056 blocks whose branch then failed could leave the head at the fork: the move
+    back up to the old head was refused. It is made now.
+- **The MCP server speaks the stateless 2026-07-28 revision (B-1259).** A client of that revision connects without a
+  handshake: each request carries its revision and capabilities, `server/discover` says what the node speaks, and over
+  HTTP the `Mcp-Method` and `Mcp-Name` headers are checked against the body. Clients of the earlier revisions are served
+  as before, on the same `/mcp` endpoint and IPC socket.
+- **MCP tools for contracts, logs, fees and the transaction pool (B-1260).** `call_contract` and `get_logs` take a
+  Solidity signature and encode and decode for the caller; `estimate_gas`, `get_gas_price` and `get_txpool` complete
+  them, and `get_transaction` also finds a transaction that waits in the pool. All are read-only, and are granted with
+  the `mcp` namespace.
+- **State healing shows which contracts it fetches storage nodes for.** Once a minute, while nodes are being healed, a
+  `[HEAL-OWNERS]` log line lists the 20 contracts with the most healed storage nodes so far. A contract the download
+  left behind stands out there.
+
+### Deprecated
+- **Secrets as `fukuii cli` arguments (B-1126).** A private key as the argument of `derive-address` or
+  `encrypt-key`, a passphrase in `encrypt-key --passphrase`, and `generate-allocs --key` still work and now print a
+  warning on standard error. Use `--key-file`, `--passphrase-file` and `generate-allocs --address`.
+
+### Removed
+- **SNAP sync no longer copies the state into a hash-keyed store, and has no hash-keyed mode (spec 018 C8a, B-069).**
+  The publish at the end of a SNAP sync (`PathToHashExporter`) and `StorageScheme` are deleted. SNAP writes the trie
+  rows by position on every network, and the hand-off to block import is one synced write with no copy.
+- **The settings of the hash-keyed state store are gone (spec 018 C8b, B-070).** A configuration that still sets one
+  starts, and the node names the key in one warning: `node-caching`, `inmemory-pruning-node-caching`,
+  `db.state-node-reads`, `sync.snap-sync.storage-recovery-max-root-rolls` and `state.path-live = true`.
+  - `state-read-caches.decoded-node-cache-bytes` is now `state-read-caches.prefetched-node-bytes`, which is what it
+    still sized: the trie nodes the block access list's prefetch may load. A value under the old name
+    is still used, with a warning; the new name wins if both are set.
+  - The storage screen of the console no longer has a "Reference counts" row: nothing counts references any more.
+  - The node writes these warnings after it has truncated its log file, and at the shipped log level: before, neither
+    `fukuii.log` nor the console of a default installation showed them. `checkpoint export` gives them too.
+- **The storage half of the post-SNAP recovery is gone, with its metric `recovery.storage.downloaded` (B-070).** It
+  downloaded missing storage tries into the hash-keyed store, and refused to run on the unified state layout, the only
+  one a node has. The recovery scan, the background audit and the checkpoint import now read and write the state by
+  position only.
+
+### Fixed
+- **A block that fails on its gas because this node lacks a contract's code is retried, not called invalid (B-070).**
+  Regular sync looks for the missing code in the state the block was executed on. Since the unified state layout it had
+  looked in a store that no longer holds the state, so it never found any and took the block for invalid.
+- Genesis files: a header quantity without a `0x` prefix (`timestamp`, `gasLimit`, `difficulty`, `baseFeePerGas`,
+  `blobGasUsed`, `excessBlobGas`, `slotNumber`, `nonce`) is now read as decimal, as go-ethereum and core-geth read it.
+  It was read as hex, which built a different genesis block with no error. A value that is neither `0x`-hex nor decimal
+  digits, or is too wide for its field, is now refused. No bundled genesis changes. A custom genesis that wrote such a
+  value as hex digits without `0x` gives a different genesis hash now: add the prefix.
+- **A node driven by a consensus client no longer asks peers for blocks it has already executed (B-589).** Regular
+  sync's fetcher was not told of blocks that came through the Engine API, so it kept requesting headers from where it
+  had started. It now goes on from the head the consensus client names, once this node has executed it. The old
+  requests are the likely cause (read from the code, not from a failing run) of the flaky Hive `engine` case "Request
+  Blob Pooled Transactions": the simulator answers a request past its head with empty headers, which end the
+  connection. Proof-of-work chains are unaffected.
+- **Nightly pre-releases publish again when staging changes a workflow (B-1090).** The last nightly published was
+  `nightly-20261218-8d63c1e`; the next five attempts, to 12-21, ended with GitHub refusing `GITHUB_TOKEN` the release,
+  most likely because each commit's workflow files differed from `main`'s. The publish job now retries that refusal
+  with the `CI_PAT` secret, and names the cause when it cannot.
+- **A failed batched read is an error, not a missing key (B-1093).** RocksDB's `multiGetAsList` answers null, with no
+  exception, for a key whose read failed (a corrupt block, an I/O error). Every such null is now read again on its own:
+  a readable key answers with its value, a failed one raises the same error as a single read. An absent key in a batch
+  costs one more point read.
+- **A consensus-layer branch that peers did not serve at first is asked for again.** After a reorg to a branch no peer
+  had yet, the node went back for it once and then answered `SYNCING` until the branch grew past the old head. It now
+  goes back again once a minute.
+- **The Ubuntu package starts on Java 25 when the machine's default Java is older (B-1112).** `/usr/bin/fukuii` took
+  `JAVA_HOME`, then the `java` on the PATH, and stopped with `Unrecognized VM option` when that was an older Java. It
+  now takes the first of `JAVA_HOME`, the `java` on the PATH and the JDKs under `/usr/lib/jvm` that is Java 25 or
+  newer; `FUKUII_JAVA_HOME` names the Java to use instead.
+- **`fukuii cli` prints its result (B-1126).** `generate-private-key`, `generate-key-pairs`, `derive-address`,
+  `encrypt-key` and `generate-allocs` wrote their result through the logger as an INFO line. At the default
+  `logging.logs-level` (ERROR) that printed nothing, so the documented `fukuii cli generate-key-pairs > node.key` left
+  an empty file; at INFO the result came behind a timestamp. The result now goes to standard output as it is. A usage
+  error goes to standard error and exits 2 (it was logged at WARN and exited 0); `--help` still exits 0.
+- **The Docker images are back on the JDK 25 LTS (B-1132).** A grouped Dependabot update on 2026-12-17 moved every
+  image from `eclipse-temurin:25.0.5.1_2` to `26.0.2.1_1`, so the 0.16.0 images run JDK 26: a non-LTS line that CI
+  does not build or test on, against ADR INF-007. The images are pinned to `eclipse-temurin:25.0.5.1_2` again (the
+  distroless runtime image never left `java25`).
+  - Dependabot no longer proposes a major update of the JDK image; patch releases of the pinned line still arrive.
+  - CI fails when any image fukuii builds names a JDK other than the LTS, or a workflow sets one up
+    (`scripts/ci/check_image_jdk.sh`): the Dockerfiles, sbt's Docker base image and the Hive images.
+  - The published `0.16.0`, `latest` and nightly images of 2026-12-18 and 2026-12-22 run JDK 26.0.2.1 until images
+    are published from a build that includes this change.
+- **A fork choice to a payload whose executed state was pushed out of memory is answered VALID again (B-1139).** On
+  the unified state layout the node keeps the state of at most
+  `state.overlay.max-forward-layers` (32) executed payloads that are not the head. A consensus client that sent more
+  sibling payloads than that and then chose the first one was answered SYNCING, because that payload's state had been
+  dropped. The node now executes such a head again before it answers, as go-ethereum does, when its state is no more
+  than the recovery's layered bound of blocks away from a held state. The execution stays on the recovery's own
+  thread, and the answer waits for it for up to 2 s. The node then moves the head and answers VALID. A block that
+  fails is answered INVALID, with its parent as the latest valid block. A slower execution is answered SYNCING, as
+  before, and the next fork choice finds the state. Two Hive `engine` cases now pass: "Multiple New Payloads
+  Extending Canonical Chain, Set Head to First Payload Received" (Paris and Cancun). Proof-of-work chains and the hash
+  layout are unaffected.
+- **The chain import's "Durable to block" line holds after a power loss (B-1143).** The write-back buffer's periodic
+  flushes were not fsynced, so a power cut could lose a flush that the log had called durable (the database stayed
+  consistent, at the flush before). Every flush of the buffer is now fsynced: one per 256 MiB or 5 minutes.
+- **A fork choice to a block already known to be invalid leaves the head where the consensus client put it (B-1147).**
+  On the unified state layout the node may have gone part of the way up a branch before a block of it was found invalid.
+  When that block was found by `engine_newPayload`, the next fork choice to it was answered INVALID and the head stayed
+  on the valid part of the branch until another fork choice. It now goes back to the last head answered VALID, or at
+  the next fork choice to that block when another fork choice is being applied or recovered for at that moment.
+- **Transaction requests with frame transaction fields are refused (B-1150).** `frames`, `maxFee` and a non-empty
+  `nonceKeys` (EIP-8141) were ignored, so `eth_sendTransaction` could sign and send an ordinary transaction in place of
+  the one asked for. Every method that takes a transaction request now answers -32602.
+- **Empty transaction input is refused by the decoder (B-1155).** Decoding a transaction from zero bytes read past the
+  end of the input instead of raising an RLP decode error. `eth_sendRawTransaction` with `0x` and an empty Engine API
+  payload transaction were already refused; the payload error now names the cause.
+- **A data directory that 1.0.0 cannot use is refused without being changed (B-1156).** One of v0.16.0 or earlier, or
+  of a later format, is now checked on a read-only open. Before, the refused start had already added the new column
+  families, after which the older version could no longer open it.
+  `state-fault-inject` checks the same way, and a database that cannot be read to be checked is not opened.
+- Genesis files: an alloc storage key or value without `0x` is now read as hex, as go-ethereum and core-geth read it
+  (it was read as decimal, which gave a different state root with no error). A custom genesis that relied on that now
+  has another genesis block, and an existing datadir refuses it as a mismatch. A storage word must now be whole bytes,
+  at most 32: pad an odd number of digits with a leading zero (`0x1` to `0x01`), which leaves the genesis unchanged. A
+  `balance` or `nonce` that is negative or too wide (256 and 64 bits) is now refused instead of wrapping (`-1` became
+  the largest value); both may now be JSON numbers. No bundled genesis changes.
+- ETC and Mordor: a SNAP sync no longer hangs when its header download stops on a block that is not canonical. An uncle
+  or the end of a short fork carries valid proof of work, so it could be stored as the tip; every honest peer's next
+  header then failed to follow it, those peers were blacklisted, and the sync waited for headers for good. The node now
+  compares the two chains and keeps the one with more proof of work, checking every seal that decides it, and no peer is
+  blamed. It also checks its peers' chains before it moves the sync's pivot to a downloaded header that differs from it.
+  (B-1166)
+- **CI runs the sync test suites on pull requests (B-1169).** Tiers 1 and 2 exclude the `SyncTest` tag, so a sync
+  regression could merge green. The new `Sync Tests (testSync)` job runs `sbt testSync` on every pull request into
+  `staging` or `main`.
+- **`engine_newPayload` refuses a gas limit above 2^63 − 1 (B-1174).** Block import through the header validator
+  already did, and go-ethereum's engine does; the Engine API's own header checks had a minimum and the 1/1024 window
+  but no maximum, so a payload one above a parent already at the maximum was executed. It is now INVALID with
+  `invalid gasLimit: have …, max 9223372036854775807`. No public chain is near that limit.
+- **`engine_newPayload` refuses extraData above 32 bytes (B-1175).** A payload whose `extraData` was longer than 32
+  bytes and whose block hash matched was executed and answered `VALID`; block import over p2p already refused such a
+  header. It is now answered `INVALID` with `latestValidHash` null and the error
+  `EXTRA_DATA_TOO_BIG: invalid extradata length: <n>`, before the block hash is checked and whether or not the parent
+  is known, as go-ethereum does. Nothing is recorded for the block hash the payload claims.
+- **Block building: the gas-limit target is capped; `testing_*` checks extraData and the timestamp (B-1176, B-1193).**
+  A gas-limit target above 2^63 - 1 (PayloadAttributesV4's `targetGasLimit`, or the testing namespace's) no longer
+  steps a built block's gas limit past the protocol's maximum. `testing_commitBlockV1` refuses an `extraData` longer
+  than 32 bytes with `-32000` before it builds: on the hash layout the block was stored and made the head. Both
+  `testing_*` methods refuse a timestamp that is not after the parent's with `-32000`, and read the payload
+  attributes as `engine_forkchoiceUpdated` does: a JSON number, leading zeros or a timestamp from 2^63 on is `-32602`.
+- **A proposer that takes a late block off the chain gets its payload (B-1177).** `engine_forkchoiceUpdated` skipped
+  every head that is an ancestor of the current one: it answered `VALID` with no `payloadId` and kept the head, so a
+  validator whose consensus client re-orged out a late block missed its proposal. The head is now moved back to that
+  block, and a payload is built on it when attributes are given, as the Engine API specification asks and go-ethereum
+  does, also when it is the first fork choice after a restart. Still skipped: a block below the finalized one, and any
+  ancestor while the head is one this node's own sync imported past the last fork choice. More than 32 blocks back, or
+  further than the state's records lead, is answered `-38006` (`Too deep reorg`).
+  - Known limits: the blob transactions of a block taken off the chain are not put back in the pool (go-ethereum's
+    blob pool does), and a polled log filter (`eth_getFilterChanges`) is not told of the removed logs; `eth_subscribe`
+    is.
+- **`vmTrace` no longer shows negative gas at two halts (B-1179).** On Amsterdam, a CREATE or CREATE2 that cannot pay
+  the new account's state gas, and an EIP-8141 APPROVE that halts for its state gas after expanding memory, ended
+  the frame's gas below zero: `vmTrace` printed a negative `used` and a `cost` above the gas there was. Both halts
+  end the frame at 0, as go-ethereum and the execution specs do. Gas used, receipts and state are unchanged: a
+  halted frame has no gas left either way.
+- **42 tests get their tags back (B-1181).** In 16 test files a test's tags had been written inside its name
+  (`"… taggedAs (UnitTest, RPCTest) in …"`), so the test carried none. Tier 1 selects by exclusion and ran them all
+  the same, but the commands that select by tag (`testRPC`, `testConsensus`, `testNetwork`, `testState`, `testMPT`)
+  skipped them. The tags are tags again and the names read as they were meant to.
+- **A halt in the pure context names its instruction once (B-1183).** The reason of an EIP-8141 pure-context halt
+  read `instruction 0x0x30 in the pure context`, with the hex prefix twice. It reads `instruction 0x30 in the pure
+  context`, in traces and in the error text of `eth_call`, `eth_estimateGas` and `eth_simulateV1`. What halts, and
+  when, is unchanged.
+- **A side branch that meets a missing state node fetches it (B-1184).** A trie node missing from the disk was fetched
+  from peers only when a block on the head met it. Met while a side branch was executed, it was a fault of the node:
+  nothing was fetched, the branch stayed blocked, and on proof of work a heavier branch blocked for 64 blocks led to a
+  sync from scratch. The node is now fetched by its position and written there, and the branch is tried again. The
+  escalation still starts when no peer serves the node.
+- **The SNAP dashboards and the example alerts no longer watch two metrics nothing updates (B-1185).** The validation
+  failure rate and the missing-node gauge gave way to `app_db_state_handoff_held_excluded_consecutive`, the hand-offs held
+  back in a row because accounts were left out, with an alert from 3 on.
+- **`engine_newPayloadV4` refuses a call that lacks a required field or parameter (B-1188).** A V4 call with
+  `withdrawals`, `excessBlobGas` or `blobGasUsed` omitted, or with the versioned hashes, the beacon root or the
+  execution requests absent or null, reached the payload checks: an omitted withdrawals list hashed as an empty one, a
+  null beacon root became 32 zero bytes, and a null list of versioned hashes skipped the comparison with the payload's
+  blob transactions. Each is now `-32602`, before the fork window, in go-ethereum's order. On V3, V4 and V5 the
+  versioned hashes must be a list of 32-byte values, the beacon root 32 bytes and the execution requests a list of
+  byte strings; a null or mistyped element is `-32602` where it was silently dropped.
+- **`engine_newPayload` answers a blob versioned-hash mismatch with a null `latestValidHash` (B-1190).** When the
+  hashes the consensus client expects differ from those of the payload's transactions, the Engine API requires
+  `INVALID` with `latestValidHash` null (cancun.md, `engine_newPayloadV3`). The answer carried the parent's hash, or 32
+  zero bytes for a parent the node did not know. The comparison now also runs before the block access list and the
+  block hash are checked, as in go-ethereum, and the error names what differs:
+  `INVALID_VERSIONED_HASHES: invalid number of versionedHashes: <n> blobHashes: <m>` or
+  `INVALID_VERSIONED_HASHES: invalid versionedHash at <i>: <expected> blobHash: <actual>`.
+- **`latestValidHash` of an INVALID payload names only a block this node validated (B-1196, B-1197, B-1191).** When a
+  header rule failed on a parent that was stored and never executed, `engine_newPayload` named that parent as the
+  latest valid block; it now answers `null`, and so do the payloads that stand on it and `engine_forkchoiceUpdated`.
+  When the latest valid block is a proof-of-work block (the terminal block, or the genesis of Hoodi and Ephemery, whose
+  difficulty is 1), the answer is 32 zero bytes, as execution-apis and go-ethereum have it; it was the block's hash.
+  `engine_newPayload` also refuses a block that keeps its parent's gas limit at the block that activates the fee
+  market, where the limit must move to twice the parent's: block import already refused it.
+- **`engine_newPayload` reads the payload object strictly (B-1198, B-1189).** A payload object that does not match its
+  structure is `-32602`, as the Engine API requires, and no longer `INVALID` or accepted: a required field absent or
+  null (a missing quantity read as zero, a missing transaction list as empty), a hash that is not 32 bytes or a fee
+  recipient that is not 20, DATA without `0x` or with an odd digit count, a QUANTITY with leading zeros, without
+  digits, given as a JSON number or wider than its type (a timestamp from 2^63 on wrapped negative), and an array
+  element of the wrong type (a null among the transactions or withdrawals was dropped). A `logsBloom` that is not 256
+  bytes is `INVALID` with `latestValidHash` null (`invalid logsBloom length: <n>`), as in go-ethereum.
+- **`eth_capabilities` reports where the node's state really begins (B-1200, spec 040).** `state` and `stateproofs`
+  reported `oldestBlock: 0` on every archive node, also on one whose state history begins later (a node that synced
+  first, or whose history was begun again), and `head - pruning.history` on a `basic` node even when its records did
+  not lead that far back (after a sync). On the unified layout an archive now reports the block its state history
+  begins at, and a `basic` node the later of `head - pruning.history` and the lowest block its records lead back to.
+  A router no longer sends an archive node requests for blocks it refuses as before its history. The value is a
+  bound: no block below it is served.
+- **`engine_newPayloadV1`–`V3` check the call as go-ethereum does (B-1203, B-1192, B-1204).** `engine_newPayloadV3`
+  answers `-38005` for a payload at or after Prague's timestamp (it was served), and checks the fields and parameters
+  before the fork window, so a call lacking one is `-32602` whatever its timestamp. A payload field of a later
+  structure than the method's is `-32602` and no longer dropped: either blob gas field on V1, `slotNumber` or
+  `blockAccessList` on V1 to V3. An Engine API call with more parameters than its method takes is `-32602`
+  (`too many arguments, want at most N`); the extra ones were ignored.
+- **`engine_forkchoiceUpdated` reads the payload attributes strictly and judges them after the update (B-1206).**
+  Attributes that are not the method's structure are `-38003`, answered after the forkchoice state is applied and only
+  on a VALID head: a field missing, null or not of its type, a withdrawal that is not an object (it was dropped, so the
+  block would have been built from another list), a timestamp from 2^63 on (it wrapped negative), attributes that are
+  not an object (they were taken as absent). `-38005` for attributes of the wrong fork is answered the same way from V2
+  on; it used to apply nothing. `targetGasLimit` on `engine_forkchoiceUpdatedV4` stays optional for now (B-1213).
+- **`engine_forkchoiceUpdated` does not judge the payload attributes of a head it skipped (B-1208).** A head that is
+  a VALID ancestor of the canonical head and is not moved back to is answered VALID with a null `payloadId`; for an
+  ancestor of the finalized block the specification says so and go-ethereum does the same. With malformed
+  attributes, or attributes of the wrong fork, the node answered `-38003` or `-38005` there, although the fork choice
+  state had not been applied and no payload would have been built.
+- **`testing_*` fits the payload attributes to the fork (B-1210).** Withdrawals before Shanghai are refused with
+  `-32000` (they were put in the block and credited; on the hash layout `testing_commitBlockV1` committed it), so on
+  a chain with no Shanghai (ETC, Mordor) the list must be left out. Absent withdrawals from Shanghai on are the empty
+  list (the commit failed). An absent beacon root from Cancun on is refused with `-32000` (32 zero bytes were used).
+  The first two are go-ethereum's miner's rules; the third is its insert's, so go-ethereum still returns such a
+  block from a build, and this node does not.
+- **`testing_*` holds an explicit transaction list to the block's blob limit and size cap (B-1211).** A list whose
+  transactions are each within their own blob limit but together over the block's is refused with `-32000`
+  ("max data blobs reached", go-ethereum's text), on build and on commit; the blobs are counted as import counts
+  them, so an EIP-8141 frame transaction's count too. A block over EIP-7934's size cap is still built, as
+  go-ethereum builds it, and `testing_commitBlockV1` refuses it with `-32000`. Only the pool's selection applied
+  either, so on the hash layout such a block was committed, and on the unified layout the refusal was reported as
+  this node's fault.
+- **`testing_*` refuses a parameter past its last; a hash of the wrong length is no longer repeated in the error
+  (B-1212).** `testing_buildBlockV1` with a fifth parameter and `testing_commitBlockV1` with a fourth are `-32602`
+  ("too many arguments, want at most N"), where the extra one was ignored. Every method that takes a value of a
+  fixed length (block and transaction hashes, among others) now answers `Invalid value, expected N bytes, got M`
+  instead of quoting the caller's string whole.
+- **`testing_commitBlockV1` answers an error when the fork choice refused the block (B-1214, B-1224).** The refusal,
+  which comes after the block is stored, was only logged, and the method answered the block's hash as for a head
+  that was set. It now answers `-32603` and says whether the block is the head: on the unified state layout the
+  import has already made it the head, so the transaction pool and the `newHeads` / `logs` events move to it; on the
+  hash layout the head has not moved, and neither do they. A commit on the hash layout also announced its block
+  twice to `eth_subscribe` listeners, once from the fork choice and once from the method; it is announced once.
+- **`engine_getPayloadBodiesByHash` and `ByRange` read their parameters strictly (B-1215).** By hash, an entry that
+  was not a string was left out of the answer, which then no longer lined up with the hashes asked for; a hash of
+  the wrong length was looked up, and hex that does not parse failed inside the handler. By range, a JSON number,
+  hex without `0x` and leading zeros were taken. Each is now `-32602`.
+- **`engine_forkchoiceUpdated` answers a zero head hash INVALID (B-1216).** A head of 32 zero bytes was an unknown
+  head: SYNCING, with the zero hash recorded as the head the consensus client asked for and the sync told to fetch
+  it. It is now INVALID with nothing changed, as go-ethereum answers it.
+- **`eth_capabilities` reports the state disabled on a node that holds none (B-1217).** On the unified state layout
+  with no state held (before the first block's state is in, while a sync is under way, after the state is cleared)
+  `state` and `stateproofs` advertised a window all the same: from block 0 on an archive, `head − history`
+  otherwise. They are now `{"disabled": true}`, so a router sends no state query to a node that cannot answer one.
+- **A skipped fork choice no longer stays the head asked for (B-1218).** When `engine_forkchoiceUpdated` named a
+  block that a commit had just made an ancestor of the head, the answer was VALID and the head stayed, but the
+  ancestor was left as the head the node believed it was asked for, which block import and state recovery read.
+  It goes back to the head last followed.
+- **A side branch that meets missing contract code fetches it (B-1219).** Contract code missing from the disk was fetched
+  from peers only when a block on the head met it. Met while a side branch was executed, it was a fault of the node:
+  nothing was fetched, the branch stayed blocked, and on proof of work a heavier branch blocked for 64 blocks led to a
+  sync from scratch. The code is now fetched by its hash, checked against it and stored, and the branch is tried again.
+  The escalation still starts when no peer serves the code.
+- **An invalid head is not left as the head asked for (B-1221).** When `engine_forkchoiceUpdated` had the head's
+  chain executed again and a block of it failed a rule of consensus, the answer was INVALID, but the head stayed
+  recorded as the one the consensus client asked for, which block import and state recovery read. It goes back to
+  the head last followed, as for a head known invalid on arrival.
+- **`eth_capabilities` reports no state on a hash-layout node whose head's state is not there (B-1222).** A node on
+  the hash state layout was reported as holding all the state its pruning mode keeps, also while the state of its
+  head block was not in the store, as during a sync that has set the head and not finished the state. `state` and
+  `stateproofs` are then `{"disabled": true}`, as on the unified layout since B-1217.
+- **`testing_commitBlockV1` takes its locks in the fork choice's order (B-1225).** The commit took the head's lock
+  and the chain's, then asked the fork choice, which takes its own lock before either: with an
+  `engine_forkchoiceUpdated` at the same moment the two could wait for each other without end (on the unified
+  state layout, with a chain import queued between them). The commit now takes the fork choice's lock first. Only
+  nodes that enable the `testing` namespace were exposed.
+- **SNAP header download on Ethereum and Sepolia: one lying peer can no longer stall it** (B-1231). Post-merge headers
+  carry no seal, so a peer could end a response in a header of its own; every honest peer's next headers were then
+  refused and their peers blacklisted, and the download stayed there. The node now blames nobody for headers that do
+  not follow its tip. It asks one peer of each network (/24, or /48 on IPv6) which header it holds, finds the last
+  block most of them share in about 30 small requests to each at most, and downloads again from there. The pivot's
+  hash from the consensus layer stays the only authority for finishing the sync. Where the download reached the pivot
+  on another chain, it goes back to the block the peers agree on instead of to genesis, and waits for peers when too
+  few can be asked. Header requests on these chains now go to all peers in turn. Known limits: with as many hostile
+  networks as honest ones among the peers, the download can stay on the wrong headers until the pivot shows it, and
+  then goes back to genesis.
+- **SNAP storage download: the largest contracts are no longer left to healing at the end (B-1255).** The node stopped
+  moving the pivot ahead of time once 80% of the contracts were done, so the state root the largest ones were being
+  downloaded at grew too old for peers to serve. It now goes on to the end of the download, and empty replies for a
+  contract whose root is proven wait for the next pivot instead of giving the contract up. On Sepolia, healing went
+  from 78.4 million nodes to about 0.7 million.
+- **MCP clients can connect to the node (B-1258).** The MCP server answered `mcp_initialize`, a method no client calls,
+  and refused params sent as an object, which is how every MCP client sends them, so no client could connect. It now
+  speaks the protocol (revisions 2024-11-05 to 2025-11-25) at `http://localhost:8546/mcp`, on the IPC socket for stdio
+  clients, and on the JSON-RPC endpoints as before: `claude mcp add --transport http fukuii http://localhost:8546/mcp`.
+  `mcp` is still off by default. A read that fails is an error with its reason, no longer "0 peers" or "Not syncing",
+  and hashes carry `0x`.
+- **A slow database write no longer holds up every reader of the database.** Each write held the database lock alone until
+  RocksDB had taken it, so when the disk fell behind, sync, JSON-RPC, the Engine API and metrics all waited for that one
+  write (up to 81 seconds in a Hoodi SNAP sync). Reads and other writes now go on beside it. While a block's state is being
+  written, a request for a new view of the state still waits for that write.
+- **SNAP storage download: a pivot move no longer strands large contracts.** The place a contract's download goes on
+  from after a pivot move now counts the ranges still in the queue. Without them its lowest range could be answered but
+  never used, and the storage phase was force-completed with the rest left to node-by-node healing. An account whose
+  only work left is a chunk waiting for a range nobody will send is moved on, and a contract with a range skipped after
+  five empty replies goes to healing whole. New `[STORAGE-ORDER]` log lines count each case.
+- **SNAP storage download: a restart in the middle of a large contract cannot leave a hole behind.** When a contract is
+  downloaded again over what an earlier run stored of it, the earlier storage trie nodes are now deleted together with
+  the first write of the new ones. Before, a process killed part way could leave an earlier node above newer children,
+  and healing would have taken it for complete if the contract went back to its earlier content.
+- **SNAP storage download: a contract that lost a range is always handed to healing.** When the download moves such a
+  contract on, it now records it for healing first, and the storage phase does not end while a downloaded chunk still
+  waits for its turn. After a pivot move the node no longer asks again for ranges of contracts it already gave up on.
+- **SNAP storage download: a contract whose storage changed is no longer given up on.** When replies stop matching a
+  contract's storage root, the node asks for that one account at the current state root, checks the proof, and goes on
+  from where it was with the new root. Before, after three such replies the whole contract was left to node-by-node
+  healing. A contract is still left to healing when it is gone or empty, when its root is proven current and the replies
+  keep failing, or when it changed five times with no progress in any of its ranges. New `[STORAGE-ROOT]` log lines and the
+  counters `snapsync.storage.root.refresh` (by outcome) and `snapsync.storage.giveup` (by reason) show each case.
+- **SNAP storage download: no more two-minute stall when every storage trie slot is taken.** When the next range in the
+  queue needed a new slot and nothing was in flight, nothing was sent until the stall detection moved the pivot and
+  dropped the open tries. The ranges of the contracts that hold the slots are now sent first.
+
+## [0.16.0] - 2026-12-21
+
+### Security
+- **`debug_accountRange` and `debug_storageRangeAt` cap `maxResults` at 256 (B-958).** Both methods (the namespaces
+  retesteth uses) took the caller's `maxResults` as given: `Int.MaxValue` overflowed to an empty answer, and a value
+  past 32 bits wrapped. They now return at most 256 entries, as geth's `AccountRangeMaxResults` does, and the caller
+  pages with `nextKey`; for `debug_accountRange`, 0 or less asks for 256. Found by the `fukuii.unbounded-collect`
+  Semgrep rule (spec 037 S3); the staging SAST baseline is now 0 findings.
+- **jline 3.30.13 → 3.30.17 (B-963).** Clears the four HIGH findings the image scan (spec 037 S9) reported in the
+  distribution.
+- **Request bodies nested past 512 levels are rejected (B-968).** The JSON-RPC (HTTP, WebSocket and IPC), Engine API,
+  admin and GraphQL servers answer a body or frame nested deeper than 512 levels with a parse error (-32700, or 400 on
+  the Engine API and GraphQL routes) before it is parsed; the connection stays open.
+- **GraphQL bounds the size and shape of a query (B-972).** A query longer than 64 KiB, or a document with more than
+  16 operations, 16 fragments, 64 directives or 1,000 fields, is answered with a 400 and an `errors` body before it
+  is validated. A query past the depth limit and a `variables` value that is not an object are now 400 as well.
+- **Hex quantities longer than 256 bits are rejected (B-973).** A block number, count or other quantity of more than 64
+  hex digits is answered with -32602 invalid params before it is converted, on the JSON-RPC, Engine API and GraphQL
+  endpoints.
+- **The nightly restores caches and saves none (B-989).** The nightly runs in the default branch's cache scope but
+  builds a staging commit. Its sbt, ethereum/tests and probe jobs now restore the sbt cache that CI saves on a push to
+  main, and its image builds read the layer cache that `docker.yml` saves there. None of them writes a cache, so
+  nothing the nightly builds can reach the cache a release build restores. The probe cells' Ethash DAG, read only by
+  those cells, is the one cache it still saves.
+- **The GraphQL nesting bound reads GraphQL, not JSON (B-991).** The 512-level bound on a query's nesting now skips
+  `#` comments, strings and `"""` block strings as GraphQL defines them. A quote inside a comment no longer stops the
+  count, and braces inside a comment no longer count toward it.
+
+### Changed
+- **CI on a staging PR runs its jobs side by side (B-937).** The single "Test and Build" job ran compile, checks,
+  Tier 1, the full differentials and packaging one after another: 40-95 min on a staging PR, and 52 min on a
+  docs-only one. Tier 1 now runs as four parallel shards (`project/tier1-shards.txt`, sbt
+  `testEssentialShard-<shard>`; the build fails to load if a test unit is in no shard), beside one build-and-checks
+  job; the spec 021 and B-870 full differentials run in their own jobs, and the spec 021 ones only when a PR touches
+  their subjects (UInt256, `vm/Stack.scala`, `vm/Memory.scala`), not any file under `vm/`; the javac self-tests of the
+  bytecode checks (~11 min) run only when `scripts/spec021/` changes; a docs-only PR passes without building; and
+  `sbt dist` is left to the staging push and the release gate. "Test and Build (JDK 25, Scala 3.9.0)" is now an
+  aggregator that fails when any of those jobs failed or was cancelled, so main's required check is unchanged.
+- CI: the memory full differential (spec 021 S4) runs on PRs as four parallel slices of the same 10^6 sequences (`FUKUII_MEMDIFF_SHARD=i/n`), about 8 minutes of tests each instead of 30 in one job; the nightly still runs it whole (B-938).
+- **A push to staging no longer cuts a release (B-942).** `auto-version.yml` bumped the patch version, tagged it and
+  published a patch release on every merge to staging, which put a bot commit behind every merge. Releases, patch
+  included, are now dispatched on staging (`.github/VERSIONING.md`); a push to main still tags and releases what it
+  merged. The development build of staging is the nightly: `nightly.yml` now runs every night instead of weekly,
+  builds staging (a scheduled run used to check out main), skips when staging has not moved, and publishes the
+  pre-release `nightly-YYYYMMDD-<sha7>` with checksums and the `:nightly` and `:nightly-YYYYMMDD` images, and runs
+  the comprehensive suite (Tier 3) on the same commit. A dispatched bump now defaults to `patch`, not `major`. `fast-distro.yml` is manual only and publishes nothing; the
+  nightly's static statistics report is gone.
+- **Nightly builds publish only when the comprehensive suite passes (B-944).** The nightly's images and pre-release
+  wait for Tier 3 on the same commit; a night whose Tier 3 is red publishes nothing, and the previous nightly stays the
+  newest.
+- **The library modules live under `modules/` (B-995).** `bytes`, `crypto`, `rlp`, `scalanet` and
+  `scalanet-discovery` moved from the repository root into `modules/<name>/`, each in the standard sbt layout
+  (`src/main/scala`, `src/test/scala`, `src/it/scala`); scalanet's `ut/` folders became `src/test`. The sbt project
+  ids are unchanged, so every alias and `<module> / <task>` command works as before. `Secp256r1` and `KzgCellProofs`,
+  which had no node dependency, moved from the node into `modules/crypto`. The rule, "code with no node dependency
+  lives in its module", is in `ARCHITECTURE.md`, and `docs/development/VENDORED_MODULES_INTEGRATION_PLAN.md`, which
+  proposed the opposite, is marked retired.
+- **ETC's forks after Spiral are now named Wasp and Stinger, and their config keys are renamed (B-1025).** Wasp
+  (ECIP-1132) was "ETC Fork 1" and Stinger (ECIP-1133, ECIPs PR #592) was "ETC Fork 2". The chain-config keys
+  `etc-fork-1-block-number`, `etc-fork-1-timestamp`, `etc-fork-2-block-number` and `etc-fork-2-timestamp` are now
+  `wasp-block-number`, `wasp-timestamp`, `stinger-block-number` and `stinger-timestamp`. The old keys were never set
+  by a shipped chain; they are not aliased. Where the chain registry validates a chain (a registry entry, whatever its source), an old
+  `etc-fork-1-*` or `etc-fork-2-*` key is refused as an unknown field; where it does not (`registry.enabled = false`,
+  the legacy `fromRawConfig` path), the key is ignored without a warning and the fork stays unscheduled.
+  The refusal of `bastion-*`, `olympia-zero-*` and `frames-*` now names the new keys. The startup milestone log, the
+  TUI fork timeline, `admin_nodeInfo`'s active fork name (`eth_config` carries no fork name) and the type 2 and type 4 transaction refusal messages say
+  "Wasp" and "Stinger". `scripts/etc-private-net` takes `--wasp-block` and `--stinger-block` (an existing net directory
+  must be re-initialised with `init.sh --force`). The schedule is read in the same way and stays unscheduled on ETC and
+  Mordor: no fork logic, block or fork id changes.
+- **Docs and specs say Wasp and Stinger where they described ETC "Fork 1" and "Fork 2" (B-1026).** The ECIP drafts
+  and notes under spec 032, specs 024, 033, 034 and 036, the EVM compatibility table, the spec index and the devnet
+  branch table use the names the code has used since #2415 (keys `wasp-*` and `stinger-*`). Spec 032's B-760 banners
+  and the released notes keep the old wording as the record, with a note naming the new terms. Docs only. Neither
+  fork is scheduled on ETC mainnet or Mordor.
+- Batched state-node reads are off by default: `fukuii.db.state-node-reads.prune-batched-reads` and
+  `upsert-batched-reads` now default to `false`, because without RocksDB async_io a `multiGet` reads one key after
+  another and saved no import time on the B-1048 A/B. The own-write keccak skip stays on (B-1048).
+- **Performance: regular sync checks Ethash seals ahead of the import, in parallel (B-1049).** When a batch is
+  picked, the seals of its blocks and ommers are computed on a pool of cores − 1 threads (`block-verification-*`),
+  while the import thread executes; the import thread takes each result at the point it checked that seal before,
+  waits for one a worker is computing, or computes one no worker has started. Every seal is still checked, once, with
+  the same result and error. The pool only reads light caches already held, so it never builds or evicts one. `kec512`
+  now hashes on a per-thread digest instead of one locked digest, and `hashimoto` reuses one buffer across its 64
+  accesses. No consensus change.
+- **Performance: regular sync recovers transaction senders as block bodies arrive, once each (B-1050).** The fetcher
+  hands each completed body response to the verification pool (`block-verification-*`, cores − 1 threads, shared with
+  the B-1049 seal checks, which run first), so the senders of the ready queue are recovered while earlier blocks
+  execute. Each transaction gets one memoised recovery, keyed by its hash and the chain id: the import joins a recovery
+  in flight, runs one no worker has started, and recovers inline only what was never prewarmed. It no longer recomputes
+  senders a background task was still recovering. Up to 200,000 prewarmed senders are held: look-ahead stops at the
+  cap, the batch being imported drops the oldest, and an invalidation in the fetcher releases its blocks' senders.
+  The recovery itself is unchanged; an unrecoverable signature still gives no sender.
+- **CI runs only the necessary suites on staging and in the nightly (B-1053).** The Hive subsets, EEST Amsterdam and
+  Hegotá and SNAP SyncTest run on promotion PRs into `main`, where they are required, and no longer on every PR into
+  `staging` or staging push; the nightly no longer runs the hostile-input probe cells (run them locally with
+  `scripts/probe/nightly_cell.sh`); the full Hive pass is no longer scheduled weekly and runs only when dispatched
+  before a release.
+- **Performance: secp256k1 public-key recovery runs on BouncyCastle's custom secp256k1 curve (B-1058).** Transaction
+  sender recovery, ECRECOVER, EIP-7702 authorities and discovery signatures used the generic `SECNamedCurves` curve,
+  whose field arithmetic is BigInteger multiplication and reduction; recovery now uses `CustomNamedCurves`
+  (`SecP256K1Curve`: 32-bit-limb field with secp256k1's own reduction and square root), the same group with the same
+  parameters, checked at class load. The algorithm, the inputs it refuses and the bytes it returns are unchanged,
+  compared with both earlier implementations over about 121,000 cases. Signing, key generation and point decoding
+  elsewhere keep the generic curve.
+- **Performance: cheaper trie-node cache keys and `Address` equality (B-1059).** The decoded-node cache key computes
+  its hash once and compares raw bytes; `Address` compares cached hashes and then bytes. `hashCode` is unchanged, so
+  no hash-ordered iteration changes. No consensus change.
+- **Performance: basic pruning writes a block's death row once, not once per transaction (B-1062).** A block
+  executed on a staged state keeps its death row (`dr<number>`, the nodes it sent to zero references) in memory and
+  writes it when the block's writes are committed, where each trie persist (once per transaction before Byzantium)
+  used to read the whole row back, append its keys and write the whole row again: quadratic in the nodes a block
+  kills, and part of the third of import CPU this method took on ETC's DoS-era blocks. The rows on disk are
+  byte-identical, and pruning and rollback are unchanged. Archive and in-memory pruning, and the unified (Path)
+  layout, do not use this row and are unaffected.
+- **Performance: secp256k1 public-key recovery can run on bitcoin-core libsecp256k1, opt-in (B-1064).** Off by default
+  until B-1069 picks the native binding: set `-Dfukuii.secp256k1.backend=native` (or `FUKUII_SECP256K1_BACKEND=native`)
+  to turn it on; the default `jvm` never loads the library. With it on, transaction
+  sender recovery, ECRECOVER, EIP-7702 authorities and discovery signatures call libsecp256k1 v0.5.1 through Besu's JNA
+  binding (`org.hyperledger.besu:secp256k1` 2.2.0, Apache-2.0; libsecp256k1 is MIT) on Linux (glibc) and macOS, x86-64
+  and aarch64, after a known-answer check at startup. Only inputs on which the library and the JVM code compute the
+  same function go native (v 27 or 28, a 32-byte hash, 0 < r < n, 0 < s < n); every other input, Windows, musl, and a
+  library that does not load or throws use the BouncyCastle path of B-1058, unchanged. The startup log names the backend.
+  With `native`: a native call that throws switches the node to the JVM path for the rest of the process, with one WARN. fukuii sets
+  `secp256k1.randomize=false` (unless set) so Besu's unused signing context does not read `/dev/random` at startup.
+  Hosts with a `noexec` or read-only `java.io.tmpdir` fall back to the JVM; see known-issues Issue 17. None of this
+  happens with the default `jvm`, which never loads the library.
+- **`eth_subscribe logs` now includes the side blocks a reorganisation makes canonical** (B-1071). These are blocks the node had already stored on a side chain. When a reorganisation (or a failed one that is moved back) makes them canonical, their logs are now sent with `removed: false`, after the removed logs of the old branch and before the logs of the blocks the import executed, as core-geth does. `newHeads` is unchanged: it announces the executed blocks with the new head last, or the side block the head was left on when nothing was executed. Before, these side blocks' logs were never sent, so a later reorganisation could send `removed: true` for logs that had never been sent. As for the old branch, only the side blocks within the reorganisation's told bound (`max-queued-block-number-behind`) get their logs; core-geth has no such bound.
+- **Performance: a prune reads its death row in batches (B-1073).** Under basic pruning, saving a block prunes the
+  death row of the block `history` (64) below it, and that prune read each node on the row with its own RocksDB `get`,
+  on the import thread: 23% of the import's time in `RocksDB.get` on ETC mainnet's DoS-era blocks. It now reads them
+  1,024 at a time with one `multiGetAsList` each. Which nodes it deletes, keeps and reports is unchanged, and so is
+  the database it leaves.
+- **Performance: fewer reads and hashes per trie update on the import path (B-1074).** Under basic pruning, a
+  reference-count update reads the stored records of all the nodes it touches in one batched RocksDB read (in chunks
+  of 512) instead of one point read per node, and compares a stored node with the incoming one without copying it.
+  A staged block's state storage (basic pruning and archive) remembers the node encodings it wrote, and a later read
+  in the same block that returns exactly those bytes skips the keccak check: the bytes were hashed when they were
+  written. Any other read is hashed as before, including nodes stored from peers. Batched node reads now use the
+  configured checksum setting, as point reads do. What is written to the database, and in what order, is unchanged.
+  No consensus change.
+- **Storage: an archive node writes only the trie nodes each block's final state reaches (B-1080).** Block execution
+  persists the state after every transaction, and archive pruning used to write every one of those intermediate tries
+  straight to the database, where nothing ever reads them again. A block's trie nodes are now held in memory and
+  committed in the block's own atomic write, and of them only the nodes its final state root reaches, account trie and
+  storage tries; a block that fails writes none. State roots, receipts and every other consensus output are unchanged.
+  A block that holds more than 256 MiB of nodes writes what it holds at that point, as before. New metrics:
+  `db.archive.state.emitted.{nodes,bytes}`, `db.archive.state.written.{nodes,bytes}`, `db.archive.state.spills`,
+  `db.archive.state.unfiltered`. No on-disk format change: existing archive datadirs keep working, and only new blocks
+  write less; what earlier blocks wrote stays until a resync.
+
+### Added
+- **Fork activation banner (B-936, spec 036).** When the canonical head crosses a scheduled hard fork live (block
+  timestamp within `fukuii.fork-banner.live-window`, 5 minutes by default), the node logs one verifiable banner at
+  INFO: the network, the fork, the crossing block's number, hash and timestamp, and the EIP-2124 fork id before and
+  after, with fukuii's ASCII art (80 columns, ASCII only); Glamsterdam carries its polar bear emblem and Hegotá its goat. In JSON log mode the facts are structured fields. Forks
+  passed while syncing get one ordinary line, never a banner. The TUI opens a fork-event card over the dashboard
+  for 30 s (pixel, block and text modes; Esc closes it), and the Chain view lists the forks crossed live. The log
+  counts down at 1000/100/10 blocks or 1h/10m/1m. Settings: `fukuii.fork-banner { enabled, art, live-window,
+  countdown, tui-event }`.
+- **One nightly verdict (B-946, B-941; spec 037 User Story 1).** `ethereum-tests-nightly.yml` ran on its own schedule
+  and, like the old weekly build, tested `main`; `nightly.yml` now calls it on the staging commit the night selected,
+  beside Tier 3. A `verdict` job writes one table for the night from `.github/nightly-suites.yml`: each suite's result
+  for that commit (Tier 3, the ethereum/tests and legacytests corpora with the full differentials, the builds and the
+  pre-release), the PR gate and EEST runs on the same commit, the latest weekly hive-full pass, every exclusion with
+  its reason, and the suites red two nights running. The run is red when a gating suite is.
+- **Known-vulnerable dependencies are caught (B-947, spec 037 User Story 2).** GitHub's dependency graph held no Maven
+  artifact, so Dependabot could not alert on any JVM dependency of the node. `dependency-check.yml` now submits the
+  resolved sbt dependencies of every module on each push to staging and main, weekly, and on each pull request, and a
+  `Dependency review` job fails a pull request that adds a dependency with a known high or critical advisory in runtime
+  scope. An accepted advisory is listed in `.github/dependency-review-config.yml` with a reason and an expiry, which a
+  check enforces. `.github/dependabot.yml` opens weekly updates of the GitHub Actions and Docker base images. The old
+  job, which printed `sbt dependencyTree` and could not fail, is replaced.
+- CI: `sast.yml` runs static analysis on Scala pull requests and staging pushes. It uses Semgrep, pinned and offline, with the project's own rules in `.semgrep/`, each checked against a fixture. A PR fails on a new ERROR finding, and findings already on staging never fail it. Results go to code scanning. The first rule, `fukuii.tls-trust-all`, catches TLS verification switched off (spec 037 S2, B-950).
+- CI: five more project Semgrep rules (spec 037 S3, B-951). `fukuii.alloc-from-untrusted-length` and `fukuii.unbounded-collect` (a warning) catch a size or count a peer or RPC caller chose reaching an allocation or a collection without a clamp; `fukuii.bigint-from-untrusted` catches a JSON integer narrowed with `.toInt` / `.toLong` without a range check; `fukuii.secret-in-log` catches a key, password, mnemonic or JWT secret in a log call; `fukuii.nosemgrep-needs-reason` makes every suppression name its rule and say why.
+- CI: the nightly runs scapegoat on bytes, crypto, rlp and the root and counts the findings by level against `.github/scapegoat-budget.txt`. More findings than the budget is red; fewer prints the lower budget to commit, so the count only goes down. Each module runs in its own sbt run, because Scala 3 scapegoat raises an Error-level finding as a compile error and `runScapegoat` stopped at the first module with one (spec 037 S4, B-952).
+- **Probe nodes and the exposure probe (spec 037 S5, B-953).** `scripts/probe/` starts a throwaway node of each chain
+  family from the assembly JAR: an ETC private PoW chain mined with real Ethash validation, and an ETH post-merge chain
+  on Amsterdam driven by a minimal consensus client over the Engine API. The exposure probe calls every JSON-RPC
+  namespace on HTTP, WebSocket and IPC, GraphQL and the Engine API, and checks every socket the node holds, against
+  what the profile enables. Probe reports carry counts only; reproducers are encrypted to the maintainers' age keys or
+  withheld. The RPC fuzzer, the devp2p probe and the nightly jobs build on it.
+- **RPC fuzzers for the hostile-input probes (spec 037 S6, B-954).** `scripts/probe/rpc/` fuzzes a probe node's
+  JSON-RPC (HTTP and WebSocket), GraphQL and Engine API with seeded, budgeted runs. The valid calls come from the pinned
+  execution-apis OpenRPC document, fukuii's own method list and the GraphQL schema, followed by the mutations of
+  research R9. The oracle checks the JSON-RPC 2.0 shape, result schemas, timeouts, liveness, heap growth and new ERROR
+  lines. Reports hold counts only; reproducers are encrypted. The self-tests run in the `probe-selftest` job.
+- **devp2p probe for the hostile-input probes (spec 037 S7, B-955).** The `Probe` sbt configuration
+  (`src/probe/scala`) and `scripts/probe/devp2p_probe.py` send seeded malformed RLPx handshakes, frames, eth and snap
+  messages and discv4/discv5 packets to a probe node, keep a well-behaved control peer connected throughout, and judge
+  each case against the node's own decoders, its log, the blacklist, liveness, head and heap. Reports hold counts only;
+  reproducers are encrypted.
+- **Nightly hostile-input probes (spec 037 S8, B-956).** The nightly runs four 30-minute probe cells, {ETC, ETH} ×
+  {JSON-RPC/GraphQL/Engine API, devp2p}, against a throwaway node built from the night's JAR, plus the exposure probe
+  against a node on its shipped defaults. Each cell uploads counts and encrypted reproducers only; the nightly verdict
+  shows the counts. The rows start non-gating. `scripts/probe/nightly_cell.sh` runs a cell locally.
+- Release and nightly: the SBOM is generated from the build (`sbt makeBom`, sbt-sbom: CycloneDX JSON of the runtime classpath, with hashes and licences) and attached on every release tier and to the nightly pre-release; it replaces a hand-written file with an empty component list that only the full tier attached. Every published Docker image is scanned with Trivy before it is pushed or tagged (`scripts/ci/trivy_scan.sh`, Trivy pinned by image digest): the nightly does not push an image with a CRITICAL vulnerability that has a fix, and a release with one publishes its version tag but keeps `latest` on the previous image. The release image's HIGH and CRITICAL report is a release asset, `fukuii-image-scan-<version>.txt`, and every scan is in code scanning as `trivy-<image>` (spec 037 S9, B-957).
+- **Testing and security methodology page (B-959).** The docs explain when each check runs, the test tiers, how the
+  nightly verdict gates publication, the Semgrep, scapegoat and supply-chain checks, the hostile-input probes, and how
+  findings stay private until fixed.
+- Release and nightly: the published SBOM is also a cryptography bill of materials (CBOM). `security/cbom/crypto-assets.yaml` lists every cryptographic algorithm, protocol and key type fukuii uses, with its CycloneDX crypto properties (primitive, curve, mode, classical and NIST post-quantum security levels), the library that implements it and where the code uses it; `scripts/ci/cbom/render_cbom.py` renders it into the SBOM as `cryptographic-asset` components and validates the result against the CycloneDX schema. The SAST workflow's new `cbom` job fails a pull request whose code reaches a cryptographic API the registry does not name, or that drops one it still names (spec 037 S10, B-961; `docs/development/cbom.md`).
+- **Probe reproducers are readable by the maintainers (B-986).** The nightly probes now encrypt their reproducers to
+  the maintainer's age key in `.github/security/probe-recipients.txt`, instead of withholding them; the private key is
+  held only in the maintainers' secret store.
+- **Devnet branches build their own image (B-1021).** A push to a `<fork>-devnet-<n>` branch builds
+  `chipprbots/fukuii:<branch>` (and the ghcr.io image), and PRs into a devnet branch get CI on staging's fast path.
+  Devnets live on these branches, not in the release's chain lists: see docs/development/devnet-branches.md.
+- **Spec 038 and a blog post for the devnet branch and image pattern (B-1029).** Each devnet has its own branch
+  (`<fork>-devnet-<n>`) and image (`chipprbots/fukuii:<branch>`), and no devnet is a built-in network of a release.
+- **TUI: estimated time to an ETC fork** (B-1044, spec 036 T018). The Forks panel and the Chain view add an estimate to a block-number fork's distance, from the mean block time of the blocks the TUI has seen: `323 away, ~1h 9m`. No estimate until 16 blocks have been seen.
+- **Switches for the import-path read changes of B-1073 and B-1074 (B-1077).** `fukuii.db.state-node-reads` has one
+  key per change: `prune-batched-reads` (a prune reads its death row in batches), `upsert-batched-reads` (a
+  reference-count update reads its stored records in one batch) and `own-write-hash-skip` (a staged block reads its own
+  trie writes back without a keccak). As released, the two batched reads default to false and the keccak skip to true
+  (B-1048); false is the read before the change. No position
+  changes what is written to the database. The batched update read and the own-write map no longer hash each 32-byte
+  key byte by byte on every map operation (a key with a cached hash), and the staged buffer's batch read looks each
+  key up once. No consensus change.
+
+### Removed
+- **Kamon and the Kanela agent are gone (B-967).** Kamon was left over from Mantis and recorded nothing the node
+  exported: its Pekko instrumentation was never on the classpath, every exported metric is Micrometer's, and its only
+  effect was a second Prometheus server on 9095 (B-964). The node no longer depends on `kamon-prometheus`, no longer
+  starts with `-javaagent:kanela-agent`, and the distribution no longer ships `kanela-agent/`; the build drops
+  `sbt-javaagent` and `sbt-kanela-runner` (the latter blocked sbt 2), and `conf/base/kamon.conf` (B-964) goes with
+  them. A `kamon { }` or `kanela` block in an operator's config is ignored and may be deleted. The bundled Grafana
+  dashboard loses its Akka system, Akka group and executor rows, which have been empty since the move to Pekko; the
+  docs no longer describe actor metrics the node does not produce, nor a scrape job on 9095.
+- **The hegota-devnet-0 network is no longer built in (B-1022).** Devnets live on their own branches with their own
+  images, never in a shipped chain list. Removed: `fukuii hegota-devnet-0` (its conf, chain conf and genesis), the
+  runbook, test plan, `scripts/hegota-devnet/` and the `Hive · hegota` workflow and gate (`EEST Hegota` stays). The
+  EIP-8141, 7851, 8151 and 8483 implementation stays and is dormant: no shipped chain sets `bogota-timestamp`. The
+  `hegota-devnet-0` branch keeps the removed files.
+
+### Fixed
+- **Struct logs name opcodes by the block's fork, and `eth_getStorageValues` rejects a request with no storage key
+  (B-939).** The default (struct) tracer of `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*` named a
+  byte the block's fork does not define by the name a later fork gives it (`PUSH0` before Shanghai, `TLOAD` before
+  Cancun, `BLOBHASH` on ETC); it is now `opcode 0x<byte> not defined`, and 0x44 is `PREVRANDAO` from Paris
+  (`DIFFICULTY` before it, and always on ETC), as execution-apis #1067 and go-ethereum now require. The error text,
+  `invalid opcode: <name>`, is unchanged. `eth_getStorageValues` answers `-32602 empty request` when every key list is
+  empty (execution-apis #1056), not only for an empty object. Fixes the 12 Hive `rpc-compat` cases that failed from
+  2026-12-15.
+- **Tier 3 is green again on its two integration failures (B-945).** `OnDemandFetchByPositionSpec` read the in-memory
+  anchor right after the best block reached 1, but the anchor is set only once the batch that wrote both has returned,
+  so under load it still saw genesis; it now waits out the batch in flight. `AppLauncherIntegrationSpec` still expected
+  `fukuii enterprise` to set the RPC interface, which B-401 stopped doing on purpose; it now asserts the property is
+  unset and the configured interface is `localhost`, as the unit-level launcher spec does. Test-only.
+- Security: upgrades the runtime dependencies the first dependency review (#2361) flagged with known advisories: netty 4.1.142 (SNI routing bypass, decoder denial of service), Bouncy Castle 1.87, snappy-java 1.1.10.12 (heap overflow on decompression), circe 0.14.17 with jawn 1.8.0 (JSON nesting and quadratic parsing), Jackson 2.23.1, httpclient5 5.7 with httpcore5 5.5.1, and Guava 33.8.0. Jetty 9.4, which jupnp pulled in for a transport fukuii never uses, is excluded (B-949).
+- JSON-RPC: `admin_maxPeers`, `txpool_besuPendingTransactions` (limit) and `trace_filter` (`after`, `count`) refuse an integer outside the range they take with InvalidParams. They used to narrow it, so 2^32 + 5 became 5 and 2^31 a negative number (spec 037 S3, B-951).
+- **The node's Kamon settings now take effect (B-964).** `metrics.conf` is included inside `fukuii { }`, so its
+  `kamon` block landed under `fukuii.kamon`, where Kamon never reads it, and Kamon ran on its own defaults. With
+  `fukuii.metrics.enabled = true`, that started Kamon's Prometheus reporter on `0.0.0.0:9095` beside the node's own
+  metrics endpoint. The block moved to `conf/base/kamon.conf`, included at the top level of `application.conf` and
+  `conf/app.conf`; the reporter stays off and `kanela.show-banner = false` applies. Operators who enabled metrics
+  can close 9095 after upgrading.
+- **The Engine API answers malformed requests as JSON-RPC errors with the request's id (B-974).**
+  - `engine_getPayloadV1`–`V6` answer a payload id that is not `0x` and 16 hex digits (or a missing one) -32602 with
+    the request's id, where they answered -32603 with `id: null`.
+  - A body that is not JSON is answered -32700 with `id: null` in a 200, where it was a 400 with a body that was not
+    JSON-RPC.
+  - The engine port reads requests as the public JSON-RPC port does (B-1000): notifications are not answered, an empty
+    batch gets one -32600, and a request that does not name version 2.0 is answered -32600.
+  - A client's malformed request is logged at DEBUG, one line, where each was an ERROR with a stack trace.
+- **Engine API accepts blocks at EIP-7934's size limit (B-984).** A request over 8 MB, such as `engine_newPayload` for
+  a block near the 8 MiB RLP limit (about 16 MB of JSON), was answered 413 Content Too Large: Pekko HTTP's default
+  body limits applied. The Engine API's own server now reads requests up to 128 MB, as go-ethereum does; its port
+  still takes only JWT-authenticated requests.
+- **engine_newPayload applies the per-block blob gas maximum (B-985).** Its header checks compare `blobGasUsed` with
+  the fork's `MAX_BLOB_GAS_PER_BLOCK` from the chain's blob schedule, as block import does, and answer INVALID with
+  `TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED` and the parent as latest valid hash.
+- **engine_newPayload refuses a blob transaction in its network form (B-985).** A payload transaction must be the
+  canonical encoding of the transaction it decodes to; a type-3 transaction carrying its sidecar (the EIP-4844 or
+  EIP-7594 network wrapper) is answered INVALID with `TYPE_3_TX_WITH_FULL_BLOBS` and a null latest valid hash, before
+  the block-hash check. `eth_sendRawTransaction` and the transaction pool still accept the network form.
+- CI and the Docker image builds run sbt through `scripts/ci/sbt-retry.sh`: Tier 1, Tier 2, the integration gate,
+  assembly and dist, EEST, the nightlies, the release build and the image builds' `sbt update` and build steps. A failed
+  download (Maven Central rate limiting) is retried; a compile or test failure is not. The wrapper now also recognises
+  sbt's `Missing <org>:<module>:<version>:<config>` failure, which is how a failed fetch of the Scala compiler bridge
+  shows up (B-990).
+- **Probe and dependency-review tooling fixes (B-991).**
+  - The Engine API fuzzer counts a head that did not advance as a `hang`, so its report fails as its exit status does.
+  - The discovery probe's zeroed-signature case recomputes the hash after zeroing.
+  - The accepted-advisory check rejects an inline `allow-ghsas` list, which has no line for each entry's reason and
+    expiry.
+  - Spec 037's quickstart (Q6 to Q8) runs the probes with the arguments they take.
+- **CI resolves dependencies from Google's Maven Central mirror first (B-993).** On GitHub Actions the build, the
+  meta-build and the sbt launcher try `maven-central.storage-download.googleapis.com` before `repo1.maven.org`, so a
+  rate-limited runner (HTTP 429) no longer fails a job; the mirror's cache directory is linked to repo1's, so the
+  restored dependency cache still serves both. Developer builds resolve as before.
+- **A transaction over the block's remaining gas is reported as such (B-994).** When a transaction also failed the
+  fee, blob or balance check, fukuii reported that error first; it now checks the block's gas allowance first, as
+  EELS `check_transaction` does, so the execution-spec tests' `GAS_ALLOWANCE_EXCEEDED` matches. The block was
+  rejected either way: only the reason reported changes.
+- The nightly devp2p probe cells run again. Since the probe build moved to `sbt-retry.sh` (B-982), the step read the
+  classpath from the last line of sbt's output, which is a bare terminal escape, so every devp2p cell failed before
+  probing. The step now takes the last line that starts with `/` after removing terminal escapes (B-996).
+- **JSON-RPC over HTTP: three answers follow go-ethereum (B-997).**
+  - `admin_removePeer` checks its enode URL as `admin_addPeer` does (scheme, node id, host, port); a URL that is not an
+    enode is answered `false` and logged at WARN with its text bounded and stripped of control characters, no longer at
+    ERROR. The other admin enode log lines carry the same bounded text.
+  - A request body over the HTTP entity limit is answered 413 with the plain text `content length too large`; any other
+    unreadable body is still answered 200 with the -32700 error and a null id.
+  - A batch has a deadline, `network.rpc.http.batch-timeout` (default 19 s, under Pekko's 20 s `request-timeout`). When
+    it passes, the call in flight is cancelled and it and every call not yet run are answered -32002 `request timed
+    out` with their ids; answers already computed are kept, in order, and notifications are still not answered.
+- **Malformed JSON-RPC params always get an answer (B-998).** A request whose params a method's decoder cannot parse
+  now gets Invalid params (-32602) with the request's id, over HTTP and WebSocket alike. `txpool_contentFrom` checks
+  its address argument.
+- **Raw-transaction lookups and `rpc_modules` always carry `result` and `id` (B-999).** `eth_getRawTransactionByHash`,
+  `eth_getRawTransactionByBlockHashAndIndex`, `eth_getRawTransactionByBlockNumberAndIndex` and
+  `debug_getRawTransaction` answer `"0x"` for a transaction that is not found, as geth and core-geth do, instead of a
+  response with no `result`. `rpc_modules` answers `id: null` to a request whose id is null.
+- **JSON-RPC follows JSON-RPC 2.0 and go-ethereum on the request envelope (B-1000).** Over HTTP, WebSocket and IPC:
+  - a notification (a request with no `id`) is run and not answered; `id: null` is a call, answered with `id: null`;
+  - a request that does not name `"jsonrpc": "2.0"`, or names no method, is answered -32600 Invalid Request, and every
+    answer carries `"jsonrpc": "2.0"`;
+  - params that are neither an array nor null are answered -32602;
+  - a body that is not JSON (a lone `{`, a trailing comma, an empty array element) is answered -32700 with `id: null`;
+    over IPC the connection stays open.
+
+  Over HTTP, an empty batch is answered with one -32600 error, and a batch of notifications only with an empty body.
+  `debug_getRawBlock`, `debug_getRawHeader` and `debug_getRawReceipts` answer `block #N not found` (-32000) for a block
+  that is not held, where they answered null.
+- The nightly scapegoat job finds the reports of the bytes, crypto and rlp modules in their new place under `modules/`
+  (B-1004).
+- A peer that sends an RLPx frame or auth packet the node cannot read is dropped with a debug log, as geth does; it
+  was logged at ERROR. A frame's type is read only after its MAC has matched (B-1005).
+- The devp2p probe judges the node's heap by the same rule as the RPC fuzzer (1.5x the warm baseline, or 64 MB above
+  it), so ordinary cache growth on a small probe-node heap is no longer reported as a leak (B-1027).
+- **Engine API: newHeads and logs for a head newPayload indexed** (B-1043). On the hash state layout a forkchoiceUpdated to a head that extends the chain told `eth_subscribe newHeads` and `logs` nothing, because newPayload had already written the block into the number index. A fork choice now tells of every block above the old best block that it makes canonical, lowest first, with the head last (at most 8192 blocks, with a warning for the rest).
+- **TUI: one mascot during a fork event** (B-1045, B-1047). The idle mascot beside the logs is hidden while the fork-event card is up, so a wide screen no longer shows it next to the card's own mascot and the fork's emblem.
+- **A transaction with a deep chain of nested calls no longer stops the node.** The EVM runs each nested call as a
+  nested JVM call, and a transaction may nest 1,024 of them. On the launcher's 1 MiB thread stacks, ETC mainnet block
+  1,431,916 overflowed the stack of the import thread; Cats Effect then shut its runtimes down and the node stayed up
+  with import and RPC stopped. The EVM now runs on threads made with a 16 MiB stack (`-Dfukuii.evm.thread-stack-size`,
+  at least 8 MiB; a value it cannot use stops startup with a message), for block import, block building, the Engine API
+  and every RPC that executes; the stack was sized from a measurement of the six kinds of frame 1,025 deep, about six
+  times the largest. Gas, results and the depth limit are unchanged. If a fiber does meet a fatal error, the node now
+  logs it at ERROR and exits with status 1, so that systemd or Docker restarts it.
+- `eth_subscribe` `logs` now sends the logs of the blocks a reorganisation drops with `removed: true`, oldest dropped block first, before the logs of the new canonical blocks, as go-ethereum does; ETC regular sync and the Engine API fork choice (hash and unified state layouts) publish the dropped blocks (B-1060, B-1067).
+- **Engine API: a block committed during a fork choice is no longer reported twice** (B-1061). On the unified state layout, a fork choice listed the blocks it would make canonical before it took the state lock. A block the p2p import committed in that gap was sent to `eth_subscribe newHeads` and `logs` by its importer and again by the fork choice. The fork choice now reports the blocks its move actually applied, so a fork choice to the block already held reports nothing.
+- **Chain weights of blocks a head move re-applies** (B-1066). On the unified state layout, a fork choice or a state recovery worked out which block weights to recompute before it took the state lock. If another writer moved the head down in that gap, the move re-applied blocks that were not on that list, and those blocks kept their old weights. The weights are now also recomputed for every block the move actually applied.
+- **`eth_subscribe logs`: removed logs when the head moves back** (B-1068). When the head moved back to an ancestor and no new block became canonical, `logs` subscribers were not sent the removed logs of the dropped blocks. This happens in a fork choice on the hash state layout, or when a failed reorganisation is moved back on the import path. They are now sent with `removed: true`, and `newHeads` announces the head the chain was left on, as go-ethereum's `SetCanonical` does. That head's own logs are not sent a second time.
+- **`eth_subscribe`: blocks a state recovery puts on the chain** (B-1070). On the unified state layout, a recovery's adoption or catch-up after a fork choice put blocks on the chain without telling `newHeads` or `logs` subscribers. Its move back after an invalid block took blocks off the chain without telling them either. These blocks are now reported the same way as the fork choice's and the import's: each committed block as the new head, a head move's blocks with the head last, and the dropped blocks' logs as removed. Before, a later reorganisation could send `removed: true` logs for logs that were never sent.
+- **The Launchpad PPA and Chocolatey workflows package a release with its own tag's packaging.** Followed
+  automatically after the Release workflow, they checked out the default branch, which lags a release cut from staging
+  before its promotion: 0.15.8's `debian/rules` came from a `main` that still copied `kanela-agent/`, which B-967 had
+  removed from the tarball, and all three Ubuntu builds failed. A hand-dispatched run still uses the dispatched ref.
+
 ## [0.15.0] - 2026-12-15
 
 ### Security

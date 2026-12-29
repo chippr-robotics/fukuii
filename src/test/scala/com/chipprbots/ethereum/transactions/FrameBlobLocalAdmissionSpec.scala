@@ -181,7 +181,7 @@ class FrameBlobLocalAdmissionSpec extends AnyFlatSpec with Matchers with BeforeA
     val mordorHead = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(10_000_000))
     val onMordor = frameTx(hashes, mordor.chainId.value)
     admit(onMordor, Some(good), head = mordorHead, cfg = mordor) shouldBe
-      Left(Rejection.TypeNotSupported(6, "ETC Fork 2"))
+      Left(Rejection.TypeNotSupported(6, "Stinger"))
     // the gate the pool asks as well
     TxAdmission.blobFramesTaken(true, bogotaHead.unixTimestamp)(using bogota) shouldBe true
     TxAdmission.blobFramesTaken(false, bogotaHead.unixTimestamp)(using bogota) shouldBe false

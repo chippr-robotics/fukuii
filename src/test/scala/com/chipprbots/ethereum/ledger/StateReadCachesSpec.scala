@@ -11,13 +11,14 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.common.SimpleMap
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.CachingMptStorage
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.mpt.MptNode
@@ -115,28 +116,18 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
 
   // ---- decoded node cache --------------------------------------------------------------------------------------
 
-  private val history = 4
   private val keyCount = 120
   private def key(i: Int): ByteString = kec256(ByteString(s"k$i"))
-  private def value(tag: String, i: Int): ByteString = ByteString(s"$tag-$i")
+  private def value(i: Int): ByteString = ByteString(s"g-$i")
 
   class Chain:
     val dataSource: EphemDataSource = EphemDataSource()
-    val stateStorage = new ReferenceCountedStateStorage(
-      new NodeStorage(dataSource),
-      history,
-      8L * 1024 * 1024,
-      nodesMayBeDeleted = () => true
-    )
-    def cachedStorage(bn: Int): MptStorage =
-      stateStorage.getBackingStorage(bn).asInstanceOf[SerializingMptStorage].cachedForExecution
+    val storage = new SerializingMptStorage(new ArchiveNodeStorage(new NodeStorage(dataSource)))
+    val caching = new CachingMptStorage(storage, DecodedNodeCache.withOwnBudget(8L * 1024 * 1024, strongValues = true))
 
-    def execute(bn: Int, parentRoot: Option[ByteString], touched: Seq[Int], tag: String): ByteString =
-      val storage = stateStorage.getBackingStorage(bn)
-      val start = parentRoot.fold(MerklePatriciaTrie[ByteString, ByteString](storage))(r =>
-        MerklePatriciaTrie[ByteString, ByteString](r.toArray, storage)
-      )
-      ByteString(touched.foldLeft(start)((t, i) => t.put(key(i), value(tag, i))).getRootHash)
+    def writeAll(): ByteString =
+      val empty = MerklePatriciaTrie[ByteString, ByteString](storage)
+      ByteString((0 until keyCount).foldLeft(empty)((t, i) => t.put(key(i), value(i))).getRootHash)
 
     def readAll(root: ByteString, storage: MptStorage): Unit =
       val trie = MerklePatriciaTrie[ByteString, ByteString](root.toArray, storage)
@@ -146,10 +137,10 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     StateTest
   ) in new Chain:
-    val root: ByteString = execute(0, None, 0 until keyCount, "g")
+    val root: ByteString = writeAll()
     val reads = new AtomicInteger
     val counting: MptStorage = new MptStorage:
-      private val real = stateStorage.getBackingStorage(0)
+      private val real = storage
       override def get(nodeId: Array[Byte]): MptNode =
         reads.incrementAndGet(); real.get(nodeId)
       override def updateNodesInStorage(newRoot: Option[MptNode], toRemove: Seq[MptNode]): Option[MptNode] =
@@ -167,37 +158,17 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     a[MissingNodeException] should be thrownBy cached.get(absent.toArray)
     a[MissingNodeException] should be thrownBy cached.get(absent.toArray) // not remembered as anything
 
-  it should "not outlive pruning: a node pruned from the database is a missing node, cache or not" taggedAs (
+  it should "be reached only through the storage it is in front of: the plain storage reads what is on disk" taggedAs (
     UnitTest,
     StateTest
   ) in new Chain:
-    var roots: Map[Int, ByteString] = Map(0 -> execute(0, None, 0 until keyCount, "g"))
-    // Populate the cache with every node of block 1's state while it is still whole.
-    roots += 1 -> execute(1, Some(roots(0)), (0 until 60).toSeq, "c")
-    stateStorage.onBlockSave(1, 0)(() => ())
-    readAll(roots(1), cachedStorage(1))
-    (2 to 14).foreach { bn =>
-      roots += bn -> execute(bn, Some(roots(bn - 1)), (0 until 60).map(j => (bn * 13 + j * 7) % keyCount), s"c$bn")
-      stateStorage.onBlockSave(bn, bn - 1)(() => ())
-    }
-    // Precondition: with the history window long gone, block 1's replaced nodes are really pruned from the database.
-    a[MissingNodeException] should be thrownBy readAll(roots(1), stateStorage.getReadOnlyStorage)
-    // The execution cache must say the same, not resurrect the nodes it decoded earlier.
-    a[MissingNodeException] should be thrownBy readAll(roots(1), cachedStorage(15))
-    // And the live head is unaffected, through the cache as well.
-    noException should be thrownBy readAll(roots(14), cachedStorage(15))
-
-  it should "be reached only through cachedForExecution: the plain storage reads what is on disk" taggedAs (
-    UnitTest,
-    StateTest
-  ) in new Chain:
-    val root: ByteString = execute(0, None, 0 until keyCount, "g")
-    readAll(root, cachedStorage(0)) // fills the cache
+    val root: ByteString = writeAll()
+    readAll(root, caching) // fills the cache
     // Remove a node from the database behind the cache's back (a stand-in for anything that deletes nodes).
     val victim: ByteBuffer = dataSource.storage.keys.find(k => k.array().endsWith(root.toArray)).get
     dataSource.storage = dataSource.storage - victim
     // The plain handle (what healing and presence checks use) sees the hole exactly as before...
-    a[MissingNodeException] should be thrownBy readAll(root, stateStorage.getBackingStorage(0))
+    a[MissingNodeException] should be thrownBy readAll(root, storage)
 
   // ---- code cache ------------------------------------------------------------------------------------------------
 
@@ -235,12 +206,7 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
   ) in {
     def world() = InMemoryWorldStateProxy(
       new EvmCodeStorage(EphemDataSource()),
-      new ReferenceCountedStateStorage(
-        new NodeStorage(EphemDataSource()),
-        history,
-        1024L * 1024,
-        nodesMayBeDeleted = () => true
-      ).getBackingStorage(0),
+      StateStorage.getReadOnlyStorage(EphemDataSource()),
       (_: BigInt) => None,
       com.chipprbots.ethereum.domain.UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -267,7 +233,7 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     val heap = Runtime.getRuntime.maxMemory
     com.chipprbots.ethereum.utils.StateReadCacheConfig.codeCacheBytes should be <= (heap * 0.05).toLong
     com.chipprbots.ethereum.utils.StateReadCacheConfig.codeSizeCacheBytes should be <= (heap * 0.02).toLong
-    com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes should be <= (heap * 0.04).toLong
+    com.chipprbots.ethereum.utils.StateReadCacheConfig.prefetchedNodeBytes should be <= (heap * 0.04).toLong
     com.chipprbots.ethereum.utils.StateReadCacheConfig.jumpDestCacheBytes should be <= (heap * 0.01).toLong
     com.chipprbots.ethereum.utils.StateReadCacheConfig.jumpDestBlockMemoBytes should be <= (heap * 0.02).toLong
     com.chipprbots.ethereum.utils.StateReadCacheConfig.worldReadMemoEntries.toLong should be <= heap / 32768
@@ -314,7 +280,7 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     Seq(
       "code-cache-bytes",
       "code-size-cache-bytes",
-      "decoded-node-cache-bytes",
+      "prefetched-node-bytes",
       "jumpdest-cache-bytes",
       "jumpdest-block-memo-bytes"
     ).foreach(k => withClue(k)(sec.hasPath(k) shouldBe false))
@@ -364,7 +330,6 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
   "StateReadCacheConfig" should "keep soft references for unset sizes (the default)" taggedAs (UnitTest, StateTest) in {
     com.chipprbots.ethereum.utils.StateReadCacheConfig.codeCacheStrong shouldBe false
     com.chipprbots.ethereum.utils.StateReadCacheConfig.codeSizeCacheStrong shouldBe false
-    com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheStrong shouldBe false
   }
 
   private def resolve(conf: String, heap: Long) =
@@ -379,21 +344,42 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     r("code-cache-bytes") shouldBe com.chipprbots.ethereum.utils.StateReadCacheConfig.Sizing(1000000L, true)
     r("jumpdest-cache-bytes").explicit shouldBe true
     r("jumpdest-cache-bytes").bytes shouldBe 0L
-    Seq("code-size-cache-bytes", "decoded-node-cache-bytes", "jumpdest-block-memo-bytes").foreach { k =>
+    Seq("code-size-cache-bytes", "prefetched-node-bytes", "jumpdest-block-memo-bytes").foreach { k =>
       withClue(k)(r(k).explicit shouldBe false)
     }
     com.chipprbots.ethereum.utils.StateReadCacheConfig.isExplicit(None, "code-cache-bytes") shouldBe false
   }
 
+  // 1.0.0 (spec 018 C8b part 5): decoded-node-cache-bytes became prefetched-node-bytes
+  it should "use a value set under the old name of the prefetch key, unless the new one is set" taggedAs (
+    UnitTest,
+    StateTest
+  ) in {
+    import com.chipprbots.ethereum.utils.StateReadCacheConfig.Sizing
+    val heap = 8L << 30
+    val key = "prefetched-node-bytes"
+    resolve("decoded-node-cache-bytes = 268435456", heap)(key) shouldBe Sizing(268435456L, true)
+    resolve("prefetched-node-bytes = 1000000", heap)(key) shouldBe Sizing(1000000L, true)
+    resolve("decoded-node-cache-bytes = 268435456\nprefetched-node-bytes = 1000000", heap)(key) shouldBe
+      Sizing(1000000L, true)
+    resolve("", heap)(key) shouldBe Sizing(96L << 20, false)
+  }
+
+  it should "fail on a bad value under the old name as under the new one" taggedAs (UnitTest, StateTest) in {
+    def failure(key: String): Throwable =
+      the[com.typesafe.config.ConfigException.WrongType] thrownBy resolve(s"$key = lots", 8L << 30)
+    failure("decoded-node-cache-bytes").getMessage shouldBe failure("prefetched-node-bytes").getMessage
+  }
+
   it should "not scale the soak sizes (about 35% of an 8 GiB heap)" taggedAs (UnitTest, StateTest) in {
     val heap = 8L << 30
     val r = resolve(
-      "code-cache-bytes = 2415919104\njumpdest-cache-bytes = 314572800\ndecoded-node-cache-bytes = 268435456",
+      "code-cache-bytes = 2415919104\njumpdest-cache-bytes = 314572800\nprefetched-node-bytes = 268435456",
       heap
     )
     r("code-cache-bytes").bytes shouldBe 2415919104L
     r("jumpdest-cache-bytes").bytes shouldBe 314572800L
-    r("decoded-node-cache-bytes").bytes shouldBe 268435456L
+    r("prefetched-node-bytes").bytes shouldBe 268435456L
   }
 
   it should "scale explicit sizes down proportionally when they total more than 60% of the heap" taggedAs (
@@ -402,12 +388,12 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
   ) in {
     val heap = 10L << 30
     // each under the 50% per-cache ceiling, total 90% of the heap
-    val r = resolve(s"code-cache-bytes = ${heap * 4 / 10}\ndecoded-node-cache-bytes = ${heap * 5 / 10}", heap)
+    val r = resolve(s"code-cache-bytes = ${heap * 4 / 10}\nprefetched-node-bytes = ${heap * 5 / 10}", heap)
     val limit = (heap * 0.6).toLong
-    val total = r("code-cache-bytes").bytes + r("decoded-node-cache-bytes").bytes
+    val total = r("code-cache-bytes").bytes + r("prefetched-node-bytes").bytes
     total should be <= limit
     total should be >= limit - 2 // proportional, nothing wasted
-    r("code-cache-bytes").bytes.toDouble / r("decoded-node-cache-bytes").bytes shouldBe (0.8 +- 0.001)
+    r("code-cache-bytes").bytes.toDouble / r("prefetched-node-bytes").bytes shouldBe (0.8 +- 0.001)
     // an unset cache is not scaled, still its default capped by its fraction
     r("code-size-cache-bytes").bytes shouldBe math.min(64L << 20, (heap * 0.02).toLong)
   }

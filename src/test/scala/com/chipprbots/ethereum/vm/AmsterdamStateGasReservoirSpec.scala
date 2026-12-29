@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxyStorage
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -105,7 +106,7 @@ class AmsterdamStateGasReservoirSpec extends AnyFlatSpec with Matchers with Amst
       // reservoir it was built with; overriding one without the other would leave the frame with a
       // baseline of 0 and make every rollback assertion below measure the wrong thing.
       .copy(stateGasReservoir = reservoir, startGas = gas, stateGasBaselineOverride = Some(reservoir))
-    ProgramState(new VMImpl, ctx, ExecEnv(ctx, EmitCode, Emit)).copy(gas = gas)
+    ProgramState(new VMImpl, ctx, ExecEnv(ctx, EmitCode, Emit)).copy(gas = ProgramState.frameGas(gas))
 
   "a state charge" should "draw from the reservoir first and leave gas_left untouched" taggedAs (VMTest) in {
     val charged = frame(reservoir = 100000, gas = 50000).chargeStateGas(97920)
@@ -169,6 +170,29 @@ class AmsterdamStateGasReservoirSpec extends AnyFlatSpec with Matchers with Amst
     restored.stateGasReservoir shouldBe BigInt(20000)
   }
 
+  /** The caller after a call that cost nothing, whose child came back with these counters and no gas. */
+  private def merge(
+      parent: ProgramState[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage],
+      reservoir: BigInt,
+      evmStateGasUsed: BigInt,
+      stateGasFromGasLeft: BigInt
+  ): ProgramState[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage] =
+    val child = parent.copy(
+      stateGasReservoir = reservoir,
+      evmStateGasUsed = evmStateGasUsed,
+      stateGasFromGasLeft = stateGasFromGasLeft
+    )
+    parent.afterSuccessfulChild(
+      child.toResult,
+      cost = 0,
+      handedBack = 0,
+      returnData = ByteString.empty,
+      accessed = parent.ownAddress,
+      logs = Nil,
+      internalTxs = Nil,
+      recordedCost = 0
+    )
+
   "the successful-child merge" should "move state gas back to gas_left up to the outstanding draw" taggedAs (
     VMTest
   ) in {
@@ -176,11 +200,7 @@ class AmsterdamStateGasReservoirSpec extends AnyFlatSpec with Matchers with Amst
     // The merge must return 30,000 of that to gas_left — otherwise it is stranded as reservoir the
     // frame can never spend on execution, and the sender is over-charged at settlement.
     val parent = frame(reservoir = 0, gas = 40000).copy(stateGasFromGasLeft = 30000, evmStateGasUsed = 30000)
-    val merged = parent.mergeSuccessfulChildStateGas(
-      childReservoir = 50000,
-      childEvmStateGasUsed = 30000,
-      childStateGasFromGasLeft = 0
-    )
+    val merged = merge(parent, reservoir = 50000, evmStateGasUsed = 30000, stateGasFromGasLeft = 0)
 
     merged.gas shouldBe BigInt(70000)
     merged.stateGasReservoir shouldBe BigInt(20000)
@@ -190,11 +210,7 @@ class AmsterdamStateGasReservoirSpec extends AnyFlatSpec with Matchers with Amst
 
   it should "add the child's own outstanding draw to the parent's before moving anything" taggedAs (VMTest) in {
     val parent = frame(reservoir = 0, gas = 40000).copy(stateGasFromGasLeft = 10000, evmStateGasUsed = 10000)
-    val merged = parent.mergeSuccessfulChildStateGas(
-      childReservoir = 5000,
-      childEvmStateGasUsed = 25000,
-      childStateGasFromGasLeft = 15000
-    )
+    val merged = merge(parent, reservoir = 5000, evmStateGasUsed = 25000, stateGasFromGasLeft = 15000)
 
     // outstanding = 10,000 + 15,000 = 25,000; reservoir 5,000; so d = 5,000.
     merged.gas shouldBe BigInt(45000)

@@ -180,28 +180,7 @@ class SNAPCoordinatorGoneSpec
     f.factories.accountSpawns.get() shouldBe 1
   }
 
-  // forge: `doneMarkersHold` and `canHold` are pinned pure (`InvariantMarkerSpec`); this is that the controller feeds them
-  // what its state storage is.
-  "A controller on the node cache (pruning.mode = inmemory)" should "record no done markers and take CannotHold" taggedAs UnitTest in {
-    val f = fixture()
-    val cached = com.chipprbots.ethereum.db.storage.StateStorage
-      .createTestStateStorage(
-        com.chipprbots.ethereum.db.dataSource.EphemDataSource(),
-        com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning(64)
-      )
-      ._1
-    cached shouldBe a[com.chipprbots.ethereum.db.storage.CachedReferenceCountedStateStorage]
-    f.storeGenesis()
-    f.storeHeaderAt(SnapControllerFixture.Pivot, SnapControllerFixture.Root)
-    f.seedStorageResume(SnapControllerFixture.Pivot, SnapControllerFixture.Root)
-    val snap = f.spawnController(SNAPSyncConfig(deferredMerkleization = false), stateStorage = Some(cached))
-    snap ! Start
-    f.expectSpawn[ChildSpawn.StorageRange].recordStorageDone shouldBe false
-    f.awaitProcessed(snap)
-    withClue("the marker found here is removed: ")(f.appStateStorage.hasSnapHealInvariant() shouldBe false)
-  }
-
-  "A controller on any other state storage" should "record done markers and keep the marker: the control" taggedAs UnitTest in {
+  "A controller" should "record done markers and keep the marker" taggedAs UnitTest in {
     val f = fixture()
     val snap = f.enterStorageResume()
     f.appStateStorage.hasSnapHealInvariant() shouldBe true

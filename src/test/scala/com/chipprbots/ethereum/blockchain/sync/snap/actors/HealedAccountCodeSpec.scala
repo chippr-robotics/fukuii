@@ -51,7 +51,7 @@ class HealedAccountCodeSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
       stateRoot = rootHash,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher),

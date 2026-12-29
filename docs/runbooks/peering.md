@@ -626,6 +626,19 @@ fukuii.network {
 }
 ```
 
+### Source NAT and UDP Proxies
+
+Discovery tells peers apart by the source address of their packets. A router that replaces that address (source NAT),
+or a UDP proxy such as Docker's userland proxy, makes every peer look like one on the local network. Then:
+
+- the limit of nodes for each network does not apply, as nodes on the local network are exempt from it, so one network
+  can fill the node table;
+- all discv5 peers share the limits meant for one network;
+- no discv5 peer is passed on to others, as its record names another address than the one its packets come from.
+
+Forward the discovery port so that the source address is kept, or run the node on the host's network. This matters most
+for a bootnode.
+
 ## Best Practices
 
 ### For Home/Personal Nodes

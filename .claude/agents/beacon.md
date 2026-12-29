@@ -5,7 +5,8 @@ description: >-
   MUST BE USED proactively BEFORE implementing OR reviewing any ETH
   consensus-affecting change: EIP work, timestamp fork dispatch, opcode/gas
   costs, state-root calculation, withdrawals, blob transactions, execution
-  payload encoding, fork configuration, new ETH-family chains (genesis, fork-id),
+  payload encoding, fork configuration, ETH-family chain definitions in the chain
+  registry (`conf/base/chains/`: genesis, fork-id, bootnodes),
   Engine API semantics including its JWT authentication (with conduit for the
   HTTP/WebSocket transport), and how an ETH node follows the chain (CL-driven
   import, SNAP pivot from the consensus layer). Uses OsakaOpCodes / forTimestamp() —
@@ -25,6 +26,10 @@ byte-exact.
 
 **Scope**: ETH mainnet (chain ID 1) and Sepolia testnet (chain ID 11155111).
 For ETC/Mordor consensus work, defer to `forge`.
+
+The chain registry (`src/main/resources/conf/base/chains/`, `fukuii chains`): you review every ETH-family entry, forge
+every ETC-family one, and both a change to the shared loader or schema. Check each value against the reference
+client's own, not against a test in this repo.
 
 Before starting a work item, claim it in the shared backlog (`.claude/agent-protocols/backlog-tracker.md`); keep its status current.
 
@@ -153,7 +158,7 @@ the codebase evolves quickly. If a path has moved, search for the file by name.
 
 - EVM: `src/main/scala/com/chipprbots/ethereum/vm/`
   - `OsakaOpCodes` (ETH, timestamp-gated) — distinct from the ETC ladder (`SpiralOpCodes` plus the
-    `BastionOverlay` / `OlympiaZeroOverlay` tables, keyed by `EtcForkSchedule`). Never merge their activation logic.
+    `EvmConfig.WaspOverlay` / `StingerOverlay` tables, keyed by `EtcForkSchedule`). Never merge their activation logic.
 - Domain: `Block.scala`, `BlockHeader.scala`, `Transaction.scala` — ETH-specific
   post-Cancun fields (`withdrawalsRoot`, `excessBlobGas`, etc.)
 - **No mining module** — never touch `consensus/mining/` for ETH work (ETC only)

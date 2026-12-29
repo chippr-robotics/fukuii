@@ -82,7 +82,8 @@ class StateFaultInjectCliSpec extends AnyFlatSpec with Matchers with OptionValue
     try
       PathStateTestKit.seed(ds, hashed, anchor)
       val app = new AppStateStorage(ds)
-      if layout then app.put(StateLayout.Key, StateLayout.PathLive1).commit()
+      if layout then
+        app.put(StateLayout.Key, StateLayout.PathLive2).and(app.markDatadirCreated(countsExact = false)).commit()
       if snapDone then
         app.putSnapSyncPivotBlock(5).commit()
         app.snapSyncDone().commit()

@@ -50,7 +50,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
       else if config.isShanghaiTimestamp(ts) then HefPostShanghai(7, emptyRoot)
       else HefEmpty // ETC before Olympia
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -58,7 +58,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
           // the request contracts a real chain has: every Prague or later block calls them, a gap block too (B-163)
           stateRoot = TrieRoot(
             RequestContractStubs
-              .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+              .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
           ),
           gasLimit = GasAmount(30_000_000),
           gasUsed = GasAmount.Zero,
@@ -66,10 +66,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
           extraFields = baseExtraFields
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     private lazy val service = new EthSimulateService(
@@ -292,7 +289,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
       .copy(
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
-        etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(zero)))
+        etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(zero)))
       )
       .withUpdatedForkBlocks(
         _.copy(

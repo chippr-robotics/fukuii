@@ -322,7 +322,7 @@ Pre-configured as a bootnode for peer discovery and network health.
 - High peer capacity (500+ concurrent peers)
 - Minimal resource footprint (2-4GB RAM, ~5GB disk)
 - No RPC endpoints (reduced attack surface)
-- In-memory pruning for minimal disk usage
+- Basic pruning, and no chain data to keep
 - Exposes only P2P ports (30303/udp, 30303/tcp)
 
 **Purpose:**

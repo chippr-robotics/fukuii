@@ -160,11 +160,11 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
         )
         .saveCode(address, code)
 
-    /** The parent block's state, persisted to the node storage that block execution and the replays both read. */
+    /** The parent block's state: block execution takes it as it is, and the replays read it from the node. */
     val parent: InMemoryWorldStateProxy =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -192,6 +192,7 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     /** The parent block's header: a replay takes the parent's state by its header. */
     lazy val parentHeader: BlockHeader =
       header.copy(number = BlockNumber(header.number.value - 1), stateRoot = TrieRoot(parent.stateRootHash))
+    holdState(Block(parentHeader, BlockBody.empty))
 
     def withSenders(stxs: Seq[SignedTransaction]): Seq[SignedTransactionWithSender] =
       stxs.map(SignedTransactionWithSender(_, senderAddress))
@@ -246,10 +247,10 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
         ledger.replayTransaction(stx, header, world, tracer = None).worldState
       }
       .tail
-      .map(_.stateRootHash)
-    roots shouldBe (1 to txs.size).map(n => executed(header, txs.take(n)).worldState.stateRootHash)
+      .map(_.rootOnceSaved)
+    roots shouldBe (1 to txs.size).map(n => executed(header, txs.take(n)).worldState.rootOnceSaved)
     // advanceWorldToTx past the last transaction lands on the same root.
-    ledger.advanceWorldToTx(header, stxs, stxs.size, parentHeader).stateRootHash shouldBe roots.last
+    ledger.advanceWorldToTx(header, stxs, stxs.size, parentHeader).rootOnceSaved shouldBe roots.last
 
   it should "run the EIP-4788 and EIP-2935 preamble before the first transaction" taggedAs (UnitTest, StateTest) in
     (new Chain(amsterdamConfig):
@@ -290,7 +291,7 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     prestate.getResult \ emitKey \ "storage" \ ("0x" + "0" * 64) shouldBe JString("0x" + "0" * 63 + "8")
 
     val second: TxResult = ledger.replayTransaction(stxs(3), header, before, tracer = None)
-    (second.gasUsed, second.worldState.stateRootHash) shouldBe (first.gasUsed, first.worldState.stateRootHash)
+    (second.gasUsed, second.worldState.rootOnceSaved) shouldBe (first.gasUsed, first.worldState.rootOnceSaved)
 
   it should "report the floor, which the bare VM left out" taggedAs (UnitTest, StateTest) in new Chain(amsterdamConfig):
     val stxs: Seq[SignedTransactionWithSender] = withSenders(txs)
@@ -302,8 +303,8 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
 
   /** The same result, field by field: gas, logs, return data, error, and the world's state root. */
   private def sameResult(a: TxResult, b: TxResult) =
-    (a.gasUsed, a.logs, a.vmReturnData, a.vmError, a.worldState.stateRootHash) shouldBe
-      (b.gasUsed, b.logs, b.vmReturnData, b.vmError, b.worldState.stateRootHash)
+    (a.gasUsed, a.logs, a.vmReturnData, a.vmError, a.worldState.rootOnceSaved) shouldBe
+      (b.gasUsed, b.logs, b.vmReturnData, b.vmError, b.worldState.rootOnceSaved)
 
   "Replaying a block before Amsterdam" should "replay each transaction on the bare VM, exactly as before" taggedAs (
     UnitTest,

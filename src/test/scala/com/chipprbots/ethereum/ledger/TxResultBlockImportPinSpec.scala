@@ -119,7 +119,7 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
     s"""receipts: ${receipts.mkString(" ")}
        |gasUsed: ${result.gasUsed} execution: ${result.executionGasUsed} state: ${result.stateGasUsed}
        |receiptsRoot: ${receiptsRoot(result.receipts)}
-       |stateRoot: ${Hex.toHexString(result.worldState.stateRootHash.toArray)}""".stripMargin
+       |stateRoot: ${Hex.toHexString(result.worldState.rootOnceSaved.toArray)}""".stripMargin
 
   private def run(header: BlockHeader, config: BlockchainConfig): String =
     render(executeBlock(transactions(config), header, world, config))
@@ -180,7 +180,7 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
+          wasp = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(

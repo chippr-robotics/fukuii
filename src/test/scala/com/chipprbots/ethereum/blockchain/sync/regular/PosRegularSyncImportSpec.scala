@@ -22,6 +22,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
+import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
@@ -31,8 +32,9 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
+import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
@@ -40,9 +42,11 @@ import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.BlockData
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecutionError
+import com.chipprbots.ethereum.ledger.BlockExecutionError.ValidationAfterExecError
 import com.chipprbots.ethereum.ledger.BlockExecutionError.ValidationBeforeExecError
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.BranchResolution
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerActor
@@ -123,6 +127,52 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.map(_.number.value)
     stop()
 
+  // B-1243: a payload's block is left for the fork choice when a peer sends it too
+  it should "leave a held block to the fork choice, and import the next batch once the fork choice made it the head" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new ImporterFixture():
+    clHead = Some(head.hash.value)
+    holdPayload(ahead.head)
+    start()
+    requestPick()
+    servePick(ahead.take(1))
+    val next: PickBlocks = fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    executedNumbers shouldBe empty
+    blockchainReader.getBestBlockNumber shouldBe head.number.value
+
+    commitExecuted(ahead.head, blockchainReader.getChainWeightByHash(head.hash).get.increase(ahead.head.header))
+    clHead = Some(ahead.head.hash.value)
+    next.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.slice(1, 3)))
+    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    blockchainReader.getBestBlockNumber shouldBe head.number.value + 3
+    stop()
+
+  it should "fetch a held block again with the batch on it, not 64 blocks back, when the fork choice does not come" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new ImporterFixture():
+    clHead = Some(head.hash.value)
+    holdPayload(ahead.head)
+    start()
+    requestPick()
+    servePick(ahead.take(1))
+    servePick(ahead.slice(1, 3))
+
+    val rewind: BlockFetcher.InvalidateBlocksFrom =
+      fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout)
+    rewind.fromBlock shouldBe head.number.value + 1
+    rewind.toBlacklist shouldBe None
+    val both: BlockFetcher.StrictPickBlocks = fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout)
+    both.from shouldBe head.number.value + 1
+    both.atLEastWith shouldBe head.number.value + 2 // never the held block alone: it would be left again
+    both.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.take(3)))
+    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    blockchainReader.getBestBlockNumber shouldBe head.number.value + 3
+    stop()
+
   it should "not resolve a batch that arrives while the previous import is still executing (#1432)" taggedAs (
     UnitTest,
     SyncTest,
@@ -188,6 +238,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     blockchainReader.getBestBlock.map(_.hash) shouldBe Some(side.last.hash)
     stop()
 
+  // The importer answers the resolver by resolving the branch from lca + 1 (B-300), so the pick is of that branch.
   it should "pick again after a fork recovery raised mid-import while a batch was deferred" taggedAs (
     UnitTest,
     SyncTest,
@@ -211,14 +262,14 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     // resolvingFork. Only once that ImportDone has been sent does the resolver answer.
     awaitImportDoneSent(finished)
     importer ! BlockImporter.BranchResolverMsg(
-      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)()
+      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)
     )
     fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout).fromBlock shouldBe lca + 1
 
     requestPick()
     // Unfixed: resolvingFork dropped that ImportDone, `importing` stayed true, and this pick — like every later one —
     // was ignored: regular sync wedged for good, with the deferred batch pinned.
-    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout).from shouldBe lca + 1
     stop()
 
   it should "drop, not replay, batches deferred behind an import that failed and already rewound the fetcher" taggedAs (
@@ -299,6 +350,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.take(52).map(_.number.value)
     stop()
 
+  // The importer answers the resolver by resolving the branch from lca + 1 (B-300), so the pick is of that branch.
   it should "pick again after a fork recovery raised mid-import — the stale importing flag is cleared here too" taggedAs (
     UnitTest,
     SyncTest,
@@ -315,18 +367,81 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     first.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.take(50)))
     awaitImportDoneSent(finished)
     importer ! BlockImporter.BranchResolverMsg(
-      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)()
+      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)
     )
     fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout).fromBlock shouldBe lca + 1
 
     requestPick()
     // Unfixed: ignored, `importing` still true — wedged.
-    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout).from shouldBe lca + 1
     stop()
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixture
   // ---------------------------------------------------------------------------------------------------------------
+
+  // The code of a contract the failing block calls is looked for in the state the block was executed on, its parent's
+  // (B-070): read from the hash store, which holds nothing of the chain's state, no code was ever found missing.
+  it should "fetch the code its parent's state names and this node does not hold, for a block that fails on its gas" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new CalledContractFixture():
+    start()
+    failAt(calling)
+    requestPick()
+    servePick(List(calling))
+
+    val asked: BlockFetcher.FetchStateNode = fetcher.expectMessageType[BlockFetcher.FetchStateNode](importTimeout)
+    asked.hash shouldBe kec256(code)
+    asked.isByteCode shouldBe true
+    asked.stateRoot shouldBe Some(head.header.stateRoot.value)
+    blockchainReader.getBestBlockNumber shouldBe head.number.value
+    stop()
+
+  it should "take a block that fails on its gas for invalid when the code it calls is held" taggedAs (
+    UnitTest,
+    SyncTest,
+    ConsensusTest
+  ) in new CalledContractFixture():
+    storagesInstance.storages.evmCodeStorage.put(kec256(code), code).commit()
+    start()
+    failAt(calling)
+    requestPick()
+    servePick(List(calling))
+
+    val refused: BlockFetcher.InvalidateBlocksFrom =
+      fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout)
+    refused.fromBlock shouldBe calling.number.value
+    refused.reason should include("Block has invalid gas used")
+    stop()
+
+  /** A chain whose state has one contract, of which the node holds no code, and the next block, which calls it and
+    * fails on its gas.
+    */
+  class CalledContractFixture extends ImporterFixture(postMerge = false):
+    lazy val code: ByteString = ByteString(0x60, 0x01, 0x60, 0x00, 0x55)
+    lazy val contract: Address = Address(0xc0de)
+    private lazy val stateRoot: TrieRoot = TrieRoot(
+      ByteString(
+        MerklePatriciaTrie[Address, Account](scratchState)(using
+          Address.hashedAddressEncoder,
+          Account.accountSerializer
+        ).put(contract, Account.empty().copy(codeHash = CodeHash(kec256(code)))).getRootHash
+      )
+    )
+    override protected def genesisBlock: Block =
+      BlockHelpers.genesis.copy(header = BlockHelpers.genesis.header.copy(stateRoot = stateRoot))
+    override protected def importerCodes: EvmCodeStorage = storagesInstance.storages.evmCodeStorage
+    override protected def failure: BlockExecutionError =
+      ValidationAfterExecError("Block has invalid gas used, expected 50000 but got 21000")
+
+    val calling: Block =
+      val call = Fixtures.Blocks.Block3125369.body.transactionList.head
+      val toTheContract = call.tx match
+        case legacy: LegacyTransaction => call.copy(tx = legacy.copy(receivingAddress = Some(contract)))
+        case other                     => fail(s"not a legacy transaction: $other")
+      ahead.head.copy(body = ahead.head.body.copy(transactionList = List(toTheContract)))
 
   /** Canonical 1..100 executed with weights, head N = 100, and the next 60 blocks ready to be served.
     *
@@ -355,13 +470,23 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
 
     private val adjust: Block => Block = if postMerge then amsterdamBlock else powBlock
 
-    private val genesisWeight = ChainWeight.totalDifficultyOnly(BlockHelpers.genesis.header.difficulty.value)
-    blockchainWriter.save(BlockHelpers.genesis, Nil, genesisWeight, saveAsBestBlock = true)
+    /** The block the chain starts at, with its state in [[scratchState]]; every block of the chain leaves it as it is.
+      */
+    protected def genesisBlock: Block = BlockHelpers.genesis
 
-    val canonical: List[Block] = BlockHelpers.generateChain(100, BlockHelpers.genesis, adjust)
+    /** Where the importer looks for the code of a contract. */
+    protected def importerCodes: EvmCodeStorage = stub[EvmCodeStorage]
+
+    /** What [[failAt]]'s block fails with. */
+    protected def failure: BlockExecutionError = ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError)
+
+    private val genesisWeight = ChainWeight.totalDifficultyOnly(genesisBlock.header.difficulty.value)
+    holdState(genesisBlock, genesisWeight)
+
+    val canonical: List[Block] = BlockHelpers.generateChain(100, genesisBlock, adjust)
     canonical.foldLeft(genesisWeight) { (w, b) =>
       val next = w.increase(b.header)
-      blockchainWriter.save(b, Nil, next, saveAsBestBlock = true)
+      commitExecuted(b, next)
       next
     }
     val head: Block = canonical.last
@@ -400,33 +525,54 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       hold = Some((firstBlock, started, release))
       (started, release)
 
+    @volatile private var held: Set[ByteString] = Set.empty
+
+    /** `block` came as a payload: it is stored by its hash, and its state is held beside the head's. */
+    def holdPayload(block: Block): Unit =
+      blockchainWriter.storeBlockByHashOnly(block).commit()
+      held = held + block.hash.value
+
     private val execution: BlockExecution = stub[BlockExecution]
+    (execution
+      .isHeldApart(_: Block))
+      .when(*)
+      .anyNumberOfTimes()
+      .onCall((block: Block) => held.contains(block.hash.value))
+    private def execute(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      hold.filter { case (first, _, _) => blocks.headOption.exists(_.number.value == first) }.foreach {
+        case (_, started, release) =>
+          started.countDown()
+          release.await(30, TimeUnit.SECONDS)
+      }
+      val valid = blocks.takeWhile(b => !failing.contains(b.hash.value))
+      val data = commitAllExecuted(valid, weight, apart, pin)
+      valid.foreach(executed.add)
+      val failed: Option[BlockExecutionError] = blocks.find(b => failing.contains(b.hash.value)).map(_ => failure)
+      forkRecoveryFrom.filter(first => blocks.headOption.exists(_.number.value == first)).foreach { first =>
+        importer ! BlockImporter.StartForkRecovery(first)
+      }
+      (data, failed)
+
     (execution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, weight, _, _) =>
-        hold.filter { case (first, _, _) => blocks.headOption.exists(_.number.value == first) }.foreach {
-          case (_, started, release) =>
-            started.countDown()
-            release.await(30, TimeUnit.SECONDS)
-        }
-        val valid = blocks.takeWhile(b => !failing.contains(b.hash.value))
-        val (_, data) = valid.foldLeft((weight, Vector.empty[BlockData])) { case ((w, acc), b) =>
-          val next = w.increase(b.header)
-          blockchainWriter.save(b, Nil, next, saveAsBestBlock = false)
-          executed.add(b)
-          (next, acc :+ BlockData(b, Nil, next))
-        }
-        val failure: Option[BlockExecutionError] =
-          blocks
-            .find(b => failing.contains(b.hash.value))
-            .map(_ => ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError))
-        forkRecoveryFrom.filter(first => blocks.headOption.exists(_.number.value == first)).foreach { first =>
-          importer ! BlockImporter.StartForkRecovery(first)
-        }
-        (data.toList, failure)
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => execute(blocks, weight, apart = !adoptEachBlock))
+    (execution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => execute(blocks, weight, apart = true, pin))
 
     // --- the production objects under test ----------------------------------------------------------------------
     private val branchResolution =
@@ -455,8 +601,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         consensusAdapter,
         blockchainReader,
         blockchainWriter,
-        stub[StateStorage],
-        stub[EvmCodeStorage],
+        importerCodes,
         branchResolution,
         syncConfig,
         createTestProbe[OmmersPool.Command]().ref,
@@ -466,7 +611,6 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         supervisor.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
         createTestProbe[NetworkPeerManagerActor.Command]().ref,
-        blockchain,
         CacheBasedBlacklist.empty(100),
         this,
         exhausts = new BlockImporter.ExhaustCount,

@@ -274,7 +274,7 @@ class TracerPreStepStackSpec extends AnyFunSuite with Matchers:
       callee <- Seq(Eoa, Delegated)
     do
       forChains(op) { c =>
-        // the delegated callee only where EIP-7702 is on (ETH Prague on; ETC Fork 1 on, B-760)
+        // the delegated callee only where EIP-7702 is on (ETH Prague on; Wasp on, B-760)
         if callee == Eoa || c.config.eip7702Enabled then
           withClue(s"callee $callee: ") {
             val to = UInt256(callee.bytes)
@@ -292,7 +292,7 @@ class TracerPreStepStackSpec extends AnyFunSuite with Matchers:
 
   test("W06 the cases cover every ETC era and the ETH chains", UnitTest, VMTest) {
     etcChains.size shouldBe 10
-    // B-760: EIP-7702 is in ETC Fork 1, the last ETC era here; no era before it delegates
+    // B-760: EIP-7702 is in Wasp, the last ETC era here; no era before it delegates
     EtcForkMatrix.eras.init.map(_.evmConfig.eip7702Enabled).toSet shouldBe Set(false)
     EtcForkMatrix.BastionZero.evmConfig.eip7702Enabled shouldBe true
     EtcForkMatrix.BastionZero.evmConfig.eip6780Enabled shouldBe true

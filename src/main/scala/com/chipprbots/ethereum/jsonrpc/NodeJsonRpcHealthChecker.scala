@@ -89,7 +89,9 @@ class NodeJsonRpcHealthChecker(
               ethBlocksService
                 .bestBlockNumber(EthBlocksService.BestBlockNumberRequest())
                 .map(best => (NotSyncing, best.exists(_.bestBlockNumber > 0)))
-            case other => IO.pure((other, true))
+            // neither syncing nor synced: the check fails, with why (B-1149: an archive that waits for its operator)
+            case Stopped(why) => IO.raiseError(new IllegalStateException(s"the sync stopped: $why"))
+            case other        => IO.pure((other, true))
           }
       )
       .map(_.withInfo {
@@ -136,6 +138,7 @@ class NodeJsonRpcHealthChecker(
             .bestBlockNumber(EthBlocksService.BestBlockNumberRequest())
             .map(_.map(_.bestBlockNumber))
         case Syncing(_, progress, _) => IO.pure(Right(progress.target))
+        case Stopped(why)            => IO.pure(Left(stopped(why)))
       }
 
   /** Try to fetch best fetching number from the sync controller or fallback to ethBlocksService */
@@ -149,7 +152,10 @@ class NodeJsonRpcHealthChecker(
             .getBlockByNumber(BlockByNumberRequest(BlockParam.Latest, fullTxs = true))
             .map(_.map(_.blockResponse.map(_.number)))
         case Syncing(_, progress, _) => IO.pure(Right(Some(progress.current)))
+        case Stopped(why)            => IO.pure(Left(stopped(why)))
       }
+
+  private def stopped(why: String): JsonRpcError = JsonRpcError.LogicError(s"the sync stopped: $why")
 
   private def isConsideredSyncing(progress: Progress) =
     progress.target - progress.current > config.syncingStatusThreshold

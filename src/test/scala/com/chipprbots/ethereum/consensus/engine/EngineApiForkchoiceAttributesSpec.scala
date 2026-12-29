@@ -131,7 +131,8 @@ class EngineApiForkchoiceAttributesSpec extends AnyWordSpec with Matchers:
       // hive `ForkchoiceUpdatedV3 To Request Shanghai Payload, Non-Null Beacon Root (Cancun)`.
       val (response, service) = fcu(3, attrsJson(ShanghaiTs, withdrawals = true, beaconRoot = true))
       response.error.map(_.code) shouldBe Some(UnsupportedFork)
-      service.calls.asScala shouldBe empty
+      // after applying the forkchoice state alone, like -38003 (B-1206); hive checks the code only
+      service.calls.asScala.toList.map(_._2) shouldBe List(None)
     }
 
     "apply the forkchoice state (without attributes) before answering -38003" taggedAs (UnitTest, ConsensusTest) in {
@@ -177,11 +178,11 @@ class EngineApiForkchoiceAttributesSpec extends AnyWordSpec with Matchers:
               // Accepted: the attributes reach the service, which builds.
               service.calls.asScala.toList.map(_._2.isDefined) shouldBe List(true)
               response.result.isDefined shouldBe true
-            case Some(InvalidAttributes) =>
-              // Refused after applying the forkchoice state alone.
+            case Some(code) if EngineApiController.appliesStateFirst(version, code) =>
+              // -38003, and -38005 from V2 on: refused after applying the forkchoice state alone (B-1206).
               service.calls.asScala.toList.map(_._2) shouldBe List(None)
             case Some(_) =>
-              // -32602 / -38005: the wrong method or the wrong params; nothing is applied.
+              // V1's -32602 and -38005: not a V1 call at all; nothing is applied.
               service.calls.asScala shouldBe empty
         }
     }

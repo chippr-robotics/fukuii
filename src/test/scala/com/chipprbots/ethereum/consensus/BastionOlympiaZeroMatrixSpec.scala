@@ -31,18 +31,17 @@ import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.*
 
-/** Spec 032 slice 4, T043 (forge), reworked for B-760 and B-924: ETC Fork 1 (EIP-1153, 5656 and 6780, the zero-base-fee
-  * fee market of ECIPs PR #592 and EIP-7702) and ETC Fork 2 (EIP-7623, EIP-7825) over {Fork 1 only, Fork 1 then Fork 2,
-  * both at one activation} x {block number, timestamp}, on ETC mainnet's config past Spiral; then the zero-base-fee
-  * draft's twelve test cases. (The class name is from spec 032's first split, Bastion and Olympia Zero, which Fork 1
-  * replaces.)
+/** Spec 032 slice 4, T043 (forge), reworked for B-760 and B-924: Wasp (EIP-1153, 5656 and 6780, the zero-base-fee fee
+  * market of ECIPs PR #592 and EIP-7702) and Stinger (EIP-7623, EIP-7825) over {Wasp only, Wasp then Stinger, both at
+  * one activation} x {block number, timestamp}, on ETC mainnet's config past Spiral; then the zero-base-fee draft's
+  * twelve test cases. (The class name is from spec 032's first split, Bastion and Olympia Zero, which Wasp replaces.)
   *
   * At every probe each fork's rules are on exactly when that fork is active at the block's own (number, timestamp).
   */
 class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
   import BastionOlympiaZeroMatrixSpec.*
 
-  "The ETC Fork 1 / Fork 2 matrix" should "switch each fork's rules on exactly at its own activation" taggedAs (
+  "The Wasp / Stinger matrix" should "switch each fork's rules on exactly at its own activation" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -54,14 +53,14 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     do
       given config: BlockchainConfig = kind.configure(scenario)
       val (n, ts) = kind.point(offset)
-      val fork1On = scenario.fork1.exists(offset >= _)
-      val fork2On = fork1On && scenario.fork2.exists(offset >= _)
+      val waspOn = scenario.wasp.exists(offset >= _)
+      val stingerOn = waspOn && scenario.stinger.exists(offset >= _)
       val evm = EvmConfig.forBlock(n, ts, config)
       withClue(s"${scenario.name} by ${kind.name}, offset $offset (block $n, timestamp ${ts.toLong}): ") {
-        // Fork 1's EVM set (ECIPs PR #592 Fork 1 Meta draft efbf20d, B-924)
-        evm.eip1153Enabled shouldBe fork1On
-        evm.eip5656Enabled shouldBe fork1On
-        evm.eip6780Enabled shouldBe fork1On
+        // Wasp's EVM set (ECIPs PR #592 Wasp Meta draft efbf20d, B-924)
+        evm.eip1153Enabled shouldBe waspOn
+        evm.eip5656Enabled shouldBe waspOn
+        evm.eip6780Enabled shouldBe waspOn
         // deferred by the draft: never on at any ETC fork
         evm.eip7939Enabled shouldBe false
         evm.eip2537Enabled shouldBe false
@@ -69,33 +68,33 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         evm.eip7823Enabled shouldBe false
         evm.eip7883Enabled shouldBe false
         evm.eip3198Enabled shouldBe false
-        // Fork 1's fee market (base fee pinned to 0) and EIP-7702
-        config.isFeeMarketActive(n, ts) shouldBe fork1On
-        evm.eip7702Enabled shouldBe fork1On
-        config.isEip7702Active(n, ts) shouldBe fork1On
-        // Fork 2's EIP-7623 floor and EIP-7825 cap; EIP-7935's gas target is no ETC fork's
-        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(n, ts) shouldBe fork2On
-        config.isEip7825Active(n, ts) shouldBe fork2On
+        // Wasp's fee market (base fee pinned to 0) and EIP-7702
+        config.isFeeMarketActive(n, ts) shouldBe waspOn
+        evm.eip7702Enabled shouldBe waspOn
+        config.isEip7702Active(n, ts) shouldBe waspOn
+        // Stinger's EIP-7623 floor and EIP-7825 cap; EIP-7935's gas target is no ETC fork's
+        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(n, ts) shouldBe stingerOn
+        config.isEip7825Active(n, ts) shouldBe stingerOn
         config.forkBlockNumbers.gasLimitAdjustmentStartAt(n) shouldBe config.forkBlockNumbers.spiralGasTarget
         evm.eip4844PrecompileEnabled shouldBe false
         evm.opCodes should not contain BLOBHASH
         evm.opCodes should not contain BLOBBASEFEE
         evm.amsterdamEnabled shouldBe false
         evm.feeSchedule.getClass shouldBe Spiral.feeSchedule.getClass
-        // the precompiles: the Phoenix set on both sides of Fork 1. The draft defers BLS12-381 (0x0b-0x11) and
+        // the precompiles: the Phoenix set on both sides of Wasp. The draft defers BLS12-381 (0x0b-0x11) and
         // P256VERIFY (0x100); never 0x0a (spec Q9)
         val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = ts)
         PrecompiledContracts.getContracts(evm, header) shouldBe PrecompiledContracts.istanbulPhoenixContracts
         // nothing else moves: switching the forks' EIPs off again gives Spiral's config
         normalised(withoutForks(evm)) shouldBe normalised(Spiral)
-        // Fork 2 adds no EVM rule (until EIP-8141's ETC profile): where it is on, the config is Fork 1's
-        if fork2On then normalised(evm) shouldBe normalised(EvmConfig.forBlock(n, ts, kind.configure(Fork1Only)))
+        // Stinger adds no EVM rule (until EIP-8141's ETC profile): where it is on, the config is Wasp's
+        if stingerOn then normalised(evm) shouldBe normalised(EvmConfig.forBlock(n, ts, kind.configure(WaspOnly)))
       }
       probes += 1
     probes shouldBe Kinds.size * Scenarios.size * ProbeOffsets.size
   }
 
-  it should "require the base fee field, equal to 0, exactly where Fork 1 is active (header validation)" taggedAs (
+  it should "require the base fee field, equal to 0, exactly where Wasp is active (header validation)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -106,7 +105,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     do
       given config: BlockchainConfig = kind.configure(scenario)
       val (n, ts) = kind.point(offset)
-      val zeroOn = scenario.fork1.exists(offset >= _)
+      val zeroOn = scenario.wasp.exists(offset >= _)
       val parent = headerAt(n - 1, Timestamp(ts.toLong - 1), parentExtraFields(scenario, offset))
       def child(fields: BlockHeader.HeaderExtraFields) =
         headerAt(n, ts, fields).copy(parentHash = parent.hash)
@@ -122,7 +121,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  it should "admit type-2 and type-4 transactions exactly where Fork 1 is active, and type 3 nowhere" taggedAs (
+  it should "admit type-2 and type-4 transactions exactly where Wasp is active, and type 3 nowhere" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -133,12 +132,12 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     do
       given config: BlockchainConfig = kind.configure(scenario)
       val (n, ts) = kind.point(offset)
-      val fork1On = scenario.fork1.exists(offset >= _)
-      val header = headerAt(n, ts, if fork1On then HefPostOlympia(0) else HefEmpty)
+      val waspOn = scenario.wasp.exists(offset >= _)
+      val header = headerAt(n, ts, if waspOn then HefPostOlympia(0) else HefEmpty)
       withClue(s"${scenario.name} by ${kind.name}, offset $offset: ") {
         val type2 = validate(dynamicFee(maxFee = Gwei * 10, tip = Gwei * 2), header)
         val type4 = validate(setCode, header)
-        if fork1On then
+        if waspOn then
           type2 shouldBe Right(SignedTransactionValid)
           type4 shouldBe Right(SignedTransactionValid)
           // an empty authorization list is refused once EIP-7702 is active (EIP-7702, ETH's Prague rule)
@@ -153,7 +152,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
 
   // ── ECIPs PR #592 draft 1 (60de16d), "Test Cases" ──────────────────────────────────────────────────────────────
 
-  private val zeroByBlock: BlockchainConfig = ByBlock.configure(Fork1Only)
+  private val zeroByBlock: BlockchainConfig = ByBlock.configure(WaspOnly)
   private val forkBlock: BigInt = ByBlock.point(0)._1
 
   private def zeroParent(gasUsed: BigInt, baseFee: Option[BigInt] = Some(0)): BlockHeader =
@@ -202,7 +201,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       a[HeaderExtraFieldsError]
   }
 
-  "A Fork 1 block" should "refuse every post-merge header shape (17, 20, 21 fields) and a body with withdrawals (review C1)" taggedAs (
+  "A Wasp block" should "refuse every post-merge header shape (17, 20, 21 fields) and a body with withdrawals (review C1)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -219,10 +218,10 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     )
     for
       kind <- Kinds
-      scenario <- Scenarios.filter(_.fork1.isDefined)
+      scenario <- Scenarios.filter(_.wasp.isDefined)
     do
       given config: BlockchainConfig = kind.configure(scenario)
-      val offset = scenario.fork1.get
+      val offset = scenario.wasp.get
       val (n, ts) = kind.point(offset)
       val parent = headerAt(n - 1, Timestamp(ts.toLong - 1), parentExtraFields(scenario, offset))
       def child(fields: BlockHeader.HeaderExtraFields) = headerAt(n, ts, fields).copy(parentHash = parent.hash)
@@ -267,12 +266,12 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     // BastionOlympiaZeroBlockSpec
   }
 
-  "PR #592 BASEFEE (Fork 1 Meta draft, B-924)" should "be an invalid opcode on both sides of Fork 1" taggedAs (
+  "PR #592 BASEFEE (Wasp Meta draft, B-924)" should "be an invalid opcode on both sides of Wasp" taggedAs (
     UnitTest,
     ConsensusTest,
     VMTest
   ) in {
-    // The Fork 1 Meta draft defers EIP-3198: "Until it is enabled, 0x48 remains an invalid opcode, so a contract that
+    // The Wasp Meta draft defers EIP-3198: "Until it is enabled, 0x48 remains an invalid opcode, so a contract that
     // reads block.basefee reverts", although the header carries baseFeePerGas = 0 (Zero Base Fee ECIP, which "does not
     // itself activate EIP-3198").
     val (n, ts) = ByBlock.point(0)
@@ -288,7 +287,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       InvalidOpCode(BASEFEE.code)
   }
 
-  "Fork 1's opcodes" should "run under Fork 1 (TSTORE / TLOAD) and be invalid before it" taggedAs (
+  "Wasp's opcodes" should "run under Wasp (TSTORE / TLOAD) and be invalid before it" taggedAs (
     UnitTest,
     ConsensusTest,
     VMTest
@@ -357,12 +356,12 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  "A genesis with ETC Fork 1 active at block 0" should "carry baseFeePerGas = 0, and refuse a declared non-zero one" taggedAs (
+  "A genesis with Wasp active at block 0" should "carry baseFeePerGas = 0, and refuse a declared non-zero one" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     given zeroAtGenesis: BlockchainConfig =
-      Etc.copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(0))))
+      Etc.copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(0))))
     def genesis(baseFee: Option[String]) = com.chipprbots.ethereum.blockchain.data.GenesisData(
       nonce = ByteString(new Array[Byte](8)),
       mixHash = None,
@@ -386,7 +385,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
 
   // Until spec 032 slice 6 the schedule refused Olympia Zero beside a reachable olympia-block-number (two fee markets).
   // Slice 6 retired the Olympia bundle, so the refusal moved to load: any olympia-block-number but the 10^18 sentinel.
-  "The chain conf" should "refuse a scheduled olympia-block-number beside ETC Fork 1, genesis included" taggedAs (
+  "The chain conf" should "refuse a scheduled olympia-block-number beside Wasp, genesis included" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -395,17 +394,17 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       .atPath("fukuii")
       .resolve()
       .getConfig("fukuii.blockchains.etc")
-    val withZero = com.typesafe.config.ConfigFactory.parseString("etc-fork-1-block-number = 100").withFallback(etcRaw)
+    val withZero = com.typesafe.config.ConfigFactory.parseString("wasp-block-number = 100").withFallback(etcRaw)
     for olympia <- Seq("0", "50", "200") do
       val conf =
         com.typesafe.config.ConfigFactory.parseString(s"olympia-block-number = \"$olympia\"").withFallback(withZero)
       intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(conf)).getMessage should include(
-        "etc-fork-1-block-number"
+        "wasp-block-number"
       )
     val sentinel = com.typesafe.config.ConfigFactory
       .parseString("olympia-block-number = \"1000000000000000000\"")
       .withFallback(withZero)
-    BlockchainConfig.fromRawConfig(sentinel).etcForkSchedule.fork1 shouldBe Some(ForkActivation.AtBlock(100))
+    BlockchainConfig.fromRawConfig(sentinel).etcForkSchedule.wasp shouldBe Some(ForkActivation.AtBlock(100))
   }
 
 object BastionOlympiaZeroMatrixSpec:
@@ -422,14 +421,14 @@ object BastionOlympiaZeroMatrixSpec:
   val Spiral: EvmConfig = EvmConfig.forBlock(N0, Timestamp(T0), Etc)
 
   /** A scenario: each fork's activation offset from the reference point, or None for "not scheduled". */
-  final case class Scenario(name: String, fork1: Option[Int], fork2: Option[Int])
+  final case class Scenario(name: String, wasp: Option[Int], stinger: Option[Int])
 
-  val Fork1Only: Scenario = Scenario("Fork 1 only", Some(0), None)
+  val WaspOnly: Scenario = Scenario("Wasp only", Some(0), None)
   val SameActivation: Scenario = Scenario("both at one activation", Some(0), Some(0))
 
   val Scenarios: Seq[Scenario] = Seq(
-    Fork1Only,
-    Scenario("Fork 1 then Fork 2", Some(0), Some(10)),
+    WaspOnly,
+    Scenario("Wasp then Stinger", Some(0), Some(10)),
     SameActivation
   )
 
@@ -442,7 +441,7 @@ object BastionOlympiaZeroMatrixSpec:
     def activation(offset: Int): ForkActivation
     def point(offset: Int): (BigInt, Timestamp)
     def configure(s: Scenario): BlockchainConfig =
-      val schedule = EtcForkSchedule(s.fork1.map(activation), s.fork2.map(activation))
+      val schedule = EtcForkSchedule(s.wasp.map(activation), s.stinger.map(activation))
       EtcForkSchedule.validate(schedule, Etc.networkType)
       Etc.copy(etcForkSchedule = schedule)
 
@@ -460,9 +459,9 @@ object BastionOlympiaZeroMatrixSpec:
 
   val Kinds: Seq[Kind] = Seq(ByBlock, ByTime)
 
-  /** The parent of the probe's block carries the base fee field when Fork 1 is active at the parent's own point. */
+  /** The parent of the probe's block carries the base fee field when Wasp is active at the parent's own point. */
   def parentExtraFields(s: Scenario, offset: Int): BlockHeader.HeaderExtraFields =
-    if s.fork1.exists(offset - 1 >= _) then HefPostOlympia(0) else HefEmpty
+    if s.wasp.exists(offset - 1 >= _) then HefPostOlympia(0) else HefEmpty
 
   def headerAt(n: BigInt, ts: Timestamp, fields: BlockHeader.HeaderExtraFields): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(

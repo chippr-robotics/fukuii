@@ -84,5 +84,5 @@ retired keys were refused in every place we tried them. Our three validators are
 attesting; the unstaking tests wait for the 27 hours. The plan has the status of each case, and we will publish what the rest
 finds, including what breaks.
 
-Test plan: [hegota-devnet-0 test plan](../../testing/HEGOTA_DEVNET_0_TEST_PLAN.md) · Spec:
+Test plan: [hegota-devnet-0 test plan](https://github.com/chippr-robotics/fukuii/blob/hegota-devnet-0/docs/testing/HEGOTA_DEVNET_0_TEST_PLAN.md) · Spec:
 [033 hegota-devnet-0 participation](https://github.com/chippr-robotics/fukuii/blob/main/specs/033-bogota-devnet-3/spec.md)

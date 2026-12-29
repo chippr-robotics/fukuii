@@ -70,11 +70,15 @@ object StateAnchor:
 
 /** The layout stamp (spec 018 data-model 5.2): the AppState key `state.layout`, and the one value there is. A datadir
   * that has it holds its state in CF `t` and CF `u` under a [[StateAnchor]]. It is written in the batch that first
-  * gives a datadir an anchor, and there is no second marker of its kind.
+  * gives a datadir an anchor, and there is no second marker of its kind. `path-live-1` was the layout before version
+  * 1.0.0, with changeset records keyed by hash alone, and is refused.
   */
 object StateLayout:
   val Key: String = "state.layout"
+
+  /** What a release candidate or a development build before 1.0.0 stamped. */
   val PathLive1: String = "path-live-1"
+  val PathLive2: String = "path-live-2"
 
 /** One in-place change of the state on disk (data-model 6.3.1): the anchor it moves to, and for every position its
   * batch writes, the value a reader of the state '''before''' the move must see there (`None`: no row).
@@ -104,8 +108,12 @@ trait StateClock:
   *
   * The in-place writers arrive with the staged commit (C3b). Until then nothing in the node calls [[publish]].
   */
-final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxBytes: Long = Long.MaxValue)
-    extends StateClock:
+final class StateMoveLog(
+    maxMoves: Int,
+    initialAnchor: Option[BlockRef],
+    maxBytes: Long = Long.MaxValue,
+    nodeCache: Option[PathNodeCache] = None
+) extends StateClock:
   require(maxMoves > 0, "the move log keeps at least one move")
 
   @volatile private var current: Long = 0L
@@ -147,6 +155,9 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
     // the newest move stays whatever it holds: a reader of the batch in flight must find it
     while log.size > maxMoves || (bytesHeld > maxBytes && log.size > 1) do bytesHeld -= bytesOf(log.removeFirst()._2)
     current += 1
+    // After the epoch has turned odd, before the batch: a reader that put a row it read before this is either removed
+    // here or finds the epoch moved and removes its own entry (PathNodeCache)
+    nodeCache.foreach(_.evict(move.pre.keys))
   }
 
   /** The batch [[publish]] announced has returned. `committed = false` when it failed and the disk is as it was: the
@@ -187,6 +198,8 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
       log.clear()
       bytesHeld = 0L
       current += 1
+      // every row may be written: nothing kept of them stands (PathNodeCache)
+      nodeCache.foreach(_.clear())
     }
     var committed = false
     try
@@ -217,6 +230,8 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
       log.clear()
       bytesHeld = 0L
       current += 1
+      // the rows go, with this batch or with the range deletes after it (PathNodeCache)
+      nodeCache.foreach(_.clear())
     }
     var committed = false
     try
@@ -249,13 +264,17 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
   * reads does not change when a layer is promoted to the disk or dropped: the rows under it stay those of its [[base]]
   * through the log of moves, for as long as the log reaches back. The view of a block '''behind the anchor''', or of a
   * block on a fork that left the anchor's chain there, has a '''reverse index''' behind its layers: what that block's
-  * state held at every position the blocks after it changed, from their records.
+  * state held at every position the blocks after it changed, from their records. '''On an archive''' a reader's view of
+  * a block behind the anchor is its [[PastState]] instead, out of the state history, and reads through nothing else.
   *
   * @param createdAt
   *   the even epoch at which the view was made
   * @param forward
   *   the layers between this view's state and the state they stand on (the disk's, or the one the index gives), newest
   *   first; none for the view of the anchor or of a block behind it
+  * @param past
+  *   the block's state in the history of an archive. Such a view gives verified nodes through it, and no position's
+  *   bytes unverified ([[read]] refuses)
   */
 final class StateView private[pathstate] (
     val block: BlockRef,
@@ -263,7 +282,8 @@ final class StateView private[pathstate] (
     clock: StateClock,
     rows: PathNodeStorage,
     forward: List[ForwardLayer] = Nil,
-    reverse: Option[ReverseIndex] = None
+    reverse: Option[ReverseIndex] = None,
+    past: Option[PastState] = None
 ):
 
   /** The block whose state the disk held when the view was made: what the rows under everything else are the state of.
@@ -271,8 +291,18 @@ final class StateView private[pathstate] (
     */
   val base: BlockRef = reverse.map(_.from).getOrElse(forward.lastOption.fold(block)(_.parent))
 
-  /** Whether this view reads through anything but the rows: forward layers, a reverse index, or both. */
-  def layered: Boolean = forward.nonEmpty || reverse.nonEmpty
+  /** Whether this view reads through anything but the rows: forward layers, a reverse index, or both; or the history.
+    */
+  def layered: Boolean = forward.nonEmpty || reverse.nonEmpty || past.nonEmpty
+
+  /** The state history this view reads through, when it does. */
+  private[pathstate] def ofThePast: Option[PastState] = past
+
+  private def refuseUnverified(): Unit =
+    if past.nonEmpty then
+      throw new IllegalStateException(
+        s"The view of block ${block.show} reads the state history, which gives a node by its hash and no position's bytes"
+      )
 
   /** What position `p` held in this view's state: the stored node's RLP, or `None` for no row.
     *
@@ -290,15 +320,27 @@ final class StateView private[pathstate] (
     * as the base held it.
     */
   private[pathstate] def readFrom(p: PositionKey): (Option[Array[Byte]], StateView.Source) =
+    aboveDisk(p).getOrElse((onDiskAsOfBase(p), StateView.Source.Disk))
+
+  /** What this view's layers, else its reverse index, say position `p` held, or `None` when neither says anything and
+    * the row as the base held it is the answer ([[fromDisk]]).
+    */
+  private[pathstate] def aboveDisk(p: PositionKey): Option[(Option[Array[Byte]], StateView.Source)] =
+    refuseUnverified()
     // the anchor's view, which every block of a node that follows the head is executed on, has nothing to look through
-    if forward.isEmpty && reverse.isEmpty then (onDiskAsOfBase(p), StateView.Source.Disk)
+    if forward.isEmpty && reverse.isEmpty then None
     else
       forward.iterator.map(_.lookup(p)).collectFirst { case Some(left) => left.map(_.toArray) } match
-        case Some(answer) => (answer, StateView.Source.Layer)
-        case None =>
-          reverse.flatMap(_.lookup(p)) match
-            case Some(held) => (held.map(_.toArray), StateView.Source.Index)
-            case None       => (onDiskAsOfBase(p), StateView.Source.Disk)
+        case Some(answer) => Some((answer, StateView.Source.Layer))
+        case None         => reverse.flatMap(_.lookup(p)).map(held => (held.map(_.toArray), StateView.Source.Index))
+
+  /** The row at `p` as this view's base held it: the row now, or what the log of moves says was there before. */
+  private[pathstate] def fromDisk(p: PositionKey): Option[Array[Byte]] =
+    refuseUnverified()
+    onDiskAsOfBase(p)
+
+  /** Whether nothing has moved since this view was made: its reads of the disk are of the rows as they are now. */
+  private[pathstate] def unmoved: Boolean = clock.epoch == createdAt
 
   /** A node one of this view's layers leaves, by its hash. */
   private[pathstate] def layerNode(hash: ByteString): Option[Array[Byte]] =
@@ -327,7 +369,7 @@ final class StateView private[pathstate] (
     * any other view it only means the disk has moved on.
     */
   def isAnchorViewNow: Boolean =
-    forward.isEmpty && reverse.isEmpty && clock.epoch == createdAt && clock.anchor.contains(block)
+    !layered && clock.epoch == createdAt && clock.anchor.contains(block)
 
   /** The forward layers this view reads through, newest first. */
   private[pathstate] def layers: List[ForwardLayer] = forward
@@ -336,6 +378,27 @@ final class StateView private[pathstate] (
     * and its base is the anchor. A mismatch met then will be met again by the next read.
     */
   def diskHalfAtRestNow: Boolean = clock.epoch == createdAt && clock.anchor.contains(base)
+
+  /** Whether a position this view found no row at, and that nothing it reads through answers for, may be said as the
+    * place of a missing node, to be fetched and written to the row there (B-1184). Asked '''after''' the row was read.
+    *
+    * '''The rule.''' What is written is the anchor's row, so the node must be the one the ''anchor's'' root names
+    * there. On the view of the rows alone it is. Through forward layers, a reverse index, or both, it is when two
+    * things hold:
+    *   - none of them has the position. A layer holds every position its block changed and the index every position the
+    *     blocks after `to` changed, so this state then holds there what [[base]]'s does, and a node this state names
+    *     there is the node the base names there;
+    *   - the base is the anchor and nothing has moved since the view was made ([[diskHalfAtRestNow]]), so the row that
+    *     was read is the base's, and it is the base's node that is missing.
+    *
+    * Where the disk has moved the row may be another state's by now, and the fault names no place: a view made again
+    * says it anew. Never on a view of the state history ([[PastState]]), whose faults are its own. A layer or an index
+    * that says "no row" where a node is named is no missing node at all but a [[LayerInconsistent]].
+    *
+    * It decides whether a node is asked for. Whether it is written is judged again when it arrives, under the state
+    * lock, from the anchor as it is then ([[PathStateStorage.repairNodeAt]]).
+    */
+  private[pathstate] def placesAHole: Boolean = past.isEmpty && (!layered || diskHalfAtRestNow)
 
   /** The epoch right now, for a fault that reports how far the disk has moved on. */
   def epochNow: Long = clock.epoch

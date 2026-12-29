@@ -46,13 +46,12 @@ IOHK's Mantis client for Ethereum Classic and now runs two chain families from o
 - **Ethereum Classic and Mordor, natively** — proof of work with Ethash, block-number forks, a built-in miner, SNAP
   sync and checkpoint bootstrap.
 - **Ethereum mainnet, Sepolia, Hoodi, Ephemery and Platåberget** — proof of stake behind any consensus client
-  (Lighthouse, Prysm, Teku, Lodestar, Nimbus) over the Engine API, with timestamp forks. Also built in, for testing
-  the Hegotá upgrade: hegota-devnet-0, a short-lived ethPandaOps devnet.
+  (Lighthouse, Prysm, Teku, Lodestar, Nimbus) over the Engine API, with timestamp forks.
 
 What it provides:
 
-- **EVM-compatible through Amsterdam** — mainnet's schedule through Osaka and the BPO2 blob fork, and the Amsterdam
-  (Glamsterdam, EIP-7773) execution rules, live on Sepolia and Platåberget. See [Glamsterdam](specifications/GLAMSTERDAM.md).
+- **EVM-compatible through Amsterdam** — mainnet's whole schedule, and the Amsterdam (Glamsterdam, EIP-7773) execution
+  rules, live on Sepolia, Hoodi and Platåberget and due on mainnet on 2027-01-26. See [Glamsterdam](specifications/GLAMSTERDAM.md).
 - **Engine API** — `engine_newPayloadV1..V5`, `engine_forkchoiceUpdatedV1..V4`, `engine_getPayloadV1..V6`,
   `engine_getPayloadBodiesByHash/ByRange` V1 and V2, `engine_getBlobsV1/V2`, `engine_getClientVersionV1`. It is on by
   default for the chains that need a consensus client, on `localhost:8551`, with a persistent secret at
@@ -65,8 +64,9 @@ What it provides:
   [MCP server](MCP.md) are available. Health endpoints: `/health`, `/readiness`, `/healthcheck`, `/buildinfo`.
 - **Operations** — a `--tui` command center, Prometheus metrics, Grafana dashboards in `ops/`, and runbooks for every
   day-to-day task.
-- **Packages and images** — the `ppa:chipprbots/fukuii` Ubuntu PPA, the `fukuii` Chocolatey package, release archives
-  with `SHA256SUMS.txt`, and Cosign-signed images on GHCR with provenance and SBOM attestations.
+- **Installers, packages and images** — a `.deb` for Ubuntu and an `.msi` for Windows on every release, the
+  `ppa:chipprbots/fukuii` Ubuntu PPA, the `fukuii` Chocolatey package, release archives with `SHA256SUMS.txt`, and
+  Cosign-signed images on GHCR with provenance and SBOM attestations.
 - **Verification** — what CI enforces, and what only reports, is published in [Verification Status](STATUS.md). We do
   not claim a suite is verified unless a check can fail on it.
 
@@ -94,12 +94,11 @@ Each network is one argument to the launcher, for example `fukuii etc` or `fukui
 |---------|----------|-----------|--------|
 | Ethereum Classic | 61 | PoW (Ethash) | Built in (`fukuii etc`); SNAP sync with checkpoint bootstrap |
 | Mordor | 63 | PoW (Ethash) | Built in (`fukuii mordor`); SNAP sync with checkpoint bootstrap |
-| Ethereum Mainnet | 1 | PoS (Engine API) | Built in (`fukuii eth`); schedule through Osaka and BPO2, Amsterdam not yet scheduled on mainnet |
+| Ethereum Mainnet | 1 | PoS (Engine API) | Built in (`fukuii eth`); schedule through Osaka and BPO2, Amsterdam at 2027-01-26 14:40:23 UTC (from 1.0.0) |
 | Sepolia | 11155111 | PoS (Engine API) | Built in (`fukuii sepolia`); Amsterdam active since 2026-10-06 ([details](specifications/GLAMSTERDAM.md)) |
 | Hoodi | 560048 | PoS (Engine API) | Built in (`fukuii hoodi`); Amsterdam at 2026-12-15 19:12:24 UTC ([runbook](runbooks/hoodi.md)) |
 | Ephemery | 39438000 + iteration | PoS (Engine API) | Built in (`fukuii ephemery`); resets every 28 days, the node exits 75 and a restart fetches the next iteration ([runbook](runbooks/ephemery.md)) |
 | Platåberget | 7091047534 | PoS (Engine API) | Built in (`fukuii plataberget`); the public Glamsterdam testnet, Amsterdam active since 2026-08-20 ([details](specifications/GLAMSTERDAM.md)) |
-| hegota-devnet-0 | 705632405 | PoS (Engine API) | Built in (`fukuii hegota-devnet-0`); a short-lived ethPandaOps devnet for the Hegotá upgrade, Bogotá active since 2026-12-14; it can be reset or end without notice ([runbook](runbooks/hegota-devnet-0.md)) |
 | Gorgoroth and custom chains | your genesis | PoW or PoS | Private test network, or a custom genesis with no source changes ([runbook](runbooks/custom-networks.md)) |
 
 ## Documentation Organization

@@ -18,13 +18,18 @@ private[console] object ForkRows:
     case ForkSchedule.ByBlock     => Some(c.state.snapPivot.getOrElse(c.state.currentBlock))
     case ForkSchedule.ByTimestamp => c.state.snapshot.flatMap(_.local.headTimestamp)
 
+  /** The chain's mean block time, from the blocks the TUI has seen, for a block fork's estimated time (B-1044). */
+  private def secondsPerBlock(c: Ctx): Option[Double] =
+    c.state.snapshot.flatMap(_.local.chain).flatMap(_.secondsPerBlock)
+
   private def unknown(c: Ctx, w: Int): AttributedString =
     fit(field("Forks", text("head timestamp not read yet", c.t.muted), c.t), w, c.g)
 
   /** `▶ Spiral @ 19,250,000 (4.0M away)`, or the first unscheduled fork, or nothing to come. */
   private def ahead(c: Ctx, chain: ChainFacts, at: Long): String =
     chain.next(at) match
-      case Some(next) => s"${c.g.arrow.text} ${next.name} @ ${chain.when(next)} (${chain.distance(next, at)})"
+      case Some(next) =>
+        s"${c.g.arrow.text} ${next.name} @ ${chain.when(next)} (${chain.distance(next, at, secondsPerBlock(c))})"
       case None => chain.notScheduled.headOption.fold("no fork scheduled")(n => s"${c.g.arrow.text} $n not scheduled")
 
   /** The Overview's forks: one row at S (`Forks Mystique ✓ ═══▶ Spiral @ …`), else a title, the latest active forks
@@ -68,7 +73,7 @@ private[console] object ForkRows:
   private def title(c: Ctx, chain: ChainFacts, w: Int): AttributedString =
     fit(text(s" Forks (${chain.scheduleLabel})", c.t.healthy.bold()), w, c.g)
 
-  /** ` block 21,884,102 · Spiral since 19,250,000 · ETC Fork 1 not scheduled on this network`
+  /** ` block 21,884,102 · Spiral since 19,250,000 · Wasp not scheduled on this network`
     *
     * A part that does not fit in `w` columns is left out whole, never cut: half a timestamp reads as another time
     * (B-201). What comes next goes last, after where the chain stands; the fork it is on goes first.
@@ -89,8 +94,8 @@ private[console] object ForkRows:
     choices.map(row).find(_.columnLength() <= w - 1).getOrElse(row(Seq(where)))
 
   /** The Chain view's timeline, one row per scheduled fork: active (✓), next (▶, with its distance), later (·); then a
-    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· ETC Fork 1, ETC Fork
-    * 2 not scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
+    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· Wasp, Stinger not
+    * scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
     */
   def timeline(c: Ctx, chain: ChainFacts, w: Int): Seq[AttributedString] =
     val at = position(c, chain)
@@ -110,7 +115,12 @@ private[console] object ForkRows:
         case ForkSchedule.ByTimestamp              => s"${ChainFacts.utc(f.at)}  ${f.at}"
       if at.exists(f.at <= _) then row(c.g.check.text, c.t.healthy, f.name, when)
       else if next.contains(f) then
-        row(c.g.arrow.text, c.t.warn.bold(), f.name, s"$when  ${at.fold("")(p => chain.distance(f, p))}")
+        row(
+          c.g.arrow.text,
+          c.t.warn.bold(),
+          f.name,
+          s"$when  ${at.fold("")(p => chain.distance(f, p, secondsPerBlock(c)))}"
+        )
       else row(c.g.dot.text, c.t.muted, f.name, when)
     }
     // A block timeline cannot place a timestamp fork (B-716), so it is listed after the block forks with its time.

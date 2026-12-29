@@ -22,11 +22,9 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -35,7 +33,6 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.AccountRange
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetAccountRange.GetAccountRangeEnc
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** AccountRangeCoordinator is a Typed actor (Group S3). These tests run in a Classic ActorSystem so they can use the
   * established `system.actorOf` / `expectMsg` machinery against the coordinator and its (Typed) worker children; the
@@ -75,7 +72,6 @@ class AccountRangeCoordinatorSpec
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: TestMptStorage,
       concurrency: Int,
       snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
       resumeProgress: Map[ByteString, ByteString] = Map.empty,
@@ -87,7 +83,6 @@ class AccountRangeCoordinatorSpec
         stateRoot = stateRoot,
         networkPeerManager = networkPeerManager,
         requestTracker = requestTracker,
-        mptStorage = mptStorage,
         concurrency = concurrency,
         snapSyncController = snapSyncController,
         resumeProgress = resumeProgress,
@@ -102,19 +97,16 @@ class AccountRangeCoordinatorSpec
     )
 
   // The coordinators' StateIngest (spec 016 C-A3): these tests run the Hash scheme, so the coordinator reads only
-  // `pathNodes` (None) from it; every other member throws.
+  // `pathNodes` (a store of its own) from it; every other member throws.
   private def hashSchemeIngest: StateIngest =
     new StateIngest:
       def appState: AppStateStorage = notReached("appState")
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
-      def pathNodes: Option[PathNodeStorage] = None
+      val pathNodes: Option[PathNodeStorage] = Some(new PathNodeStorage(EphemDataSource()))
       def bytecode: EvmCodeStorage = notReached("bytecode")
       def chainReader: BlockchainReader = notReached("chainReader")
       def chainWriter: BlockchainWriter = notReached("chainWriter")
-      def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
       def durability: StateIngest.Durability = StateIngest.Durability.Default
-      def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
       def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
@@ -126,15 +118,12 @@ class AccountRangeCoordinatorSpec
   private def pathSchemeIngest(app: AppStateStorage, nodes: PathNodeStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = app
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
       def pathNodes: Option[PathNodeStorage] = Some(nodes)
       def bytecode: EvmCodeStorage = notReached("bytecode")
       def chainReader: BlockchainReader = notReached("chainReader")
       def chainWriter: BlockchainWriter = notReached("chainWriter")
-      def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
       def durability: StateIngest.Durability = StateIngest.Durability.Default
-      def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
       def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
@@ -156,13 +145,11 @@ class AccountRangeCoordinatorSpec
             stateRoot = kec256(ByteString("restart-root")),
             networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
             requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-            mptStorage = new TestMptStorage(),
             concurrency = 1,
             snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
             resumeProgress = resumeProgress,
             carriedTaskFiles = carried,
             accountTrieEcOverride = Some(classicSystem.dispatcher),
-            storageScheme = StorageScheme.Path,
             stateIngest = pathSchemeIngest(app, nodes),
             taskFileDir = Some(tempDirs.create("arc-task-files"))
           )
@@ -232,7 +219,6 @@ class AccountRangeCoordinatorSpec
 
   "AccountRangeCoordinator" should "initialize and create workers on demand" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -241,7 +227,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -253,7 +238,6 @@ class AccountRangeCoordinatorSpec
 
   it should "distribute tasks to workers when peers are available" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -265,7 +249,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -294,7 +277,6 @@ class AccountRangeCoordinatorSpec
         stateRoot = stateRoot,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = requestTracker,
-        mptStorage = new TestMptStorage(),
         concurrency = 1,
         snapSyncController = snapSyncController.ref,
         intakeBudget = Some(budget)
@@ -313,7 +295,6 @@ class AccountRangeCoordinatorSpec
 
   it should "handle task completion and report progress" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -322,7 +303,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -338,7 +318,6 @@ class AccountRangeCoordinatorSpec
 
   it should "report completion when all tasks are done" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -347,7 +326,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1, // Small concurrency for test
       snapSyncController = snapSyncController.ref
     )
@@ -362,7 +340,6 @@ class AccountRangeCoordinatorSpec
 
   it should "handle task failures gracefully" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -371,7 +348,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -386,7 +362,6 @@ class AccountRangeCoordinatorSpec
 
   it should "collect contract accounts for bytecode download" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -395,7 +370,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -411,7 +385,6 @@ class AccountRangeCoordinatorSpec
 
   it should "provide statistics on request" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("test-state-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -420,7 +393,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -438,7 +410,6 @@ class AccountRangeCoordinatorSpec
 
   it should "complete task on proof-only empty account range response" taggedAs UnitTest in {
     val stateRoot = ByteString(MerklePatriciaTrie.EmptyRootHash)
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -450,7 +421,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref
     )
@@ -491,7 +461,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 1, // exactly one worker so reuse is unambiguous
       snapSyncController = syncController.ref
     )
@@ -526,7 +495,6 @@ class AccountRangeCoordinatorSpec
 
   it should "escalate PivotStateUnservable to controller after MaxRequeuesPerTask+1 consecutive failures" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("requeue-test-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -537,7 +505,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -562,7 +529,6 @@ class AccountRangeCoordinatorSpec
   it should "not mark peer stateless when TaskFailed arrives for a stale-root in-flight task" taggedAs UnitTest in {
     val rootR1 = kec256(ByteString("stale-guard-root-r1"))
     val rootR2 = kec256(ByteString("stale-guard-root-r2"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -573,7 +539,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = rootR1,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -605,7 +570,6 @@ class AccountRangeCoordinatorSpec
 
   it should "send AccountRangeProgress snapshot to controller when stopped" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("poststop-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -614,7 +578,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref
     )
@@ -636,7 +599,6 @@ class AccountRangeCoordinatorSpec
     // second SendMessage follows the PivotRefreshed even though no new peer was announced.
     val rootR1 = kec256(ByteString("pivot-clear-root-r1"))
     val rootR2 = kec256(ByteString("pivot-clear-root-r2"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -647,7 +609,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = rootR1,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -671,7 +632,6 @@ class AccountRangeCoordinatorSpec
 
   it should "re-queue in-flight task and redispatch to a different peer after PeerUnavailable" taggedAs UnitTest in {
     val root = kec256(ByteString("disconnect-mid-flight-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -684,7 +644,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -706,7 +665,6 @@ class AccountRangeCoordinatorSpec
 
   it should "not fire a second TaskFailed when a late response arrives after RequestTimeout" taggedAs UnitTest in {
     val root = kec256(ByteString("late-response-guard-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -717,7 +675,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 1,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -756,7 +713,6 @@ class AccountRangeCoordinatorSpec
 
   it should "not dispatch a task to a peer that is still in cooldown after a timeout failure" taggedAs UnitTest in {
     val root = kec256(ByteString("cooldown-root"))
-    val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
     val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
@@ -775,7 +731,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
       concurrency = 2,
       snapSyncController = snapSyncController.ref,
       initialMaxInFlightPerPeer = 1
@@ -830,7 +785,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 1,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       resumeProgress = Map(rangeLast -> rangeLast) // savedNext == last => fully complete
@@ -857,7 +811,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 4,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref
     )
@@ -887,7 +840,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 4,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref
     )
@@ -957,7 +909,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -980,7 +931,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 4,
       snapSyncController = snapSyncController.ref
     )
@@ -1028,7 +978,6 @@ class AccountRangeCoordinatorSpec
         stateRoot = root,
         networkPeerManager = networkPeerManager,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = new TestMptStorage(),
         concurrency = concurrency,
         snapSyncController = controller,
         resumeProgress = resumeProgress,
@@ -1387,7 +1336,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = kec256(ByteString("n2-root")),
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 1,
       snapSyncController = controller.ref,
       resumeProgress = Map(AccountTask.MaxHash32 -> AccountTask.MaxHash32)
@@ -1406,7 +1354,6 @@ class AccountRangeCoordinatorSpec
       stateRoot = kec256(ByteString("1603-root")),
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       concurrency = 1,
       snapSyncController = controller.ref,
       resumeProgress = Map(AccountTask.MaxHash32 -> AccountTask.MaxHash32)

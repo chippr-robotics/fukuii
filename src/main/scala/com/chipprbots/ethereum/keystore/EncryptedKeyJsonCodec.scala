@@ -55,6 +55,12 @@ object EncryptedKeyJsonCodec:
     val uuid = UUID.fromString((json \ "id").extract[String])
     val address = Address((json \ "address").extract[String])
     val version = (json \ "version").extract[Int]
+    // A file of another version is laid out differently (version 1 has no `cipherparams` and another MAC), and a
+    // later one may hold a key that is not a secp256k1 key at all: neither is read as if it were version 3 (B-1126).
+    require(
+      version == EncryptedKey.Version,
+      s"unsupported keystore version $version: only version ${EncryptedKey.Version} is read"
+    )
 
     val crypto = json \ "crypto"
     val cipher = (crypto \ "cipher").extract[String]

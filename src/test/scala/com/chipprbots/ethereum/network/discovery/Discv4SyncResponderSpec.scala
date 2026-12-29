@@ -79,7 +79,7 @@ class Discv4SyncResponderSpec extends AnyFlatSpec with Matchers:
     // i.e., the SENDER's address, NOT a copy of Ping.to.
     pong.to.ip shouldBe sender.getAddress
     pong.to.udpPort shouldBe sender.getPort
-    pong.to.tcpPort shouldBe 0
+    pong.to.tcpPort shouldBe None
     pong.expiration should be > (System.currentTimeMillis() / 1000)
     pong.enrSeq shouldBe None
   }

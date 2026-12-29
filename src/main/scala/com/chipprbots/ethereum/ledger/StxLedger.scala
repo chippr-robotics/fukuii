@@ -240,7 +240,7 @@ class StxLedger(
     if !blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp) then
       val world0 = InMemoryWorldStateProxy(
         evmCodeStorage = evmCodeStorage,
-        mptStorage = blockchainReader.scratchStateAt(parentHeader),
+        mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
         // BLOCKHASH walks the block's own ancestry, as block import does (BlockExecution.buildInitialWorld), not the
         // canonical index, which names another chain above the fork point of a traced side-chain block.
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
@@ -628,9 +628,8 @@ class StxLedger(
           else Right(())
     yield ()
 
-  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague or ETC Fork 2, EIP-7976 at
-    * Amsterdam), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList
-    * reports.
+  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague or Stinger, EIP-7976 at Amsterdam),
+    * else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList reports.
     */
   def callFloorGas(stx: SignedTransactionWithSender, blockHeader: BlockHeader): Option[BigInt] =
     intrinsicAndFloor(stx, blockHeader)._2

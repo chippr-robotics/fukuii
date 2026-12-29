@@ -52,12 +52,11 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     id = localPub,
     address = Node.Address(InetAddress.getLoopbackAddress, udpPort = 30303, tcpPort = 30303)
   )
-  private val localNodeId = Session.nodeIdFromPublicKey(localPub.value.bytes)
+  private val localNodeId = NodeId.fromPublicKey(localPub.value.bytes)
 
   private def buildService(@scala.annotation.unused bootstrapNodes: Set[Node] = Set.empty) =
-    val sessions = new Session.SessionCache()
-    val challenges = new Discv5SyncResponder.ChallengeCache()
-    val bystanders = new Discv5SyncResponder.BystanderEnrTable()
+    val sessions = new SessionStore()
+    val bystanders = new BystanderEnrTable(localNodeId)
     for
       queue <- CloseableQueue.unbounded[(InetSocketAddress, ByteVector)]
       network <- DiscoveryNetwork[InetSocketAddress](
@@ -69,7 +68,6 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
           EthereumNodeRecord.fromNode(localNode, localPriv, seq = 1).require
         ),
         sessions = sessions,
-        challenges = challenges,
         bystanders = bystanders,
         dispatchQueue = queue,
         config = DiscoveryConfig.default.copy(requestTimeout = 50.millis)

@@ -39,6 +39,21 @@ class PeerChurnStatsSpec extends AnyFlatSpec with Matchers:
     stats.drain() shouldBe PeerChurnStats.Snapshot(0, Map.empty, 0, 0)
   }
 
+  it should "keep the last window beside the counts since, for a reader between two drains" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val stats = new PeerChurnStats
+    stats.recordClosed("x")
+    stats.recordConnected()
+    stats.drain()
+    stats.recordClosed("x")
+    stats.recordClosed("y")
+    stats.recent shouldBe PeerChurnStats.Snapshot(1, Map("x" -> 2L, "y" -> 1L), 0, 0)
+    stats.drain()
+    stats.recent shouldBe PeerChurnStats.Snapshot(0, Map("x" -> 1L, "y" -> 1L), 0, 0)
+  }
+
   it should "describe a window as one line: reasons by count then name, nothing but zeros when quiet" taggedAs (
     UnitTest,
     NetworkTest

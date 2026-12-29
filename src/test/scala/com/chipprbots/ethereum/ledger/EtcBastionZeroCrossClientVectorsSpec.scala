@@ -49,7 +49,7 @@ class EtcBastionZeroCrossClientVectorsSpec extends AnyFlatSpec with Matchers wit
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
+          wasp = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(

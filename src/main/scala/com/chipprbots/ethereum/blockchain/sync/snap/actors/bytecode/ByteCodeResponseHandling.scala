@@ -168,6 +168,11 @@ private[actors] trait ByteCodeResponseHandling:
                   s"Successfully processed $bytecodeCount bytecodes (receivedBytes=$receivedBytes requestedBytes=$requestedBytes)"
                 )
                 checkCompletion()
+                // B-1245: the peer's next request goes out now. Without this the slot stayed empty until the
+                // controller's peer tick (about 1 s), the code queue filled, and account download paused on it. Only
+                // for a peer that served something: one that had none is cooling down, an invalid reply cools it down
+                // too, and after a store fault the controller decides (B-488).
+                if validated.matchedHashes.nonEmpty then dispatchIfPossible(peer)
 
   private def validateReturnedCodes(
       requestedHashes: Seq[ByteString],

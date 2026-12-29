@@ -26,7 +26,6 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -123,7 +122,8 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     /** The clock's second the pending timestamp is read from, and the clock of the ttl. */
@@ -156,7 +156,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot: ByteString =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -188,14 +188,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       extraFields = genesisExtraFields
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    // the best block by hash as well as number: the source builds on `getBestBlock`, which reads the hash
-    // (an engine payload build names its parent by hash and needs neither)
-    storagesInstance.storages.appStateStorage
-      .putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(genesisHeader.hash.value, 0))
-      .commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     /** The head moves to an empty child of the genesis on the genesis' state. */
     def moveHead(): BlockHeader =
@@ -204,7 +197,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
         number = BlockNumber(1),
         unixTimestamp = Timestamp(genesisTimestamp + 1)
       )
-      blockchainWriter.save(Block(child, BlockBody(Nil, Nil)), Nil, ChainWeight.zero, true)
+      commitExecuted(Block(child, BlockBody(Nil, Nil)), ChainWeight.zero)
       child
 
     /** The pending block now ([[PendingSource.pending]], which keeps the source's caching); with none, the build is
@@ -346,19 +339,16 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       resolved.header.number shouldBe BlockNumber(1)
       resolved.pendingState.flatMap(_.getAccount(to)).map(_.balance) shouldBe Some(UInt256(1))
 
-    "write nothing of its state to the node store" taggedAs (UnitTest, RPCTest) in new CancunSetup:
+    "write nothing to the database" taggedAs (UnitTest, RPCTest) in new CancunSetup:
       poolContents.set(Seq(transfer(0) -> 1L))
-      val root: ByteString = pendingNow().pendingBlock.block.header.stateRoot.value
-      val fromStore: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
-        storagesInstance.storages.evmCodeStorage,
-        blockchain.getReadOnlyMptStorage(),
-        (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
-        UInt256.Zero,
-        root,
-        noEmptyAccounts = false,
-        ethCompatibleStorage = true
-      )
-      an[MPTException] should be thrownBy fromStore.getAccount(to)
+      def database: Map[Seq[Byte], Seq[Byte]] =
+        storagesInstance.dataSource.storage.map { case (k, v) => k.array().toSeq -> v.toSeq }.toMap
+      val before: Map[Seq[Byte], Seq[Byte]] = database
+      val built: PendingBlockAndState = pendingNow()
+      // the block has a state of its own, which its world reads and the database does not hold
+      built.worldState.getAccount(to) shouldBe defined
+      built.pendingBlock.block.header.stateRoot should not be blockchainReader.getBestBlock.get.header.stateRoot
+      database shouldBe before
 
     "serve one block for 2 s, and build it again after" taggedAs (UnitTest, RPCTest) in new CancunSetup:
       val first: Block = pendingNow().pendingBlock.block

@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.DuplicateBlock
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
 import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeAfterAMove
+import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeBesideTheHead
 import com.chipprbots.ethereum.blockchain.sync.regular.StateFaultAfterAMove
 import com.chipprbots.ethereum.blockchain.sync.regular.UnknownParent
 import com.chipprbots.ethereum.consensus.Consensus.BranchExecutionFailure
@@ -34,10 +35,13 @@ import com.chipprbots.ethereum.consensus.Consensus.ConsensusResult
 import com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.ExtendedCurrentBestBranchPartially
+import com.chipprbots.ethereum.consensus.Consensus.HeldForTheForkChoice
 import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
+import com.chipprbots.ethereum.consensus.Consensus.MissingNodeUnderABranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranchPartially
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderParentNotFoundError
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceClosedException
 import com.chipprbots.ethereum.db.storage.pathstate.HeldStateIncomplete
@@ -236,9 +240,10 @@ class ConsensusAdapter(
         // On the unified layout a node missing from the held state with no position to say is a fault of this node, not
         // a hole to fetch: the fetch writes the hash-keyed store, which this layout never reads, and the same block
         // would fail again (spec 018 C5a part 10, forge). It is told as any state fault is, and counted towards the
-        // escalation. One that names its position is fetched by it and written there by `repairNodeAt` (C5b): a view of
-        // the rows alone says it. A view with layers over the rows names none, on purpose (`PathMptStorage` throws a
-        // `MerklePatriciaTrie.Unplaced` one, which the trie's traversal leaves unlocated), and that stays a fault.
+        // escalation. One that names its position is fetched by it and written there by `repairNodeAt` (C5b): a view
+        // whose rows are the anchor's says it, through layers or not (`StateView.placesAHole`, B-1184). Any other
+        // names none, on purpose (`PathMptStorage` throws a `MerklePatriciaTrie.Unplaced` one, which the trie's
+        // traversal leaves unlocated), and that stays a fault.
         // One that is fetched and cannot be repaired does not loop through here for ever: the importer tells the feed
         // of it once its exhausts reach their threshold ([[holeNotRepaired]]). Missing contract code is fetched by its
         // hash into the code store, which both layouts share (vault).
@@ -330,6 +335,9 @@ class ConsensusAdapter(
           toldOfTheHead(blockImportData.lastOption.map(_.block))
           // B-338: the prefix is imported, and the block that failed is a failed import, not dropped with its error
           ImportedPartially(BlockImportedToTop(blockImportData), failingBlockHash, error)
+        // Nothing to queue and no head to tell of: the block is stored, and the fork choice moves the head to it. Left
+        // in the queue, a block that becomes the head is later resolved into a reorganisation onto itself (B-503).
+        case HeldForTheForkChoice => DuplicateBlock
         case KeptCurrentBestBranch =>
           newBranch.toList.foreach(blockQueue.enqueueBlock(_))
           BlockEnqueued
@@ -349,6 +357,11 @@ class ConsensusAdapter(
           // A branch hanging from a block this node does not have is an orphan too (see evaluateBranchBlock), whichever
           // way it arrived: right after SNAP hand-off a fetched batch can start above the best block (#1683).
           if Consensus.isUnknownParent(error) then UnknownParent else BlockImportFailed(error)
+        // The node is fetched before this node's state is said to be at fault, so the escalation's feed is not told
+        // here: it is told by the importer, once the fetch has ended with nothing (`holeNotRepaired`)
+        case hole: MissingNodeUnderABranch =>
+          hole.branch.foreach(blockQueue.enqueueBlock(_))
+          new MissingNodeBesideTheHead(hole.reason, newBranch, hole.stateRoot)
         case ConsensusErrorDueToMissingNode(blocksToEnqueue, reason, imported) =>
           blocksToEnqueue.foreach(blockQueue.enqueueBlock(_))
           madeTheHead(imported.map(_.block))
@@ -426,6 +439,46 @@ class ConsensusAdapter(
     toldTheFeed("a branch out of reach")(
       _.notJudgedHeaders(headers, fault, blockValidation.firstInvalidHeaderOfNotJudged)
     )
+
+  /** [[branchOutOfReach]], of headers already found valid ([[firstInvalidHeaderAbove]]): they are weighed, and not
+    * validated again under the import lock (T362; forge).
+    */
+  def validBranchOutOfReach(headers: List[BlockHeader], fault: StateFault): Unit =
+    toldTheFeed("a branch out of reach")(_.notJudgedHeaders(headers, fault, _ => None))
+
+  /** Whether [[branchOutOfReach]] would validate `headers`, their seals with them, and count them if they are valid
+    * ([[PowEscalationFeed.wouldValidate]]). False with no feed.
+    */
+  def branchWouldBeValidated(headers: List[BlockHeader]): Boolean =
+    escalationFeed.exists { feed =>
+      try feed.wouldValidate(headers)
+      catch
+        case NonFatal(failed) =>
+          log.warn("[STATE-ESCALATION] The weight of a branch out of reach could not be read", failed)
+          false
+    }
+
+  /** The first of `headers`, on `parent`, that is not valid, with why: as [[firstInvalidHeaderOf]], the seals checked
+    * in parallel where the prewarm applies (B-1049). Reads only, and needs no lock.
+    */
+  def firstInvalidHeaderAbove(parent: BlockHeader, headers: List[BlockHeader])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Option[(BlockHeader, String)] =
+    blockValidation.firstInvalidHeaderAbove(
+      parent,
+      headers,
+      new BlockValidation.SealsAhead:
+        def begin(of: Seq[BlockHeader]): Unit = EthashSealPrewarm.shared.prewarm(of): Unit
+        def end(of: Seq[BlockHeader]): Unit = EthashSealPrewarm.shared.release(of)
+    )
+
+  /** The first of `headers`, on `parent`, that is not valid by the rules that need no seal, with why
+    * ([[BlockValidation.firstHeaderAgainstTheRules]]).
+    */
+  def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Option[(BlockHeader, String)] =
+    blockValidation.firstHeaderAgainstTheRules(parent, headers)
 
   /** A proof-of-work branch, known by its `headers` from the block above the one it stands on, whose fork choice could
     * not be made: the chain weight of that block is not stored (`BranchResolution.withoutForkWeight`, B-385). No

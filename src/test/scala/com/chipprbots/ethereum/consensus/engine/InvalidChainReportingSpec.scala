@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.pow.validators.OmmersValidator.OmmersError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.ledger.BlockData
@@ -446,10 +447,14 @@ class InvalidChainReportingSpec
     // 2. The backfill runs and execution stops at the invalid block.
     whenReady(consensusUnderTest.evaluateBranch(NonEmptyList.fromListUnsafe(branch)).unsafeToFuture())(_ => ())
 
-    // 3. The tip — two hops above the invalid block — is now INVALID, with I's parent as latestValidHash.
+    // 3. The tip — two hops above the invalid block — is now INVALID, with I's parent as the latest valid block.
+    // This fixture's blocks are proof-of-work blocks (difficulty > 0), so the answer names it as 32 zero bytes
+    // (paris.md payload validation point 3, B-1197); on hive's chains, difficulty 0, the answer is the hash itself
+    // (EngineApiGasLimitElasticitySpec pins both).
+    engineApi.invalidBlocksSnapshot.get(tip.blockHash) shouldBe Some(Some(b0.hash.value))
     whenReady(engineApi.newPayload(tip).unsafeToFuture()) { after =>
       after.status shouldBe Invalid
-      after.latestValidHash shouldBe Some(b0.hash.value)
+      after.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }
 
     // 4. And forkchoiceUpdated naming that same tip as head agrees — hive asserts both (invalid_ancestor.go:446-449).
@@ -457,7 +462,7 @@ class InvalidChainReportingSpec
     whenReady(engineApi.forkchoiceUpdated(fcs, None).unsafeToFuture()) {
       case Right(response) =>
         response.payloadStatus.status shouldBe Invalid
-        response.payloadStatus.latestValidHash shouldBe Some(b0.hash.value)
+        response.payloadStatus.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
       case Left(err) => fail(s"expected a payload status, got JSON-RPC error: $err")
     }
 
@@ -489,15 +494,17 @@ class InvalidChainReportingSpec
     whenReady(engineApi.newPayload(tip).unsafeToFuture())(_.status shouldBe Accepted)
     whenReady(consensusUnderTest.evaluateBranch(NonEmptyList.fromListUnsafe(branch)).unsafeToFuture())(_ => ())
 
+    // the latest valid block is recorded; a proof-of-work block, it is answered as 32 zero bytes (B-1197)
+    engineApi.invalidBlocksSnapshot.get(tip.blockHash) shouldBe Some(Some(lastValid.hash.value))
     whenReady(engineApi.newPayload(tip).unsafeToFuture()) { after =>
       after.status shouldBe Invalid
-      after.latestValidHash shouldBe Some(lastValid.hash.value)
+      after.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }
     val fcs: ForkChoiceState = ForkChoiceState(tip.blockHash, lastValid.hash.value, lastValid.hash.value)
     whenReady(engineApi.forkchoiceUpdated(fcs, None).unsafeToFuture()) {
       case Right(response) =>
         response.payloadStatus.status shouldBe Invalid
-        response.payloadStatus.latestValidHash shouldBe Some(lastValid.hash.value)
+        response.payloadStatus.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
       case Left(err) => fail(s"expected a payload status, got JSON-RPC error: $err")
     }
 
@@ -534,9 +541,9 @@ class InvalidChainReportingSpec
       importBatchThroughTheImporterRule(side)
 
       engineApi.invalidBlocksSnapshot shouldBe Map(
-        p8.hash.value -> p7.hash.value,
-        p9.hash.value -> p7.hash.value,
-        p10.blockHash -> p7.hash.value
+        p8.hash.value -> Some(p7.hash.value),
+        p9.hash.value -> Some(p7.hash.value),
+        p10.blockHash -> Some(p7.hash.value)
       )
     )
 
@@ -549,9 +556,9 @@ class InvalidChainReportingSpec
     importBatchThroughTheImporterRule(canonical.take(5) ++ side)
 
     engineApi.invalidBlocksSnapshot shouldBe Map(
-      p8.hash.value -> p7.hash.value,
-      p9.hash.value -> p7.hash.value,
-      p10.blockHash -> p7.hash.value
+      p8.hash.value -> Some(p7.hash.value),
+      p9.hash.value -> Some(p7.hash.value),
+      p10.blockHash -> Some(p7.hash.value)
     )
 
   it should "answer newPayload and forkchoiceUpdated for P10' with latestValidHash = P7' — what hive asserts" taggedAs (
@@ -664,7 +671,7 @@ class InvalidChainReportingSpec
     engineApi.invalidChainReporter.reportInvalid(invalid, right)
     engineApi.invalidChainReporter.reportInvalid(invalid, wrong)
 
-    engineApi.invalidBlocksSnapshot shouldBe Map(invalid -> right, child.blockHash -> right)
+    engineApi.invalidBlocksSnapshot shouldBe Map(invalid -> Some(right), child.blockHash -> Some(right))
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixtures
@@ -682,23 +689,34 @@ class InvalidChainReportingSpec
 
     override lazy val blockExecution: BlockExecution = stub[BlockExecution]
 
+    private def executed(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      val done = commitAllExecuted(blocks.takeWhile(b => !failingBlockHash.contains(b.hash.value)), weight, apart, pin)
+      (done, blocks.find(b => failingBlockHash.contains(b.hash.value)).map(_ => failureError))
+
     (blockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, _, _, _) =>
-        val executed = blocks
-          .takeWhile(b => !failingBlockHash.contains(b.hash.value))
-          .map(b => BlockData(b, Nil, ChainWeight.zero))
-        executed.foreach(b => blockchainWriter.save(b.block, b.receipts, b.weight, false))
-        (executed, blocks.find(b => failingBlockHash.contains(b.hash.value)).map(_ => failureError))
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => executed(blocks, weight, apart = !adoptEachBlock))
+    (blockExecution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => executed(blocks, weight, apart = true, pin))
 
-    initialChain.foldLeft(ChainWeight.zero) { (previousWeight, block) =>
-      val weight = previousWeight.increase(block.header)
-      blockchainWriter.save(block, Nil, weight, saveAsBestBlock = true)
-      weight
-    }
+    private val genesisWeight: ChainWeight = ChainWeight.zero.increase(initialChain.head.header)
+    holdState(initialChain.head, genesisWeight)
+    commitAllExecuted(initialChain.tail, genesisWeight, apart = false)
 
     private var failingBlockHash: Option[ByteString] = None
     private var failureError: BlockExecutionError = ValidationAfterExecError("unset")
@@ -723,7 +741,8 @@ class InvalidChainReportingSpec
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
   /** hive's `Invalid Missing Ancestor Syncing ReOrg, GasUsed, CanonicalReOrg=True`, at the moment the peer delivers the
@@ -749,12 +768,12 @@ class InvalidChainReportingSpec
       )
 
     private val genesisWeight = ChainWeight.totalDifficultyOnly(BlockHelpers.genesis.header.difficulty.value)
-    blockchainWriter.save(BlockHelpers.genesis, Nil, genesisWeight, saveAsBestBlock = true)
+    holdState(BlockHelpers.genesis, genesisWeight)
 
     val canonical: List[Block] = BlockHelpers.generateChain(15, BlockHelpers.genesis, posBlock)
     canonical.foldLeft(genesisWeight) { (w, b) =>
       val next = w.increase(b.header)
-      blockchainWriter.save(b, Nil, next, saveAsBestBlock = true)
+      commitExecuted(b, next)
       next
     }
 
@@ -770,24 +789,42 @@ class InvalidChainReportingSpec
     )
 
     override lazy val blockExecution: BlockExecution = stub[BlockExecution]
+    private def executed(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      val done = commitAllExecuted(blocks.takeWhile(b => !(b.hash == p8.hash)), weight, apart, pin)
+      (done, blocks.find(b => (b.hash == p8.hash)).map(_ => gasUsedError))
+
     (blockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, weight, _, _) =>
-        val ok = blocks.takeWhile(_.hash != p8.hash)
-        val executed = ok.foldLeft((weight, List.empty[BlockData])) { case ((w, acc), b) =>
-          val next = w.increase(b.header)
-          blockchainWriter.save(b, Nil, next, saveAsBestBlock = false)
-          (next, acc :+ BlockData(b, Nil, next))
-        }
-        (executed._2, blocks.find(_.hash == p8.hash).map(_ => gasUsedError))
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => executed(blocks, weight, apart = !adoptEachBlock))
+    (blockExecution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => executed(blocks, weight, apart = true, pin))
 
     lazy val fcm: ForkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
 
     lazy val engineApi: EngineApiService =
-      new EngineApiService(blockchainReader, blockchainWriter, blockExecution, fcm, None)(using
+      new EngineApiService(
+        blockchainReader,
+        blockchainWriter,
+        blockExecution,
+        fcm,
+        None,
+        stateHeldInPlace = stateHeldAt
+      )(using
         blockchainConfig,
         typedScheduler
       )
@@ -845,7 +882,7 @@ class InvalidChainReportingSpec
     implicit val runtime: IORuntime = IORuntime.global
 
     private val genesis = BlockHelpers.genesis
-    blockchainWriter.save(genesis, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(genesis)
 
     lazy val blockExec: BlockExecution = new BlockExecution(
       blockchain,
@@ -865,7 +902,8 @@ class InvalidChainReportingSpec
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
 object InvalidChainReportingSpec:

@@ -190,39 +190,49 @@ class EthProofService(
       address: Address,
       storageKeys: Seq[StorageProofKey],
       block: BlockParam
-  ): IO[Either[JsonRpcError, ProofAccount]] = IO {
-    resolveHeader(block).flatMap { resolved =>
-      val header = resolved.header
-      val blockNumber = header.number.value
-      // The account, its proof and its storage proofs come from one state: a proof is of one block.
-      StateRead
-        .of(blockchainReader, resolved, pendingSource) { state =>
-          for accountProof <- Either.fromOption(
-              blockchainReader.accountProofIn(state, header, address).map(_.map(asRlpSerializedNode)),
-              noAccountProof(address, blockNumber)
-            )
-          yield blockchainReader.accountIn(state, header, address) match
-            case Some(account) =>
-              ProofAccount(account, accountProof, getStorageProof(state, address, account, storageKeys), address)
-            // geth: an account that does not exist is proved absent by the account proof; its hashes are zero and each
-            // storage entry is 0 with an empty proof
-            case None =>
-              ProofAccount(
-                address = address,
-                accountProof = accountProof,
-                balance = BigInt(0),
-                codeHash = ZeroHash,
-                nonce = UInt256(0),
-                storageHash = ZeroHash,
-                storageProof = storageKeys.toList.map(ProofService.EmptyStorageValueProof(_))
+  ): IO[Either[JsonRpcError, ProofAccount]] = StateRead
+    .answeringAt(block) {
+      // geth's `GetProof`: counted before the block is looked up
+      val counted = Either.cond(
+        storageKeys.size <= StateRead.MaxSlots,
+        (),
+        JsonRpcError.InvalidParams(
+          s"too many storage keys requested (max ${StateRead.MaxSlots}, got ${storageKeys.size})"
+        )
+      )
+      counted.flatMap(_ => resolveHeader(block)).flatMap { resolved =>
+        val header = resolved.header
+        val blockNumber = header.number.value
+        // The account, its proof and its storage proofs come from one state: a proof is of one block.
+        StateRead
+          .of(blockchainReader, resolved, pendingSource) { state =>
+            for accountProof <- Either.fromOption(
+                blockchainReader.accountProofIn(state, header, address).map(_.map(asRlpSerializedNode)),
+                noAccountProof(address, blockNumber)
               )
-        }
-        .flatten
+            yield blockchainReader.accountIn(state, header, address) match
+              case Some(account) =>
+                ProofAccount(account, accountProof, getStorageProof(state, address, account, storageKeys), address)
+              // geth: an account that does not exist is proved absent by the account proof; its hashes are zero and each
+              // storage entry is 0 with an empty proof
+              case None =>
+                ProofAccount(
+                  address = address,
+                  accountProof = accountProof,
+                  balance = BigInt(0),
+                  codeHash = ZeroHash,
+                  nonce = UInt256(0),
+                  storageHash = ZeroHash,
+                  storageProof = storageKeys.toList.map(ProofService.EmptyStorageValueProof(_))
+                )
+          }
+          .flatten
+      }
     }
-  }.recover { case _: MissingNodeException =>
-    // a block whose state was pruned or never synced: as eth_getBalance and the other state reads answer it
-    Left(JsonRpcError.NodeNotFound)
-  }
+    .recover { case _: MissingNodeException =>
+      // a block whose state was pruned or never synced: as eth_getBalance and the other state reads answer it
+      Left(JsonRpcError.NodeNotFound)
+    }
 
   /** The proofs of `storageKeys` in the storage of `address`, whose account in `state` is `account`. */
   def getStorageProof(

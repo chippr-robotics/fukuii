@@ -1,5 +1,8 @@
 package com.chipprbots.ethereum.consensus.engine
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
@@ -8,11 +11,14 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.IORuntime
 
+import scala.jdk.CollectionConverters.*
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -42,7 +48,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
         .withUpdatedForkBlocks(
           _.copy(
-            londonBlockNumber = BigInt(1),
+            // London from genesis, as on hive: were block 1 the block that activates the fee market, its gas limit
+            // would have to move to twice the parent's (B-1191), and these blocks keep it
+            londonBlockNumber = BigInt(0),
             olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
           )
         )
@@ -97,12 +105,27 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
+    /** What executes a stored chain again whose state is not held; none unless a case gives one. */
+    lazy val stateRecovery: Option[StateRecovery] = None
+
     lazy val engineApi = new EngineApiService(
       blockchainReader,
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt,
+      stateRecovery = stateRecovery
+    )(using blockchainConfig, typedScheduler)
+
+    /** The node the CL gets its other payloads from: it holds the state of every block it built ([[sealer]]). */
+    private lazy val otherNode = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      sealer,
+      new ForkChoiceManager(blockchainReader, blockchainWriter),
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private def transfer(nonce: BigInt): SignedTransaction =
@@ -126,7 +149,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -156,10 +179,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -172,7 +192,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
     /** A payload on `parent` from exactly `txs`, built without touching the head (what a CL gets from another node). */
     def payloadOn(parent: Block, txs: Seq[SignedTransaction], randao: Byte): Block =
-      engineApi
+      otherNode
         .buildBlockOnParent(
           parent,
           attrs(parent.header, randao),
@@ -218,18 +238,16 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         .status shouldBe Valid
 
     /** engine_forkchoiceUpdated(head), with payload attributes for a child of `head` when asked; the answer. */
-    def fcu(head: Block, withAttributes: Boolean): ForkchoiceUpdatedResponse =
+    def fcu(head: Block, withAttributes: Boolean, finalized: ByteString = zero32): ForkchoiceUpdatedResponse =
       engineApi
         .forkchoiceUpdated(
-          ForkChoiceState(head.hash.value, zero32, zero32),
+          ForkChoiceState(head.hash.value, finalized, finalized),
           Option.when(withAttributes)(attrs(head.header, randao = 0x0d))
         )
         .unsafeRunSync()
         .getOrElse(fail("forkchoiceUpdated answered an error"))
 
-    /** The canonical-head write itself — what forkchoiceUpdated calls once it adopts a head — for heads the engine API
-      * does not move to (an ancestor of the canonical head).
-      */
+    /** The canonical-head write itself: what forkchoiceUpdated calls once it adopts a head. */
     def makeHead(head: Block): Unit =
       forkChoiceManager.applyForkChoiceState(ForkChoiceState(head.hash.value, zero32, zero32)) shouldBe Right(())
 
@@ -357,8 +375,10 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       forkchoice(grandchild)
       canonicalAt(4) shouldBe Some(grandchild.hash)
 
+    // The hash layout's: on the unified layout a payload is stored by its hash only, and the index names it when a fork
+    // choice makes it the head
     "still write the canonical entry of a payload that extends the head" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup:
+      (new Setup with EveryStateReadable:
         val block3: Block = payloadOn(block2, Nil, randao = 0x03)
         newPayload(block3).status shouldBe Valid
         canonicalAt(3) shouldBe Some(block3.hash)
@@ -376,9 +396,6 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
   "engine_forkchoiceUpdated to a lower head" should {
 
     "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup:
-      // The canonical-head write itself. engine_forkchoiceUpdated no longer moves the head to an ancestor (see
-      // "engine_forkchoiceUpdated to an ancestor of the canonical head"), but the write it calls must still leave the
-      // index exactly the head's ancestry when the head it is given lies below the old one.
       block2 // canonical genesis <- block1 <- block2, head block2
       makeHead(block1)
 
@@ -401,10 +418,11 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         canonicalAt(2) shouldBe None
       )
 
+    // The hash layout's: on the unified layout block2's state is given up when the head leaves it (the next case)
     "leave the index exactly the ancestry of a head reached back across a shorter side chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new Setup:
+    ) in new Setup with EveryStateReadable:
       // hive `Re-org to Previously Validated Sidechain Payload`: forkchoiceUpdated to a side block below the head, then
       // the CL carries on from the old chain. The leftover entry at height 2 made block3's newPayload write height 3,
       // and the forkchoiceUpdated to block3 then stopped its walk at height 3 — height 1 still named side1.
@@ -425,8 +443,77 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       // block1's transaction is back on block1.
       engineApi.getPayloadBodyByNumber(1).map(_._1.size) shouldBe Some(1)
 
+    // The same on the unified layout. The state of block2 was given up when the head left it, so block3 is stored and not
+    // executed (ACCEPTED), a forkchoiceUpdated to it is answered SYNCING while the chain up to it is executed again
+    // (EngineApiService.recoverStateOf), and the one after that makes it the head.
+    "leave the index exactly the ancestry of a head reached back once its chain's state is recovered" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      // the recovery waits here until the fork choice that comes too early for it has been answered
+      private val answered = new CountDownLatch(1)
+      private val tickets = new ConcurrentLinkedQueue[StateRecovery.Ticket]()
+      private lazy val recovery: StateRecovery =
+        new StateRecovery(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          storagesInstance.storages.pathStateStorage.get,
+          maxBlocks = 16
+        ):
+          override def requestFor(
+              head: ByteString,
+              sink: StateRecovery.Sink,
+              why: String,
+              authority: StateRecovery.Authority
+          ): StateRecovery.Ticket =
+            val ticket = super.requestFor(head, sink, why, authority)
+            tickets.add(ticket)
+            ticket
+          override protected def execute(
+              block: Block,
+              alreadyValidated: Boolean
+          ): Either[BlockExecutionError, BlockImportGate.Executed] =
+            answered.await(30, TimeUnit.SECONDS) shouldBe true
+            super.execute(block, alreadyValidated)
+      override lazy val stateRecovery: Option[StateRecovery] = Some(recovery)
+
+      try
+        block2
+        val side1: Block = payloadOn(Block(genesisHeader, BlockBody(Nil, Nil)), Nil, randao = 0x0a)
+        newPayload(side1).status shouldBe Valid
+        forkchoice(side1)
+
+        val block3: Block = payloadOn(block2, Nil, randao = 0x03)
+        newPayload(block3).status shouldBe Accepted
+        fcu(block3, withAttributes = false).payloadStatus.status shouldBe Syncing
+        withClue("nothing moved on the way: ") {
+          blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(side1.hash)
+          canonicalAt(1) shouldBe Some(side1.hash)
+          canonicalAt(2) shouldBe None
+          canonicalAt(3) shouldBe None
+        }
+
+        answered.countDown()
+        tickets.asScala.toSeq.map(_.outcome.get(60, TimeUnit.SECONDS)) shouldBe
+          Seq(StateRecovery.Outcome.Recovered(3), StateRecovery.Outcome.AlreadyHeld)
+        withClue("a recovery never moves the head: ")(canonicalAt(1) shouldBe Some(side1.hash))
+
+        forkchoice(block3)
+
+        canonicalAt(1) shouldBe Some(block1.hash)
+        canonicalAt(2) shouldBe Some(block2.hash)
+        canonicalAt(3) shouldBe Some(block3.hash)
+        canonicalAt(4) shouldBe None
+        blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 1).map(_.hash) shouldBe Some(block1.hash)
+        engineApi.getPayloadBodyByNumber(1).map(_._1.size) shouldBe Some(1)
+      finally
+        answered.countDown()
+        recovery.close()
+
+    // The hash layout's: on the unified layout the best block moves only in the batch that moves the state
     "not stop its walk at an entry above the best block that another writer left" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup:
+      (new Setup with EveryStateReadable:
         // The p2p import path's designated-head arm (ConsensusImpl.settleHead, `!selectedByWeight`) moves the best
         // block exactly like this: BlockExecution saves the executed block with its number->hash entry, then the best
         // block moves to the branch tip. Nothing clears what lies above the tip, so height 2 keeps block2.
@@ -434,7 +521,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         val side1: Block = payloadOn(Block(genesisHeader, BlockBody(Nil, Nil)), Nil, randao = 0x0a)
         newPayload(side1).status shouldBe Valid
         blockchainWriter.save(side1, Nil, ChainWeight.zero, saveAsBestBlock = false)
-        blockchainWriter.saveBestKnownBlocks(side1.hash, side1.header.number.value)
+        bestBlockIs(side1.hash, side1.header.number.value)
         canonicalAt(2) shouldBe Some(block2.hash)
 
         forkchoice(block2)
@@ -462,8 +549,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       val head = block2 // builds the chain first: the lookup below must see block2 already imported
       reportedBlockOf(tx1) shouldBe Some(head.hash.value)
 
-      // Rewind: block2, the only block carrying tx1, is dropped. Through the canonical-head write itself, as
-      // engine_forkchoiceUpdated no longer rewinds to an ancestor; a reorganisation to a sibling drops it the same way
+      // Rewind: block2, the only block carrying tx1, is dropped. A reorganisation to a sibling drops it the same way
       // (next case).
       makeHead(block1)
 
@@ -497,21 +583,15 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       )
   }
 
-  /** execution-apis paris.md engine_forkchoiceUpdatedV1 point 2, carried into V2/V3: "Client software MAY skip an
-    * update of the forkchoice state and MUST NOT begin a payload build process if forkchoiceState.headBlockHash
-    * references a VALID ancestor of the head of canonical chain … In the case of such an event, client software MUST
-    * return {payloadStatus: {status: VALID, latestValidHash: forkchoiceState.headBlockHash, validationError: null},
-    * payloadId: null}."
-    *
-    * go-ethereum v1.16 — the version hive's engine simulator is built on — takes the skip ("Ignoring beacon update to
-    * old head"): it answers before the head, safe/finalized or payload building are touched.
-    *
-    * The defect: we rewound the head to the ancestor, deleting the index and the transaction lookups above it, and,
-    * given payload attributes, built a payload on it and returned its id.
+  /** execution-apis paris.md engine_forkchoiceUpdatedV1 point 2 lets a client skip an update, and begin no payload
+    * build, only for a VALID ancestor of the latest known FINALIZED block; go-ethereum skips no other. A consensus
+    * client that takes a late block off the chain names its parent, with the attributes of the payload it proposes
+    * there (B-1177). The rest of the rule (the 32-block bound, a head no fork choice set, a restart) is in
+    * `HeadMoveOnTheChainSpec`.
     */
   "engine_forkchoiceUpdated to an ancestor of the canonical head" should {
 
-    "answer VALID for it with no payloadId, and leave the head, the index and the lookups alone" taggedAs (
+    "make it the head, and leave the index and the lookups exactly its ancestry's" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new Setup:
@@ -520,27 +600,49 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
       response.payloadId shouldBe None
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
-      canonicalAt(2) shouldBe Some(block2.hash)
-      lookupOf(tx1) shouldBe Some(block2.hash.value)
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block1.hash)
+      canonicalAt(1) shouldBe Some(block1.hash)
+      canonicalAt(2) shouldBe None
+      lookupOf(tx0) shouldBe Some(block1.hash.value)
+      lookupOf(tx1) shouldBe None
 
-    "not begin a payload build for it, even with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "build a payload on it with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
-      val poolReadsBefore = poolQueries.get
       val response: ForkchoiceUpdatedResponse = fcu(block1, withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
-      response.payloadId shouldBe None
-      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
+      response.payloadId should not be empty
+      val built: Block = engineApi.getPayload(response.payloadId.get).unsafeRunSync().fold(fail(_), identity)
+      built.header.parentHash shouldBe block1.hash
+      built.header.number shouldBe block2.header.number
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block1.hash)
 
+    // With no block finalized genesis is an ancestor like any other, as in go-ethereum, within the 32-block bound
     "treat genesis as such an ancestor too" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
       val response: ForkchoiceUpdatedResponse = fcu(Block(genesisHeader, BlockBody(Nil, Nil)), withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(genesisHeader.hash.value))
+      response.payloadId should not be empty
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(genesisHeader.hash)
+      canonicalAt(1) shouldBe None
+      canonicalAt(2) shouldBe None
+
+    "answer VALID below the finalized block with no payloadId, begin no build, and leave the head, the index and the lookups alone" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      fcu(block2, withAttributes = false, finalized = block1.hash.value).payloadStatus.status shouldBe Valid
+      val poolReadsBefore = poolQueries.get
+      val response: ForkchoiceUpdatedResponse = fcu(Block(genesisHeader, BlockBody(Nil, Nil)), withAttributes = true)
+
+      response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(genesisHeader.hash.value))
       response.payloadId shouldBe None
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
+      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block2.hash)
+      canonicalAt(1) shouldBe Some(block1.hash)
+      canonicalAt(2) shouldBe Some(block2.hash)
+      lookupOf(tx1) shouldBe Some(block2.hash.value)
 
     "still build on the canonical head itself" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2

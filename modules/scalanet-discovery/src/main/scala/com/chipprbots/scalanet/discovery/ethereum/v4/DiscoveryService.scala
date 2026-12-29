@@ -17,9 +17,11 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag
 import com.chipprbots.scalanet.discovery.ethereum.Node
+import com.chipprbots.scalanet.discovery.ethereum.RejectReason
 import com.chipprbots.scalanet.discovery.hash.Hash
 import com.chipprbots.scalanet.kademlia.XorOrdering
 import com.chipprbots.scalanet.peergroup.Addressable
@@ -39,7 +41,7 @@ trait DiscoveryService:
     */
   def getNode(nodeId: Node.Id): IO[Option[Node]]
 
-  /** Return all currently bonded nodes. */
+  /** Return all known nodes that can be dialled. Nodes without a TCP port serve lookups only. */
   def getNodes: IO[Set[Node]]
 
   /** Try to get the ENR record of the given node to add it to the cache. */
@@ -65,10 +67,10 @@ trait DiscoveryService:
   /** The local node representation. */
   def getLocalNode: IO[Node]
 
-  /** Lookup the nodes closest to a given target. */
+  /** Lookup the nodes closest to a given target, and return those that can be dialled. */
   def getClosestNodes(target: Node.Id): IO[Seq[Node]]
 
-  /** Lookup a random target, to discover new nodes along the way. */
+  /** Lookup a random target, to discover new nodes along the way. Returns only nodes that can be dialled. */
   def getRandomNodes: IO[Set[Node]]
 
 object DiscoveryService:
@@ -98,7 +100,8 @@ object DiscoveryService:
       toAddress: Node.Address => A,
       enrollInBackground: Boolean = false,
       tags: List[KeyValueTag] = Nil,
-      localEnrSeqRef: Option[AtomicReference[Option[Long]]] = None
+      localEnrSeqRef: Option[AtomicReference[Option[Long]]] = None,
+      stats: DiscoveryStats = new DiscoveryStats
   )(implicit
       sigalg: SigAlg,
       enrCodec: Codec[EthereumNodeRecord.Content],
@@ -108,6 +111,8 @@ object DiscoveryService:
     Resource
       .make {
         for
+          // A service before this one may have reported to the same object.
+          _ <- IO(stats.publish(DiscoveryStats.Table.Empty))
           _ <- checkKeySize("private key", privateKey.value, sigalg.PrivateKeyBytesSize)
           _ <- checkKeySize("node ID", node.id.value, sigalg.PublicKeyBytesSize)
 
@@ -130,7 +135,8 @@ object DiscoveryService:
             stateRef,
             toAddress,
             KeyValueTag.toFilter(tags),
-            publishSeq
+            publishSeq,
+            stats
           )
 
           // Start handling requests, we need them during enrolling so the peers can ping and bond with us.
@@ -313,6 +319,9 @@ object DiscoveryService:
       hasEnrolled = false
     )
 
+  /** The entry with which an execution client names its chain and fork (EIP-2124). */
+  private val EthKey: ByteVector = EthereumNodeRecord.Keys.key("eth")
+
   /** Peers pinged at once after an ENR rotation. */
   private val RotationPingParallelism = 8
 
@@ -323,7 +332,8 @@ object DiscoveryService:
       stateRef: StateRef[A],
       toAddress: Node.Address => A,
       enrFilter: KeyValueTag.EnrFilter,
-      onLocalEnrChanged: EthereumNodeRecord => IO[Unit] = _ => IO.unit
+      onLocalEnrChanged: EthereumNodeRecord => IO[Unit] = _ => IO.unit,
+      stats: DiscoveryStats = new DiscoveryStats
   )(implicit
       temporal: Temporal[IO],
       sigalg: SigAlg,
@@ -340,7 +350,9 @@ object DiscoveryService:
       maybeFetchEnr(toPeer(node), None)
 
     override def getNodes: IO[Set[Node]] =
-      stateRef.get.map(_.nodeMap.values.toSet)
+      stateRef.get.map(_.nodeMap.values.filter(canBeDialled).toSet)
+
+    private def canBeDialled(node: Node): Boolean = node.address.tcpPort.isDefined
 
     override def getNode(nodeId: Node.Id): IO[Option[Node]] =
       stateRef.get.flatMap { state =>
@@ -368,7 +380,7 @@ object DiscoveryService:
         _ <- closest.toList.parTraverse(n => maybeFetchEnr(toPeer(n), None))
         state <- stateRef.get
         // Get the resolved records from state.
-        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id))
+        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).filter(canBeDialled)
       yield resolved
 
     override def getRandomNodes: IO[Set[Node]] =
@@ -715,10 +727,15 @@ object DiscoveryService:
             .guarantee(stateRef.update(_.clearEnrFetch(peer)))
       }
 
+    private def recordRejection(reason: RejectReason): IO[Unit] = IO(stats.recordRejection(reason))
+
     private def validateEnr(peer: Peer[A], enr: EthereumNodeRecord): IO[Option[EthereumNodeRecord]] =
       enrFilter(enr) match
         case Left(reject) =>
+          val reason =
+            if enr.content.attrs.contains(EthKey) then RejectReason.ForkId else RejectReason.NoEth
           IO(logger.debug(s"Ignoring ENR from $peer: $reject")) >>
+            recordRejection(reason) >>
             removePeer(peer).as(None)
 
         case Right(()) =>
@@ -729,18 +746,23 @@ object DiscoveryService:
               Node.Address.fromEnr(enr) match
                 case None =>
                   IO(logger.debug(s"Could not extract node address from ENR $enr")) >>
+                    recordRejection(RejectReason.Address) >>
                     removePeer(peer).as(None)
 
                 case Some(address) if !address.checkRelay(peer) =>
                   IO(logger.debug(s"Ignoring ENR with $address from $peer because of invalid relay IP.")) >>
+                    recordRejection(RejectReason.Address) >>
                     removePeer(peer).as(None)
 
                 case Some(address) =>
+                  // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
                   IO(logger.debug(s"Storing the ENR for $peer")) >>
+                    recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
                     storePeer(peer, enr, address)
 
             case Attempt.Successful(false) =>
               IO(logger.debug(s"Could not validate ENR signature from $peer!")) >>
+                recordRejection(RejectReason.Signature) >>
                 removePeer(peer).as(None)
 
             case Attempt.Failure(err) =>
@@ -763,7 +785,7 @@ object DiscoveryService:
     ): IO[Option[EthereumNodeRecord]] =
       stateRef
         .modify { state =>
-          if state.isSelf(peer) then state -> None
+          if state.isSelf(peer) then state -> (None, false)
           else
             val (_, bucket) = state.kBuckets.getBucket(peer)
             val (addToBucket, maybeEvict) =
@@ -777,13 +799,19 @@ object DiscoveryService:
                   .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
                 false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
             // Store the ENR record and maybe update the k-buckets.
-            state.withEnrAndAddress(peer, enr, address, addToBucket) -> maybeEvict
+            val updated = state.withEnrAndAddress(peer, enr, address, addToBucket)
+            val overLimit = addToBucket && !updated.kBuckets.contains(peer)
+            updated -> (maybeEvict, overLimit)
         }
         .flatMap {
-          case None =>
+          case (None, true) =>
+            IO(logger.debug(s"Not adding $peer to the k-buckets: too many nodes from its network.")) >>
+              recordRejection(RejectReason.Limit).as(Some(enr))
+
+          case (None, false) =>
             IO(logger.debug(s"Added $peer to the k-buckets.")).as(Some(enr))
 
-          case Some(evictionCandidate) =>
+          case (Some(evictionCandidate), _) =>
             val evictionPeer = toPeer(evictionCandidate)
             pingAndMaybeUpdateTimestamp(evictionPeer).map(_.isDefined).flatMap {
               case true =>
@@ -933,13 +961,38 @@ object DiscoveryService:
                 val nextAsked = asked ++ contacts
                 val nextNeighbors = neighbors ++ newNeighbors
                 val newClosest = nextClosest.diff(closest)
-                IO(logger.debug(s"Lookup for $target found ${newClosest.size} neighbors closer than before.")) >>
+                IO(stats.recordFound(newNeighbors.size)) >>
+                  IO(logger.debug(s"Lookup for $target found ${newClosest.size} neighbors closer than before.")) >>
                   loop(local, nextClosest, nextAsked, nextNeighbors)
               }
 
       init.flatMap { case (localNode, closestNodes) =>
         loop(localNode, closest = SortedSet(closestNodes*), asked = Set(localNode), neighbors = closestNodes.toSet)
-      }
+      } <* IO(stats.recordLookup()) <* publishTable
+
+    /** Refresh the numbers in [[stats]] from the state. */
+    private def publishTable: IO[Unit] =
+      for
+        now <- currentTimeMillis
+        state <- stateRef.get
+        answered = state.lastPongTimestampMap.keySet.map(_.id)
+        bootnodes = config.knownPeers.filterNot(_.id == state.node.id)
+        nodes = (state.nodeMap - state.node.id).values.toList
+        _ <- IO {
+          stats.publish(
+            DiscoveryStats.Table(
+              bootnodes = bootnodes.size,
+              bootnodesAnswered = bootnodes.count(node => answered(node.id)),
+              nodes = nodes.size,
+              live = nodes.count(node =>
+                state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
+              ),
+              withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
+              withoutTcp = nodes.count(node => !canBeDialled(node))
+            )
+          )
+        }
+      yield ()
 
     /** Look up a random node ID to discover new peers. */
     protected[v4] def lookupRandom: IO[Set[Node]] =
@@ -960,6 +1013,7 @@ object DiscoveryService:
           bootstrapPeers = config.knownPeers.toList.map(toPeer).filterNot(_.id == nodeId)
           _ <- IO(logger.info(s"Enrolling with ${bootstrapPeers.size} bootstrap nodes."))
           maybeBootstrapEnrs <- bootstrapPeers.parTraverse(fetchEnr(_, delay = true))
+          _ <- publishTable
           enrolled = maybeBootstrapEnrs.count(_.isDefined)
           succeeded = enrolled > 0
           _ <-

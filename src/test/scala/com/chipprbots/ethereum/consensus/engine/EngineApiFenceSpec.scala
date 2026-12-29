@@ -61,8 +61,14 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
 
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )
@@ -91,10 +97,7 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = "0x" + "00" * 32
     private def hex(bytes: ByteString): String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(bytes.toArray)
@@ -187,6 +190,39 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
       built.error shouldBe None
       payloadIdOf(built).size shouldBe 8
       engineApi.payloadsHeld shouldBe 1
+  }
+
+  // B-1149 (beacon B2): a consensus client that finds its execution client failing may send it no fork choice, and a
+  // fork choice is what ends the wait
+  "The engine port, while an archive waits for its operator," should {
+    "answer eth_syncing with the sync of a node below its head, never with an error" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      var held: Option[com.chipprbots.ethereum.jsonrpc.EthInfoService.SyncingStatus] =
+        Some(com.chipprbots.ethereum.jsonrpc.EthInfoService.SyncingStatus(39, 39, 41, 0, 0))
+      val port = new EngineApiController(engineApi, None, blockchainConfig, syncingWhileHeld = () => held)
+      val answer: JsonRpcResponse = call(port, "eth_syncing")
+      answer.error shouldBe None
+      answer.result shouldBe Some(
+        JObject(
+          "startingBlock" -> JString("0x27"),
+          "currentBlock" -> JString("0x27"),
+          "highestBlock" -> JString("0x29")
+        )
+      )
+      // a hold that ends as it is asked about: one answer, of the one look at it
+      val looks = new java.util.concurrent.atomic.AtomicInteger(0)
+      val ending = new EngineApiController(
+        engineApi,
+        None,
+        blockchainConfig,
+        syncingWhileHeld = () => held.filter(_ => looks.getAndIncrement() == 0)
+      )
+      call(ending, "eth_syncing") shouldBe answer
+      looks.get shouldBe 1
+      held = None
+      call(port, "eth_syncing") shouldBe call(unfenced, "eth_syncing")
   }
 
   "EngineApiService.clearPayloadBuildState" should {

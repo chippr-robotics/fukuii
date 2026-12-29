@@ -91,7 +91,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
     private val baseTime = time - 12
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -100,7 +100,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
           // the request contracts a real chain has: a simulated Prague or later block calls them (B-163)
           stateRoot = TrieRoot(
             RequestContractStubs
-              .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+              .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
           ),
           gasLimit = GasAmount(30_000_000),
           gasUsed = GasAmount.Zero,
@@ -110,10 +110,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
             else HefPostCancun(7, emptyRoot, 0, 0, zero32)
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(
@@ -181,7 +178,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
       InMemoryWorldStateProxy.persistState(
         InMemoryWorldStateProxy(
           storagesInstance.storages.evmCodeStorage,
-          blockchain.getBackingMptStorage(-1),
+          scratchState,
           (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
           UInt256.Zero,
           ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -191,7 +188,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
       )
 
     val head: BlockHeader = header.copy(stateRoot = TrieRoot(world.stateRootHash))
-    blockchainWriter.save(Block(head, BlockBody(Nil, Nil, Some(Nil))), Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(Block(head, BlockBody(Nil, Nil, Some(Nil))))
 
     // syncController / keyStore are never reached by the call methods (every request names `from`)
     lazy val service = new EthInfoService(

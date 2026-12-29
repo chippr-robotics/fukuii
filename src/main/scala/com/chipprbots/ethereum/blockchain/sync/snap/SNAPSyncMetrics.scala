@@ -36,6 +36,8 @@ object SNAPSyncMetrics extends MetricsContainer:
   final private val HealExcludedAccountsGauge =
     metrics.registry.gauge("snap.heal.excluded.accounts", new AtomicLong(0L))
   final private val HealRootAgeSecondsGauge = metrics.registry.gauge("snap.heal.root.age.seconds", new AtomicLong(0L))
+  final private val HealWalkFailuresGauge =
+    metrics.registry.gauge("snap.heal.walk.failures.consecutive", new AtomicLong(0L))
   final private lazy val HealNodesPerRepeg: DistributionSummary =
     DistributionSummary.builder("snap.heal.nodes.per.repeg").register(metrics.registry)
 
@@ -49,6 +51,9 @@ object SNAPSyncMetrics extends MetricsContainer:
 
   def setHealExcludedAccounts(count: Long): Unit = HealExcludedAccountsGauge.set(count)
   def setHealRootAgeSeconds(seconds: Long): Unit = HealRootAgeSecondsGauge.set(seconds)
+
+  /** Frontier walks failed in a row (spec 018 C8a review): 0 once a walk ends. Healing never gives up on them. */
+  def setHealWalkFailures(count: Long): Unit = HealWalkFailuresGauge.set(count)
   def recordHealNodesPerRepeg(nodes: Long): Unit = HealNodesPerRepeg.record(nodes.toDouble)
 
   /** One on-demand state fetch after hand-off (FR-014), `cause` being what was missing and `source` who wanted it.
@@ -70,6 +75,25 @@ object SNAPSyncMetrics extends MetricsContainer:
       .builder("chain.header.rejected")
       .tag("reason", reason)
       .tag("phase", phase)
+      .register(metrics.registry)
+      .increment()
+
+  /** One answer to the storage download's question for an account's current storage root: `outcome` is `changed`,
+    * `unchanged`, `emptied` (no storage any more), `gone` (no such account) or `unanswered`.
+    */
+  def incrementRootRefresh(outcome: String): Unit =
+    Counter
+      .builder("snapsync.storage.root.refresh")
+      .tag("outcome", outcome)
+      .register(metrics.registry)
+      .increment()
+
+  /** One account the storage download left to healing, whole: `reason` is `stale-root`, `skipped`, `gone` or `emptied`.
+    */
+  def incrementAccountGiveUp(reason: String): Unit =
+    Counter
+      .builder("snapsync.storage.giveup")
+      .tag("reason", reason)
       .register(metrics.registry)
       .increment()
 
@@ -343,8 +367,8 @@ object SNAPSyncMetrics extends MetricsContainer:
   final private val StorageBackpressureGauge =
     metrics.registry.gauge("snapsync.storage.backpressure.gauge", new AtomicLong(0L))
 
-  /** Number of per-account streaming storage tries currently held in memory. Each instance is bounded to ~8 MiB by
-    * `SnapHashTrie.DefaultBatchSizeBytes`, so this × 8 MiB is the worst-case storage-processing heap footprint.
+  /** Number of per-account streaming storage tries currently held in memory. Each `SnapPathTrie` holds only its open
+    * right-hand spine.
     */
   final private val StoragePendingTriesGauge =
     metrics.registry.gauge("snapsync.storage.pending_tries.size.gauge", new AtomicLong(0L))

@@ -43,6 +43,11 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpResourcesListRequest] =
         Right(McpResourcesListRequest())
 
+  given mcpResourceTemplatesListRequestDecoder: JsonMethodDecoder[McpResourceTemplatesListRequest] =
+    new JsonMethodDecoder[McpResourceTemplatesListRequest]:
+      def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpResourceTemplatesListRequest] =
+        Right(McpResourceTemplatesListRequest())
+
   given mcpResourcesReadRequestDecoder: JsonMethodDecoder[McpResourcesReadRequest] =
     new JsonMethodDecoder[McpResourcesReadRequest]:
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpResourcesReadRequest] =
@@ -73,7 +78,7 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
   // Encoders
   given mcpServerInfoEncoder: JsonEncoder[McpServerInfo] = new JsonEncoder[McpServerInfo]:
     def encodeJson(info: McpServerInfo): JValue =
-      ("name" -> info.name) ~ ("version" -> info.version)
+      ("name" -> info.name) ~ ("title" -> info.title) ~ ("version" -> info.version)
 
   given mcpToolsCapabilityEncoder: JsonEncoder[McpToolsCapability] = new JsonEncoder[McpToolsCapability]:
     def encodeJson(cap: McpToolsCapability): JValue =
@@ -99,7 +104,8 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
       def encodeJson(response: McpInitializeResponse): JValue =
         ("protocolVersion" -> response.protocolVersion) ~
           ("capabilities" -> mcpCapabilitiesEncoder.encodeJson(response.capabilities)) ~
-          ("serverInfo" -> mcpServerInfoEncoder.encodeJson(response.serverInfo))
+          ("serverInfo" -> mcpServerInfoEncoder.encodeJson(response.serverInfo)) ~
+          ("instructions" -> response.instructions)
 
   // MCP tool annotations: the hints a client reads before it calls a tool (a write is destructive)
   given mcpToolAnnotationsEncoder: JsonEncoder[McpToolAnnotations] = new JsonEncoder[McpToolAnnotations]:
@@ -142,6 +148,16 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
       def encodeJson(response: McpResourcesListResponse): JValue =
         ("resources" -> response.resources.map(mcpResourceEncoder.encodeJson))
 
+  given mcpResourceTemplatesListResponseEncoder: JsonEncoder[McpResourceTemplatesListResponse] =
+    new JsonEncoder[McpResourceTemplatesListResponse]:
+      def encodeJson(response: McpResourceTemplatesListResponse): JValue =
+        "resourceTemplates" -> response.resourceTemplates.map { t =>
+          ("uriTemplate" -> t.uriTemplate) ~
+            ("name" -> t.name) ~
+            ("description" -> t.description) ~
+            ("mimeType" -> t.mimeType)
+        }
+
   given mcpResourceContentsEncoder: JsonEncoder[McpResourceContents] = new JsonEncoder[McpResourceContents]:
     def encodeJson(contents: McpResourceContents): JValue =
       ("uri" -> contents.uri) ~
@@ -176,7 +192,18 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
         ("description" -> response.description) ~
           ("messages" -> JArray(response.messages))
 
+  given mcpDiscoverResponseEncoder: JsonEncoder[McpDiscoverResponse] = new JsonEncoder[McpDiscoverResponse]:
+    def encodeJson(response: McpDiscoverResponse): JValue =
+      ("supportedVersions" -> response.supportedVersions) ~
+        ("capabilities" -> mcpCapabilitiesEncoder.encodeJson(response.capabilities)) ~
+        ("instructions" -> response.instructions)
+
   // Codecs
+  given mcpDiscoverCodec: JsonMethodCodec[McpDiscoverRequest, McpDiscoverResponse] =
+    new JsonMethodCodec[McpDiscoverRequest, McpDiscoverResponse]:
+      def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpDiscoverRequest] = Right(McpDiscoverRequest())
+      def encodeJson(response: McpDiscoverResponse): JValue = mcpDiscoverResponseEncoder.encodeJson(response)
+
   given mcpInitializeCodec: JsonMethodCodec[McpInitializeRequest, McpInitializeResponse] =
     new JsonMethodCodec[McpInitializeRequest, McpInitializeResponse]:
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpInitializeRequest] =
@@ -204,6 +231,14 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
         mcpResourcesListRequestDecoder.decodeJson(params)
       def encodeJson(response: McpResourcesListResponse): JValue =
         mcpResourcesListResponseEncoder.encodeJson(response)
+
+  given mcpResourceTemplatesListCodec
+      : JsonMethodCodec[McpResourceTemplatesListRequest, McpResourceTemplatesListResponse] =
+    new JsonMethodCodec[McpResourceTemplatesListRequest, McpResourceTemplatesListResponse]:
+      def decodeJson(params: Option[JArray]): Either[JsonRpcError, McpResourceTemplatesListRequest] =
+        mcpResourceTemplatesListRequestDecoder.decodeJson(params)
+      def encodeJson(response: McpResourceTemplatesListResponse): JValue =
+        mcpResourceTemplatesListResponseEncoder.encodeJson(response)
 
   given mcpResourcesReadCodec: JsonMethodCodec[McpResourcesReadRequest, McpResourcesReadResponse] =
     new JsonMethodCodec[McpResourcesReadRequest, McpResourcesReadResponse]:

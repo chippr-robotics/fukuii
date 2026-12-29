@@ -9,6 +9,7 @@ import org.apache.pekko.actor.typed.PostStop
 import org.apache.pekko.actor.typed.Signal
 import org.apache.pekko.actor.typed.scaladsl.ActorContext
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
+import org.apache.pekko.actor.typed.scaladsl.TimerScheduler
 import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
@@ -24,6 +25,7 @@ import scala.util.Success
 
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
+import com.chipprbots.scalanet.discovery.ethereum.RejectReason
 import com.chipprbots.scalanet.discovery.ethereum.v4
 import org.bouncycastle.util.encoders.Hex
 import scodec.bits.BitVector
@@ -45,6 +47,12 @@ object PeerDiscoveryManager:
   final case class GetDiscoveredNodesInfoReq(replyTo: ActorRef[DiscoveredNodesInfo]) extends Command
   final case class GetRandomNodeInfoReq(replyTo: ActorRef[RandomNodeInfo]) extends Command
 
+  /** Timers of the running service. */
+  sealed private[discovery] trait Tick extends Command
+  private case object CheckEnrolment extends Tick
+  private[discovery] case object EnrolmentOverdue extends Tick
+  private case object LogStatus extends Tick
+
   /** Legacy Classic-only messages — NOT part of Command. Used by the Classic bridge in NodeBuilder to translate
     * fire-and-forget Classic requests into typed ask-with-replyTo requests. Remove once PeerManagerActor is migrated to
     * Typed.
@@ -60,6 +68,18 @@ object PeerDiscoveryManager:
     */
   private[discovery] val RandomNodeWait: FiniteDuration = 10.seconds
 
+  /** How often to look whether a bootstrap node has answered, until one has. */
+  private[discovery] val EnrolmentCheckPeriod: FiniteDuration = 1.second
+
+  /** How long after the start to warn that no bootstrap node has answered. */
+  private[discovery] val EnrolmentGrace: FiniteDuration = 60.seconds
+
+  /** How often to log the state of discovery while the node looks for peers. */
+  private[discovery] val StatusLogPeriod: FiniteDuration = 5.minutes
+
+  /** The most bootstrap nodes to name in a log line. */
+  private val MaxNodesInLog = 10
+
   def apply(
       localNodeId: ByteString,
       discoveryConfig: DiscoveryConfig,
@@ -67,7 +87,8 @@ object PeerDiscoveryManager:
       discoveryServiceResource: Resource[IO, v4.DiscoveryService],
       randomNodeBufferSize: Int = 0,
       dnsLookup: DnsDiscovery.TxtLookup = DnsDiscovery.JndiTxtLookup,
-      dnsForkIdFilter: Option[DnsDiscovery.EnrForkIdFilter] = None
+      dnsForkIdFilter: Option[DnsDiscovery.EnrForkIdFilter] = None,
+      status: DiscoveryStatus = DiscoveryStatus()
   )(using runtime: IORuntime): Behavior[Command] =
     Behaviors.setup { ctx =>
       // Capture ctx.log on the actor thread once; use this `log` val (plain SLF4J) in
@@ -93,7 +114,7 @@ object PeerDiscoveryManager:
         // IO.defer: a fresh lookup per round, not one captured IO reused forever (PR #1090).
         _ <- RandomNodeFeeder
           .supervised(
-            lookup = IO.defer(service.getRandomNodes).map(_.map(toNode).filter(n => n.id != localNodeId)),
+            lookup = IO.defer(service.getRandomNodes).map(_.flatMap(toNode).filter(n => n.id != localNodeId)),
             offer = randomNodes.offer
           )
           .background
@@ -197,11 +218,12 @@ object PeerDiscoveryManager:
         val dnsCandidates: Set[Node] = if discoveryConfig.reuseKnownNodes then dnsNodes else Set.empty
         val task: IO[DiscoveredNodesInfo] =
           val base: IO[Set[Node]] = maybeService.fold(IO.pure(Set.empty[Node])) {
-            _.getNodes.map(_.map(toNode))
+            _.getNodes.map(_.flatMap(toNode))
           }
           base
             .map(_ ++ alreadyDiscoveredNodes ++ dnsCandidates)
-            .map(_.filterNot(n => n.id == localNodeId))
+            // A node without a TCP port takes part in discovery only. The configured nodes can have some too.
+            .map(_.filterNot(n => n.id == localNodeId || n.tcpPort == 0))
             .flatTap(nodes => IO(log.debug("Discovered nodes snapshot ({} total) sent", nodes.size.toString)))
             .map(DiscoveredNodesInfo(_))
         task.attempt
@@ -234,6 +256,48 @@ object PeerDiscoveryManager:
             case Success(Left(ex))            => log.error("Failed to get random node: {}", ex.getMessage)
             case Failure(ex)                  => log.error("Unexpected failure getting random node: {}", ex.getMessage)
           }(using runtime.compute)
+
+      // Whether the peer manager asked for candidates since the last status line: it does while it wants peers.
+      var peersWanted = false
+
+      def checkEnrolment(timers: TimerScheduler[Command]): Unit =
+        val table = status.v4.table
+        if table.bootnodesAnswered > 0 then
+          timers.cancel(CheckEnrolment)
+          timers.cancel(EnrolmentOverdue)
+          log.info(
+            "Discovery enrolled: protocol=v4 bootnodesAnswered={} bootnodes={}",
+            table.bootnodesAnswered,
+            table.bootnodes
+          )
+
+      def warnNotEnrolled(): Unit =
+        val bootnodes = discoveryConfig.bootstrapNodes.toList
+        // The answer may have come since the last look at it.
+        if bootnodes.nonEmpty && status.v4.table.bootnodesAnswered == 0 then
+          val names = bootnodes.take(MaxNodesInLog).map(formatNodeForLogs).mkString(", ")
+          val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
+          log.warn(
+            "No bootstrap node answered within {}: protocols=v4 bootnodes=[{}{}]. Check that UDP is not blocked.",
+            EnrolmentGrace,
+            names,
+            more
+          )
+
+      def logStatus(): Unit =
+        if peersWanted then
+          val table = status.v4.table
+          log.info(
+            "Discovery status: protocol=v4 nodes={} live={} withEth={} discoveryOnly={} lookups={} found={} rejected=[{}]",
+            table.nodes,
+            table.live,
+            table.withEth,
+            table.withoutTcp,
+            status.v4.lookups,
+            status.v4.nodesFound,
+            RejectReason.values.map(r => s"${r.label}=${status.v4.rejected(r)}").mkString(" ")
+          )
+        peersWanted = false
 
       // The service hasn't been started yet; serves static known nodes only.
       val onPostStop: PartialFunction[(ActorContext[Command], Signal), Behavior[Command]] = { case (_, PostStop) =>
@@ -272,7 +336,7 @@ object PeerDiscoveryManager:
             stopDnsWalk()
             Behaviors.same
 
-          case _: StartAttempt | _: StopAttempt =>
+          case _: StartAttempt | _: StopAttempt | _: Tick =>
             Behaviors.same
         }
         .receiveSignal(onPostStop)
@@ -312,19 +376,27 @@ object PeerDiscoveryManager:
             )
             init()
 
-          case _: StopAttempt =>
+          case _: StopAttempt | _: Tick =>
             Behaviors.same
         }
         .receiveSignal(onPostStop)
 
+      def started(discovery: Discovery): Behavior[Command] = Behaviors.withTimers { timers =>
+        timers.startTimerWithFixedDelay(CheckEnrolment, EnrolmentCheckPeriod)
+        timers.startSingleTimer(EnrolmentOverdue, EnrolmentGrace)
+        timers.startTimerWithFixedDelay(LogStatus, StatusLogPeriod)
+        running(discovery, timers)
+      }
+
       // Discovery service running; can serve live nodes.
-      def started(discovery: Discovery): Behavior[Command] = Behaviors
+      def running(discovery: Discovery, timers: TimerScheduler[Command]): Behavior[Command] = Behaviors
         .receiveMessage[Command] {
           case GetDiscoveredNodesInfoReq(replyTo) =>
             sendDiscoveredNodesInfo(Some(discovery._1), replyTo)
             Behaviors.same
 
           case GetRandomNodeInfoReq(replyTo) =>
+            peersWanted = true
             sendRandomNodeInfo(discovery._2, replyTo)
             Behaviors.same
 
@@ -337,9 +409,22 @@ object PeerDiscoveryManager:
 
           case Stop =>
             ctx.log.info("Stopping peer discovery...")
+            timers.cancelAll()
             stopDnsWalk()
             stopDiscoveryService()
             stopping()
+
+          case CheckEnrolment =>
+            checkEnrolment(timers)
+            Behaviors.same
+
+          case EnrolmentOverdue =>
+            warnNotEnrolled()
+            Behaviors.same
+
+          case LogStatus =>
+            logStatus()
+            Behaviors.same
 
           case _: StartAttempt | _: StopAttempt =>
             Behaviors.same
@@ -356,7 +441,7 @@ object PeerDiscoveryManager:
           case GetRandomNodeInfoReq(_) =>
             Behaviors.same
 
-          case Start | Stop =>
+          case Start | Stop | _: Tick =>
             Behaviors.same
 
           case DnsNodesFound(nodes) =>
@@ -389,13 +474,16 @@ object PeerDiscoveryManager:
       init()
     }
 
-  private def toNode(enode: ENode): Node =
-    Node(
-      id = ByteString(enode.id.value.toByteArray),
-      addr = enode.address.ip,
-      tcpPort = enode.address.tcpPort,
-      udpPort = enode.address.udpPort
-    )
+  /** The node as a candidate to dial; None if it has no TCP port. */
+  private def toNode(enode: ENode): Option[Node] =
+    enode.address.tcpPort.map { tcpPort =>
+      Node(
+        id = ByteString(enode.id.value.toByteArray),
+        addr = enode.address.ip,
+        tcpPort = tcpPort,
+        udpPort = enode.address.udpPort
+      )
+    }
 
   private def toENode(node: Node): ENode =
     ENode(
@@ -405,4 +493,6 @@ object PeerDiscoveryManager:
 
   private def formatNodeForLogs(node: Node): String =
     val id = Hex.toHexString(node.id.take(6).toArray)
-    s"${com.chipprbots.ethereum.network.getHostName(node.addr)}:${node.tcpPort}/$id"
+    // The TCP port of a discovery-only node is 0; the UDP port is the one that matters there.
+    val port = if node.tcpPort == 0 then node.udpPort else node.tcpPort
+    s"${com.chipprbots.ethereum.network.getHostName(node.addr)}:$port/$id"

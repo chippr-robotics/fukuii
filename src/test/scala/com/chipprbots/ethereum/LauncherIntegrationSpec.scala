@@ -131,7 +131,6 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
         "sepolia",
         "hoodi",
         "plataberget",
-        "hegota-devnet-0",
         "ephemery",
         "bootnode",
         "gorgoroth"
@@ -452,7 +451,6 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
       "sepolia",
       "hoodi",
       "plataberget",
-      "hegota-devnet-0",
       "ephemery",
       "hive",
       "bootnode",

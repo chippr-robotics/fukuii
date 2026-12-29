@@ -25,15 +25,12 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
+import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeBesideTheHead
 import com.chipprbots.ethereum.consensus.blocks.*
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain
-import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.Block.*
@@ -155,7 +152,7 @@ object TestService:
     * anything was written, and no verdict on a block.
     */
   val HeadStateOnly: String =
-    "on the unified state layout (fukuii.state.path-live) the state this needs is not held"
+    "on the unified state layout the state this needs is not held"
 
   /** What `test_setChainParams` is answered with there when a write of it failed. */
   val ChainNotSet: String = "the chain was not set"
@@ -170,7 +167,7 @@ object TestService:
     * back to it (spec 018 C4b part 3b): the move was refused, and nothing was changed.
     */
   val RewindRefused: String =
-    "the unified state layout (fukuii.state.path-live) could not move its head back to that block"
+    "the unified state layout could not move its head back to that block"
 
   /** A test-mode import or mined block that found the node fenced as it began (spec 023 S5b-4): answered -32021. */
   final class FencedMeanwhile(method: String) extends RuntimeException(s"$method refused: the node is fenced")
@@ -185,8 +182,6 @@ class TestService(
     blockchain: BlockchainImpl,
     blockchainReader: BlockchainReader,
     blockchainWriter: BlockchainWriter,
-    stateStorage: StateStorage,
-    evmCodeStorage: EvmCodeStorage,
     pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
     miningConfig: MiningConfig,
     testModeComponentsProvider: TestModeComponentsProvider,
@@ -254,7 +249,7 @@ class TestService(
       extraData = request.chainParams.genesis.extraData,
       gasLimit = "0x" + request.chainParams.genesis.gasLimit.toString(16),
       coinbase = request.chainParams.genesis.author,
-      timestamp = Hex.toHexString(request.chainParams.genesis.timestamp.toArray[Byte]),
+      timestamp = "0x" + Hex.toHexString(request.chainParams.genesis.timestamp.toArray[Byte]),
       alloc = request.chainParams.accounts.map { case (addr, acc) =>
         Hex.toHexString(addr.toArray[Byte]) -> acc
       }
@@ -312,40 +307,28 @@ class TestService(
         SetChainParamsResponse().rightNow
 
   /** Makes `genesisData` the genesis of this datadir, in place of whatever chain the test before left on it. */
-  private def setGenesis(genesisData: GenesisData): Either[JsonRpcError, Unit] =
-    node.pathStateStorage match
-      case None =>
-        // remove current genesis (Try because it may not exist)
-        Try(blockchain.removeBlock(blockchainReader.genesisHeader.hash))
-
-        // load the new genesis
-        val genesisDataLoader = new GenesisDataLoader(blockchainReader, blockchainWriter, evmCodeStorage, stateStorage)
-        genesisDataLoader.loadGenesisData(genesisData)
-
-        // save account codes to world state
-        storeGenesisAccountCodes(genesisData.alloc)
-        storeGenesisAccountStorageData(genesisData.alloc)
-        Right(())
-
-      case Some(pathState) =>
-        // The unified state layout (spec 018 Track C, C3c). A genesis is committed there only to a datadir that holds
-        // no state, so the chain the test before left is taken away first, and in this order: the blocks go, from the
-        // head down, so that no number is left naming a block of the old chain; then the state; then the node's own
-        // loader commits the new genesis. The blocks before the state: a genesis block with no layout stamp beside it
-        // is what a datadir of the other layout looks like. What the layout refuses was refused before this
-        // (`refusalOnTheUnifiedLayout`); what fails here is a write, and it is answered as an error, with a datadir
-        // that holds no chain or the state of the old one and none of its blocks. Setting a chain again mends either.
-        Try {
-          blockchain.removeChainForNewGenesis()
-          pathState.destroyStateForNewGenesis()
-          // Code is kept by its hash on both layouts, and the loader stores it. The storage tries are rows the genesis
-          // commit writes: nothing of them goes to the hash store.
-          node.genesisDataLoader.loadGenesisData(genesisData)
-        }.flatten match
-          case Failure(failed) =>
-            log.error("Test mode on the unified state layout: the chain was not set", failed)
-            Left(JsonRpcError.LogicError(s"${TestService.ChainNotSet}: ${failed.getMessage}"))
-          case Success(()) => Right(())
+  protected def setGenesis(genesisData: GenesisData): Either[JsonRpcError, Unit] =
+    val pathState = node.pathStateStorage.getOrElse(
+      throw new IllegalStateException("test mode sets a chain on the unified state layout, and this node is not on it")
+    )
+    // The unified state layout (spec 018 Track C, C3c). A genesis is committed there only to a datadir that holds
+    // no state, so the chain the test before left is taken away first, and in this order: the blocks go, from the
+    // head down, so that no number is left naming a block of the old chain; then the state; then the node's own
+    // loader commits the new genesis. The blocks before the state: a genesis block with no layout stamp beside it
+    // is what a datadir of the other layout looks like. What the layout refuses was refused before this
+    // (`refusalOnTheUnifiedLayout`); what fails here is a write, and it is answered as an error, with a datadir
+    // that holds no chain or the state of the old one and none of its blocks. Setting a chain again mends either.
+    Try {
+      blockchain.removeChainForNewGenesis()
+      pathState.destroyStateForNewGenesis()
+      // Code is kept by its hash on both layouts, and the loader stores it. The storage tries are rows the genesis
+      // commit writes: nothing of them goes to the hash store.
+      node.genesisDataLoader.loadGenesisData(genesisData)
+    }.flatten match
+      case Failure(failed) =>
+        log.error("Test mode on the unified state layout: the chain was not set", failed)
+        Left(JsonRpcError.LogicError(s"${TestService.ChainNotSet}: ${failed.getMessage}"))
+      case Success(()) => Right(())
 
   val neverOccurringBlock: Int = Int.MaxValue
 
@@ -375,24 +358,6 @@ class TestService(
       networkId = 1,
       bootstrapNodes = Set()
     )
-
-  private def storeGenesisAccountCodes(accounts: Map[String, GenesisAccount]): Unit =
-    accounts
-      .collect { case (_, GenesisAccount(_, _, Some(code), _, _)) => code }
-      .foreach(code => evmCodeStorage.put(kec256(code), code).commit())
-
-  private def storeGenesisAccountStorageData(accounts: Map[String, GenesisAccount]): Unit =
-    val emptyStorage = domain.EthereumUInt256Mpt.storageMpt(
-      Account.EmptyStorageRootHash.value,
-      stateStorage.getBackingStorage(0)
-    )
-    val storagesToPersist = accounts
-      .flatMap(pair => pair._2.storage)
-      .map(accountStorage => accountStorage.filterNot { case (_, v) => v.isZero })
-      .filter(_.nonEmpty)
-
-    val toBigInts: ((UInt256, UInt256)) => (BigInt, BigInt) = { case (a, b) => (a, b) }
-    storagesToPersist.foreach(storage => emptyStorage.update(Nil, storage.toSeq.map(toBigInts)))
 
   def mineBlocks(
       request: MineBlocksRequest
@@ -594,6 +559,7 @@ class TestService(
         ImportRawBlockResponse(blockHash).rightNow
       // Not a verdict on the block: answered as the state fault it is, as when it was thrown
       case BlockImportStateFault(fault, _) => IO.raiseError(fault)
+      case hole: MissingNodeBesideTheHead  => IO.raiseError(hole.reason)
       case e =>
         log.warn("Block import failed with {}", e)
         IO.pure(Left(JsonRpcError(-1, "block validation failed!", None)))

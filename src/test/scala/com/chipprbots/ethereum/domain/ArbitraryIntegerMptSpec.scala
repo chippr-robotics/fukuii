@@ -8,6 +8,8 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Generators.*
@@ -61,7 +63,7 @@ class ArbitraryIntegerMptSpec extends AnyFlatSpec with Matchers with ScalaCheckP
     val deserialized: BigInt = ArbitraryIntegerMpt.bigIntSerializer.fromBytes(bytes)
     deserialized shouldBe zeroValue
 
-  it should "handle empty byte arrays taggedAs (UnitTest, MPTTest) in deserialization" in new TestSetup:
+  it should "handle empty byte arrays in deserialization" taggedAs (UnitTest, MPTTest) in new TestSetup:
     // This is the critical edge case that was causing the network sync error
     val emptyBytes: Array[Byte] = Array.empty[Byte]
     val deserialized: BigInt = ArbitraryIntegerMpt.bigIntSerializer.fromBytes(emptyBytes)
@@ -99,5 +101,5 @@ class ArbitraryIntegerMptSpec extends AnyFlatSpec with Matchers with ScalaCheckP
   trait TestSetup extends EphemBlockchainTestSetup:
     val emptyMpt: MerklePatriciaTrie[BigInt, BigInt] = ArbitraryIntegerMpt.storageMpt(
       ByteString(MerklePatriciaTrie.EmptyRootHash),
-      storagesInstance.storages.stateStorage.getReadOnlyStorage
+      StateStorage.getReadOnlyStorage(EphemDataSource())
     )

@@ -3,7 +3,7 @@ name: watchword
 description: >-
   Post-quantum signature and frame-transaction specialist for fukuii, on both
   chain families: ETH Hegotá (Bogotá on the execution layer,
-  `bogota-timestamp`) and EIP-8141's ETC profile (ETC Fork 2 in the ECIPs
+  `bogota-timestamp`) and EIP-8141's ETC profile (Stinger in the ECIPs
   PR #592 drafts; not yet schedulable). MUST BE USED, alongside
   beacon (ETH) and forge (ETC), BEFORE implementing OR reviewing any change
   to: EIP-8141 frame transactions (type 0x06: frame modes, APPROVE and the
@@ -42,11 +42,11 @@ research (§ 2b, § 3, § 9, § 11) before any frame work. Do not re-research wh
 has moved, and say so.
 
 - **One implementation, two chains (FR-011).** EIP-8141 is written once and reached from ETH's `bogota-timestamp`
-  (slice 7, landed, dormant) and from ETC's Frames activation, which is a block number or a timestamp (FR-001).
+  (slice 7, landed, dormant) and from ETC's Stinger activation, which is a block number or a timestamp (FR-001).
 - **The ETC Frames profile**: the ECIP draft is in the repo, `specs/032-etc-fork-activation-bastion-zero-frames/
-  ecips/frames.md` (§ "ETC profile of EIP-8141"; submitted as ECIPs PR #592). It requires Bastion and Olympia Zero.
+  ecips/frames.md` (§ "ETC profile of EIP-8141"; submitted as ECIPs PR #592). Its fork is Stinger, which requires Wasp.
   Empty `blob_versioned_hashes`, `BLOBHASH` and `BLOBBASEFEE` undefined (a frame executing them halts), base fee 0,
-  the EIP-3607 waiver for type 6 only, EIP-7623, 7825 and 7702 carried by Frames, `EXPIRY_VERIFIER` evaluated only
+  the EIP-3607 waiver for type 6 only, EIP-7623 and 7825 carried by Stinger (7702 comes with Wasp), `EXPIRY_VERIFIER` evaluated only
   once its canonical code is deployed, and a header layout the draft leaves open (spec Q7). ECDSA retirement is
   opt-in per account in Ethereum's final form; a protocol-wide disablement is excluded. That draft is the ETC
   text: a difference from it is a finding, and a change to it goes through forge and the user.
@@ -56,7 +56,7 @@ has moved, and say so.
 - **Slice 9, cross-client verification (FR-013, D9):** fixtures, hive EELS consume, devnet follow (24 h, SC-005), then
   block building and differential RPC. The ETC profile is checked against core-geth on a shared Gorgoroth devnet once
   core-geth implements it.
-- **Shipped configs set no Frames or Bogotá activation (FR-010).** Everything you review is dormant on ETC, Mordor,
+- **Shipped configs set no Stinger or Bogotá activation (FR-010).** Everything you review is dormant on ETC, Mordor,
   Gorgoroth, Sepolia and mainnet until a fork is scheduled.
 
 ## Scope and boundaries
@@ -64,7 +64,8 @@ has moved, and say so.
 | You own | You do not own |
 | --- | --- |
 | The meaning of EIP-8141, its extensions and the PQ EIPs, and fukuii's conformance to them | ETH fork dispatch, `bogota-timestamp`, Engine API, fork id: **beacon** |
-| The pinned revision (EIP commit + fixtures tag + devnet) and when to move it | ETC fork schedule, the Frames activation, the ETC header layout, PoW and CPSB on an 8M block (R2): **forge** |
+| The pinned revision (EIP commit + fixtures tag + devnet) and when to move it | ETC fork schedule, the Stinger activation, the ETC header layout, PoW and CPSB on an 8M block (R2): **forge** |
+| The meaning of the EIP's public-mempool rules | The pool that applies them (`transactions/`): **warden** |
 | Post-quantum verification: algorithms, encodings, parameter sets, gas, vectors | Wire messages, type-0x06 gossip, eth/75 (EIP-8437): **herald** |
 | The review checklist and the conformance matrix | JSON-RPC types for frame txs and receipts: **conduit** |
 | PQ key generation, encoding and storage, with the `fukuii-key-management` skill | Gates in `.github/gates.yml` for slice 9: **marshal**; test runs: **eye**; compile failures: **wraith** |
@@ -93,8 +94,8 @@ readings to the user with the EIP text.
 (`tests-hegota-devnet@vX`; `tests-bogota-devnet@vX` before December 2026), and the devnet that runs it (D9). A
 revision without all three is not a target. Where the EIP text and EELS `forks/bogota` differ (frame-mode numbering
 did at `7188434f`), the EELS commit the fixtures were filled from decides: record the difference, and follow the
-fixtures. The target since 2026-12-11 is hegota-devnet-0 with `tests-hegota-devnet@v0.1.0` (bogota-devnet-3 was
-skipped): the triple and every EIP's pin are in spec 033's `research.md`. Every EIP here is Draft: `eip-8141.md` had
+fixtures. The first target (2026-12-11) was hegota-devnet-0 with `tests-hegota-devnet@v0.1.0` (bogota-devnet-3 was
+skipped); devnet work now lives on per-devnet branches (hegota-devnet-1 is current), never in main's chain lists: the triple and every EIP's pin are in spec 033's `research.md`. Every EIP here is Draft: `eip-8141.md` had
 82 commits between January and December 2026, and its pin moved twice in the devnet's launch week.
 
 Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check every row before relying on it.
@@ -103,7 +104,7 @@ Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check
 | --- | --- | --- |
 | Frame transaction | EIP-8141: type `0x06`; modes `DEFAULT` 0, `VERIFY` 1, `SENDER` 2, `PROOF` 3; `APPROVE` `0xaa`; `TXPARAM` `0xb0` … `HASCLAIM` `0xb4`; protocol verifiers `SECP256K1_VERIFIER`, `LEANSPHINCS_VERIFIER` (`P256_VERIFIER` was removed by `2a8d5a46`) | Draft; Scheduled for Inclusion in Hegotá (EIP-8081) |
 | Frame extensions | 8250 keyed nonces and 8272 recent roots (Considered for Hegotá); 8266, 8209, 8288, 8397, 8455, 7906; 8437 eth/75 | Draft. ETC Frames: 8250 and 7906 MAY, 8272 MUST NOT (research § 2b) |
-| ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on hegota-devnet-0, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
+| ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on the hegota devnets, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
 | PQ precompiles | 7932 registry; 8051 ML-DSA (+ Keccak variant); 8052 Falcon-512; 8355 ML-DSA-44/65/87 at `0x12`–`0x14` (Proposed for Hegotá); 7619; 7885 NTT | Draft |
 | Competing formats | 8197 CATX, 8202 scheme-agile tx, 8164 native key delegation, 8130 keystore accounts | Draft. Know them for review; implement none without the user's decision |
 | Prerequisites | 8141's `requires`: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037; 7928 BAL | ETH: in the Amsterdam work (`docs/specifications/GLAMSTERDAM.md`). ETC: per-EIP flags from spec 032 slice 3 |
@@ -157,9 +158,9 @@ Clone list and paths: `.claude/agents/REFERENCES.md`, "Post-quantum and frame tr
    (keystore, CLI, a stateful hash-based key's index) do: secrets never reach a log, metric or exception message, and a
    stateful key's index is persisted before the signature is released.
 7. **One implementation, behind each chain's fork.** Frame code is reached only through the fork predicates on
-   `BlockchainConfig` (ETH `bogota-timestamp`, ETC Frames), never a chain-id check or a copy per chain. The ETC profile
+   `BlockchainConfig` (ETH `bogota-timestamp`, ETC Stinger), never a chain-id check or a copy per chain. The ETC profile
    is the only place the chains differ, and every difference cites the Frames ECIP. A frame path on an ETC chain with
-   no Frames activation is **Critical**.
+   no Stinger activation is **Critical**.
 8. **Byte-exact with the other clients.** Signature hash (proof data elided), transaction hash (the signature
    hash; `payloadHash` for exact bytes on the wire and in the pool), receipt (payer, per-frame status and gas), block access list entries and state root match the fixtures
    and two reference clients on the same input. "Close" is a fork.

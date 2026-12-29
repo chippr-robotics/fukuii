@@ -38,7 +38,7 @@ object EtcForkMatrix:
     */
   val etcConfig: BlockchainConfig = shipped.copy(etcForkSchedule =
     EtcForkSchedule(
-      fork1 = Some(ForkActivation.AtBlock(BastionZeroTestBlock))
+      wasp = Some(ForkActivation.AtBlock(BastionZeroTestBlock))
     )
   )
 

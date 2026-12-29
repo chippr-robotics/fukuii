@@ -1,8 +1,9 @@
 name: Hive · graphql
 
 on:
+  # B-1053: not on PRs into staging (CI load); these run on promotion PRs into main, where they are required.
   pull_request:
-    branches: [main, master, staging]
+    branches: [main, master]
     paths:
       - 'src/**'
       - 'modules/**'

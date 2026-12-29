@@ -227,7 +227,8 @@ class EngineApiGetPayloadV6Spec extends AnyWordSpec with Matchers:
         blockchainWriter,
         null,
         new ForkChoiceManager(blockchainReader, blockchainWriter),
-        None
+        None,
+        stateHeldInPlace = stateHeldAt
       )(using config, null)
       val params: List[JValue] =
         List(envelope \ "executionPayload", JArray(Nil), JString(hex(beaconRoot)), envelope \ "executionRequests")

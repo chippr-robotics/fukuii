@@ -285,9 +285,9 @@ class BlockPreparator(
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
         // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
-        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
+        // Mystique only (above). Wasp does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
         // Olympia, whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that
-        // schedules Fork 1 has Mystique before it, so this moves nothing there; it keeps a devnet that puts Fork 1
+        // schedules Wasp has Mystique before it, so this moves nothing there; it keeps a devnet that puts Wasp
         // first honest.
         val isPostLondon =
           blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH &&
@@ -574,7 +574,7 @@ class BlockPreparator(
           s"gasToRefundBase=$totalGasToRefundBase executionGas=$executionGasBase"
       )
 
-    // EIP-7623 activation — ETH Prague timestamp, ETC Fork 2 (B-760). The validator's `tx.gas >= floor`
+    // EIP-7623 activation — ETH Prague timestamp, Stinger (B-760). The validator's `tx.gas >= floor`
     // rule reads the same predicate; see BlockPreparator.eip7623Active.
     val eip7623Active = BlockPreparator.eip7623Active(blockHeader.number.value, blockHeader.unixTimestamp)
     // EIP-7623's floor sits on the transaction's base cost. Pre-Amsterdam that base is the flat 21,000;
@@ -682,13 +682,19 @@ class BlockPreparator(
       if amsterdamActive then clearSelfDestructedAccounts(resultWithErrorHandling.addressesToDelete)
       else deleteAccounts(resultWithErrorHandling.addressesToDelete)
     val deleteTouchedAccountsFn = deleteEmptyTouchedAccounts
-    val persistStateFn = InMemoryWorldStateProxy.persistState
+    val traced = DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex)
+    // The state root is needed after every transaction only where the receipt carries it, or the trace below prints it;
+    // otherwise once, at the end of the block (B-1270).
+    val persistStateFn =
+      if traced || BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+        InMemoryWorldStateProxy.persistState
+      else InMemoryWorldStateProxy.settleCode
 
     val world2 = deleteAccountsFn
       .andThen(deleteTouchedAccountsFn)
       .andThen(w => ImportProfile.txPersist(persistStateFn(w)))(worldAfterBlobGas)
 
-    if DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex) then
+    if traced then
       val tx = stx.tx
       val accessList = Transaction.accessList(tx)
       val authListSize = tx match
@@ -1035,10 +1041,10 @@ class BlockPreparator(
 
                 // spec: https://github.com/ethereum/EIPs/blob/master/EIPS/eip-658.md
                 val transactionOutcome =
-                  if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.byzantiumBlockNumber ||
-                    blockHeader.number.value >= blockchainConfig.forkBlockNumbers.atlantisBlockNumber
-                  then if vmError.isDefined then FailureOutcome else SuccessOutcome
-                  else HashOutcome(newWorld.stateRootHash)
+                  if BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+                    HashOutcome(newWorld.stateRootHash)
+                  else if vmError.isDefined then FailureOutcome
+                  else SuccessOutcome
 
                 val legacyReceipt = LegacyReceipt(
                   postTransactionStateHash = transactionOutcome,
@@ -1121,8 +1127,8 @@ class BlockPreparator(
       initialWorldStateBeforeExecution.getOrElse(
         InMemoryWorldStateProxy(
           evmCodeStorage = evmCodeStorage,
-          // On the unified layout, the parent's state under a layer of this build's own (spec 018 C3c); with the
-          // guard off, the buffer over the hash store it always was.
+          // The parent's state under a layer of this build's own (spec 018 C3c). Only the tests' reference execution
+          // has none.
           mptStorage = blockchainReader.proposerStateOn(parent).getOrElse(blockchain.getReadOnlyMptStorage()),
           // Mined blocks must answer BLOCKHASH exactly as every importer will: by the ancestry of the block being
           // built (core-geth GetHashFn), not by the canonical index. See AncestorBlockHashes.
@@ -1434,6 +1440,13 @@ private[ledger] enum AuthorizationCharge:
 
 object BlockPreparator:
 
+  /** Whether a receipt of block `number` carries the state root its transaction left: before EIP-658, which is
+    * Byzantium on ETH and Atlantis on ETC. The one place that says so, for the receipt and for the hashing it needs.
+    */
+  private[ledger] def receiptCarriesStateRoot(number: BigInt)(implicit blockchainConfig: BlockchainConfig): Boolean =
+    number < blockchainConfig.forkBlockNumbers.byzantiumBlockNumber &&
+      number < blockchainConfig.forkBlockNumbers.atlantisBlockNumber
+
   /** The EIP-7702 existing-authority refund added to a frame's refund counter, before the EIP-3529 cap. The identity
     * when there is none.
     */
@@ -1468,8 +1481,8 @@ object BlockPreparator:
     val tokens = nonZeroBytes * 4 + zeroBytes
     baseCost + tokens * 10
 
-  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from ETC Fork 2 (B-760),
-    * by block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
+  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from Stinger (B-760), by
+    * block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
     * retired (spec 032 slice 6).
     *
     * One definition for the two places that must agree: the floor [[BlockPreparator.executeTransaction]] charges, and

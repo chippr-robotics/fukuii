@@ -3,6 +3,8 @@ package com.chipprbots.ethereum.keystore
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.Paths
+import java.nio.file.attribute.PosixFilePermissions
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
@@ -17,6 +19,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.keystore.KeyStore.DecryptionFailed
 import com.chipprbots.ethereum.keystore.KeyStore.IOError
+import com.chipprbots.ethereum.keystore.KeyStore.KeyAddressMismatch
 import com.chipprbots.ethereum.keystore.KeyStore.KeyNotFound
 import com.chipprbots.ethereum.keystore.KeyStore.KeyStoreError
 import com.chipprbots.ethereum.keystore.KeyStore.PassPhraseTooShort
@@ -135,8 +138,70 @@ class KeyStoreImplSpec extends AnyFlatSpec with Matchers with BeforeAndAfter wit
     val res: Either[KeyStoreError, Wallet] = keyStore.unlockAccount(addr1, "bbb")
     res shouldEqual Left(KeyNotFound)
 
+  // B-1126: the keystore's files are their owner's alone.
+
+  it should "create its directory and its key files for their owner only" taggedAs (UnitTest) in new TestSetup:
+    assumePosix()
+    keyStore.newAccount("aaaaaaaa") shouldBe a[Right[?, ?]]
+    keyStore.importPrivateKey(key1, "aaaaaaaa") shouldEqual Right(addr1)
+
+    mode(keyStoreDir) shouldBe "rwx------"
+    keyFiles() should have size 2
+    keyFiles().map(mode).distinct shouldBe List("rw-------")
+
+  it should "leave a key file for its owner only after a passphrase change" taggedAs (UnitTest) in new TestSetup:
+    assumePosix()
+    keyStore.importPrivateKey(key1, "aaaaaaaa") shouldEqual Right(addr1)
+    keyStore.changePassphrase(addr1, "aaaaaaaa", "bbbbbbbb") shouldEqual Right(())
+
+    keyFiles().map(mode) shouldBe List("rw-------")
+    keyStore.unlockAccount(addr1, "bbbbbbbb") shouldEqual Right(Wallet(addr1, key1))
+
+  it should "restrict a key file an earlier version left readable by others" taggedAs (UnitTest) in new TestSetup:
+    assumePosix()
+    keyStore.importPrivateKey(key1, "aaaaaaaa") shouldEqual Right(addr1)
+    val file: Path = keyFiles().head
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"))
+
+    val reopened: KeyStoreImpl = getKeyStore(keyStoreConfig)
+
+    mode(file) shouldBe "rw-------"
+    reopened.unlockAccount(addr1, "aaaaaaaa") shouldEqual Right(Wallet(addr1, key1))
+
+  // B-1126: a key file is only as good as the key inside it.
+
+  it should "refuse to unlock a key file that holds another account's key" taggedAs (UnitTest) in new TestSetup:
+    writeKeyFile(addr1, EncryptedKey(key2, "aaaaaaaa", secureRandom).copy(address = addr1))
+
+    keyStore.unlockAccount(addr1, "aaaaaaaa") shouldEqual Left(KeyAddressMismatch)
+    // The wrong passphrase is still the first thing reported: the mismatch says nothing to someone who cannot decrypt.
+    keyStore.unlockAccount(addr1, "bbbbbbbb") shouldEqual Left(DecryptionFailed)
+
+  it should "refuse to re-encrypt a key file that holds another account's key" taggedAs (UnitTest) in new TestSetup:
+    val file: Path = writeKeyFile(addr1, EncryptedKey(key2, "aaaaaaaa", secureRandom).copy(address = addr1))
+    val before: String = Files.readString(file)
+
+    keyStore.changePassphrase(addr1, "aaaaaaaa", "bbbbbbbb") shouldEqual Left(KeyAddressMismatch)
+
+    Files.readString(file) shouldEqual before
+
   trait TestSetup:
     val keyStoreConfig: KeyStoreConfig = KeyStoreConfig(Config.config)
+    val keyStoreDir: Path = Paths.get(keyStoreConfig.keyStoreDir)
+
+    def assumePosix(): Unit =
+      assume(Files.getFileStore(keyStoreDir).supportsFileAttributeView("posix"), "needs a POSIX filesystem")
+
+    def mode(path: Path): String = PosixFilePermissions.toString(Files.getPosixFilePermissions(path))
+
+    def keyFiles(): List[Path] = keyStoreDir.toFile.listFiles().toList.map(_.toPath)
+
+    /** A key file as another tool would have left it: named for `address`, holding `encKey`. */
+    def writeKeyFile(address: Address, encKey: EncryptedKey): Path =
+      Files.writeString(
+        keyStoreDir.resolve(s"UTC--2026-12-22T00-00-00Z--${address.toUnprefixedString}"),
+        EncryptedKeyJsonCodec.toJson(encKey)
+      )
 
     object testFailingPathConfig extends KeyStoreConfig:
 

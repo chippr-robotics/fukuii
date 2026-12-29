@@ -73,7 +73,7 @@ class EthSimulateAmsterdamHeaderSpec extends AnyFlatSpec with Matchers with Amst
       ),
       BlockBody.empty
     )
-    blockchainWriter.save(base, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(base)
 
     lazy val service = new EthSimulateService(
       blockchain,

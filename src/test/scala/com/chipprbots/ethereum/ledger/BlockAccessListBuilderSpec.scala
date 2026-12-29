@@ -25,7 +25,7 @@ class BlockAccessListBuilderSpec extends AnyFlatSpec with Matchers:
   private trait Setup extends EphemBlockchainTestSetup:
     def emptyWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

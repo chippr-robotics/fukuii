@@ -98,6 +98,8 @@ esac
 # JDK-8385993: C2 ReduceAllocationMerges can silently miscompile field reads on
 # JDK 23+ (fixed in JDK 28); the two diagnostic flags below disable it. Host java
 # gets nothing from the Docker images' JDK_JAVA_OPTIONS, so they are set here.
+# -Xss1M is the stack of the JVM's other threads, not the EVM's: the EVM runs on threads made with a stack of their
+# own (EvmThreads, B-1054).
 exec java \
   ${UNSAFE_ACCESS_ARG[@]+"${UNSAFE_ACCESS_ARG[@]}"} \
   "$HEAP_ARG" \

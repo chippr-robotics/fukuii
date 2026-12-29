@@ -58,7 +58,7 @@ class StratumTestChain extends EphemBlockchainTestSetup:
   def saveParent(number: BigInt = ParentNumber): Block =
     val world = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
       blockchainConfig.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -76,7 +76,7 @@ class StratumTestChain extends EphemBlockchainTestSetup:
       extraFields = BlockHeader.HeaderExtraFields.HefEmpty
     )
     val block = Block(header, BlockBody.empty)
-    blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(ParentDifficulty), saveAsBestBlock = true)
+    holdState(block, ChainWeight.totalDifficultyOnly(ParentDifficulty))
     block
 
   /** A value transfer from the funded sender. */

@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
@@ -45,11 +44,9 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -95,7 +92,6 @@ private[snap] class StubDownloadSupervisorState(
     with StagnationResetApi
     with StagnationScheduleApi
     with StorageDoneMarkersApi
-    with ResumeApi
     with HeapWatchdogApi
     with AccountResumeSelectionApi:
 
@@ -116,7 +112,6 @@ private[snap] class StubDownloadSupervisorState(
   // DownloadSupervisorState
   var coordinatorGeneration: Long = 0L
   val snapProgressStorage: SnapSyncProgressStorage = new SnapSyncProgressStorage(dataSource)
-  var recordStorageDone: Boolean = false
   def SnapCapabilityCheckKey: String = "snap-capability-check"
   var pivotProbeRequestId: Option[BigInt] = None
   var consecutivePivotRefreshes: Int = 0
@@ -127,7 +122,6 @@ private[snap] class StubDownloadSupervisorState(
   var lastBytecodeProgressMs: Long = 0L
   var lastStorageProgressMs: Long = 0L
   var storageStagnationRefreshAttempted: Boolean = false
-  var storageContractProgressPct: Double = 0.0
   var bytecodesEstimatedTotal: Long = 0L
   var preservedRangeProgress: Map[ByteString, ByteString] = Map.empty
   var preservedAtPivotBlock: Option[BigInt] = None
@@ -148,10 +142,8 @@ private[snap] class StubDownloadSupervisorState(
   def syncConfig: SyncConfig = notUsed("syncConfig")
   def asyncLog: org.slf4j.Logger = notUsed("asyncLog")
   val appStateStorage: AppStateStorage = new AppStateStorage(dataSource)
-  val stateStorage: StateStorage = StateStorage.createTestStateStorage(dataSource)._1
   val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(dataSource)
   val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   def blockchainReader: BlockchainReader = notUsed("blockchainReader")
   def blockchainWriter: BlockchainWriter = notUsed("blockchainWriter")
@@ -162,13 +154,11 @@ private[snap] class StubDownloadSupervisorState(
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
-    blockchainWriter,
-    validatorFactory
+    blockchainWriter
   )
 
   // CoordinatorHandles
@@ -192,10 +182,8 @@ private[snap] class StubDownloadSupervisorState(
   def completeSnapSync(): Behavior[Command] =
     completions += 1
     Behaviors.same
-  def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit = notUsed("triggerHealingForMissingNodes")
   var healingStarts: Int = 0
   def startStateHealing(): Unit = healingStarts += 1
-  def reopenHealing(): Unit = ()
   val launches: mutable.ArrayBuffer[(TrieRoot, Int)] = mutable.ArrayBuffer.empty
   def recordCriticalFailure(reason: String): Boolean = notUsed("recordCriticalFailure")
   val dormantReasons: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
@@ -214,11 +202,6 @@ private[snap] class StubDownloadSupervisorState(
   def scheduleStagnationChecks(): Unit = stagnationSchedules += 1
   val markerClears: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
   def clearStorageDoneMarkers(reason: String): Unit = markerClears += reason
-  lazy val launchStorage: MptStorage = stateStorage.getBackingStorage(BigInt(0))
-  val mptStorageRequests: mutable.ArrayBuffer[BigInt] = mutable.ArrayBuffer.empty
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorageRequests += pivotBlockNumber
-    launchStorage
   var heapWatchdogStarts: Int = 0
   def ensureHeapWatchdog(): Unit = heapWatchdogStarts += 1
   var resumeSelection: (Map[ByteString, ByteString], Option[ContractTaskFiles]) = (Map.empty, None)
@@ -240,8 +223,8 @@ private[snap] class StubDownloadSupervisorState(
   * capabilities and callee Api traits, inside a `BehaviorTestKit` so that `ctx.spawn`, `ctx.log` and the timers are
   * real (spawns and timers are recorded as effects, never fired). Each module call runs while the kit processes a
   * message, as it would in the controller. Nothing waits on a clock. The bodies read `coordinatorGeneration`,
-  * `snapProgressStorage`, `recordStorageDone` and `SnapCapabilityCheckKey`, and write the coordinator handles, the
-  * phase and `forceCompleteStorageSent`.
+  * `snapProgressStorage` and `SnapCapabilityCheckKey`, and write the coordinator handles, the phase and
+  * `forceCompleteStorageSent`.
   */
 class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config) with AnyFlatSpecLike with Matchers:
 
@@ -338,12 +321,10 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
 
   it should "spawn the recovery bytecode and storage coordinators at the recovery budget" taggedAs UnitTest in {
     val h = new Harness()
-    val storage = h.module.stateStorage.getBackingStorage(BigInt(0))
     h.module.coordinatorGeneration = 5L
-    h.module.recordStorageDone = true
     h.module.forceCompleteStorageSent = true
 
-    h.call(_.spawnRecoveryCoordinators(root.value, storage, bytecodeAlreadyDone = false, storageAlreadyDone = false))
+    h.call(_.spawnRecoveryCoordinators(root.value, bytecodeAlreadyDone = false, storageAlreadyDone = false))
 
     h.module.bytecodeCoordinator shouldBe defined
     h.module.storageRangeCoordinator shouldBe defined
@@ -360,7 +341,6 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
         b.recordExcluded shouldBe true // spec 022 review vault F4: the SNAP controller's spawns record
         s.recordExcluded shouldBe true
         s.stateRoot shouldBe root.value
-        (s.mptStorage should be).theSameInstanceAs(storage)
         s.initialMaxInFlightPerPeer shouldBe 3
         s.recordStorageDone shouldBe true
         s.snapProgressStorage.exists(_ eq h.module.snapProgressStorage) shouldBe true
@@ -377,12 +357,11 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
 
   it should "spawn nothing for phases already done, and still cap an existing bytecode coordinator at 2" taggedAs UnitTest in {
     val h = new Harness()
-    val storage = h.module.stateStorage.getBackingStorage(BigInt(0))
     val bytecode = TestInbox[ByteCodeCoordinator.Command]()
     h.module.bytecodeCoordinator = Some(bytecode.ref)
     h.module.forceCompleteStorageSent = true
 
-    h.call(_.spawnRecoveryCoordinators(root.value, storage, bytecodeAlreadyDone = true, storageAlreadyDone = true))
+    h.call(_.spawnRecoveryCoordinators(root.value, bytecodeAlreadyDone = true, storageAlreadyDone = true))
 
     val effects = h.effects()
     spawnedNames(effects) shouldBe empty
@@ -677,7 +656,6 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
 
     h.call(m => m.downloadProgressArms(ProgressStorageContracts(2, 8)))
 
-    h.module.storageContractProgressPct shouldBe 0.25
     val progress = h.module.progressMonitor.currentProgress
     progress.bytecodesDownloaded shouldBe 3L
     progress.storageSlotsSynced shouldBe 200L
@@ -894,7 +872,6 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
     h.module.currentCarrySource shouldBe Some(carried)
     h.module.heapWatchdogStarts shouldBe 1
     h.module.stagnationSchedules shouldBe 1
-    h.module.mptStorageRequests.toSeq shouldBe Seq(BigInt(100), BigInt(100))
     h.module.progressMonitor.currentProgress.phase shouldBe SyncPhase.AccountRangeSync
     val effects = h.effects()
     spawnedNames(effects) shouldBe Seq(
@@ -916,8 +893,8 @@ class DownloadSupervisorSpec extends ScalaTestWithActorTestKit(ManualTime.config
         a.carriedTaskFiles shouldBe Some(carried)
         a.progressGeneration shouldBe 3L
         a.initialMaxInFlightPerPeer shouldBe 5
-        a.storageDone shouldBe None
-        (a.mptStorage should be).theSameInstanceAs(h.module.launchStorage)
+        a.storageDone.exists(_ eq h.module.storageDoneStorage) shouldBe true
+        s.recordStorageDone shouldBe true
         a.intakeBudget.exists(_ eq h.module.intakeBudget) shouldBe true
         b.intakeBudget.exists(_ eq h.module.intakeBudget) shouldBe true
         b.recordExcluded shouldBe true

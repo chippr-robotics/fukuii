@@ -11,7 +11,7 @@ import com.chipprbots.ethereum.testing.Tags.UnitTest
 class HeldNodeSetCodeSpec extends AnyFlatSpec with Matchers:
 
   private def h(n: Int): ByteString = ByteString(Array.fill(32)(n.toByte))
-  private def request(n: Int): HealRequest = HealRequest.ofNode(Seq(ByteString(Array[Byte](0))), h(n))
+  private def request(n: Int): HealRequest = HealRequest.atPosition(Seq(ByteString(Array[Byte](0, n.toByte))), h(n))
   private val code = h(0x77)
   private val account = h(0x78)
   private val node = ByteString(Array.fill(100)(1.toByte))
@@ -46,7 +46,7 @@ class HeldNodeSetCodeSpec extends AnyFlatSpec with Matchers:
     set.hold(request(2), node, 0, Seq(parent.id), dep)
     set.planCommit().nodes shouldBe empty
     set.codeArrived(code)
-    set.planCommit().nodes.map(_.id) shouldBe Seq(request(2).key, parent.id)
+    set.planCommit().nodes.map(_.id) shouldBe Seq(HeldNodeSet.idOf(request(2)), parent.id)
   }
 
   // The user's decision, 2026-10-30: what "only code" means for the held nodes.
@@ -94,7 +94,7 @@ class HeldNodeSetCodeSpec extends AnyFlatSpec with Matchers:
     set.onlyCodeBlocks shouldBe true
     set.awaitingCode shouldBe true
     set.get(parent.id).map(_.outstanding) shouldBe Some(2)
-    set.planCommit().nodes.map(_.id) shouldBe Seq(request(2).key)
+    set.planCommit().nodes.map(_.id) shouldBe Seq(HeldNodeSet.idOf(request(2)))
   }
 
   "A held leaf" should "wake every leaf waiting on one code hash, each once" taggedAs UnitTest in {
@@ -143,9 +143,8 @@ class HeldNodeSetCodeSpec extends AnyFlatSpec with Matchers:
     set.hasPendingWrites shouldBe false
   }
 
-  "idOf" should "say the scheme by how the request was built, not by comparing bytes (beacon N7)" taggedAs UnitTest in {
+  "idOf" should "name the position and the hash (beacon N7)" taggedAs UnitTest in {
     val pathset = Seq(ByteString(Array[Byte](0)))
-    HeldNodeSet.idOf(HealRequest.ofNode(pathset, h(1))) shouldBe h(1)
     val position = HealRequest.atPosition(pathset, h(1))
     HeldNodeSet.idOf(position) shouldBe position.key ++ h(1)
     // A position whose key happens to equal the hash still names position and hash.

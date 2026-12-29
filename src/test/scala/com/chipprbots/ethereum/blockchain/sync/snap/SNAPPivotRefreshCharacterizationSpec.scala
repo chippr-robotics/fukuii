@@ -171,7 +171,7 @@ class SNAPPivotRefreshCharacterizationSpec
       val pivot0 = BigInt(2_000)
       val root0 = root(0x66)
       val snap = f.enterStateHealing(
-        SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true, storageScheme = StorageScheme.Path),
+        SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
         pivot = pivot0,
         root = root0,
         isPoS = true

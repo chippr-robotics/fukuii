@@ -140,13 +140,16 @@ class MemoryAllocationSpec extends AnyFunSuite:
       Seq(JUMPI, STOP)
     )
 
-  /** Bytes the thread allocates running `code` on `chain` once. */
-  private def allocatedOnce(chain: Chain, code: ByteString, gas: BigInt): Long =
+  /** Bytes the thread allocates running `code` on `chain` once. On an EVM thread, where `VM.run` runs the frame without
+    * a hop (B-1054): from any other thread the frame's bytes would be the EVM thread's, not this one's.
+    */
+  private def allocatedOnce(chain: Chain, code: ByteString, gas: BigInt): Long = EvmThreads.run {
     val before = mx.getCurrentThreadAllocatedBytes
     val r = runFrame(chain, code, gas = gas)
     val bytes = mx.getCurrentThreadAllocatedBytes - before
     assert(r.error.isEmpty, s"the frame halted: ${r.error}")
     bytes
+  }
 
   /** One round of [[perIterationRounds]]: bytes per iteration for the small and for the large written region. */
   final private case class Round(small: Double, large: Double):
