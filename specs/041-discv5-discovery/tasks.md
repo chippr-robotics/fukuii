@@ -35,14 +35,14 @@ warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers af
 - [x] T009 [US1] `SessionStore`: 1,024 sessions, least recently used; atomic counter nonces; challenges of 1 s with a hard cap (plan D2, D3) in SD/v5/SessionStore.scala. Spec on an injected clock, and one with two threads: one replaces sessions, one takes nonces; no nonce repeats under a key, no cap is passed
 - [x] T010 [US1] The responder on `SessionStore`: challenge for every unreadable packet, repeat an open challenge, checked records in handshakes, session stored after decryption, true record sequence, 16 records and distinct distances per answer (plan D3, D4) in SD/v5/Discv5SyncResponder.scala; Discv5SyncResponderSpec: a peer that restarts recovers in one exchange; each refusal
 - [x] T011 [US1] Limits per source prefix and in total; over a limit the packet is dropped and counted, never passed to v4 (plan D4, Q4). Spec: a flood from one prefix leaves another served; the state stays within its caps
-- [ ] T012 [US1] hive discv5 11 of 11 and discv4 16 of 16 (SC-004); changelog; PR; `prism` review
+- [x] T012 [US1] hive discv5 11 of 11 and discv4 16 of 16 (SC-004); changelog; PR; `prism` review
 
 ### Second PR: calls
 
-- [ ] T013 [US1] `ActiveCalls`: register before send, one per node, handshake right taken once, match by nonce and source, removed on every exit (plan D2) in SD/v5/ActiveCalls.scala. Spec: late challenge, second challenge, wrong source, cancelled call; `Queue.unsafeBounded` offered from another thread
-- [ ] T014 [US1] The responder answers a challenge to our call on the netty thread and publishes matched answers as typed events (FR-001) in SD/v5/Discv5SyncResponder.scala; `V5DemuxResponder` removed, its spec's cases moved
-- [ ] T015 [US1] `DiscoveryNetwork` rewritten: `ping`, `findNode` (up to 5 packets, checked records), `requestEnr`; 700 ms, restarted per packet in SD/v5/DiscoveryNetwork.scala. Spec: two fukuii endpoints on an in-memory network with real keys, both starting at once; one restarts; packets lost and reordered from a fixed seed
-- [ ] T016 [P] [US1] `scripts/discv5-interop/`: go-ethereum `v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2`, discv5 only, on a private Docker network; the crawler from `alltools-v1.17.12@sha256:9f526045fda8d0623ccdb7da454312d5740673aece19c990d6d7dd1c80240fc1`. A small driver sends PING and FINDNODE from fukuii's jar, once with an address in its record and once without (plan D7); it reports the time to answer a challenge
+- [x] T013 [US1] `ActiveCalls`: register before send, one per node, handshake right taken once, match by nonce and source, removed on every exit (plan D2) in SD/v5/ActiveCalls.scala. Spec: late challenge, second challenge, wrong source, cancelled call; `Queue.unsafeBounded` offered from another thread
+- [x] T014 [US1] The responder answers a challenge to our call on the netty thread and publishes matched answers as typed events (FR-001) in SD/v5/Discv5SyncResponder.scala; `V5DemuxResponder` removed, its spec's cases moved
+- [x] T015 [US1] `DiscoveryNetwork` rewritten: `ping`, `findNode` (up to 5 packets, checked records), `requestEnr`; 700 ms, restarted per packet in SD/v5/DiscoveryNetwork.scala. Spec: two fukuii endpoints on an in-memory network with real keys, both starting at once; one restarts; packets lost and reordered from a fixed seed
+- [x] T016 [P] [US1] `scripts/discv5-interop/`: go-ethereum `v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2`, discv5 only, on a private Docker network; the crawler from `alltools-v1.17.12@sha256:9f526045fda8d0623ccdb7da454312d5740673aece19c990d6d7dd1c80240fc1`. A small driver sends PING and FINDNODE from fukuii's jar, once with an address in its record and once without (plan D7); it reports the time to answer a challenge
 - [ ] T017 [US1] Wire both behind the responder in ROOT/DiscoveryServiceBuilder.scala, no lookups yet; changelog; PR; `flow` and `prism` review
 
 **Acceptance**: T016 against real go-ethereum: PING, FINDNODE and record request succeed; after go-ethereum restarts,
@@ -50,10 +50,10 @@ and after fukuii restarts, the next request succeeds. go-ethereum's `devp2p disc
 
 ## Phase 3: Slice S3 — lookups and dialling (User Stories 1 and 4)
 
-- [ ] T018 [P] [US1] `NodeTable`: buckets, replacements, /24 limits, liveness, LAN exemption (FR-010, plan D5) in SD/v5/NodeTable.scala; property tests: no sequence of inserts breaks a cap; a flood from one /24 holds at most 10 places
-- [ ] T019 [P] [US1] `Lookup`: pure state, 3 parallel, 16 closest, 3 distances counted from the queried node, ends when nothing closer comes in SD/v5/Lookup.scala
-- [ ] T020 [P] [US1] `NodeParser` reads `enr:` and `enode://` into a bootstrap type with an optional TCP port (FR-004) in ROOT/Node.scala, DiscoveryConfig.scala; a bad entry is named in the log; static nodes stay `enode://`
-- [ ] T021 [P] [US4] `DialFilter`: v5 needs a TCP port and a compatible `eth` entry, v4 as today (FR-003). Spec: ETC and Mordor block-number forks before and after a fork, ETH timestamp forks, a consensus client with a TCP port and no `eth` in ROOT/DialFilter.scala
+- [x] T018 [P] [US1] `NodeTable`: buckets, replacements, /24 limits, liveness, LAN exemption (FR-010, plan D5) in SD/v5/NodeTable.scala; property tests: no sequence of inserts breaks a cap; a flood from one /24 holds at most 10 places
+- [x] T019 [P] [US1] `Lookup`: pure state, 3 parallel, 16 closest, 3 distances counted from the queried node, ends when nothing closer comes in SD/v5/Lookup.scala
+- [x] T020 [P] [US1] `NodeParser` reads `enr:` and `enode://` into a bootstrap type with an optional TCP port (FR-004) in ROOT/Node.scala, DiscoveryConfig.scala; a bad entry is named in the log; static nodes stay `enode://`
+- [x] T021 [P] [US4] `DialFilter`: v5 needs a TCP port and a compatible `eth` entry, v4 as today (FR-003). Spec: ETC and Mordor block-number forks before and after a fork, ETH timestamp forks, a consensus client with a TCP port and no `eth` in ROOT/DialFilter.scala
 - [ ] T022 [US1] `DiscoveryService` rewritten: enrol with every kind of starting point, refresh, revalidate, back-to-back lookups while peers are wanted (FR-002, FR-013) in SD/v5/DiscoveryService.scala. Spec on virtual time (`TestControl`)
 - [ ] T023 [US4] A simulation on virtual time with a fixed seed: 900 nodes, first 19 of our chain (SC-001's shape), then 3 (Mordor's), one bootnode. Reports lookups until 10, and until all, are found; decides Q2
 - [ ] T024 [US1] `NodeSource`: both protocols merged by node id, higher sequence number wins, taken in turn (plan D6) in ROOT/NodeSource.scala; `PeerDiscoveryManager` and `RandomNodeFeeder` use it; the feeder judges "nothing new" before the filter. Spec: one node from both protocols with different addresses gives one dial
