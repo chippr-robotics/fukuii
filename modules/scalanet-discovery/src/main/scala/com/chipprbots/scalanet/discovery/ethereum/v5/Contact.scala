@@ -28,8 +28,7 @@ final case class Contact private[v5] (
 
   /** Whether `sender` may tell us of this node: a local address only counts from a local sender, a special one never.
     */
-  def mayComeFrom(sender: InetAddress): Boolean =
-    Node.Address.checkRelay(Contact.withoutScope(sender), Contact.withoutScope(address.ip))
+  def mayComeFrom(sender: InetAddress): Boolean = Contact.mayPassOn(sender, address)
 
   private[v5] def isAt(ip: InetAddress, udpPort: Int): Boolean = address.ip == ip && address.udpPort == udpPort
 
@@ -54,8 +53,8 @@ object Contact:
   def fromRecord(checked: HandshakeRecord): Option[Contact] =
     Node.Address.fromEnr(checked.record).map(address => apply(Node(checked.publicKey, address), Some(checked.record)))
 
-  /** The address without an IPv6 scope, which the address ranges cannot parse. */
-  private[v5] def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)
+  private[v5] def mayPassOn(sender: InetAddress, address: Node.Address): Boolean =
+    Node.Address.checkRelay(SourceNetwork.withoutScope(sender), SourceNetwork.withoutScope(address.ip))
 
   /** The closest to `target` first. */
   def byDistanceTo(target: NodeId): Ordering[Contact] =

@@ -20,6 +20,7 @@ import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
+import com.chipprbots.scalanet.discovery.ethereum.Node
 import com.chipprbots.scalanet.discovery.ethereum.v5.ActiveCalls
 import com.chipprbots.scalanet.discovery.ethereum.v5.BystanderEnrTable
 import com.chipprbots.scalanet.discovery.ethereum.v5.CallResult
@@ -220,7 +221,9 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       found <- a.network.requestEnr(b.contact)
     yield
       found.map(_.map(_.record)) shouldBe CallResult.Answered(Some(b.record))
-      found.map(_.map(_.contact)) shouldBe CallResult.Answered(Some(b.contact))
+      found.map(_.map(_.contact)) shouldBe CallResult.Answered(
+        Some(Contact(Node(b.contact.publicKey, b.contact.address), Some(b.record)))
+      )
   }
 
   they should "bring back an answer of several packets, whatever their order" taggedAs (

@@ -161,7 +161,7 @@ final case class NodeTable private (
     def neighbours(bucket: Bucket): Int =
       bucket.all.count(slot => slot.contact.id != contact.id && networkOf(slot.contact) == mine)
 
-    Contact.withoutScope(contact.address.ip).isLAN ||
+    SourceNetwork.withoutScope(contact.address.ip).isLAN ||
     neighbours(buckets(index)) < MaxPerNetworkInBucket && buckets.map(neighbours).sum < MaxPerNetwork
 
   private def withBucket(index: Int, bucket: Bucket, now: Long, random: Random): NodeTable =
@@ -227,7 +227,7 @@ object NodeTable:
 
     private[NodeTable] def vouchesFor(contact: Contact): Boolean = this match
       case Configured        => true
-      case Published         => !Contact.withoutScope(contact.address.ip).isLAN
+      case Published         => !SourceNetwork.withoutScope(contact.address.ip).isLAN
       case Relayed(sender)   => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
       case Inbound(observed) => contact.isAtItsRecordsAddress && contact.isAt(observed.getAddress, observed.getPort)
 
