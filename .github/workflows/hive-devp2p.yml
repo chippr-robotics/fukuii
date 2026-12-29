@@ -49,16 +49,14 @@ jobs:
       sim_timelimit: ${{ github.event.inputs.sim_timelimit || '40m' }}
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
 
-  # eth: every test except the two that wait for a GetCells request. fukuii cannot send one until
-  # the EIP-8070 sparse blobpool exists (#1409), and the test tool reads without a timeout there,
-  # so either would hang the suite until the time limit. Both are dated waivers in gates.yml.
+  # eth: every test. GetCells and BlobTxWithInvalidCells wait for a GetCells request without a read
+  # timeout, so if fukuii stops sending one, the suite hangs until the time limit.
   eth:
     uses: ./.github/workflows/_hive-sim.yml
     with:
       sim: devp2p
       label: devp2p-eth
       sim_limit: 'eth'
-      sim_skip: 'GetCells|BlobTxWithInvalidCells'
-      min_tests: 20
+      min_tests: 22
       sim_timelimit: ${{ github.event.inputs.sim_timelimit || '40m' }}
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
