@@ -12,12 +12,14 @@ port with discv4. The plan is in `specs/041-discv5-discovery/`. Topic discovery 
 | Incoming packets, on the network thread | `Discv5SyncResponder`, with `Discv5Limits` and `Discv5Counters` |
 | Requests of our own | `DiscoveryNetwork`, `Contact`, `CheckedNode` |
 | Records we give to others | `BystanderEnrTable` |
+| Finding nodes | `DiscoveryService`, `NodeTable`, `Lookup` |
 
 Only the responder reads packets, creates sessions and answers challenges. `DiscoveryNetwork` registers a request in
 `ActiveCalls`, sends it and waits; the responder finds it there when a challenge or an answer arrives. Both need the same
 `SessionStore` and `ActiveCalls`.
 
-`DiscoveryService` and `DiscoveryConfig` are not in use yet and will be rewritten.
+`DiscoveryService` runs on top: it enrols, keeps the `NodeTable` checked, takes in nodes that contact us or were found
+over discv4 or DNS, and runs a `Lookup` when asked. The caller decides which of the found nodes may be dialled.
 
 The specs with real keys are in the root module, in `network/discovery`: `Discv5SyncResponderSpec` and
 `Discv5NetworkSpec`.

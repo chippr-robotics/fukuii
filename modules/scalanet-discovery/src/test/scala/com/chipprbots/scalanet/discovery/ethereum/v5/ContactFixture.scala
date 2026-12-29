@@ -26,6 +26,12 @@ object ContactFixture:
     val address = List(ipKey -> ByteVector.view(ip.getAddress), udpKey -> ByteVector.fromInt(port, size = 2))
     EthereumNodeRecord(Signature(BitVector.empty), seq, (address ++ more)*)
 
-  def contact(id: NodeId, host: String, port: Int = 30303, seq: Long = 1L): Contact =
+  def contact(id: NodeId, host: String, port: Int = 30303, seq: Long = 1L, chain: Option[Int] = None): Contact =
     val ip = InetAddress.getByName(host)
-    Contact(id, NoKey, Node.Address(ip, port, Some(30303)), Some(recordAt(ip, port, seq)))
+    val entries = chain.map(c => EthKey -> ByteVector.fromInt(c)).toList
+    Contact(id, NoKey, Node.Address(ip, port, Some(30303)), Some(recordAt(ip, port, seq, entries*)))
+
+  private val EthKey = Keys.key("eth")
+
+  /** The number given as `chain`, in place of a fork id. */
+  def chainOf(contact: Contact): Option[Int] = contact.record.flatMap(_.content.attrs.get(EthKey)).map(_.toInt())

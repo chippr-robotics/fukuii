@@ -33,6 +33,11 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
       table = next
       added
 
+    def addOurs(contact: Contact): Added =
+      val (next, added) = table.addOurs(contact, Source.Configured, now, random)
+      table = next
+      added
+
     def check(contact: Contact, answered: Boolean): Unit =
       table = table.checked(contact, answered, now, random)
 
@@ -101,13 +106,14 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
             port = 30000 + random.nextInt(2),
             seq = random.nextInt(5).toLong
           )
-          random.nextInt(6) match
+          random.nextInt(7) match
             case 0 =>
               now += random.nextInt(2000) * 1_000_000L
               val (next, due) = table.takeDue(now, random)
               table = next
               due.foreach(check(_, answered = random.nextBoolean()))
             case 1 => add(someone, inbound(someone))
+            case 2 => addOurs(someone)
             case _ => add(someone)
           if step % 20 == 0 then withClue(s"seed $seed, step $step: ")(checkCaps(table))
         }
@@ -138,6 +144,30 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
         checkCaps(table)
     }
   }
+
+  it should "give up to half of a full bucket to nodes of our own chain, and name them first" in new Fixture:
+    val strangers = fillBucket(256)
+    val ours = (1 to 12).map(n => contact(idAt(256, 100 + n), s"8.$n.1.1"))
+    // A node that is known to wait for a place can still take one.
+    add(ours.head) shouldBe Added.Replacement
+    ours.map(addOurs) shouldBe List.fill(8)(Added.Entry) ++ List.fill(4)(Added.Replacement)
+    table.size shouldBe NodeTable.BucketSize
+    checkCaps(table)
+    // Not given to others before they answered a PING.
+    served(Set(256)) shouldBe 8
+    ours.take(8).foreach(check(_, answered = true))
+    val first = table.recordsFor(Seq(256), 8, Wan, random)
+    first.toSet shouldBe ours.take(8).flatMap(_.record).toSet
+    // After a fork they are like all others.
+    table = table.withoutOurs(ours.map(_.id).toSet)
+    table.ours shouldBe empty
+    table.recordsFor(Seq(256), 8, Wan, random).toSet should not be first.toSet
+    strangers.count(s => table.contains(s.id)) shouldBe 8
+
+  it should "hold nodes of our own chain to the limits of a network" in new Fixture:
+    fillBucket(256)
+    (1 to 5).map(n => addOurs(contact(idAt(256, 100 + n), s"8.8.8.$n"))).count(_ == Added.Entry) shouldBe 2
+    checkCaps(table)
 
   it should "let one IPv6 provider push out two waiting nodes of a bucket at most" in new Fixture:
     fillBucket(256)
