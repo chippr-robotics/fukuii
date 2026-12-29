@@ -94,7 +94,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | Tool | Arguments | What it answers |
 |---|---|---|
 | `mcp_node_status` | | Sync state and progress, best block and its age, connected peers. Start here |
-| `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces |
+| `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if `mcp` is served beyond loopback) |
 | `mcp_recent_logs` | `level`: `warn` (default) or `error`; `logger`; `limit`: 1 to 50, default 20 | The newest WARN and ERROR log lines since the start, repeats counted, secrets redacted |
 | `mcp_chain_activity` | `blocks`: 1 to 1000, default 200 | Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time |
 | `mcp_mining_status` | `blocks`: 1 to 1000, default 100 | Whether and by whom the node mines, hash rate, coinbase and its share of recent blocks, the current and next epoch with their DAGs. On Ethereum: that there is no mining, and when the consensus client last called |
@@ -142,9 +142,13 @@ a transaction.
   on. Lines of one logger that differ only in their numbers are one line with a count, and its text is the last one's. An
   exception is shown by its class; stack traces are not. The shipped log level is `ERROR` (`logging.logs-level`), at which
   most warnings are never logged: the tool says so.
-- **Redaction.** Before a line is kept, control characters go, what is shaped like a private key (any run of 56 or more
-  hex digits, so hashes too), a token, a password or a URL's credentials is replaced, and the rest is cut to 400
-  characters. This works by shape: it cannot know a secret that looks like an ordinary word.
+- **Redaction.** It takes out too much rather than too little, before a line is kept. Of a URL the scheme, host and port
+  stay; of a file's path, its last part. What follows a name such as `password`, `token`, `secret` or `Authorization`
+  goes, and so do a JWT, 12 or more words in a row such as a mnemonic's, 32 or more hex digits (so hashes and ids; an
+  address with its `0x` stays) and any long run of mixed letters and digits. The rest is cut to 400 characters. This works
+  by shape: it cannot know a secret that looks like an ordinary word.
+- **Only where `mcp` is served.** A node on which no enabled transport serves `mcp`, and no client certificate can be
+  granted it, keeps no log lines and no reorganisations.
 - **Reorganisations.** The newest 50 since the start, in memory. Import tells of at most
   `sync.max-queued-block-number-behind` blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
@@ -299,7 +303,10 @@ contract calls and log searches for its caller, as `eth` does, and shows the tra
 It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
 of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. `mcp_node_info` leaves out the data
 directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
-environment variables. Log messages are redacted by shape only: one can name a file path or an address.
+environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.
+
+Where a listener that serves `mcp` is not on loopback, `mcp_node_info` shows of each listener only its state and whether
+other hosts reach it: no address, port or namespace.
 
 - **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
   `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs
