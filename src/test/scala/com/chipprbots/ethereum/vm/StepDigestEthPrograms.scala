@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
+import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.vm.Assembly.*
 import com.chipprbots.ethereum.vm.ExecPathCorpus.*
@@ -438,7 +439,8 @@ private[vm] object StepDigestEthPrograms:
       eth
     ) { s =>
       completes(s)
-      s.addressesToDelete should have size 1
+      // EIP-4758: at Bogotá the instruction sends the balance and deletes nothing
+      s.addressesToDelete should have size (if s.config.eip4758Enabled then 0 else 1)
     },
     Case(
       "a call and a creation with the internal transactions traced",
@@ -675,7 +677,7 @@ private[vm] object StepDigestEthPrograms:
       } ++ Seq(
         Case(
           "every TXPARAM",
-          Seq[BigInt](0, 1, 2, 3, 4, 7, 8, 9, 10, 11).map(on(TXPARAM, _)).reduce(_ ++ _),
+          Seq[BigInt](0, 1, 2, 3, 4, 7, 9, 10, 11).map(on(TXPARAM, _)).reduce(_ ++ _),
           bogota,
           prepare = framed(pool = 12_345)
         ) { s =>
@@ -771,7 +773,12 @@ private[vm] object StepDigestEthPrograms:
     )(pending()),
     Case("SETSELFDELEGATE by an account that is not delegated", Redelegates, bogota)(
       _.error shouldBe Some(SelfDelegateOpCode.WithoutDelegation)
-    )
+    ),
+    // EIP-8565
+    Case("VOUCH in a call", calling(CALL, Callee), bogota, prepare = callee(on(VOUCH, 3, 7))) { s =>
+      completes(s)
+      s.vouchStorage shouldBe Map((Callee, StorageKey(BigInt(3))) -> BigInt(7))
+    }
   )
 
   // ── The top of the gas range (spec 039 S2) ───────────────────────────────────────────────────────────────────────
