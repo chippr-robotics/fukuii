@@ -128,12 +128,10 @@ trait DiscoveryServiceBuilder extends Logger:
       // matters: v5 first (fast peek that claims v5-shaped packets), v4 second
       // (handles legacy discv4). Non-discv5/v4 bytes return Pass through both
       // and fall to the v4 codec's async decode (where they'll fail with a
-      // DecodingError). The v5 caches here are shared with the (future-wired)
-      // `v5.DiscoveryService` so populated bystander ENRs surface in
-      // FINDNODE responses immediately.
-      v5SessionCache = new v5.Session.SessionCache()
-      v5ChallengeCache = new v5.Discv5SyncResponder.ChallengeCache()
-      v5BystanderTable = new v5.Discv5SyncResponder.BystanderEnrTable()
+      // DecodingError).
+      v5NodeId = v5.NodeId.fromPublicKey(localNode.id.value.bytes)
+      v5Sessions = new v5.SessionStore()
+      v5BystanderTable = new v5.BystanderEnrTable(v5NodeId)
       // B-708: wall-clock seed, as the v4 ENR, so a restart is not ignored by peers holding the old seq.
       v5Seq <- Resource.eval(v4.DiscoveryService.initialEnrSeq)
       v5InitialEnr = EthereumNodeRecord
@@ -164,9 +162,8 @@ trait DiscoveryServiceBuilder extends Logger:
         new AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]](None)
       v5Responder = buildV5SyncResponder(
         privateKey,
-        localNode,
-        v5SessionCache,
-        v5ChallengeCache,
+        v5NodeId,
+        v5Sessions,
         v5BystanderTable,
         v5EnrRef,
         v5OutboundSenderRef
@@ -346,13 +343,8 @@ trait DiscoveryServiceBuilder extends Logger:
   /** Build the v5 synchronous responder. Wires:
     *   - [[v5.Discv5SyncResponder]] for inbound packet handling on the netty event-loop thread (sub-300ms hive
     *     deadline)
-    *   - Shared [[v5.Session.SessionCache]] / [[v5.Discv5SyncResponder.ChallengeCache]] /
-    *     [[v5.Discv5SyncResponder.BystanderEnrTable]] for cross-cutting state
-    *   - A `Handler` whose `findNodes` reads from the bystander table — so as the async discovery service populates the
-    *     table, the sync responder immediately starts returning real ENRs to FINDNODE requests
-    *
-    * The active discovery service ([[v5.DiscoveryService]]) is constructed separately by [[buildV5DiscoveryService]]
-    * using the same caches.
+    *   - [[v5.SessionStore]] and [[v5.BystanderEnrTable]] for the state between packets
+    *   - A `Handler` that gives our own record
     *
     * Returns the responder wrapped in [[V5DemuxResponder]] for the future v5 dispatch queue side-channel — currently
     * None (transparent forwarder) because the `DiscoveryNetwork.startHandling` consumer that would read from the queue
@@ -360,42 +352,29 @@ trait DiscoveryServiceBuilder extends Logger:
     */
   private def buildV5SyncResponder(
       privateKey: PrivateKey,
-      localNode: ENode,
-      sessions: v5.Session.SessionCache,
-      challenges: v5.Discv5SyncResponder.ChallengeCache,
-      bystanders: v5.Discv5SyncResponder.BystanderEnrTable,
+      localNodeId: v5.NodeId,
+      sessions: v5.SessionStore,
+      bystanders: v5.BystanderEnrTable,
       enrRef: AtomicReference[EthereumNodeRecord],
       outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]]
   )(implicit
       sigalg: SigAlg,
+      enrContentCodec: Codec[Content],
       runtime: IORuntime
   ): StaticUDPPeerGroup.SyncResponder =
     import V5RLPCodecs.codecFromRLPCodec
     given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
     given v5EnrCodec: Codec[EthereumNodeRecord] = codecFromRLPCodec(using V5RLPCodecs.enrRLPCodec)
 
-    val localPubBytes = localNode.id.value.bytes
-    val localNodeId = v5.Session.nodeIdFromPublicKey(localPubBytes)
-
     val handler = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = enrRef.get
       def localEnrSeq: Long = enrRef.get.content.seq
-      def findNodes(distances: List[Int]): List[EthereumNodeRecord] =
-        // Pull every distance the peer asked about from the bystander table;
-        // distance=0 yields the local ENR explicitly.
-        val builder = List.newBuilder[EthereumNodeRecord]
-        distances.foreach { d =>
-          if d == 0 then builder += enrRef.get
-          else builder ++= bystanders.atDistance(localNodeId, d)
-        }
-        builder.result()
 
     val responder = v5.Discv5SyncResponder(
       privateKey = privateKey,
       localNodeId = localNodeId,
       handler = handler,
       sessions = sessions,
-      challenges = challenges,
       bystanders = bystanders,
       outboundSenderRef = outboundSenderRef
     )

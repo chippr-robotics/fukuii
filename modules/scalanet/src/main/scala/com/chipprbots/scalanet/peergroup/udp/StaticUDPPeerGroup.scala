@@ -556,9 +556,9 @@ object StaticUDPPeerGroup extends StrictLogging:
       */
     case object Stop extends SyncResult
 
-    /** Claimed with a reply written back to the sender, but the async decode path is suppressed. Used by
-      * [[V5DemuxResponder]] when the inner v5 responder sends a reply — the v5 bytes must not be fed into the v4 codec,
-      * which would produce spurious "Invalid hash" errors.
+    /** Claimed with a reply written back to the sender, but the async decode path is suppressed. Used when the discv5
+      * responder sends a reply — the v5 bytes must not be fed into the v4 codec, which would produce spurious "Invalid
+      * hash" errors.
       */
     final case class ClaimedReply(bytes: BitVector) extends SyncResult
 

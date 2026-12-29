@@ -1,5 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
+import scodec.Attempt
 import scodec.bits.ByteVector
 
 import org.scalatest.flatspec.AnyFlatSpec
@@ -9,7 +10,7 @@ import org.scalatest.matchers.should.Matchers
   * vectors that ship with geth's `p2p/discover/v5wire` package. If those round-trip cleanly, our codec is
   * wire-compatible with the reference implementation; the rest is plumbing.
   *
-  * Vectors at `/home/dontpanic/go/pkg/mod/github.com/ethereum/go-ethereum@v1.16.4/p2p/discover/v5wire/testdata/`:
+  * Vectors in go-ethereum's `p2p/discover/v5wire/testdata/`:
   *   - v5.1-whoareyou.txt — bare WHOAREYOU challenge
   *   - v5.1-ping-message.txt — ordinary message (encrypted PING)
   *   - v5.1-ping-handshake.txt — handshake-flagged PING
@@ -25,8 +26,8 @@ class PacketSpec extends AnyFlatSpec with Matchers:
   /** v5.1-whoareyou.txt */
   private val WhoareyouVector = TestVector(
     description = "v5.1-whoareyou",
-    srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
-    destNodeId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"),
+    srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
+    destNodeId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")),
     encoded = ByteVector.fromValidHex(
       "00000000000000000000000000000000" +
         "088b3d434277464933a1ccc59f5967ad" +
@@ -44,8 +45,8 @@ class PacketSpec extends AnyFlatSpec with Matchers:
   /** v5.1-ping-message.txt */
   private val PingMessageVector = TestVector(
     description = "v5.1-ping-message",
-    srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
-    destNodeId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"),
+    srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
+    destNodeId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")),
     encoded = ByteVector.fromValidHex(
       "00000000000000000000000000000000" +
         "088b3d4342774649325f313964a39e55" +
@@ -57,15 +58,15 @@ class PacketSpec extends AnyFlatSpec with Matchers:
     expectedFlag = Packet.Flag.Message,
     expectedNonce = ByteVector.fromValidHex("ffffffffffffffffffffffff"),
     extra = MessageExtra(srcNodeId =
-      ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")
+      NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"))
     )
   )
 
   /** v5.1-ping-handshake.txt — has signature, ephemeralPubkey, no ENR. */
   private val HandshakeVector = TestVector(
     description = "v5.1-ping-handshake",
-    srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
-    destNodeId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"),
+    srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
+    destNodeId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")),
     encoded = ByteVector.fromValidHex(
       "00000000000000000000000000000000" +
         "088b3d4342774649305f313964a39e55" +
@@ -84,7 +85,7 @@ class PacketSpec extends AnyFlatSpec with Matchers:
     expectedFlag = Packet.Flag.Handshake,
     expectedNonce = ByteVector.fromValidHex("ffffffffffffffffffffffff"),
     extra = HandshakeExtra(
-      srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
+      srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
       ephemeralPubkeyLen = 33,
       hasRecord = false
     )
@@ -93,8 +94,8 @@ class PacketSpec extends AnyFlatSpec with Matchers:
   /** v5.1-ping-handshake-enr.txt — handshake with an embedded ENR record. */
   private val HandshakeEnrVector = TestVector(
     description = "v5.1-ping-handshake-enr",
-    srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
-    destNodeId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"),
+    srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
+    destNodeId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")),
     encoded = ByteVector.fromValidHex(
       "00000000000000000000000000000000" +
         "088b3d4342774649305f313964a39e55" +
@@ -120,7 +121,7 @@ class PacketSpec extends AnyFlatSpec with Matchers:
     expectedFlag = Packet.Flag.Handshake,
     expectedNonce = ByteVector.fromValidHex("ffffffffffffffffffffffff"),
     extra = HandshakeExtra(
-      srcNodeId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"),
+      srcNodeId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")),
       ephemeralPubkeyLen = 33,
       hasRecord = true
     )
@@ -147,25 +148,25 @@ class PacketSpec extends AnyFlatSpec with Matchers:
 
   it should "reject packets shorter than 63 bytes" in {
     val shortBytes = ByteVector.low(62)
-    val anyDestId = ByteVector.low(32)
+    val anyDestId = NodeId(ByteVector.low(32))
     Packet.decode(shortBytes, anyDestId).isFailure shouldBe true
   }
 
   it should "reject packets longer than 1280 bytes" in {
     val longBytes = ByteVector.low(1281)
-    val anyDestId = ByteVector.low(32)
+    val anyDestId = NodeId(ByteVector.low(32))
     Packet.decode(longBytes, anyDestId).isFailure shouldBe true
   }
 
   it should "reject packets whose unmasked magic is not 'discv5'" in {
     val bytes = ByteVector.low(80) // all-zero, mask key all-zero -> unmasked still zero
-    val anyDestId = ByteVector.low(32)
+    val anyDestId = NodeId(ByteVector.low(32))
     val r = Packet.decode(bytes, anyDestId)
     r.isFailure shouldBe true
   }
 
   it should "round-trip a synthetic WHOAREYOU through encode/decode" in {
-    val destId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")
+    val destId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"))
     val iv = Packet.randomIv
     val pkt = Packet.WhoareyouPacket(
       Packet.Header.Whoareyou(
@@ -186,8 +187,8 @@ class PacketSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "round-trip a synthetic Message packet" in {
-    val destId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")
-    val srcId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")
+    val destId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"))
+    val srcId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"))
     val ciphertext = ByteVector.fromValidHex("deadbeef" * 8) // arbitrary 32 bytes
     val pkt = Packet.MessagePacket(
       Packet.Header.Message(iv = Packet.randomIv, nonce = Packet.randomNonce, srcId = srcId),
@@ -201,8 +202,8 @@ class PacketSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "round-trip a synthetic Handshake packet (with optional ENR)" in {
-    val destId = ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9")
-    val srcId = ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb")
+    val destId = NodeId(ByteVector.fromValidHex("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9"))
+    val srcId = NodeId(ByteVector.fromValidHex("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb"))
     val signature = ByteVector.fromValidHex("11" * 64)
     val ephPubkey = ByteVector.fromValidHex("0288" + "ab" * 32) // compressed = 33 bytes
     val record = Some(ByteVector.fromValidHex("aabbccdd"))
@@ -258,18 +259,50 @@ class PacketSpec extends AnyFlatSpec with Matchers:
       reEncoded shouldBe v.encoded
     }
 
+  // The keys are those of the published vectors. The vectors come from one PING, with the request id and the sequence
+  // number in each.
+  for (vector, readKey, ping) <- List(
+      (PingMessageVector, "00000000000000000000000000000000", "01c6840000000102"),
+      (HandshakeVector, "4f9fac6de7567d1e3b1241dffe90f662", "01c6840000000101"),
+      (HandshakeEnrVector, "53b1c075f41876423154e157470c2f48", "01c6840000000101")
+    )
+  do
+    it should s"give the message of the ${vector.description} vector with its published key" in {
+      val packet = Packet.decode(vector.encoded, vector.destNodeId).require
+      Session
+        .decrypt(
+          ByteVector.fromValidHex(readKey),
+          packet.header.nonce,
+          packet.messageCiphertext,
+          Packet.headerData(packet.header)
+        )
+        .get shouldBe ByteVector.fromValidHex(ping)
+    }
+
+  it should "tell a packet of another protocol from a malformed discv5 packet" in {
+    val destId = PingMessageVector.destNodeId
+    Packet.decode(ByteVector.low(80), destId) should matchPattern { case Attempt.Failure(_: Packet.NotDiscv5) => }
+
+    // A header that claims more auth-data than there is.
+    val header = Packet.headerData(Packet.Header.Message(Packet.randomIv, Packet.randomNonce, destId))
+    val truncated = header.take(16) ++ Packet.aesCtrMask(destId, header.take(16), header.drop(16).dropRight(4))
+    Packet.decode(truncated, destId) match
+      case Attempt.Failure(_: Packet.NotDiscv5) => fail("taken for another protocol")
+      case Attempt.Failure(_)                   => succeed
+      case Attempt.Successful(packet)           => fail(s"decoded as $packet")
+  }
+
   // ---- Test data shapes --------------------------------------------------
 
   sealed private trait VectorExtra
   private case class WhoareyouExtra(idNonce: ByteVector, recordSeq: Long) extends VectorExtra
-  private case class MessageExtra(srcNodeId: ByteVector) extends VectorExtra
-  private case class HandshakeExtra(srcNodeId: ByteVector, ephemeralPubkeyLen: Int, hasRecord: Boolean)
-      extends VectorExtra
+  private case class MessageExtra(srcNodeId: NodeId) extends VectorExtra
+  private case class HandshakeExtra(srcNodeId: NodeId, ephemeralPubkeyLen: Int, hasRecord: Boolean) extends VectorExtra
 
   private case class TestVector(
       description: String,
-      srcNodeId: ByteVector,
-      destNodeId: ByteVector,
+      srcNodeId: NodeId,
+      destNodeId: NodeId,
       encoded: ByteVector,
       expectedFlag: Byte,
       expectedNonce: ByteVector,

@@ -1,0 +1,139 @@
+package com.chipprbots.scalanet.discovery.ethereum.v5
+
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+import scala.concurrent.duration.*
+
+import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
+import scodec.bits.ByteVector
+
+/** The sessions and the open challenges of the discv5 endpoint, both bounded.
+  *
+  *   - At most `maxSessions` sessions; the least recently used one makes room for a new one. A node has one session at
+  *     a time: a session from a new address ends the one from the old address, which has to shake hands again (hive's
+  *     `PingMultiIP`).
+  *   - At most `maxChallenges` open challenges, each open for `challengeTtl`; the oldest one makes room for a new one.
+  *
+  * Safe to use from several threads. One lock covers both maps, is held for map operations only, and no cryptography
+  * runs under it.
+  *
+  * @param nanoTime
+  *   the clock, in nanoseconds; only differences are used
+  * @param randomBytes
+  *   the source of the random part of message nonces
+  */
+final class SessionStore(
+    maxSessions: Int = SessionStore.DefaultMaxSessions,
+    maxChallenges: Int = SessionStore.DefaultMaxChallenges,
+    challengeTtl: FiniteDuration = SessionStore.DefaultChallengeTtl,
+    nanoTime: () => Long = () => System.nanoTime(),
+    randomBytes: Int => ByteVector = Session.randomBytes
+):
+  import SessionStore.*
+
+  require(maxSessions > 0, "maxSessions must be positive")
+  require(maxChallenges > 0, "maxChallenges must be positive")
+
+  private val sessions = BoundedMap[NodeId, (InetSocketAddress, ActiveSession)](maxSessions, touchOnGet = true)
+  // Kept in the order they were opened. They all live equally long, so the expired ones are at the front.
+  private val challenges = BoundedMap[Session.SessionId, OpenChallenge](maxChallenges, touchOnGet = false)
+
+  /** The session with this node at this address, if there is one; counts as a use of it. */
+  def session(id: Session.SessionId): Option[ActiveSession] = synchronized {
+    sessions.get(id.nodeId).collect { case (addr, session) if addr == id.addr => session }
+  }
+
+  /** Start a session with these keys. It replaces any other session with the node, and ends the open challenge. */
+  def startSession(
+      id: Session.SessionId,
+      keys: Session.Keys,
+      record: Option[EthereumNodeRecord] = None
+  ): ActiveSession = synchronized {
+    val session = new ActiveSession(keys, record, randomBytes)
+    sessions.put(id.nodeId, (id.addr, session))
+    challenges.remove(id)
+    session
+  }
+
+  /** The challenge this node at this address still has time to answer. */
+  def challenge(id: Session.SessionId): Option[Challenge] = synchronized {
+    dropExpired()
+    challenges.get(id).map(_.challenge)
+  }
+
+  /** Remember a challenge that is about to be sent. Its time starts now. */
+  def openChallenge(id: Session.SessionId, challenge: Challenge): Unit = synchronized {
+    dropExpired()
+    challenges.put(id, OpenChallenge(challenge, nanoTime()))
+  }
+
+  /** We are about to send a PING with this request id in the session. */
+  def awaitPong(session: ActiveSession, requestId: ByteVector): Unit =
+    session.awaitedPong.set(Some(AwaitedPong(requestId, nanoTime())))
+
+  def isAwaitingPong(session: ActiveSession): Boolean = session.awaitedPong.get.exists(isOpen)
+
+  /** Whether a PONG with this request id, received in the session, is the one awaited there. It counts once. */
+  def pongArrived(session: ActiveSession, requestId: ByteVector): Boolean =
+    val awaited = session.awaitedPong.get
+    awaited.exists(a => a.requestId == requestId && isOpen(a)) && session.awaitedPong.compareAndSet(awaited, None)
+
+  private def isOpen(awaited: AwaitedPong): Boolean = nanoTime() - awaited.since < PongTimeout.toNanos
+
+  def sessionCount: Int = synchronized(sessions.size)
+
+  def challengeCount: Int = synchronized(challenges.size)
+
+  private def dropExpired(): Unit =
+    val now = nanoTime()
+    challenges.removeOldestWhile(open => now - open.openedAt >= challengeTtl.toNanos)
+
+object SessionStore:
+  val DefaultMaxSessions: Int = 1024
+
+  /** Enough that a stream of packets from made-up addresses does not push out a challenge before its answer had time to
+    * arrive.
+    */
+  val DefaultMaxChallenges: Int = 16384
+  val DefaultChallengeTtl: FiniteDuration = 1.second
+
+  /** A WHOAREYOU we sent.
+    *
+    * @param data
+    *   the unmasked packet, `masking-iv || static-header || authdata`: input to the id signature and salt of the keys
+    * @param wire
+    *   the packet as sent, to send the same challenge again while it is open
+    * @param record
+    *   the record we held of the node, whose sequence number the challenge carries. A node with no newer record leaves
+    *   it out of its handshake, which is then checked against this one.
+    */
+  final case class Challenge(data: ByteVector, wire: ByteVector, record: Option[EthereumNodeRecord])
+
+  /** How long an answer to a PING of ours counts, the delay before we send it included. */
+  val PongTimeout: FiniteDuration = 5.seconds
+
+  final private[v5] case class AwaitedPong(requestId: ByteVector, since: Long)
+
+  final private case class OpenChallenge(challenge: Challenge, openedAt: Long)
+
+  /** The keys of one completed handshake, and the message nonces used with them.
+    *
+    * A nonce must never repeat under a key, so it starts with a counter; the rest is random, as the specification
+    * recommends.
+    *
+    * @param record
+    *   the node's record as checked in the handshake
+    */
+  final class ActiveSession private[v5] (
+      val keys: Session.Keys,
+      val record: Option[EthereumNodeRecord],
+      randomBytes: Int => ByteVector
+  ):
+    private[v5] val awaitedPong = new AtomicReference[Option[AwaitedPong]](None)
+    private val messagesSent = new AtomicInteger(0)
+
+    def nextNonce(): ByteVector =
+      val counter = ByteVector.fromInt(messagesSent.incrementAndGet())
+      counter ++ randomBytes(Packet.NonceSize - counter.size.toInt)
