@@ -1,30 +1,38 @@
 ---
-date: 2026-12-24
+date:
+  created: 2026-12-24
+  updated: 2026-12-29
 authors:
   - chippr
 categories:
   - Guides
 slug: etc-node-on-an-android-phone
-description: How to run a fukuii Ethereum Classic node on an Android phone with 5.5 GB of RAM, with the exact JVM and RocksDB settings, the measured memory use, and the problems we hit on the way to the chain head.
+description: How to run a fukuii Ethereum Classic node on an Android phone with 5.5 GB of RAM, with the exact settings, and a measured fresh sync on fukuii 1.0.0 in 4 hours and 19 minutes.
 ---
 
 # Run an Ethereum Classic node on an Android phone
 
 A fukuii node can sync Ethereum Classic (ETC) on an Android phone. Ours has 5.5 GB of RAM and 8 ARM cores, and it
-reached the head of the chain. The default settings are too large for a phone, so this guide gives the settings that
-worked, the reasons for them, and what they cost in time.
+synced from an empty database to the head of the chain in 4 hours and 19 minutes on fukuii 1.0.0. The default settings
+are too large for a phone, so this guide gives the settings that worked and the reasons for them.
 
 <!-- more -->
 
-This is one phone and one sync. Treat it as an experiment to repeat. It is not a supported production setup.
+This is one phone, with one sync on each of two versions. Treat it as an experiment to repeat. It is not a supported
+production setup.
+
+!!! note "Updated 2026-12-29 for fukuii 1.0.0"
+    The first version of this post described a sync on 0.15.0 that took about six days. We deleted that database and
+    synced again on 1.0.0. The settings are the same, with one addition: `pow-snap-peer-wait`.
 
 ## What you need
 
 - **A 64-bit ARM Android phone.** We used one with 5.5 GB of RAM.
 - **[UserLAnd](https://github.com/CypherpunkArmory/UserLAnd)**, an app that runs a Linux distribution without rooting
   the phone. We used Ubuntu 26.04.
-- **Free storage.** Our database is 42 GB. Read [the storage section](#watch-the-storage) before you start.
-- **Power and Wi-Fi.** The sync takes days.
+- **Free storage.** Our database is 19 GB after the sync, and it grows. Read
+  [the storage section](#watch-the-storage) before you start.
+- **Power and Wi-Fi.** Our sync took one night. Yours can take longer if peers are hard to find.
 
 ## Why the defaults do not fit
 
@@ -48,6 +56,13 @@ sudo apt install fukuii tmux procps
 ```
 
 The package also installs the Java runtime.
+
+Check the version with `dpkg -l fukuii`. This guide needs 1.0.0 or later. If the PPA still gives you an older version,
+download `fukuii_1.0.0_all.deb` from the [release page](https://github.com/chippr-robotics/fukuii/releases/tag/v1.0.0)
+and install it with `sudo apt install ./fukuii_1.0.0_all.deb`.
+
+If you already run an older version, 1.0.0 refuses its database and you must sync again. The
+[1.0.0 post](2026-12-28-fukuii-1-0-0.md) explains why.
 
 ## Step 2: write the low-memory configuration
 
@@ -77,6 +92,7 @@ fukuii {
     }
   }
   sync.snap-sync {
+    pow-snap-peer-wait = 24 hours       # default 10 minutes
     account-concurrency = 8             # default 16
     storage-concurrency = 8             # default 16
     healing-concurrency = 8             # default 16
@@ -86,8 +102,12 @@ fukuii {
 }
 ```
 
-The `history.chain` line saves storage, not memory. It needs fukuii 0.16.0 or later, and it cannot be undone without a
-new sync. Read [the storage section](#watch-the-storage) before you use it.
+The `history.chain` line saves storage, not memory. It cannot be undone without a new sync. Read
+[the storage section](#watch-the-storage) before you use it.
+
+The `pow-snap-peer-wait` line matters on the first start. A new node waits for two peers that can serve a snap sync. If
+it finds none within 10 minutes, it gives up on snap sync and imports every block from genesis, which is not practical
+on a phone. Our node needed about 21 minutes to find its first peers, so we made the wait longer.
 
 The IPv4 lines are not about memory either. Without them the node failed with `UnsupportedAddressTypeException`.
 
@@ -182,56 +202,76 @@ curl -s -H 'Content-Type: application/json' \
 
 ## What we measured
 
-| Stage | Time | Peak resident memory |
-|-------|------|----------------------|
-| Download the state (86 million accounts) | 57 h 40 min | 1.6 GiB |
-| Check the state after a restart (171 million trie nodes) | 49 h 20 min | 1.5 GiB |
-| Import blocks up to the chain head | 1 h 13 min | 1.3 GiB |
+This is the fresh sync on 1.0.0, from an empty database:
 
-From the start of the successful state download to the chain head took a little over six days. For about 35 hours of
-that, the node was not running. The sync ran on fukuii 0.15.0. The same database has since run on 0.16.0, which followed
-the head with a peak of 1.2 GiB in a short run of 24 minutes.
+| Stage | Time |
+|-------|------|
+| Find two snap peers (not counted below) | 21 min 34 s |
+| Download the state (86 million accounts) | 2 h 47 min |
+| Heal the state | 31 s |
+| Finish the download of block headers | 1 h 29 min |
+| Import blocks up to the chain head | 2 min 27 s |
+| **Snap sync start to chain head** | **4 h 19 min** |
+
+The wait for peers includes one restart, which we made to change the peer wait setting. Most peers that answered had no
+free place for us.
+
+- **Memory:** resident memory peaked at 1.70 GiB, during the state download. The lowest available memory on the phone
+  was 0.96 GiB. A phone with less RAM may not manage this sync.
+- **Storage:** the database was 19 GB at the end. The node wrote about 200 GB to reach that point, so do not repeat the
+  sync often on a phone.
+- **Result:** we compared a block near the head with two public ETC nodes. The block hash and the state root were equal.
 
 Resident memory does not include pages that Android has moved to swap, so the real footprint can be larger.
 
-## The restart that cost two days
+### Compared with 0.15.0
 
-After the download, a snap sync "heals" the state: it finds and fetches the pieces that changed in the meantime. Our
-node stopped during that phase. On the next start, it had to walk the whole state to find out what was missing.
+Our first sync ran on 0.15.0, on the same phone, with almost the same settings:
+
+| | 0.15.0 | 1.0.0 |
+|---|--------|-------|
+| Download the state | 57 h 40 min | 2 h 47 min |
+| Heal or check the state | 49 h 20 min, after a restart | 31 s |
+| Peak resident memory | 1.59 GiB | 1.70 GiB |
+
+The state download is the fairest comparison: it was about 21 times faster. Do not compare the total times. The first
+sync took about six days, but the node was stopped for about 35 hours of them, and a restart added the long check. These
+are single runs, and the peers were different.
+
+At the head, a node needs less. On 0.16.0, ours ran for four days without a restart and peaked at 1.04 GiB.
+
+## Do not stop the node during the first sync
+
+After the download, a snap sync "heals" the state: it finds and fetches the pieces that changed in the meantime. On
+0.15.0, our node stopped during that phase. On the next start, it had to walk the whole state to find out what was
+missing.
 
 With the default healing settings, that walk filled the 1.25 GiB heap in about three minutes and the node ran out of
-memory. A heap dump showed 3.85 million entries in the set of visited nodes, and four large chunks of the trie in
-memory at once. The last two settings in the configuration fix this. They keep a smaller set and process one chunk at
-a time.
+memory. The last two settings in the configuration fixed this. They keep a smaller set of visited nodes in memory and
+process one chunk of the state at a time. The walk then took two days and found nothing missing.
 
-The walk then finished within the heap. It took two days and found nothing missing. **If you can, do not stop the node
-between the end of the state download and the end of healing.**
+On 1.0.0 the healing phase was so short that we did not meet this problem. We have not tested a restart in the middle of
+a 1.0.0 sync, so we keep the two settings. If you can, let the first sync finish without a stop.
 
 ## Watch the storage
 
 By default, reaching the head is not the end of the download. The node then fetches the body and receipts of every old
-block in the background. Ours had fetched about 2 million of 26 million blocks, its database was 42 GB, and the phone
-had 22 GB free. The early blocks are small, so we did not expect the rest to fit.
+block in the background. On our first sync it had fetched about 2 million of 26 million blocks, the database was about
+41 GB, and the phone had 22 GB free. The early blocks are small, so we did not expect the rest to fit.
 
 The setting `history.chain = "pivot"` avoids this. The pivot is the block whose state the snap sync downloaded. With
 this setting, the node keeps all block headers, the current state, and every full block after the pivot. It does not
 fetch older bodies and receipts.
 
-We added the setting after our sync, on fukuii 0.16.0, and restarted the node:
-
-- It did not need a new sync, and it was at the head again in about two and a half minutes.
-- The download of old blocks did not resume.
-- A request for block 1,000,000 now returns the error `4444 pruned history unavailable`.
-
-You can set it before the first sync too. The
-[history expiry guide](../../operations/history-expiry.md) recommends it for small devices, but we have not tested a new
-sync with it on the phone.
+We used it for the whole 1.0.0 sync, and the node fetched no old blocks. Earlier, we also added it to a node that had
+already synced on 0.16.0. That worked without a new sync.
 
 Know the cost before you turn it on:
 
 - **It is one-way.** On ETC, the only way to get the old history back is to sync again.
-- **It deletes old blocks that you already have.** A background task removes them. The space does not come back at once.
-  The task finishes only when the head is 90,000 blocks past the pivot, which is about two weeks of ETC blocks.
+- **On a node that has already synced, it deletes the old blocks that you have.** A background task removes them.
+  The space does not come back at once. The task finishes only when the head is 90,000 blocks past the pivot, which is
+  about two weeks of ETC blocks.
 - **Old lookups stop working.** Blocks, receipts and logs from before the pivot are not available. Current balances are
   not affected.
 - **The node cannot help others to sync from genesis.** Do not use this setting on a node that serves as an archive.
@@ -239,8 +279,8 @@ Know the cost before you turn it on:
 To confirm the setting, call `eth_capabilities` in the same way as `eth_syncing` above. The `oldestBlock` value under
 `blocks` is the first block that the node keeps.
 
-Do not use `chain-download-enabled = false` for this purpose. In 0.16.0, a node that has already synced resumes the old
-download without reading that setting.
+Do not use `chain-download-enabled = false` for this purpose. A node that has already synced resumes the old download
+without reading that setting.
 
 The database still grows with each new block. Check the free space often with `df -h ~`, and stop the node before the
 phone is full. The [disk management runbook](../../runbooks/disk-management.md) covers the other options.
@@ -251,7 +291,7 @@ It is a real node. It checks each new block itself, and it answers RPC requests 
 port listens only on `127.0.0.1`. Other apps on the same phone can still reach that address, so do not keep a funded
 account in this node.
 
-It is also slow to sync, and Android can end it at any time. Do not depend on it for mining or for a service. For that,
+Android can still end it at any time. Do not depend on it for mining or for a service. For that,
 start with the [first start runbook](../../runbooks/first-start.md) on a larger machine.
 
 If you try this on another phone, please open an

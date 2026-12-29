@@ -192,6 +192,7 @@ nav:
       - Ethereum Tests: testing/ETHEREUM_TESTS_CI_INTEGRATION.md
       - KPI Monitoring: testing/KPI_MONITORING_GUIDE.md
       - Performance Baselines: testing/PERFORMANCE_BASELINES.md
+      - Wasp Devnet Test Plan: testing/WASP_DEVNET_0_TEST_PLAN.md
   
   - API Reference:
     - api/README.md
@@ -288,6 +289,7 @@ nav:
       - research/README.md
       - Post-Quantum Keystore Options: research/post-quantum-keystore-options.md
       - Post-Quantum Network Layer: research/post-quantum-network-layer.md
+      - ZK Prover Interop: research/zk-prover-interop.md
     - Reviews:
       - Compression Fix: reviews/COMPRESSION_FIX_WIRE_PROTOCOL.md
       - Run 007 Investigation: reviews/RUN_007_INVESTIGATION_SUMMARY.md
