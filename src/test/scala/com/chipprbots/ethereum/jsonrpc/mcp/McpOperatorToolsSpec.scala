@@ -211,11 +211,21 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
   }
 
   "mcp_node_info" should {
+    val http = TransportFacts(
+      name = "HTTP RPC",
+      enabled = true,
+      address = Some("127.0.0.1:8546"),
+      tls = false,
+      namespaces = Seq("eth", "mcp"),
+      state = "listening",
+      loopback = true,
+      servesMcp = true
+    )
+
     "show the process, its disk and its listeners" taggedAs (UnitTest, RPCTest) in {
-      val http = TransportFacts("HTTP RPC", true, Some("127.0.0.1:8546"), tls = false, Seq("eth", "mcp"), "listening")
       val facts = McpNodeFacts(
         transports = () => Seq(http, http.copy(name = "WebSocket RPC", enabled = false)),
-        crypto = () => Seq("secp256k1 recovery on a library"),
+        crypto = () => Seq("secp256k1 recovery on a library", "the JVM (UnsatisfiedLinkError: /home/ann/lib/x.so)"),
         disk = IO.pure(DiskFacts(total = 10L << 30, free = 4L << 30)),
         databaseBytes = IO.pure(Some(3L << 30))
       )
@@ -223,19 +233,67 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       out should include("4.0 GiB free, 6.0 GiB used of 10.0 GiB")
       out should include("Database: 3.0 GiB")
       out should include("Crypto: secp256k1 recovery on a library")
+      out should include("Crypto: the JVM (UnsatisfiedLinkError: .../x.so)")
       out should include("HTTP RPC: 127.0.0.1:8546, listening, serves eth, mcp")
       out should include("WebSocket RPC: off")
       out should (include("Started: ").and(include("Heap: ")))
       call(deps(), "mcp_node_info") should include("Disk: unavailable (not known)")
     }
 
+    "not tell another host where the listeners are, nor what they serve" taggedAs (UnitTest, RPCTest) in {
+      val admin = http.copy(
+        name = "WebSocket RPC",
+        address = Some("127.0.0.1:8552"),
+        namespaces = Seq("admin"),
+        servesMcp = false
+      )
+      def info(all: TransportFacts*): String =
+        call(deps(McpNodeFacts(transports = () => all)), "mcp_node_info")
+      val told = info(http.copy(address = Some("0.0.0.0:8546"), loopback = false), admin)
+      told should include("HTTP RPC: listening, reachable from other hosts")
+      told should include("WebSocket RPC: listening, on this host only")
+      for hidden <- Seq("8546", "8552", "0.0.0.0", "admin") do (told should not).include(hidden)
+      // another host reaches a listener without these tools: whoever asks here is on this one
+      info(http, admin.copy(address = Some("0.0.0.0:8552"), loopback = false)) should
+        include("WebSocket RPC: 0.0.0.0:8552, listening, serves admin")
+    }
+
+    "say so where the size of the database could not be read" taggedAs (UnitTest, RPCTest) in {
+      val facts = McpNodeFacts(databaseBytes = IO.raiseError(new McpToolError("the database did not answer")))
+      call(deps(facts), "mcp_node_info") should include("Database: unavailable (the database did not answer)")
+    }
+
     "not wait on a file system that hangs, nor pile up reads of it" taggedAs (UnitTest, RPCTest) in {
       val release = new java.util.concurrent.CountDownLatch(1)
-      val read = McpNodeFacts.bounded("the disk", 20.millis)(release.await())
-      the[McpToolError].thrownBy(read.unsafeRunSync()).getMessage should startWith("the disk did not answer")
-      the[McpToolError].thrownBy(read.unsafeRunSync()).getMessage should include("not answered an earlier read")
+      val reads = new java.util.concurrent.atomic.AtomicInteger
+      val read = McpNodeFacts.bounded("the disk", 20.millis) {
+        reads.incrementAndGet(): Unit
+        release.await()
+      }
+      for _ <- 1 to 3 do
+        the[McpToolError].thrownBy(read.unsafeRunSync()).getMessage should startWith("the disk did not answer")
+      reads.get shouldBe 1
       release.countDown()
       eventually(noException should be thrownBy read.unsafeRunSync())
+    }
+
+    "refuse no caller that comes while a read is out" taggedAs (UnitTest, RPCTest) in {
+      val started = new java.util.concurrent.CountDownLatch(1)
+      val release = new java.util.concurrent.CountDownLatch(1)
+      val reads = new java.util.concurrent.atomic.AtomicInteger
+      val read = McpNodeFacts.bounded("the database", 1.minute) {
+        val n = reads.incrementAndGet()
+        started.countDown()
+        release.await()
+        n
+      }
+      val first = read.unsafeToFuture()
+      started.await()
+      val second = read.unsafeToFuture()
+      release.countDown()
+      first.futureValue shouldBe 1
+      // the first read's answer; or, had it ended before this caller came to it, that of a read of its own
+      second.futureValue should be <= 2
     }
 
     "not name the path where the file system cannot be read" taggedAs (UnitTest, RPCTest) in {
@@ -265,7 +323,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
         facts,
         peers = dialling ++ Map(
           peer(1) -> PeerActor.Status.Handshaked,
-          peer(2, inbound = true) -> PeerActor.Status.Handshaked
+          peer(2, inbound = true) -> PeerActor.Status.Handshaked,
+          // counted by no line: it has gone, and is about to be forgotten
+          peer(3) -> PeerActor.Status.Disconnected
         )
       )
       val out = call(d, "mcp_peer_list")
@@ -279,6 +339,11 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       call(d, "mcp_node_status") should include("Peers: 2 connected, 30 being dialled or in the handshake")
       val json = ConnectedPeersResource.read(d).unsafeRunSync()
       ((json \ "connectedCount"), (json \ "pendingCount")) shouldBe (JInt(2), JInt(30))
+      (NodeStatusResource.read(d).unsafeRunSync() \ "pendingPeers") shouldBe JInt(30)
+      def pending(status: PeerActor.Status): String =
+        call(deps(peers = Map(peer(4) -> status)), "mcp_node_status").linesIterator.find(_.contains("Peers:")).get
+      for status <- Seq(PeerActor.Status.Idle, PeerActor.Status.Connecting, PeerActor.Status.Handshaking(1)) do
+        withClue(status)(pending(status) should include("0 connected, 1 being dialled"))
     }
   }
 

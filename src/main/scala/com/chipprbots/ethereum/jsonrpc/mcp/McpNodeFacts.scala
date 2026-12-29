@@ -3,8 +3,9 @@ package com.chipprbots.ethereum.jsonrpc.mcp
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
+import cats.effect.Deferred
 import cats.effect.IO
 
 import scala.concurrent.duration.*
@@ -45,7 +46,13 @@ final case class MiningFacts(
     dag: Option[DagFacts]
 )
 
-/** One RPC listener as configured, and what its server last said. `address` is None for the IPC socket. */
+/** One RPC listener as configured, and what its server last said. `address` is None for the IPC socket.
+  *
+  * @param loopback
+  *   whether only this host reaches it, as it does the IPC socket
+  * @param servesMcp
+  *   whether it can serve these tools to somebody ([[McpServing]])
+  */
 final case class TransportFacts(
     name: String,
     enabled: Boolean,
@@ -53,6 +60,8 @@ final case class TransportFacts(
     tls: Boolean,
     namespaces: Seq[String],
     state: String,
+    loopback: Boolean,
+    servesMcp: Boolean,
     auth: Option[String] = None
 )
 
@@ -100,21 +109,26 @@ object McpNodeFacts:
   private def notRead[A]: IO[A] = IO.raiseError(new McpToolError("not known"))
 
   /** `read`, on a blocking thread and given up on after `deadline`. A file system that hangs holds the thread for as
-    * long as it hangs (B-192), so while one read is out the next is refused: no caller can pile them up.
+    * long as it hangs (B-192), so there is one read at a time: a caller that comes while one is out waits for that one,
+    * for no longer than its own `deadline`.
     */
   def bounded[A](what: String, deadline: FiniteDuration = 2.seconds)(read: => A): IO[A] =
-    val out = new AtomicBoolean(false)
-    IO.defer {
-      if out.compareAndSet(false, true) then
-        IO.blocking(
-          try read
-          finally out.set(false)
-        ).timeoutAndForget(deadline)
-          .adaptError { case _: java.util.concurrent.TimeoutException =>
-            new McpToolError(s"$what did not answer within ${deadline.toSeconds} s")
-          }
-      else IO.raiseError(new McpToolError(s"$what has not answered an earlier read"))
-    }
+    val out = new AtomicReference[Option[Deferred[IO, Either[Throwable, A]]]](None)
+    // the read runs on when its callers have given up, and only its own end lets the next one start
+    def run(mine: Deferred[IO, Either[Throwable, A]]): IO[Unit] =
+      IO.blocking(read).guarantee(IO(out.set(None))).attempt.flatMap(mine.complete).start.void
+    IO.uncancelable { _ =>
+      IO.deferred[Either[Throwable, A]].flatMap { mine =>
+        IO(out.updateAndGet(_.orElse(Some(mine)))).flatMap { current =>
+          val shared = current.getOrElse(mine)
+          IO.whenA(shared eq mine)(run(mine)).as(shared)
+        }
+      }
+    }.flatMap(_.get.rethrow)
+      .timeoutTo(
+        deadline,
+        IO.raiseError(new McpToolError(s"$what did not answer within ${deadline.toSeconds} s"))
+      )
 
   def diskOf(datadir: Path): IO[DiskFacts] =
     bounded("the file system") {

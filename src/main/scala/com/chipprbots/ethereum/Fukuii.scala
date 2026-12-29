@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.crypto.Secp256k1Backend
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
+import com.chipprbots.ethereum.jsonrpc.mcp.RecentLogs
 import com.chipprbots.ethereum.nodebuilder.BaseNode
 import com.chipprbots.ethereum.nodebuilder.ChainTool
 import com.chipprbots.ethereum.nodebuilder.NodeStartup
@@ -94,8 +95,8 @@ object Fukuii extends Logger:
     if chainToolCommand.isEmpty then truncateLogs()
 
     // The WARN and ERROR lines mcp_recent_logs shows (B-1279), from the configuration's own warnings on. After the
-    // Ephemery resolver, whose reload of the logging configuration drops every appender.
-    com.chipprbots.ethereum.jsonrpc.mcp.RecentLogs.Node.attach()
+    // Ephemery resolver, whose reload of the logging configuration drops every appender. A chain tool serves nothing.
+    if chainToolCommand.isEmpty then RecentLogs.Node.attachIfServed(Config.config)
 
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
     // The configuration's warnings with it.

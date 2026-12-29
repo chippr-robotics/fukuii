@@ -1724,16 +1724,19 @@ trait McpNodeFactsBuilder:
   import com.chipprbots.ethereum.tls.BindPolicy
   import com.chipprbots.ethereum.tls.ListenerId
 
-  lazy val chainActivity: ChainActivity = new ChainActivity
+  /** Where the node serves `mcp`: what only its tools read is recorded on such a node, and on no other. */
+  private lazy val mcpServing: McpServing = McpServing.of(instanceConfig.config)
 
-  /** Starts the record of reorganisations and of the head's advance; before the sync imports, as the fork crossing
-    * observer is.
+  lazy val chainActivity: Option[ChainActivity] = Option.when(mcpServing.any)(new ChainActivity)
+
+  /** Starts the record of reorganisations and of the head's advance, where `mcp` is served; before the sync imports, as
+    * the fork crossing observer is.
     */
-  def startChainActivityObserver(): Unit =
+  def startChainActivityObserver(): Unit = chainActivity.foreach { activity =>
     import com.chipprbots.ethereum.jsonrpc.NewBlockImported
     val observer = classicSystem.spawn(
       ChainActivityObserver(
-        chainActivity,
+        activity,
         () => blockchainReader.getBestBlockNumber,
         // the bound of block import; the fork choice of the Engine API tells of more (AdoptedChainWeights.MaxWalk)
         toldAtMost = syncConfig.maxQueuedBlockNumberBehind
@@ -1742,6 +1745,7 @@ trait McpNodeFactsBuilder:
       "chain-activity-observer"
     )
     blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(observer.narrow[NewBlockImported])
+  }
 
   lazy val mcpNodeFacts: McpNodeFacts =
     val limits = peerConfiguration
@@ -1782,20 +1786,9 @@ trait McpNodeFactsBuilder:
             com.chipprbots.ethereum.consensus.engine.EngineApiMetrics.lastForkchoiceUpdated
           )
           .flatten,
-      activity = Some(chainActivity),
-      logs = Some(RecentLogs.Node)
+      activity = chainActivity,
+      logs = Option.when(mcpServing.any)(RecentLogs.Node)
     )
-
-  /** When an external miner was last here. The built-in miner reports its hash rate through the same service, which
-    * counts that as activity too: activity at the moment of that report is not an external miner's.
-    */
-  private def externalMinerAt: Option[java.util.Date] =
-    val own = org.apache.pekko.util.ByteString("fukuii-miner") // as Miner.submitHashRate names itself
-    val rates = ethMiningService.hashRate.toMap
-    val ownAt = rates.get(own).map(_._2.getTime)
-    ethMiningService.lastActive.get
-      .filterNot(at => ownAt.exists(t => (at.getTime - t).abs < 1000))
-      .orElse((rates - own).values.map(_._2).maxByOption(_.getTime))
 
   /** The miner's state. It reads what `eth_mining` and `eth_hashrate` read, but not through them: they forget the
     * miners that have gone quiet as they answer, and a read-only tool must not.
@@ -1821,7 +1814,7 @@ trait McpNodeFactsBuilder:
           builtIn = pow.hasInternalMiner,
           builtInRunning = pow.isMinerRunning,
           coinbase = coinbaseProvider.workEtherbase,
-          externalAt = externalMinerAt.map(_.toInstant),
+          externalAt = ethMiningService.externalLastActive.get.map(_.toInstant),
           activeFor = activeFor,
           hashRates = ethMiningService.hashRate.values.collect {
             case (rate, at) if at.getTime >= since => rate
@@ -1833,6 +1826,16 @@ trait McpNodeFactsBuilder:
         )
       )
     }(None)
+
+  // resolved once: the interface may be a name
+  private lazy val rpcOnLoopback: String => Boolean =
+    import com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck
+    val known = Seq(
+      jsonRpcConfig.httpServerConfig.interface,
+      jsonRpcConfig.wsServerConfig.interface,
+      engineApiConfig.interface
+    ).distinct.map(i => i -> RpcExposureCheck.isLoopback(i)).toMap
+    known.getOrElse(_, false)
 
   private def mcpTransports: Seq[TransportFacts] =
     val http = jsonRpcConfig.httpServerConfig
@@ -1854,6 +1857,8 @@ trait McpNodeFactsBuilder:
         tls.contains(ListenerId.EngineApi),
         Seq("engine", "eth", "net", "web3"),
         state(RpcCallStats.Engine),
+        loopback = rpcOnLoopback(engineApiConfig.interface),
+        servesMcp = false,
         auth = Some("JWT required")
       )
     )
@@ -1864,7 +1869,9 @@ trait McpNodeFactsBuilder:
         Some(s"${http.interface}:${http.port}"),
         tls.contains(ListenerId.RpcHttp),
         jsonRpcConfig.httpApis,
-        state(RpcCallStats.Http)
+        state(RpcCallStats.Http),
+        loopback = rpcOnLoopback(http.interface),
+        servesMcp = mcpServing.http
       ),
       TransportFacts(
         "WebSocket RPC",
@@ -1872,7 +1879,9 @@ trait McpNodeFactsBuilder:
         Some(s"${ws.interface}:${ws.port}"),
         tls.contains(ListenerId.RpcWs),
         jsonRpcConfig.wsApis,
-        state(RpcCallStats.Ws)
+        state(RpcCallStats.Ws),
+        loopback = rpcOnLoopback(ws.interface),
+        servesMcp = mcpServing.ws
       ),
       TransportFacts(
         "IPC RPC",
@@ -1880,7 +1889,9 @@ trait McpNodeFactsBuilder:
         None,
         tls = false,
         jsonRpcConfig.ipcApis,
-        state(RpcCallStats.Ipc)
+        state(RpcCallStats.Ipc),
+        loopback = true,
+        servesMcp = mcpServing.ipc
       )
     ) ++ engine
 
