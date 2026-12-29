@@ -148,6 +148,11 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       building should include("being made: generating it, 40%")
     }
 
+    "not speak for a DAG the stratum service makes" taggedAs (UnitTest, RPCTest) in {
+      val view = MiningView(idle, Some(0), Some(0), EpochView(1, 1, 2, 2, 1), 1, None)
+      view.dagState(1) should include("the stratum service's own DAG is not tracked here")
+    }
+
     "say plainly on a proof-of-stake chain that there is no mining" taggedAs (UnitTest, RPCTest) in {
       val out = call(deps(config = McpTestConfigs.eth), "mcp_mining_status")
       out should startWith("Not a mining chain: it is proof of stake.")
@@ -161,6 +166,8 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
     "show reorganisations, ommers, block time and speed" taggedAs (UnitTest, RPCTest) in {
       val activity = new ChainActivity
       val d = deps(McpNodeFacts(activity = Some(activity)))
+      call(d, "mcp_chain_activity") should include("Reorganisations: not recorded")
+      activity.sampled(Best)
       call(d, "mcp_chain_activity") should include("Reorganisations: none seen since")
       val old = Block(ommer, BlockBody.empty)
       activity.imported(NewBlockImported(old, removed = Seq(old)), 1000)

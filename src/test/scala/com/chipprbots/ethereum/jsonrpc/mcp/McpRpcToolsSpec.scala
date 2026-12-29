@@ -351,6 +351,16 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       why(str("from_block" -> ("0x" + "ab" * 32))) should include("no such block in the chain")
       rpc.asked shouldBe empty
     }
+
+    "take '*' for any value, as it takes JSON's null" taggedAs (UnitTest, RPCTest) in {
+      def topics(any: JValue) =
+        val rpc = new Rpc
+        val event = str("event" -> "Transfer(address indexed from, address indexed to, uint256 value)")
+        run(rpc)("get_logs", str("address" -> token), event, "indexed" -> JArray(List(any, JString(token)))): Unit
+        rpc.asked.map(_.topics)
+      topics(JString("*")) should not be empty
+      topics(JString("*")) shouldBe topics(JNull)
+    }
   }
 
   extension [A](v: Vector[A])

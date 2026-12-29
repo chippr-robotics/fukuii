@@ -149,8 +149,9 @@ a transaction.
   `sync.max-queued-block-number-behind` blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
   storage), so the tool shows only the whole of the last one.
-- **Mining.** Hash rates are what miners report (`eth_submitHashrate`) or, for stratum, an estimate from shares. The node
-  knows of the DAG of its own built-in miner only, and that miner keeps one epoch's.
+- **Mining.** Hash rates are what miners report (`eth_submitHashrate`) or, for stratum, an estimate from shares. The tool
+  knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to check
+  shares is not shown.
 - **Peers.** Closed connections by reason cover the last one to two minutes, failed dials the current minute.
 - **A failed transaction.** The node stores no reason for a failure. The tool says whether the transaction used all its
   gas.
@@ -296,8 +297,9 @@ names, and the managed miners' pool URLs and users. Treat it as you treat `pool`
 contract calls and log searches for its caller, as `eth` does, and shows the transaction pool.
 
 It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
-of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. It does not show the data directory, the IPC
-socket's path, the JWT secret or its path, the node's key, JVM arguments, system properties or environment variables.
+of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. `mcp_node_info` leaves out the data
+directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
+environment variables. Log messages are redacted by shape only: one can name a file path or an address.
 
 - **Bind.** The listener is on `localhost` by default. A non-loopback listener without TLS refuses to start unless
   `allow-insecure-bind = true`, and one that serves `mcp` logs a warning. With `miner-writes = true`, every start logs

@@ -77,6 +77,9 @@ final case class MiningView(
     facts.dag.filter(_.epoch == epoch) match
       case Some(d) if d.ready => "ready"
       case Some(d)            => s"being made: ${d.phase}, ${d.percent}%"
+      // in full-dag mode the stratum service makes DAGs of its own to check shares, which nothing reports here
+      case None if !facts.builtIn && stratumWorkers.isDefined =>
+        "not known: this node has no built-in miner, and the stratum service's own DAG is not tracked here"
       case None if !facts.builtIn =>
         "not made here: this node has no built-in miner, and external miners make their own"
       case None => "not made yet: the built-in miner makes an epoch's DAG when it starts on that epoch"
@@ -223,7 +226,10 @@ object ChainActivityTool:
     deps.facts.activity.fold(List("Reorganisations: not recorded on this node")) { activity =>
       val s = activity.snapshot
       val since = s"since ${Show.time(s.since)}"
-      if s.reorgs.isEmpty then List(s"Reorganisations: none seen $since")
+      // the observer samples the head as it starts: without a sample nobody is watching, which is not "none seen"
+      if s.heads.isEmpty && s.reorgs.isEmpty then
+        List("Reorganisations: not recorded (the node is still starting, or its role does not import blocks)")
+      else if s.reorgs.isEmpty then List(s"Reorganisations: none seen $since")
       else
         val shown = s.reorgs.take(MaxShown).map { r =>
           val depth = if r.atLeast then s"at least ${r.depth}" else r.depth.toString
