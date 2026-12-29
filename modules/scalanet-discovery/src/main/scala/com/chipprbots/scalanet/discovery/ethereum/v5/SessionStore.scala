@@ -1,6 +1,5 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -11,9 +10,11 @@ import scodec.bits.ByteVector
 
 /** The sessions and the open challenges of the discv5 endpoint, both bounded.
   *
-  *   - At most `maxSessions` sessions; the least recently used one makes room for a new one. A node has one session at
-  *     a time: a session from a new address ends the one from the old address, which has to shake hands again (hive's
-  *     `PingMultiIP`).
+  *   - At most `maxSessions` sessions, each with a node at an address; the least recently used one makes room for a new
+  *     one. A session at another address leaves the first alone: the address may be an old one, or somebody else's, and
+  *     the keys of a session we start are unproven until an answer comes.
+  *   - At most [[SessionStore.MaxSessionsPerNode]] of them with one node, so that a node cannot fill the store by
+  *     changing its address.
   *   - At most `maxChallenges` open challenges, each open for `challengeTtl`; the oldest one makes room for a new one.
   *
   * Safe to use from several threads. One lock covers both maps, is held for map operations only, and no cryptography
@@ -36,30 +37,32 @@ final class SessionStore(
   require(maxSessions > 0, "maxSessions must be positive")
   require(maxChallenges > 0, "maxChallenges must be positive")
 
-  private val sessions = BoundedMap[NodeId, (InetSocketAddress, ActiveSession)](maxSessions, touchOnGet = true)
+  private val sessions = BoundedMap[Session.SessionId, ActiveSession](maxSessions, touchOnGet = true)
   // Kept in the order they were opened. They all live equally long, so the expired ones are at the front.
   private val challenges = BoundedMap[Session.SessionId, OpenChallenge](maxChallenges, touchOnGet = false)
 
   /** The session with this node at this address, if there is one; counts as a use of it. */
   def session(id: Session.SessionId): Option[ActiveSession] = synchronized {
-    sessions.get(id.nodeId).collect { case (addr, session) if addr == id.addr => session }
+    sessions.get(id)
   }
 
   /** A session with these keys, not in use yet: see [[useSession]]. */
   def newSession(keys: Session.Keys, record: Option[EthereumNodeRecord]): ActiveSession =
     new ActiveSession(keys, record, randomBytes)
 
-  /** Use a session that we started ourselves, by answering a challenge. It replaces any other session with the node.
+  /** Use a session that we started ourselves, by answering a challenge. It replaces the one with the node at this
+    * address.
     *
     * A challenge of ours to the node stays open: when both nodes start at once, its answer is still to come, and
     * without the challenge each would drop the handshake of the other.
     */
   def useSession(id: Session.SessionId, session: ActiveSession): Unit = synchronized {
-    sessions.put(id.nodeId, (id.addr, session))
+    sessions.put(id, session)
+    sessions.keepNewest(MaxSessionsPerNode)(_.nodeId == id.nodeId)
   }
 
   /** Start a session with these keys, from a handshake that answers our challenge, which is over with that. It replaces
-    * any other session with the node.
+    * the one with the node at this address.
     */
   def startSession(
       id: Session.SessionId,
@@ -107,6 +110,9 @@ final class SessionStore(
 
 object SessionStore:
   val DefaultMaxSessions: Int = 1024
+
+  /** Room for a node that moves, or has an IPv4 and an IPv6 address, and a few addresses more. */
+  val MaxSessionsPerNode: Int = 4
 
   /** Enough that a stream of packets from made-up addresses does not push out a challenge before its answer had time to
     * arrive.

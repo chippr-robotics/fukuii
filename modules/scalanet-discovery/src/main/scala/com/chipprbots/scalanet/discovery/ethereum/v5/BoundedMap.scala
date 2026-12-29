@@ -33,6 +33,11 @@ final private[v5] class BoundedMap[K, V](maxSize: Int, touchOnGet: Boolean):
     entries.remove(key)
     ()
 
+  /** Leave at most `limit` of the entries with such a key: the oldest ones go. */
+  def keepNewest(limit: Int)(matches: K => Boolean): Unit =
+    val keys = entries.keySet.iterator.asScala.filter(matches).toList
+    keys.dropRight(limit).foreach(entries.remove(_))
+
   def size: Int = entries.size
 
   /** The values, oldest first. */

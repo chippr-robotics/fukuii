@@ -560,6 +560,22 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     counters.dropped(DropReason.UnexpectedChallenge) shouldBe 5
   }
 
+  it should "keep the session with a node when another address challenges a request to it" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    val peer = new Peer()
+    val keys = peer.connect()
+    // An old address of the node, say, where somebody else is now.
+    val stale = address("81.9.9.9")
+    val call = Call(Contact(peer.publicKey, stale), ping, Packet.randomNonce).unsafeRunSync()
+    calls.register(call) shouldBe true
+    peer.sendChallenge(peer.challengeTo(call.nonce), from = stale) shouldBe a[SyncResult.ClaimedReply]
+    peer.read(keys, replyTo(peer.addr, peer.message(keys, ping))) shouldBe a[Payload.Pong]
+  }
+
   it should "hand on the answer to our request, and only that, and never let discv4 see it" taggedAs (
     UnitTest,
     NetworkTest
