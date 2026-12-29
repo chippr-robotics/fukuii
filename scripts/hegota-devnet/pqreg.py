@@ -82,15 +82,14 @@ def calls(r, to, data=b"", value=0):
     return out
 
 
-def pq(r):
-    r.need(0.1)
+def reads(r):
+    """The checks that send nothing. Returns the three calls the transactions carry."""
     leaf = int.from_bytes(keccak(r.id.encode())[:4], "big") & ~1  # any leaf is allowed
     vk, bk = Xmss(r.secret("xmss-validator"), leaf), Xmss(r.secret("xmss-builder"), 0)
     bls = [staking.bls.SkToPk(staking.bls.KeyGen(r.secret(f"bls-{i}"))) for i in range(3)]
     if r.args.validator is not None:
         bls[0] = staking.bls.SkToPk(staking.secret(r.seed, r.args.validator))
 
-    # 1. Reads.
     for a, (name, want) in CODE.items():
         got = [keccak(bytes.fromhex(c("eth_getCode", hx(a), "latest")[2:])).hex() for c in (r.node, r.ref)]
         r.row(f"{name} contract: the code is the EIP's", got == [want, want], f"{hx(a)} {got[0][:16]} {got[1][:16]}")
@@ -125,7 +124,13 @@ def pq(r):
         for what, (d, value) in refusals.items():
             r.row(f"{name}: refused: {what}", calls(r, a, d, value) == [None, None])
 
-    # 2. Transactions.
+    return registration, consolidation, builder
+
+
+def pq(r):
+    r.need(0.1, frames=True)  # before Bogota nothing takes requests out of the queue
+    registration, consolidation, builder = reads(r)
+
     def request(name, to, data, record):
         record = r.funder.address + record
 
@@ -142,9 +147,9 @@ def pq(r):
         r.row(f"  requestsHash of {name}", "INFO", note[0] if note else "not mined")
 
     who = "a throwaway BLS key" if r.args.validator is None else f"validator {r.args.validator}"
-    request(f"validator registration for {who}", VALIDATOR, registration, bls[0] + pq_data + threshold)
-    request("validator consolidation between throwaway BLS keys", VALIDATOR, consolidation, bls[1] + bytes(32) + bls[2] + bytes(2))
-    request("builder registration for a throwaway BLS key", BUILDER, builder, bls[2] + bk.key)
+    request(f"validator registration for {who}", VALIDATOR, registration, registration[:130])
+    request("validator consolidation between throwaway BLS keys", VALIDATOR, consolidation, consolidation + bytes(2))
+    request("builder registration for a throwaway BLS key", BUILDER, builder, builder[:88])
 
 
 def add_commands(sub):

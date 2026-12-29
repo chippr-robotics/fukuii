@@ -1,0 +1,233 @@
+# hegota-devnet-1 test plan
+
+How we check that fukuii is compatible with hegota-devnet-1, ethPandaOps' second devnet for the Hegotá upgrade (Bogotá
+on the execution layer). It follows the [hegota-devnet-0 plan](HEGOTA_DEVNET_0_TEST_PLAN.md), with the devnet-1 formats
+and cases for what is new (B-1277).
+
+The cases run from
+[`scripts/hegota-devnet/check.py`](https://github.com/chippr-robotics/fukuii/blob/hegota-devnet-1/scripts/hegota-devnet/README.md),
+whose README has the setup.
+
+## Target
+
+| | |
+|---|---|
+| Chain id | 702633016 |
+| Genesis | 2026-12-29 15:00:00 UTC, `0x7dac4ac0…2c94a4` |
+| Amsterdam / Bogotá | at genesis / 2026-12-29 17:09:00 UTC (Heze epoch 20) |
+| Network configuration | <https://config.hegota-devnet-1.ethpandaops.io>, [specification page](https://notes.ethereum.org/@ethpandaops/hegota-devnet-1) |
+| EIP pins | 8141 @ `19ca3abf`; 7851, 8151, 8565 @ `70b153fe`; 8483 @ `113fd339`; 4758 @ `255a0b12` |
+| Tests | `tests-hegota-devnet@v1.0.0` (execution-specs `370d8cba`) |
+| Reference | the devnet's public RPC, a load balancer over several clients |
+
+## What changed since devnet-0
+
+| Area | devnet-1 |
+|---|---|
+| leanSPHINCS | 160-bit: 40-byte key, 40-byte message, 6,772-byte signature |
+| Claims | `len(key) ‖ len(msg) ‖ key ‖ msg`, each 32 to 64 bytes; a zero message stands for the signature hash |
+| Signature hash | SHAKE256, 40 bytes; the transaction hash is its first 32 bytes and leaves the proofs out |
+| `TXPARAM(0x08)` | removed; `HASCLAIM` reads the claim from memory |
+| Default code | set-delegate (`0x00`), set-key (`0x01`), vouch (`0x02`) |
+| Keyed accounts | delegation to the default code at `0x8141`, with the key in storage |
+| `SETSELFDELEGATE` | also in init code, so an account can be created without an ECDSA key |
+| `VOUCH` (EIP-8565) | lets `ecRecover` accept one signature of a revoked key, for one transaction |
+| `SELFDESTRUCT` (EIP-4758) | sends the balance and deletes nothing |
+| EIP-8483 | 80 or 40 bytes of key data, proof of possession, a fixed 0.0005 ETH fee, a separate leanXMSS verifier |
+
+EIP-8141's text at the pin has 9,000 gas for `FRAME_TX_INTRINSIC_COST`. The devnet runs 12,000: its specification page
+says so, and the execution specs have it. The scripts use 12,000, and B2 checks it on live transactions.
+
+## Method
+
+- **One way in.** Every transaction goes to the fukuii node only. While the node has no validators, a mined transaction
+  shows that fukuii admitted it, relayed it, and that another client accepted it.
+- **Independent tools.** Transactions, hashes and proofs are made without fukuii's code: `rlp`, libsecp256k1, and leanVM
+  (`py-lean-pq==0.25.0`). Section S checks them against the published vectors, with no node.
+- **Two answers for each receipt.** fukuii's receipt and transaction are compared with the reference's, field by field:
+  payer, status and gas of each frame, logs. State is read back: code, nonce, balance, storage.
+- **Both directions.** Each thing that must work has a counterpart that must be refused.
+- **Throwaway accounts.** Turning off an account's ECDSA key cannot be undone, so it only happens to accounts made for
+  the run.
+
+## Cases
+
+Status: **not run** means the case is written and has not run against the devnet. Section S needs no devnet.
+
+### S. Self-check (`selfcheck`, offline)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| S1 | The 13 transaction hash vectors and the mixed-signature vector of EIP-8141 | the same bytes, preimage, hashes, elided data and resolved claims | pass, 2026-12-29 |
+| S2 | 291 transactions from the `tests-hegota-devnet@v1.0.0` fixtures | valid claims, failing claims and static violations told apart as in the fixtures | pass, 2026-12-29 |
+| S3 | 152 leanVM cases and the EIP's input for the leanSPHINCS verifier | the same answers | pass, 2026-12-29 |
+| S4 | The execution specs' five EIP-8483 proofs of possession | valid for chain 1, not for chain 2 | pass, 2026-12-29 |
+| S5 | The test wallet's code in a small interpreter, 15 cases | approves, rotates and redelegates only when it must | pass, 2026-12-29 |
+
+### A. Follow
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| A1 | Execute every block from genesis, across Bogotá | no block refused | not run |
+| A2 | Follow the head for 24 hours | at every check, block hash, state root and receipts root equal the reference's | not run |
+| A3 | `eth_config` at the head | equal to the reference's | not run |
+| A4 | `eth_syncing` at the head | `false` | not run |
+
+### B. Preflight (`preflight`, no funds)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| B1 | Decode, encode and hash live frame transactions; verify their proofs outside fukuii | the same bytes and hash; every proof verifies | not run |
+| B2 | Their gas, from the EIP's formula | intrinsic base 12,000; equal, or lower by a storage refund | not run |
+| B3 | Frame transaction from an absent account, without state gas for its creation | refused, naming the state gas | not run |
+| B4 | Valid frame transaction from an unfunded account | refused for its balance only | not run |
+
+### C. Frame transactions (`frames`)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| C1 | EIP-1559 transfer (baseline) | mined | not run |
+| C2 | Frame transfer approved by the default code | frames 1, 1, 1; the hash is the 32-byte signature hash | not run |
+| C3 | The same with a leanSPHINCS proof as well | mined | not run |
+| C4 | The same, the leanSPHINCS proof over a 40-byte message of its own | mined | not run |
+| C5 | Expiry verifier frame, deadline ahead | mined | not run |
+| C6 | Atomic batch, all frames succeed | both transfers applied | not run |
+| C7 | Atomic batch, the second frame fails | frames 1, 0, 2 (skipped); the first transfer is rolled back | not run |
+| C8 | `SELFDESTRUCT` in the transaction that made the contract, then in a frame transaction (EIP-4758) | the ETH goes out; the code stays | not run |
+| C9 | One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof | refused | not run |
+| C10 | A leanSPHINCS claim over the 32-byte signature hash (devnet-0's rule) | refused | not run |
+| C11 | A proof frame with the elided flag; a zero key; a 31-byte key; `max_fee` of 2^128 | refused | not run |
+| C12 | Body changed after signing; no proof of the sender | refused | not run |
+| C13 | Used nonce, non-empty `nonce_keys`, another chain's id | refused | not run |
+| C14 | Deadline in the past; more than 100,000 verification gas | refused | not run |
+| C15 | Frame transaction that carries a blob, without its sidecar | refused | not run |
+| C16 | The good transaction, after refused ones with the same hash and other proofs | mined | not run |
+| C17 | Sponsored: another account pays | the node's simulation names the sponsor as payer; the transaction is not relayed, see [Limits](#limits) | not run |
+
+### D. Accounts and keys (`keys`)
+
+Keyed accounts, which use the default code and no wallet contract:
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| D1 | Set-key to a key that did not sign | the frame fails, no code, the ECDSA key still works | not run |
+| D2 | **Set-key** to a leanSPHINCS key | code is `0xef0101 ‖ 0x8141`; the key is in two storage slots, on both clients | not run |
+| D3 | **Revoked ECDSA key:** EIP-1559 transaction; frame transaction proven by it alone | refused | not run |
+| D4 | Revoked ECDSA key: `ecRecover` of its signature (EIP-8151) | the address before, empty after | not run |
+| D5 | Revoked ECDSA key: EIP-7702 authorization | transaction mined, authorization skipped, code and nonce unchanged | not run |
+| D6 | The leanSPHINCS key alone sends | mined | not run |
+| D7 | **Rotate** the key with set-key; the old key sends | the new key works, the old one is refused | not run |
+| D8 | **Vouch** for one signature of the revoked key, use it, clear it (EIP-8565) | `ecRecover` answers empty, the address, empty; empty again after the transaction | not run |
+| D9 | Move from the default code to a wallet with set-delegate | the key works through the wallet | not run |
+| D10 | **An account born with a leanSPHINCS key:** `SETSELFDELEGATE` in init code, through the CREATE2 factory | code is `0xef0101 ‖ 0x8141`; it sends the ETH it held before | not run |
+
+A wallet contract:
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| D11 | Upgrade whose wallet setup fails | the delegation is undone and the ECDSA key still works | not run |
+| D12 | **Upgrade:** set-delegate and a leanSPHINCS key in one atomic batch | code is `0xef0101 ‖ wallet` on both clients | not run |
+| D13 | The revoked ECDSA key | D3 to D5 hold | not run |
+| D14 | The leanSPHINCS key sends, rotates, and the old one is refused | as D6 and D7 | not run |
+| D15 | Redelegate with `SETSELFDELEGATE` | new delegate, ECDSA still off, the key survives | not run |
+| D16 | The other route: EIP-7702 delegation first, ECDSA turned off later | D3 to D6 hold for it too | not run |
+
+### E. Staking and unstaking (`stake`, `unstake`)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | not run |
+| E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | not run |
+| E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the consensus layer ignores it, because the devnet has too little stake for its consolidation churn limit | not run |
+| E4 | Full exit (EIP-7002) | the validator exits; the balance returns | not run |
+
+For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. A validator cannot leave until it
+has been active for 256 epochs, about 27.3 hours, and its funds are released about 27.3 hours after that. E1 therefore
+goes first.
+
+### F. Proposing blocks
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| F1 | Build a block on the head through the Engine API and import it, without publishing it | `VALID`, with frame transactions from the pool | not run |
+| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | not run |
+
+These have no script here. Once the node proposes, C17's transaction can also be mined in one of its blocks.
+
+### G. Safe multisig with leanSPHINCS owners (`safe`)
+
+Safe v1.4.1, unmodified, with three owners and a threshold of 2. Owners 1 and 2 move to the test wallet as in D12, and
+owner 3 later becomes a keyed account as in D2. The CREATE2 factory of EIP-7997 is on this chain. Safe's own factory,
+which the canonical addresses come from, is not, so the contracts go to ordinary addresses.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| G1 | Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly | runtime code equals the canonical deployments' | not run |
+| G2 | Create a 2-of-3 Safe through the factory; it receives ETH | three owners; the balance arrives | not run |
+| G3 | Baseline, ECDSA owners: a transfer; `safeTxGas` with a refund to `tx.origin`; a MultiSendCallOnly batch | `ExecutionSuccess`; the amounts arrive; the refund is paid | not run |
+| G4 | Owners 1 and 2 move to leanSPHINCS, ECDSA revoked | as D12 | not run |
+| G5 | **A revoked owner's ECDSA signature** | the Safe refuses it (`GS026`) | not run |
+| G6 | Owner 1 calls `approveHash` in a leanSPHINCS frame transaction; the transaction runs with owner 3's ECDSA signature | executes | not run |
+| G7 | **No ECDSA at all:** owner 1 approves the hash; owner 2 sends `execTransaction` in its own frame transaction | executes | not run |
+| G8 | **Vouch:** owner 3, now keyed, vouches for its ECDSA signature and executes in the same frame transaction | `GS026` without the vouch, executes with it | not run |
+| G9 | An EIP-1271 signature for owner 1 | the test wallet has no `isValidSignature`, so it reverts (informational) | not run |
+
+### H. A leanSPHINCS owner contract through EIP-1271 (`safe-1271`)
+
+`LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) verifies a 160-bit leanSPHINCS signature in EVM code. It signs
+the 32-byte hash and eight zero bytes. That padding is the contract's own rule. A Python mirror of the algorithm agrees
+with `py_lean_pq` on 324 cases.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pass, 2026-12-29, before Bogotá; 903,952 gas, calldata included |
+| H2 | A byte flipped in each part of the proof; another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pass, 2026-12-29, before Bogotá |
+| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | not run |
+| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | not run |
+| H5 | The same Safe with the owner's signature | executes | not run |
+| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | not run |
+
+### I. Post-quantum key registration (`pq`, EIP-8483)
+
+| Contract | Address |
+|---|---|
+| leanXMSS verifier | `0x0435CdB9d078c10dD7bf49838f916C1A260c8483` |
+| Validator registration | `0x8874C93c00294137fc7f76089058d1cdf40A8483` |
+| Builder registration | `0xB02e5E352e1aBbD14eBB6968110CAc90270b8483` |
+
+I1 to I4 are calls, made on fukuii and the reference. They passed on both on 2026-12-29 before Bogotá, called from an
+address with a genesis balance. They run again with the transactions.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| I1 | The code of the three contracts | the code printed in the EIP | pass, 2026-12-29, before Bogotá |
+| I2 | The verifier on a proof of possession made by `py_lean_pq`, and with a change in its key, message, leaf index, randomness, chain value, sibling or length | 1, then 0 each time, as `py_lean_pq` | pass, 2026-12-29, before Bogotá |
+| I3 | The fee | 0.0005 ETH; a query that carries value reverts | pass, 2026-12-29, before Bogotá |
+| I4 | One wei under the fee; one byte short; a changed proof; a proof for another BLS key; a key that starts with 32 zero bytes; a malformed consolidation; a consolidation sent to the builder contract | each reverts | pass, 2026-12-29, before Bogotá |
+| I5 | Validator registration | the 150-byte record in an anonymous log, a request in the block, an empty queue after it | not run |
+| I6 | Validator consolidation, which needs no proof | as I5, with a zero sweep threshold | not run |
+| I7 | Builder registration | as I5, with a 108-byte record | not run |
+| I8 | I5 for a validator of E1 (`pq --validator N`) | the consensus layer records the key; read it from the beacon state by hand | not run |
+
+I5 to I7 use throwaway BLS keys by default. The contracts do not check that a key belongs to a validator, and the
+consensus layer ignores such requests.
+
+## Exit criteria
+
+1. A2 completes 24 hours with no refused block and no difference.
+2. Every case passes.
+3. Any difference between fukuii and another client is traced to its cause in the specification before it is called
+   fukuii's bug or theirs, and gets a regression test.
+
+## Limits
+
+- **Invalid transactions never reach a block on a public devnet.** A refusal here tests the transaction pool. That fukuii
+  rejects a *block* with such a transaction is covered by the execution-spec-tests fixtures.
+- **One reference RPC.** It balances over several clients and does not say which one answered. Agreement with each
+  client comes from A1 and A2: fukuii imports the blocks they build and gets the same roots.
+- **The public mempool carries one shape of frame transaction.** The proof frames, an optional expiry frame, and one
+  `VERIFY` frame in which the sender approves execution and payment. A separate payer, a deployment frame and a contract
+  verifier are valid in a block, but no node may relay them, so they cannot be mined through this node while it
+  proposes no blocks.
+- **Not covered here:** contract verifiers in proof frames; blob-carrying frame transactions with their sidecar; builder
+  deposits and exits (EIP-8282).

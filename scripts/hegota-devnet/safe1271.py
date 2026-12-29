@@ -1,8 +1,8 @@
-"""A Safe owner whose signature is leanSPHINCS, through EIP-1271 (B-992), on hegota-devnet-0.
+"""A Safe owner whose signature is leanSPHINCS, through EIP-1271 (B-992), on hegota-devnet-1.
 
 B-981 found that Safe v1.4.1 keeps working when its owners move to leanSPHINCS, through approveHash or execTransaction
 sent in a frame transaction; its EIP-1271 path (v=0) had no contract to call. This adds one: LeanSphincsOwner
-(contracts/LeanSphincsOwner.sol), whose isValidSignature verifies a leanSPHINCS signature in EVM code. EIP-8141's
+(contracts/LeanSphincsOwner.sol), whose isValidSignature verifies a 160-bit leanSPHINCS signature in EVM code. EIP-8141's
 protocol verifier cannot do it, since only a PROOF frame evaluates it.
 
   1. The verifier against py_lean_pq, before anything is deployed: eth_call with the runtime code as a state override,
@@ -13,7 +13,7 @@ protocol verifier cannot do it, since only a PROOF frame evaluates it.
      with a contract signature (v=0). A signature over another hash, one by another key, and one cut short are refused
      with GS024 on the node and the reference.
 
-The Safe contracts are B-981's (safe.py, results/safe-1.4.1.json). The artifact is contracts/LeanSphincsOwner.json,
+The Safe contracts are B-981's (safe.py, safe-1.4.1.json in the results directory). The artifact is contracts/LeanSphincsOwner.json,
 built by contracts/build.py with a pinned solc; this script needs no compiler.
 """
 
@@ -30,6 +30,8 @@ ARTIFACT = Path(__file__).resolve().parent / "contracts" / "LeanSphincsOwner.jso
 PROBE = bytes.fromhex("1271" * 10)  # where the runtime code is placed for the eth_call checks
 MAGIC, LEGACY_MAGIC = "1626ba7e", "20c13b0b"
 W = S.W
+PK, HASH, OPENING = 40, 20, 220  # bytes of a public key, a hash value, a FORS opening
+LAYERS = [PK + 3760 + 904 * i for i in range(3)]  # after R and 17 openings; WOTS counter 4, 40 chains, then the path
 
 
 def artifact():
@@ -42,12 +44,20 @@ def artifact():
     return bytes.fromhex(a["bytecode"][2:]), runtime, a
 
 
-def lean_ok(pk, msg32, sig):
-    try:
-        F.lpq.sphincs_verify(pk, msg32 + b"\0" * 4, sig)
-        return True
-    except F.lpq.LeanPqError:
-        return False
+class Owner:
+    """A leanSPHINCS key as the contract knows it: by the hash of its public key, with the public key in each signature.
+    Its 40-byte messages are a 32-byte hash and eight zero bytes, the contract's own rule."""
+
+    def __init__(self, lean):
+        self._lean, self.key = lean, keccak(lean.key)
+
+    def prove(self, msg32):
+        return self._lean.key + self._lean.prove(msg32 + bytes(8))
+
+
+def reference(key, msg32, proof):
+    """py_lean_pq's answer for the contract's verify()."""
+    return keccak(proof[:PK]) == key and F.lean_ok(proof[:PK], msg32 + bytes(8), proof[PK:])
 
 
 def contract_sig(owner, offset):
@@ -64,7 +74,12 @@ def safe_1271(r):
     init, runtime, art = artifact()
     r.row(f"LeanSphincsOwner artifact: solc {art['compiler']}, {len(runtime):,} bytes", True, art["runtime_keccak"][:18])
 
-    # 1. The verifier, against the reference implementation, before anything is deployed.
+    lean, other = check_verifier(r, runtime)
+    deploy_and_use(r, init, runtime, art, lean, other)
+
+
+def check_verifier(r, runtime):
+    """The verifier, against the reference implementation, before anything is deployed. Reads only."""
     override = {S.hx(PROBE): {"code": S.hx(runtime)}}
 
     def verify(key, msg32, proof):
@@ -72,12 +87,12 @@ def safe_1271(r):
         out = r.node("eth_call", {"to": S.hx(PROBE), "data": S.hx(data)}, "latest", override)
         return decode(["bool"], bytes.fromhex(out[2:]))[0]
 
-    lean = r.lean("1271-owner")
-    other = r.lean("1271-other")
+    lean = Owner(r.lean("1271-owner"))
+    other = Owner(r.lean("1271-other"))
     msgs = [keccak(f"{r.id}/msg/{i}".encode()) for i in range(4)]
     for i, m in enumerate(msgs):
         p = lean.prove(m)
-        r.row(f"verifier: a valid signature verifies (message {i + 1} of {len(msgs)})", verify(lean.key, m, p) and lean_ok(p[:36], m, p[36:]))
+        r.row(f"verifier: a valid signature verifies (message {i + 1} of {len(msgs)})", verify(lean.key, m, p) and reference(lean.key, m, p))
     m = msgs[0]
     p = lean.prove(m)
     gas = r.node.num("eth_estimateGas", {"to": S.hx(PROBE), "data": S.hx(S.call("verify(bytes32,bytes32,bytes)", ["bytes32", "bytes32", "bytes"], [lean.key, m, p]))}, "latest", override)
@@ -89,13 +104,15 @@ def safe_1271(r):
         return bytes(q)
 
     # pk P, pk root, R, a FORS leaf, a FORS path node, each layer's counter, a WOTS chain value and an auth path node
-    parts = {"public key P": 0, "public key root": 20, "R": 36 + 3, "FORS leaf": 36 + 18 + 5, "FORS path": 36 + 18 + 18 + 7,
-             "layer 0 counter": 36 + 3186 + 1, "layer 0 WOTS chain": 36 + 3186 + 4 + 18 * 9, "layer 1 auth path": 36 + 3928 + 652 + 2,
-             "layer 2 WOTS chain": 36 + 4670 + 4 + 18 * 35 + 17, "layer 2 auth path": 36 + 4670 + 652 + 18 * 17 + 17}
+    parts = {"public key P": 0, "public key root": HASH, "R": PK + 3, "FORS leaf": PK + HASH + 5,
+             "FORS path": PK + 2 * HASH + 7, "last FORS path": PK + HASH + 17 * OPENING - 1,
+             "layer 0 counter": LAYERS[0] + 1, "layer 0 WOTS chain": LAYERS[0] + 4 + HASH * 9,
+             "layer 1 auth path": LAYERS[1] + 804 + 2, "layer 2 WOTS chain": LAYERS[2] + 804 - 1,
+             "layer 2 auth path": len(p) - 1}
     for name, at in parts.items():
         q = flipped(at)
         got = verify(lean.key, m, q)
-        ref = keccak(q[:36]) == lean.key and lean_ok(q[:36], m, q[36:])
+        ref = reference(lean.key, m, q)
         r.row(f"verifier: a byte flipped in the {name} is refused, as py_lean_pq refuses it", got is False and ref is False)
     r.row("verifier: a signature over another message is refused", verify(lean.key, msgs[1], p) is False)
     r.row("verifier: another key's valid signature is refused", verify(lean.key, m, other.prove(m)) is False)
@@ -106,8 +123,11 @@ def safe_1271(r):
     if any(row["result"] == "FAIL" for row in r.rows):
         r.finish()
         sys.exit("the verifier disagrees with py_lean_pq: nothing is deployed")
+    return lean, other
 
-    # 2. The owner contract.
+
+def deploy_and_use(r, init, runtime, art, lean, other):
+    # The owner contract.
     data = init + encode(["bytes32"], [lean.key])
     rc = r.included(f"deploy LeanSphincsOwner ({len(runtime):,} bytes of code)", r.send(r.classic(r.funder, data=data)))
     if not rc or rc["status"] != "0x1":
@@ -127,7 +147,7 @@ def safe_1271(r):
         out = r.node("eth_call", {"to": S.hx(owner), "data": S.hx(S.call(form, types, [arg, other.prove(signed)]))}, "latest")
         r.row(f"{form} answers no magic value for another key", out[2:10] != magic, out[:10])
 
-    # 3. Safes with the contract as an owner.
+    # Safes with the contract as an owner.
     k = S.contracts(r, S.artifacts())
     e1 = r.child("1271-ecdsa")
     sink = r.child("1271-sink").address

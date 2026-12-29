@@ -1,4 +1,4 @@
-"""Staking and unstaking on hegota-devnet-0: deposits (EIP-6110), EIP-7002 withdrawals, EIP-7251 consolidations.
+"""Staking and unstaking on hegota-devnet-1: deposits (EIP-6110), EIP-7002 withdrawals, EIP-7251 consolidations.
 
 The validators' withdrawal credentials are 0x02 (compounding) to the funder, so the funder controls them by request.
 Their BLS keys derive from the wallet's seed and a fixed index, not from the run id: they outlive a run.
@@ -81,6 +81,7 @@ def fee(r, predeploy):
 
 
 def unstake(r):
+    r.need(0.01)
     vs = validators(r)
     now = int(beacon(r, "/eth/v1/beacon/headers/head")["header"]["message"]["slot"]) // 32
     period = int(beacon(r, "/eth/v1/config/spec")["SHARD_COMMITTEE_PERIOD"])
