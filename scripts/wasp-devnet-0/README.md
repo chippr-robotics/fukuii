@@ -59,3 +59,18 @@ venv/bin/python -I check.py --rpc http://127.0.0.1:18546 --rpc2 http://127.0.0.1
   accepts the transaction gives a NOTE, not a PASS. The coinbase check uses the ECIP-1017 era reward and is NOTE if the
   coinbase also mined an uncle of the block.
 - The exit status is 1 if a row FAILs; INFO, NOTE and SKIP rows are not failures.
+
+## transactions.py: every kind of transaction, on the community network
+
+`transactions.py` runs the cases of the
+[test plan](https://github.com/chippr-robotics/fukuii/blob/staging/docs/testing/WASP_DEVNET_0_TEST_PLAN.md): each
+transaction type and fee rule, what Wasp adds to the EVM, delegation, contract limits, the older opcodes and
+precompiles, and what Wasp leaves out. It needs the same Python environment as `check.py`.
+
+```bash
+venv/bin/python -I transactions.py --rpc http://127.0.0.1:18546 --preflight      # eth_call only, sends nothing
+venv/bin/python -I transactions.py --rpc http://127.0.0.1:18546 --out run.json   # needs an account with about 1 ETC
+```
+
+It sends to `--rpc` only and compares every mined transaction with the network's explorer. `--only types delegation` runs
+those sections. The exit code is 1 if a case fails.
