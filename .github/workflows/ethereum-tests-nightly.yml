@@ -52,6 +52,11 @@ jobs:
       
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
+
+      # The precompiles and sender recovery on the library, as a node with it runs them. eest-hegota.yml stays without,
+      # so that the JVM code meets a fixture corpus too (B-872).
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
       
       - name: Compile all modules
         run: scripts/ci/sbt-retry.sh compile-all

@@ -23,7 +23,8 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - no class other than `ProgramState` refers to either setter (`gas_=`, `pc_=`): a class file that calls one has
   *     its name in its constant pool;
   *   - inside `ProgramState`, only the constructor, the two setters and the three in-place mutators write either field;
-  *   - only the instructions FR-004 lists call a mutator;
+  *   - only the instructions FR-004 lists call a mutator, and the ones that step in place after an effect of their own
+  *     (`InPlaceStepOp`) are exactly the ones named here;
   *   - no tracer, and no class nested in one, has a field that holds a `ProgramState`: `nextState` may be the live
   *     state, valid during the hook only.
   */
@@ -113,7 +114,7 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
   }
 
   test(
-    "only the stack-only instructions, JUMP, JUMPI and the immediate stack instructions advance in place",
+    "only the stack-only, step-in-place and immediate stack instructions, JUMP and JUMPI advance in place",
     UnitTest,
     VMTest
   ) {
@@ -132,13 +133,64 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       .stripSuffix(".class")).toSet
     // FR-004. A new caller is a new in-place instruction: it needs the rules of contracts/live-pc-gas.md §3 and §5,
     // rows in InPlaceInstructionSpec, and a review by beacon and forge.
-    callers shouldBe Set("ProgramState", "StackOnlyOp", "JUMP$", "JUMPI$", "ImmediateStackOp")
+    callers shouldBe Set("ProgramState", "StackOnlyOp", "JUMP$", "JUMPI$", "ImmediateStackOp", "InPlaceStepOp")
     // and the 64-bit one is StackOnlyOp's alone: JUMP, JUMPI and the immediate instructions pay through the BigInt path
     val constCallers = classFiles
       .filter(file => hasUtf8Constant(Files.readAllBytes(file), "advanceInPlaceConst"))
       .map(_.getFileName.toString.stripSuffix(".class"))
       .toSet
     constCallers shouldBe Set("ProgramState", "StackOnlyOp")
+  }
+
+  test("the instructions that step in place after an effect are exactly the reviewed ones", UnitTest, VMTest) {
+    // The scan above sees the trait that calls the mutator, not who mixes it in. A new name here needs the rules of
+    // contracts/live-pc-gas.md §5b, rows in InPlaceInstructionSpec, and a review by beacon and forge.
+    val loader = getClass.getClassLoader
+    val vmClasses = classFiles
+      .map(mainClasses.relativize(_).toString.replace('\\', '/').stripSuffix(".class"))
+      .filter(_.startsWith("com/chipprbots/ethereum/vm/"))
+      .map(n => Class.forName(n.replace('/', '.'), false, loader))
+    val concrete = vmClasses
+      .filter(c => classOf[InPlaceStepOp].isAssignableFrom(c) && !java.lang.reflect.Modifier.isAbstract(c.getModifiers))
+    // Whatever the operands: only SSTORE has a state-gas charge or a slot to attribute one to (§5b).
+    concrete
+      .filter(_.getDeclaredMethods.exists(m => m.getName == "stateGasDelta" || m.getName == "stateGasSlot"))
+      .map(_.getSimpleName) shouldBe Seq("SSTORE$")
+    val implementers = concrete
+      .map(_.getName.split('.').last)
+      .toSet
+    implementers shouldBe Set(
+      // memory, and what is read into the stack or memory
+      "SHA3$",
+      "CALLDATALOAD$",
+      "CALLDATACOPY$",
+      "CODECOPY$",
+      "RETURNDATACOPY$",
+      "MLOAD$",
+      "MSTORE$",
+      "MSTORE8$",
+      "MCOPY$",
+      "BLOCKHASH$",
+      "SELFBALANCE$",
+      "BASEFEE$",
+      "BLOBHASH$",
+      "BLOBBASEFEE$",
+      "TLOAD$",
+      // the warm sets
+      "BALANCE$",
+      "EXTCODEHASH$",
+      "EXTCODESIZE$",
+      "EXTCODECOPY$",
+      "SLOAD$",
+      // storage, transient storage, logs
+      "SSTORE$",
+      "TSTORE$",
+      "LOG0$",
+      "LOG1$",
+      "LOG2$",
+      "LOG3$",
+      "LOG4$"
+    )
   }
 
   test("no tracer has a field that holds a ProgramState", UnitTest, VMTest) {

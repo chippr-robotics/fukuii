@@ -1,5 +1,14 @@
 # syntax=docker/dockerfile:1.4
 # Multi-stage Dockerfile for Fukuii Ethereum Client
+# Stage 0: fukuii's native library (native/crypto), for the platform the image is built on. bookworm's glibc is older than
+# the runtime image's, so the library loads there. The version is the one in native/crypto/rust-toolchain.toml.
+FROM rust:1.93.0-bookworm AS native-crypto
+WORKDIR /native
+COPY native/crypto/ ./
+RUN cargo build --release --locked && \
+    mkdir -p "/out/linux-$(uname -m)" && \
+    cp target/release/libfukuii_crypto.so "/out/linux-$(uname -m)/"
+
 # Stage 1: Build stage using full JDK
 FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
 
@@ -75,6 +84,8 @@ RUN --mount=type=cache,target=/root/.ivy2 \
 
 # Copy source code
 COPY . /build
+# sbt puts what is in dist into the jar (build.sbt)
+COPY --from=native-crypto /out/ ./native/crypto/dist/
 
 # Build distribution AND fat assembly JAR in a single sbt invocation so they
 # share the compile cache and JVM startup. The dist gives us the launcher

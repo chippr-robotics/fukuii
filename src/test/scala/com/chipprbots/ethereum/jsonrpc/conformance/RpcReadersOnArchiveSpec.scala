@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TraceService.TraceBlockRequest
 import com.chipprbots.ethereum.jsonrpc.TraceService.TraceFilterRequest
+import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -132,8 +133,8 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
             .getSignedTransactionsOfBlock(block.header, block.body.transactionList)(using RpcCompatNode.chainConfig)
           val parent = onHashes.blockchainReader.getBlockHeaderByHash(block.header.parentHash).get
           StateRead.scoped {
-            onPositions.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).stateRootHash
-          } shouldBe onHashes.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).stateRootHash
+            onPositions.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).rootOnceSaved
+          } shouldBe onHashes.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).rootOnceSaved
         }
       }
       val (from, until) = (BlockParam.WithNumber(0), BlockParam.WithNumber(head.header.number.value))

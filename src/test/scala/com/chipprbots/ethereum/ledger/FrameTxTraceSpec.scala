@@ -714,14 +714,14 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
           .fold(e => fail(s"invalid: $e"), identity)
         def tracedRun = traced(t, new CallTracer(withLog = true))
         val (a, b) = (untraced, tracedRun)
-        b.result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        b.result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
         b.frames shouldBe a.frames
         b.result.gasUsed shouldBe a.result.gasUsed
         b.result.executionGasUsed shouldBe a.result.executionGasUsed
         b.result.stateGasUsed shouldBe a.result.stateGasUsed
         b.payer shouldBe a.payer
         // the opcode logger observes just as little
-        traced(t, new StructLogTracer()).result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        traced(t, new StructLogTracer()).result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
       }
   }
 

@@ -57,8 +57,8 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     intercept[ArithmeticException](state(config, header, gas = BigInt(2).pow(64) - 1))
   }
 
-  // What a CALL-family instruction does (`CallOp.execute`: `exec(state).spendGas(gas)`): `exec` credits the child's
-  // leftover, then the instruction's whole cost is charged, the gas handed to the child included. Above about 2^62
+  // What a CALL-family instruction does (`ProgramState.afterSuccessfulChild`): the child's leftover is credited and the
+  // instruction's whole cost is charged, the gas handed to the child included. Above about 2^62
   // the value in between is past 2^63 - 1. The net is exact; a checked subtraction would have thrown at the credit.
   test("a credit past 2^63 - 1 and the charge after it give the exact result", UnitTest, VMTest) {
     for

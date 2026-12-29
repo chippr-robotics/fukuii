@@ -40,15 +40,27 @@ env:
   DOCKERHUB_IMAGE: chipprbots/fukuii
 
 # A published release is immutable (no asset can be added afterwards), so everything it carries is built and checked
-# before it is created, in three jobs:
+# before it is created, in four jobs:
+#   native-crypto        fukuii's native library, for five platforms
 #   build-distribution   the JAR, the archives, the SBOM, and the .deb (built from the tarball, installed and run)
 #   windows-installer    the .msi (built from the zip on a Windows runner, installed, run and uninstalled)
 #   create-release       collects both, writes SHA256SUMS.txt, creates the draft and publishes it
-# A failure in either of the first two stops the release before anything is public.
+# A failure in any of the first three stops the release before anything is public.
 jobs:
+  # fukuii's native library for every supported platform (B-872, B-1069). sbt puts what is in native/crypto/dist into the
+  # jar.
+  native-crypto:
+    if: ${{ !inputs.images_only }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-crypto.yml
+    with:
+      ref: v${{ inputs.version }}
+
   build-distribution:
     if: ${{ !inputs.images_only }}
     name: Build Distribution
+    needs: native-crypto
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -90,6 +102,18 @@ jobs:
           fi
           command -v sbt
 
+      - name: Download the native libraries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-crypto-*
+          path: native-libraries
+
+      - name: Put the native libraries where sbt takes them from
+        run: |
+          mkdir -p native/crypto/dist
+          for d in native-libraries/native-crypto-*; do mv "$d" "native/crypto/dist/${d##*/native-crypto-}"; done
+          find native/crypto/dist -type f
+
       - name: Build distribution and assembly
         run: |
           scripts/ci/sbt-retry.sh assembly
@@ -97,6 +121,15 @@ jobs:
           scripts/ci/sbt-retry.sh "Universal/packageZipTarball"
         env:
           FUKUII_DEV: false
+
+      # Without a library the node runs the slower JVM code and says so only in its log, so a missing one stops the release.
+      - name: The jar carries the native library for every platform
+        run: |
+          jar=$(find target -name 'fukuii-assembly*.jar' | head -1)
+          unzip -l "$jar" > contents.txt
+          for p in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
+            grep -q " fukuii-native/$p/.*fukuii_crypto\." contents.txt || { echo "::error::$jar has no library for $p"; exit 1; }
+          done
 
       # Spec 037 S9 (B-957): the SBOM comes from the resolved build (sbt-sbom: CycloneDX, every library the
       # distribution ships, with hashes and licences), on every tier. It replaced a hand-written file whose component

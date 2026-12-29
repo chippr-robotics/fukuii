@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.ledger.StxLedger.CallEstimateFailure
 import com.chipprbots.ethereum.ledger.TxResult
+import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.rlp
@@ -237,7 +238,7 @@ class TypedCallPathSpec
         val viaTx = ledger.simulateTransaction(m.stx, m.header, ledger.callWorld(head, m.header))
         (viaCall.gasUsed, viaCall.vmReturnData, viaCall.vmError, viaCall.logs) shouldBe
           (viaTx.gasUsed, viaTx.vmReturnData, viaTx.vmError, viaTx.logs)
-        viaCall.worldState.stateRootHash shouldBe viaTx.worldState.stateRootHash
+        viaCall.worldState.rootOnceSaved shouldBe viaTx.worldState.rootOnceSaved
 
         val t1 = new CallTracer()
         val t2 = new CallTracer()

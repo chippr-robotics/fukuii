@@ -5,21 +5,17 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** B-1064 on the node's classpath. The crypto module's tests resolve JNA 5.12.1 (what Besu's POM asks for); the node
-  * resolves 5.19.1, which the dist's `lib/` and the assembly ship. This runs on the root's test classpath, the same
-  * jars as the dist, so it checks that libsecp256k1 loads and passes its known-answer check under the evicted JNA.
+/** B-1069 on the node's classpath: the library is found in the crypto module's resources, as in the dist's `lib/` and
+  * the assembly, loads there and passes its known-answer check.
   */
 class Secp256k1BackendClasspathSpec extends AnyFlatSpec with Matchers:
 
-  "libsecp256k1" should "load and pass its known-answer check on the node classpath (the evicted JNA)" taggedAs (
+  "libsecp256k1" should "load from the jar and pass its known-answer check on the node classpath" taggedAs (
     UnitTest
   ) in {
-    val osName = sys.props.getOrElse("os.name", "")
-    val osArch = sys.props.getOrElse("os.arch", "")
-    // JNA's version constant lives on a package-private interface; the jar the class came from names the version.
-    val jnaVersion = String.valueOf(classOf[com.sun.jna.Native].getProtectionDomain.getCodeSource.getLocation)
-    info(s"$osName $osArch, JNA $jnaVersion: recovery runs on ${Secp256k1Backend.description}")
-    assume(Secp256k1Backend.platformShipped(osName, osArch), s"no native build for $osName $osArch")
+    info(s"recovery runs on ${Secp256k1Backend.description}")
+    if !sys.env.get("FUKUII_NATIVE_CRYPTO_REQUIRED").contains("1") then
+      assume(Secp256k1Backend.libraryStatus.isRight, "no native build: run cargo build --release in native/crypto")
     Secp256k1Backend.libraryStatus shouldBe Right(())
     Secp256k1Backend.knownAnswerCheck() shouldBe Right(())
   }

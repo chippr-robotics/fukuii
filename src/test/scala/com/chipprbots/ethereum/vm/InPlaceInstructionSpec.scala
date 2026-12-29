@@ -17,13 +17,15 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 /** Spec 039 S1 (FR-004, FR-006, FR-007, FR-008; contracts/live-pc-gas.md §2 to §5): the instructions that advance `pc`
-  * and `gas` on the state they run on, on the fifteen chains of the step-digest corpus.
+  * and `gas` on the state they run on, on the sixteen chains of the step-digest corpus.
   *
   * For each of them, where it completes: it returns the state it was given, with the `pc` and gas the copying
   * transition gave, a copy taken before kept its own, and the frame's memory and block-access recorder are as they
   * were. Where it halts (out of gas, stack underflow or overflow, an invalid jump, an invalid immediate): it returns
   * another state, and the one it was given still has the `pc` and gas it came with. None of them has a state-gas
-  * charge. And the watched loop's TRACE line reports the gas each of them used, read before it ran.
+  * charge. The instructions that step in place after an effect of their own (`InPlaceStepOp`, §5b) have separate rows:
+  * their effect may reach the frame's other members, and SSTORE has a state-gas charge. And the watched loop's TRACE
+  * line reports the gas each of them used, read before it ran.
   *
   * Which instructions these are is fixed by `LivePcGasRatchetSpec` from the compiled classes; this spec runs each one.
   * What they compute is `StepDigestGoldenSpec`'s to check.
@@ -43,7 +45,7 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
     ByteString(op.code, immediate.toByte) ++ ByteString(Array.fill[Byte](Dest - 2)(0)) ++ ByteString(JUMPDEST.code)
 
   private val chains: Seq[ExecPathCorpus.Chain] =
-    ExecPathCorpus.chains ++ Seq(ExecPathCorpus.stinger, ExecPathCorpus.bogota)
+    ExecPathCorpus.chains ++ Seq(ExecPathCorpus.stinger, ExecPathCorpus.eip150, ExecPathCorpus.bogota)
 
   /** Sixteen bytes that no instruction here may change. */
   private val Marker: ByteString = ByteString((1 to 16).map(_.toByte).toArray)
@@ -156,8 +158,134 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
         withClue(s"$op: ")(op.stateGasDelta(frame(chain, op, validImmediate(chain, op), deep)) shouldBe BigInt(0))
     }
 
+  // ---- contracts/live-pc-gas.md §5b: an effect, then the step and the charge in place ----
+
+  /** Its effect touches live parts only (stack, memory, recorder): the state it ran on is the one returned. */
+  private val returnsItsState: Set[OpCode] = Set(
+    SHA3,
+    CALLDATALOAD,
+    CALLDATACOPY,
+    CODECOPY,
+    RETURNDATACOPY,
+    MLOAD,
+    MSTORE,
+    MSTORE8,
+    MCOPY,
+    BLOCKHASH,
+    SELFBALANCE,
+    BASEFEE,
+    BLOBHASH,
+    BLOBBASEFEE,
+    TLOAD
+  )
+
+  /** Its effect changes an immutable member: the state returned is a copy. */
+  private val returnsACopy: Set[OpCode] = Set(SSTORE, TSTORE, LOG0, LOG1, LOG2, LOG3, LOG4)
+
+  /** Its effect adds to a warm set: a copy when the entry is new, the state it ran on when it is already there. */
+  private val copiesWhenCold: Set[OpCode] = Set(BALANCE, EXTCODEHASH, EXTCODESIZE, EXTCODECOPY, SLOAD)
+
+  /** `deep`, with return data long enough for RETURNDATACOPY(40, 40, 40). */
+  private def stepFrame(chain: ExecPathCorpus.Chain, op: OpCode, stack: Stack, gas: BigInt = Gas): PS =
+    frame(chain, op, 0, stack, gas).withReturnData(ByteString(Array.fill[Byte](2 * Dest)(7)))
+
+  for chain <- chains do
+    val stepOps = chain.config.opCodes.collect { case op: InPlaceStepOp => op: OpCode }
+
+    test(s"$chain: an instruction that steps in place after its effect advances by one and pays", UnitTest, VMTest) {
+      stepOps.size should be >= 16
+      for op <- stepOps do
+        withClue(s"$op: ") {
+          val st = stepFrame(chain, op, deep)
+          val snapshot = st.copy()
+          val cost = op.calcGas(st)
+          val stateGas = op.stateGasDelta(st)
+          val out = op.execute(st)
+          out.error shouldBe None
+          out.pc shouldBe 1
+          BigInt(out.gas) shouldBe Gas - cost - stateGas
+          out.stack.size shouldBe Depth - op.delta + op.alpha
+          (snapshot.pc, BigInt(snapshot.gas)) shouldBe ((0, Gas))
+          (out eq st) shouldBe returnsItsState(op)
+          // the state it was given is either the one returned or has not moved
+          if !(out eq st) then (st.pc, BigInt(st.gas)) shouldBe ((0, Gas))
+        }
+    }
+
+    test(s"$chain: an access to a warm account or slot advances the state it ran on", UnitTest, VMTest) {
+      for op <- stepOps if copiesWhenCold(op) do
+        withClue(s"$op: ") {
+          // the first access warms the entry; the second runs on the state the first returned
+          val st = op.execute(stepFrame(chain, op, deep)).copy(pc = 0).withStack(deep)
+          val (cost, gas) = (op.calcGas(st), BigInt(st.gas))
+          val out = op.execute(st)
+          out.error shouldBe None
+          (out eq st) shouldBe true
+          (st.pc, BigInt(st.gas)) shouldBe ((1, gas - cost))
+        }
+    }
+
+    test(
+      s"$chain: an instruction that steps in place and halts leaves the state it was given alone",
+      UnitTest,
+      VMTest
+    ) {
+      def halts(op: OpCode, what: String, st: PS, error: ProgramError => Boolean): Unit =
+        withClue(s"$op, $what: ") {
+          val (pc, gas) = (st.pc, st.gas)
+          val out = op.execute(st)
+          out.error.exists(error) shouldBe true
+          (out eq st) shouldBe false
+          (out.pc, st.pc, st.gas) shouldBe ((pc, pc, gas))
+        }
+      for op <- stepOps do
+        val cost = op.calcGas(stepFrame(chain, op, deep))
+        cost should be > BigInt(0)
+        halts(op, "one gas short", stepFrame(chain, op, deep, gas = cost - 1), _ == OutOfGas)
+        if op.delta > 0 then
+          halts(op, "empty stack", stepFrame(chain, op, Stack.empty()), _.isInstanceOf[StackUnderflow])
+        if op.alpha > op.delta then
+          val full = Stack.of(Seq.fill(Stack.DefaultMaxSize)(UInt256(Dest))*)
+          halts(op, "full stack", stepFrame(chain, op, full), _.isInstanceOf[StackOverflow])
+      if stepOps.contains(RETURNDATACOPY) then
+        // the one halt inside an effect; the frame has no return data
+        val st = frame(chain, RETURNDATACOPY, 0, deep)
+        val left = Gas - RETURNDATACOPY.calcGas(st)
+        halts(RETURNDATACOPY, "past the return data", st, _ == ReturnDataOverflow)
+        // its charge is taken on that arm too
+        BigInt(RETURNDATACOPY.execute(frame(chain, RETURNDATACOPY, 0, deep)).gas) shouldBe left
+    }
+
+    test(s"$chain: of the instructions that step in place only SSTORE has a state-gas charge", UnitTest, VMTest) {
+      for op <- stepOps do
+        val charged = op.stateGasDelta(stepFrame(chain, op, deep)).signum != 0
+        withClue(s"$op: ")(charged shouldBe (op == SSTORE && chain.config.eip8037Enabled))
+    }
+
+    if chain.config.eip8037Enabled then
+      test(s"$chain: an SSTORE that cannot fund its state gas halts from before the instruction", UnitTest, VMTest) {
+        val probe = stepFrame(chain, SSTORE, deep)
+        val need = SSTORE.calcGas(probe) + SSTORE.stateGasDelta(probe)
+        SSTORE.execute(stepFrame(chain, SSTORE, deep, gas = need)).error shouldBe None
+        val st = stepFrame(chain, SSTORE, deep, gas = need - 1)
+        val before = st.stack.toSeq
+        val out = SSTORE.execute(st)
+        (out.error, out.pc, BigInt(out.gas)) shouldBe ((Some(OutOfGas), 0, BigInt(0)))
+        out.stack.toSeq shouldBe before
+        out.storage.load(Dest) shouldBe BigInt(0)
+        (out eq st) shouldBe false
+        (st.pc, BigInt(st.gas)) shouldBe ((0, need - 1))
+      }
+
+  test("every instruction that steps in place after an effect is in one of the three groups", UnitTest, VMTest) {
+    val all = chains.flatMap(_.config.opCodes).collect { case op: InPlaceStepOp => op: OpCode }.toSet
+    all shouldBe (returnsItsState ++ returnsACopy ++ copiesWhenCold)
+    all should have size (returnsItsState.size + returnsACopy.size + copiesWhenCold.size).toLong
+    all should have size 27
+  }
+
   test("the chains include EIP-8037 state gas, the EIP-8024 instructions and EIP-8141 frames", UnitTest, VMTest) {
-    chains should have size 15
+    chains should have size 16
     chains.exists(_.config.eip8037Enabled) shouldBe true
     chains.exists(_.config.opCodes.exists(_.isInstanceOf[ImmediateStackOp])) shouldBe true
     chains.exists(_.config.eip8141Enabled) shouldBe true

@@ -14,10 +14,10 @@ import com.chipprbots.ethereum.vm.Assembly.*
 /** Spec 021 S4, RP-5 B1 (Critical) and forge-1 (T090's tests-first part): the gas a CALL forwards is fixed from the
   * memory size BEFORE the step expands its regions.
   *
-  * `calcStartGas` recomputes the memory cost from `state.memory.size` inside `CallOp.exec`, and the 63/64 cap of the
-  * forwarded gas depends on it (go-ethereum and core-geth fix `callGasTemp` before `mem.Resize`). On the immutable
-  * `Memory` that size is the pre-step one by construction. With a mutable buffer, an expansion of the in region before
-  * that line would make the memory term 0 and forward up to (memory cost - memory cost / 64) more gas.
+  * `CallOp.execute` works out the memory cost from `state.memory.size`, and the 63/64 cap of the forwarded gas depends
+  * on it (go-ethereum and core-geth fix `callGasTemp` before `mem.Resize`). On the immutable `Memory` that size is the
+  * pre-step one by construction. With a mutable buffer, an expansion of the in region before that line would make the
+  * memory term 0 and forward up to (memory cost - memory cost / 64) more gas.
   *
   * Each row: the caller has written nothing, then CALLs (or DELEGATECALLs) GasReporter, whose first opcode is GAS, with
   * an in region of 2,048 bytes (expansion cost 200 gas: over the 64 forge-1 asks for) and an out region disjoint from,

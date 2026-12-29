@@ -447,8 +447,10 @@ class DebugTracingService(
     *      For each tx: replay it (StxLedger.replayTransaction) → capture worldState.stateRootHash (equivalent to
     *      statedb.IntermediateRoot) 4. Return list of ByteString roots (one per tx)
     *
-    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled
-    * and persisted), so each root is the state root block execution reached after that transaction.
+    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled),
+    * so each root is the state root block execution reached after that transaction. Before Amsterdam it is the bare
+    * message call: no gas refund, no payment to the miner and no deletions, so the roots are not block execution's
+    * (B-1271).
     */
   def intermediateRoots(req: IntermediateRootsRequest): ServiceResponse[IntermediateRootsResponse] =
     StateRead
@@ -475,9 +477,10 @@ class DebugTracingService(
               val rootBuf = scala.collection.mutable.ArrayBuffer[ByteString]()
               stxs.foreach { stx =>
                 val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, tracer = None)
-                // stateRootHash computes the MPT root of the in-memory trie (equivalent to IntermediateRoot)
-                rootBuf += txResult.worldState.stateRootHash
-                currentWorld = txResult.worldState
+                // The next transaction runs on the persisted world: a storage that stages its writes takes one line of
+                // worlds, never two from the same one.
+                currentWorld = InMemoryWorldStateProxy.persistState(txResult.worldState)
+                rootBuf += currentWorld.stateRootHash
               }
               rootBuf.toSeq
         yield IntermediateRootsResponse(roots)

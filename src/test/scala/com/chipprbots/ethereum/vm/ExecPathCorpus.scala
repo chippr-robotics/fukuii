@@ -37,7 +37,7 @@ private[vm] object ExecPathCorpus:
       Chain("ETH Amsterdam (Sepolia)", PinHarness.sepoliaAmsterdam._1, PinHarness.sepoliaAmsterdam._2)
     )
 
-  // Two chains that only the step digests and the in-place instruction spec run: not in `chains`, whose size
+  // Three chains that only the step digests and the in-place instruction spec run: not in `chains`, whose size
   // ExecPathEquivalenceSpec pins.
 
   /** ETC with Wasp where the matrix has it and Stinger a million blocks later. A shipped conf cannot schedule Stinger
@@ -55,6 +55,15 @@ private[vm] object ExecPathCorpus:
     val header = EtcForkMatrix.BastionZero.header.copy(number = BlockNumber(block))
     require(config.etcForkSchedule.isStingerActive(block, header.unixTimestamp), "Stinger is not active at its block")
     Chain("ETC Stinger", EvmConfig.forBlock(block, header.unixTimestamp, config), header)
+
+  /** ETC between EIP-150 (2,500,000) and EIP-160 (3,000,000): EIP-150's prices without EIP-160's EXP. The matrix's
+    * 5,000,000 era has both.
+    */
+  val eip150: Chain =
+    val era = EtcForkMatrix.Era("EIP-150", 2_700_000)
+    require(era.evmConfig.feeSchedule.G_sload == 200, "EIP-150 is not active at its block")
+    require(era.evmConfig.feeSchedule.G_expbyte == 10, "EIP-160 is active before its block")
+    Chain(era.toString, era.evmConfig, era.header)
 
   /** Sepolia with Bogota a million seconds after Amsterdam: no shipped conf schedules it. It has the instructions of
     * EIP-8141 and EIP-7851, and is the only chain a frame transaction runs on.

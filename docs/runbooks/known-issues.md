@@ -465,29 +465,31 @@ sudo restorecon -R /var/tmp/fukuii
 
 ---
 
-### Issue 17: Native secp256k1 Falls Back to the JVM
+### Issue 17: The Native Crypto Library Falls Back to the JVM
 
 **Severity**: Low (performance only)  
-**Frequency**: Hosts with a `noexec` or read-only temp directory, Windows, musl (Alpine)  
+**Frequency**: Hosts with a `noexec` or read-only temp directory, or a platform the jar has no build for  
 **Impact**: Public-key recovery (transaction senders, ECRECOVER, EIP-7702 authorities, discv4 and RLPx) runs on
-BouncyCastle, about 3x slower per recovery than libsecp256k1. Results are identical: the native library only answers
+BouncyCastle, about 3x slower per recovery than libsecp256k1, and the BN254 precompiles (ecAdd, ecMul, ecPairing) on
+fukuii's JVM code, 15 to 50 times slower. Results are identical: the native library only answers
 inputs on which both give the same result, and everything else always runs on the JVM (B-1064).
 
 #### Symptoms
 
-The startup log names the JVM backend, with the reason:
+The startup log names the JVM code, with the reason, on a line for each use:
 
 ```
 INFO  secp256k1 public-key recovery runs on BouncyCastle (CustomNamedCurves secp256k1) (the native library did not load ...)
+INFO  BN254 precompiles run on fukuii's JVM code (the native library did not load ...)
 ```
 
-On a host where it loads you see `... runs on libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)`.
+On a host where it loads you see `... runs on libsecp256k1 (fukuii native library)` and `... run on arkworks (fukuii
+native library)`. A build of fukuii without the library for the platform says `no native build for <platform>`.
 
 #### Root Cause
 
-The native libraries ship inside `secp256k1-2.2.0.jar` and are extracted to `java.io.tmpdir` at startup, then loaded
-from there. A `noexec` mount, a read-only root (no writable `/tmp`), or a platform with no build (Windows, musl) makes
-the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
+fukuii's native library ships inside its crypto jar and is extracted to `java.io.tmpdir` at startup, then loaded from
+there. A `noexec` mount, a read-only root (no writable `/tmp`), or a platform with no build makes the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
 rest of the process, with one WARN naming the cause.
 
 #### Workaround
@@ -502,12 +504,8 @@ JAVA_OPTS="-Djava.io.tmpdir=/var/lib/fukuii/tmp" ./bin/fukuii etc
 In Kubernetes or Docker with a read-only root, mount a `tmpfs` (without `noexec`) on `/tmp`, or on the directory that
 `-Djava.io.tmpdir` names. The BLS12-381 library (`eth_pairings`) is extracted the same way.
 
-This only applies with `-Dfukuii.secp256k1.backend=native` (or `FUKUII_SECP256K1_BACKEND=native`): the default is
-`jvm`, which never loads the library, until B-1069 picks the native binding.
-
-fukuii sets `-Dsecp256k1.randomize=false` unless you set it yourself. Otherwise Besu's library would seed a signing
-context, which fukuii never uses, from `SecureRandom.getInstanceStrong()` (`/dev/random`), and that read can block at
-boot on older kernels.
+`-Dfukuii.secp256k1.backend=jvm` and `-Dfukuii.bn254.backend=jvm` (or `FUKUII_SECP256K1_BACKEND=jvm` and
+`FUKUII_BN254_BACKEND=jvm`) turn off each use; with both, the library is never loaded.
 
 ---
 

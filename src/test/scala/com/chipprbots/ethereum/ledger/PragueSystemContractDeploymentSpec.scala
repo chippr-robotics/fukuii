@@ -190,8 +190,8 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
         precompileRelocations = Map.empty
       )(using prague)
       withClue(s"block $number: ") {
-        called.stateRootHash shouldBe direct.stateRootHash
-        called.stateRootHash should not be InMemoryWorldStateProxy.persistState(deployed).stateRootHash
+        called.rootOnceSaved shouldBe direct.rootOnceSaved
+        called.rootOnceSaved should not be InMemoryWorldStateProxy.persistState(deployed).stateRootHash
       }
     }
 

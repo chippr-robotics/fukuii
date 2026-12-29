@@ -19,9 +19,11 @@ Only these, and only on a path that does not halt:
 | JUMP | destination valid |
 | JUMPI | condition zero, or destination valid |
 | DUPN, SWAPN, EXCHANGE | immediate valid and stack deep enough |
+| every `InPlaceStepOp` (B-1268, §5b) | its effect did not halt |
 
 They do it through `advanceInPlace(pcIncrement, gasSpent)` and `jumpInPlace(dest, gasSpent)`, both `private[vm]`,
 and from S3 a `StackOnlyOp` with a constant cost through `advanceInPlaceConst(pcIncrement, cost)` (§8).
+The set of `InPlaceStepOp` instructions is listed by name in `LivePcGasRatchetSpec`.
 Nothing else assigns `pc` or `gas`: `LivePcGasRatchetSpec` (Tier 1) reads the compiled classes and fails if any class
 other than `ProgramState` refers to either setter, or if any `ProgramState` method besides the three mutators and the
 constructor writes either field. `step`, `goto`,
@@ -47,13 +49,48 @@ still the pre-instruction values.
 
 ## 5. What an in-place instruction may not have
 
+Every row of §2 except `InPlaceStepOp`, which has §5b instead:
+
 - A state-gas delta (EIP-8037) in any fork: `OpCode.execute` rebuilds from the pre-instruction state on that arm.
 - An effect on memory, world, return data, logs, refund, access lists or the block access recorder.
 
-`InPlaceInstructionSpec` runs every in-place instruction of fifteen chains (the eleven ETC eras through Stinger;
+`InPlaceInstructionSpec` runs every in-place instruction of sixteen chains (the twelve ETC eras through Stinger;
 Cancun, Osaka, Amsterdam, Bogotá): it asserts a zero state-gas delta, and that the frame's memory and block-access
 recorder are unchanged after the step. The other members are immutable values of the same object, which the step
 returns.
+
+## 5b. An effect, then the step in place (B-1268)
+
+An `InPlaceStepOp` may change the memory, the block access recorder, the warm sets, storage, transient storage, logs
+and the refund. Its `effect` runs first and returns a state; `pc + 1` and the charge are then assigned in place **on
+the state the effect returned**.
+
+- `effect` returns the state it was given when it changed only live parts (stack, memory, recorder), and a copy when it
+  changed an immutable member. It never assigns `pc` or `gas`, and the state it returns has both from before the
+  instruction.
+- An effect that halts returns `state.withError(...)`, a copy, which keeps its `pc` and is charged by `spendGas`, a
+  copy too. The state the instruction was given has not moved. RETURNDATACOPY is the only one that halts here.
+- The state returned may be the state given. A caller, tracer or test that needs the `pc` or gas from before reads it
+  before `execute` (§4), for these instructions too.
+- State gas (EIP-8037): only SSTORE has a delta. Its effect always returns a copy, so when the charge cannot be met
+  `OpCode.execute` still has the state from before the instruction. `execute` also restores the `pc` it read before the
+  instruction on that arm.
+
+`InPlaceInstructionSpec` runs each of them on the same sixteen chains: completion on a cold and a warm entry, out of
+gas, the stack bounds, the halt inside RETURNDATACOPY, the state-gas rule and the SSTORE shortfall.
+
+## 5c. The end of a frame, and the return from a child, in one copy (B-1268)
+
+STOP, RETURN and REVERT (`EndOfFrameOp`), and the CALL family and CREATE/CREATE2 when their child returns
+(`ProgramState.afterFailedChild`, `afterSuccessfulChild`), make one new state that holds everything the instruction
+changed, the charge included. They are not in-place updates: the state the instruction was given keeps its `pc` and gas.
+
+- A frame's last state keeps the `pc` of the instruction that ended it.
+- The CALL family works out its cost once, in `execute`, from the state before the operands are consumed and the memory
+  expands: its own cost, then the grant (63/64). The grant alone is sized again, after an EIP-8037 account charge.
+- CREATE's grant is sized from the gas left after its own cost and that charge. The cost stays on every state it
+  returns, for a tracer.
+- The caller's sets are unions with the child's: a precompile's result carries none.
 
 ## 6. Frames
 
@@ -72,7 +109,7 @@ outcomes at 2^63−1 gas are rows of `StepDigestGoldenSpec`.
   outside the 64-bit range. `ProgramState` has no bare `.toLong` on a gas operand. The helper checks the operand's
   range only: not its sign, and never a sum.
 - **Plain arithmetic on frame gas.** `gas + x` and `gas - x` are unchecked. A CALL-family instruction credits the
-  child's leftover before it charges its own cost, so the running value may pass 2^63−1 and wrap; the net is exact.
+  child's leftover and charges its own cost in one expression, whose running value may wrap; the net is exact.
   It fits because a credit only returns gas this frame already paid: `gas + stateGasFromGasLeft` never exceeds its
   value at frame entry, at most the transaction's gas limit. (On Amsterdam the net may exceed the gas before the
   instruction, when a child's EIP-8037 refill is merged; it is not bounded by that.) Between that credit and that

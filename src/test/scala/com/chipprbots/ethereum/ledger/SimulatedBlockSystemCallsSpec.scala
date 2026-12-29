@@ -317,6 +317,6 @@ class SimulatedBlockSystemCallsSpec extends AnyFlatSpec with Matchers with Amste
     val world = worldWith(BeaconRootContractAddress -> ProbesIdentityIntoSlot0)
     val byDefault = BlockExecution.applyAmsterdamPreambleSystemCalls(amsterdamBlock, world, None)
     storageOf(byDefault, BeaconRootContractAddress, 0) shouldBe BigInt(0x20)
-    byDefault.stateRootHash shouldBe
-      BlockExecution.applyAmsterdamPreambleSystemCalls(amsterdamBlock, world, None, Map.empty).stateRootHash
+    byDefault.rootOnceSaved shouldBe
+      BlockExecution.applyAmsterdamPreambleSystemCalls(amsterdamBlock, world, None, Map.empty).rootOnceSaved
   }

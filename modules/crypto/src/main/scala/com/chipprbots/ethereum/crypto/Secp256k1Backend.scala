@@ -1,16 +1,19 @@
 package com.chipprbots.ethereum.crypto
 
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
+import java.lang.invoke.MethodHandle
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.NonFatal
 
 import org.bouncycastle.util.encoders.Hex
-import org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
 
-/** Which code recovers secp256k1 public keys (B-1064): bitcoin-core libsecp256k1 through Besu's JNA binding
-  * (`org.hyperledger.besu:secp256k1`, `LibSecp256k1JNI.secp256k1_ecrecover_jni`), or BouncyCastle's custom curve
-  * (`ECDSASignature.recoverPubBytesJvm`, B-1058).
+/** Which code recovers secp256k1 public keys (B-1064, B-1069): bitcoin-core libsecp256k1, compiled into fukuii's native
+  * library ([[NativeCrypto]]), or BouncyCastle's custom curve (`ECDSASignature.recoverPubBytesJvm`, B-1058).
   *
   * The native library is only a faster way to compute what the JVM path computes, on the inputs where the two are the
   * same function. `ECDSASignature.recoverPubBytes` decides which inputs those are before it asks this object anything
@@ -19,26 +22,23 @@ import org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
   * missing or broken library makes recovery slower, never different.
   *
   * The library is active when:
-  *   - the choice is `native` (`-Dfukuii.secp256k1.backend=native` or `FUKUII_SECP256K1_BACKEND=native`; the system
-  *     property wins). The default is `jvm`: until B-1069 picks the native binding, the library is opt-in, and with
-  *     `jvm` it is never probed (nothing is extracted to `java.io.tmpdir`);
-  *   - the platform is one the jar carries a build for: Linux (glibc) or macOS, on x86-64 or aarch64. Elsewhere
-  *     (Windows above all) the Besu class is never touched, since its failed static initialiser prints a stack trace;
-  *   - `LibSecp256k1JNI.ENABLED`: both native libraries were extracted to `java.io.tmpdir` and loaded;
-  *   - and the library gives the JVM path's result on a few known-answer recoveries.
+  *   - the choice is `native`, the default (`-Dfukuii.secp256k1.backend=jvm` or `FUKUII_SECP256K1_BACKEND=jvm` turns it
+  *     off, and then it is never probed; the system property wins);
+  *   - fukuii's jar has a build for the platform, and it loads;
+  *   - and it gives the JVM path's result on a few known-answer recoveries.
   *
   * Resolved once, lazily, at the first recovery (or when `Fukuii.main` logs [[description]] at startup).
   */
 object Secp256k1Backend:
 
-  /** The system property that chooses the backend: `jvm` (the default) or `native`. */
+  /** The system property that chooses the backend: `native` (the default) or `jvm`. */
   val PropertyName = "fukuii.secp256k1.backend"
 
   /** The environment variable read when the system property is not set. */
   val EnvironmentVariable = "FUKUII_SECP256K1_BACKEND"
 
   /** The library, for log lines. */
-  val NativeName = "libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)"
+  val NativeName = "libsecp256k1 (fukuii native library)"
 
   /** The fallback, for log lines. */
   val JvmName = "BouncyCastle (CustomNamedCurves secp256k1)"
@@ -55,50 +55,46 @@ object Secp256k1Backend:
 
   // ── Loading, independent of the choice (tests call the library directly through it) ──────────────────────────────
 
-  /** Linux or macOS on x86-64 or aarch64: the platforms `secp256k1-2.2.0.jar` carries `lib-native/<arch>/` builds for.
-    * Its Linux builds link glibc; on musl the load fails and recovery stays on the JVM.
-    */
-  private[crypto] def platformShipped(osName: String, osArch: String): Boolean =
-    val os = osName.toLowerCase(java.util.Locale.ROOT)
-    (os.startsWith("linux") || os.startsWith("mac")) && Set("amd64", "x86_64", "aarch64").contains(osArch)
-
-  /** `Right(())` when `secp256k1_ecrecover_jni` can be called. */
-  private[crypto] lazy val libraryStatus: Either[String, Unit] =
-    val osName = sys.props.getOrElse("os.name", "")
-    val osArch = sys.props.getOrElse("os.arch", "")
-    if !platformShipped(osName, osArch) then Left(s"no native build for $osName $osArch")
-    else
-      // Loading LibSecp256k1JNI initialises Besu's LibSecp256k1, which creates a signing context and, unless
-      // `secp256k1.randomize` is false, seeds it from SecureRandom.getInstanceStrong(): NativePRNGBlocking on Linux,
-      // which reads /dev/random and can block at boot on a kernel before 5.6 (or before the CRNG is ready).
-      // java.security.egd does not change NativePRNGBlocking. fukuii never uses that context (it only recovers, on
-      // libsecp256k1's static context), so the randomisation is turned off here unless the operator set it.
-      if sys.props.get(RandomizeProperty).isEmpty then sys.props(RandomizeProperty) = "false"
+  private lazy val recoverHandle: Either[String, MethodHandle] =
+    NativeCrypto.library.flatMap { symbols =>
+      val address = ValueLayout.ADDRESS
       try
-        if LibSecp256k1JNI.ENABLED then Right(())
-        else Left("the native library did not load (LibSecp256k1JNI.ENABLED is false)")
-      catch
-        case NonFatal(e)     => Left(s"the native library did not load: $e")
-        case e: LinkageError => Left(s"the native library did not load: $e")
+        Right(
+          NativeCrypto.function(
+            symbols,
+            "fukuii_secp256k1_recover",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, address, address)
+          )
+        )
+      catch case e @ (NonFatal(_) | (_: LinkageError)) => Left(s"the native library has no secp256k1 recovery: $e")
+    }
 
-  /** Besu's LibSecp256k1 reads it once, at class initialisation: whether to seed its signing context from
-    * SecureRandom.getInstanceStrong().
-    */
-  private[crypto] val RandomizeProperty = "secp256k1.randomize"
+  /** `Right(())` when [[recoverRaw]] can be called. */
+  private[crypto] def libraryStatus: Either[String, Unit] = recoverHandle.map(_ => ())
 
   /** libsecp256k1's recovery: parse the compact signature, recover, serialise uncompressed. `Some(x || y)` (64 bytes)
     * or `None` when it refuses (r or s zero or not below n, no point with x = r, Q at infinity). Throws when the
-    * library is not loaded.
+    * library is not loaded or faults.
     *
-    * Memory safety: the native function reads exactly 32 bytes of `hash32` and 64 of `sig64` and writes 65 into its
-    * output; it is told no lengths, so both are checked here.
+    * Memory safety: the native function reads exactly 97 bytes, hash, signature and recovery id, and writes 64. It is
+    * told no lengths, so they are checked here.
     */
   private[crypto] def recoverRaw(hash32: Array[Byte], sig64: Array[Byte], recId: Int): Option[Array[Byte]] =
     require(hash32.length == 32 && sig64.length == 64 && recId >= 0 && recId <= 3, "bad native recovery arguments")
-    val out = new Array[Byte](65)
-    if LibSecp256k1JNI.secp256k1_ecrecover_jni(hash32, sig64, recId, out) == 0 && out(0) == 0x04 then
-      Some(java.util.Arrays.copyOfRange(out, 1, 65))
-    else None
+    val handle = recoverHandle.fold(why => throw new UnsatisfiedLinkError(why), identity)
+    val arena = Arena.ofConfined()
+    try
+      val in = arena.allocate(97L)
+      MemorySegment.copy(hash32, 0, in, ValueLayout.JAVA_BYTE, 0L, 32)
+      MemorySegment.copy(sig64, 0, in, ValueLayout.JAVA_BYTE, 32L, 64)
+      in.set(ValueLayout.JAVA_BYTE, 96L, recId.toByte)
+      val out = arena.allocate(64L)
+      val code: Int = handle.invokeExact(in, out)
+      code match
+        case 0     => Some(out.toArray(ValueLayout.JAVA_BYTE))
+        case 1 | 2 => None // out of range, or no key
+        case other => throw new NativeCrypto.Fault("fukuii_secp256k1_recover", other)
+    finally arena.close()
 
   // ── The choice ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -108,7 +104,7 @@ object Secp256k1Backend:
 
   private[crypto] def parseChoice(value: Option[String]): Either[String, Choice] =
     value.map(_.trim.toLowerCase(java.util.Locale.ROOT)) match
-      case None | Some("") => Right(Choice.Jvm)
+      case None | Some("") => Right(Choice.Native)
       case Some(v) =>
         Choice.values
           .find(_.key == v)
@@ -156,10 +152,15 @@ object Secp256k1Backend:
     choice match
       case Left(error) => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
       case Right(Choice.Jvm) =>
-        Resolution(native = false, s"$JvmName ($PropertyName = jvm; native turns on libsecp256k1)", None)
+        Resolution(native = false, s"$JvmName ($PropertyName = jvm)", None)
       case Right(Choice.Native) =>
         library match
-          case Left(reason) => Resolution(native = false, s"$JvmName ($reason)", None)
+          case Left(reason) =>
+            Resolution(
+              native = false,
+              s"$JvmName ($reason)",
+              Option.when(NativeCrypto.worthWarning(reason))(s"$reason. Recovering on the JVM, which is slower")
+            )
           case Right(()) =>
             val check =
               try knownAnswerCheck()
