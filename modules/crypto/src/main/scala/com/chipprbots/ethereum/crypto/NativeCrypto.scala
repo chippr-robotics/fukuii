@@ -46,6 +46,13 @@ object NativeCrypto:
   private val thisPlatform = platform(sys.props.getOrElse("os.name", ""), sys.props.getOrElse("os.arch", ""))
   private val fileName = System.mapLibraryName("fukuii_crypto")
 
+  /** The one reason that is normal: the jar has no build for this platform. */
+  private val NoBuildFor = "no native build for "
+  private[crypto] val NoBuild = NoBuildFor + thisPlatform
+
+  /** Whether the operator should hear why there is no library: one was there, or named, and could not be used. */
+  private[crypto] def worthWarning(reason: String): Boolean = !reason.startsWith(NoBuildFor)
+
   /** `Left` says why there is no library to call. */
   lazy val library: Either[String, SymbolLookup] =
     try
@@ -53,7 +60,7 @@ object NativeCrypto:
         case Some(file) => open(Path.of(file)).left.map(why => s"$file: $why")
         case None =>
           Option(getClass.getResourceAsStream(s"/fukuii-native/$thisPlatform/$fileName")) match
-            case None     => Left(s"no native build for $thisPlatform")
+            case None     => Left(NoBuild)
             case Some(in) =>
               // a directory of our own, readable by this user only: nobody else can swap the file before it loads
               val directory = Files.createTempDirectory("fukuii-native-")

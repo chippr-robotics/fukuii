@@ -4,8 +4,8 @@ name: Native crypto library
 # five; release.yml calls this workflow and puts the results into the jar.
 #
 # The macOS libraries are cross-built on Linux: on 2026-12-29 GitHub gave this repository no macOS runner in six tries,
-# and a release must not wait for one. Their tests therefore do not run here. The `macos-test` job runs them on a real
-# Mac when it is started by hand.
+# and a release must not wait for one. So nothing here runs on a Mac, except when this workflow itself is started by
+# hand: `macos-test` then loads the cross-built library on a real Mac and runs the Rust tests there.
 on:
   pull_request:
     paths:
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-crypto-${{ github.ref }}
+  group: native-crypto-${{ github.ref }}-${{ inputs.ref || github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -72,6 +72,7 @@ jobs:
           "$RUNNER_TEMP/zig/bin/pip" install --disable-pip-version-check --only-binary :all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
           rustup target add "${{ matrix.cross }}"
           rustup component add llvm-tools
+          export MACOSX_DEPLOYMENT_TARGET=11.0 # the oldest macOS that JDK 25 supports
           PATH="$RUNNER_TEMP/zig/bin:$PATH" cargo zigbuild --release --locked --target "${{ matrix.cross }}"
           mkdir -p "dist/${{ matrix.platform }}"
           cp "target/${{ matrix.cross }}/release/${{ matrix.file }}" "dist/${{ matrix.platform }}/"
@@ -94,7 +95,7 @@ jobs:
           "$tools/llvm-objdump" --macho --dylibs-used "$lib" | tail -n +2 | tee linked.txt
           if grep -vE '/usr/lib/libSystem|libfukuii_crypto|^$' linked.txt; then echo "::error::unexpected library"; exit 1; fi
           "$tools/llvm-objdump" --macho --private-headers "$lib" > headers.txt
-          grep -A3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' headers.txt
+          grep -Eq '^ *minos 11\.0$' headers.txt || { echo "::error::$lib does not target macOS 11.0"; grep -E 'minos|LC_VERSION_MIN' -A2 headers.txt; exit 1; }
           [ "$arch" = x86_64 ] || grep -q LC_CODE_SIGNATURE headers.txt
 
       - name: Upload the library
@@ -105,22 +106,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Started by hand only: with no Mac free the job never starts, and it would block a pull request or a release.
+  # Only when this workflow itself is started by hand. A release is also a workflow_dispatch, and it passes a ref: with no
+  # Mac free it would wait here and fail.
   macos-test:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    name: Test on ${{ matrix.runner }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.ref }}
+    needs: build
+    name: Test on a Mac (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15]
+        include:
+          - { platform: macos-x86_64, runner: macos-15-intel }
+          - { platform: macos-aarch64, runner: macos-15 }
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Test
+      - name: Download the cross-built library
+        uses: actions/download-artifact@v8
+        with:
+          name: native-crypto-${{ matrix.platform }}
+          path: cross-built
+
+      - name: The cross-built library loads and doubles the BN254 generator
+        run: |
+          python3 - <<'EOF'
+          import ctypes
+          lib = ctypes.CDLL("./cross-built/libfukuii_crypto.dylib")
+          g = (1).to_bytes(32, "big") + (2).to_bytes(32, "big")
+          out = ctypes.create_string_buffer(64)
+          assert lib.fukuii_bn254_add(g + g, out) == 0
+          assert out.raw.hex() == ("030644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd3"
+                                   "15ed738c0e0a7c92e7845f96b2ae9c0a68a6a449e3538fc7ff3ebf7a5a18a2c4")
+          print("abi", lib.fukuii_crypto_abi())
+          EOF
+
+      - name: Rust tests
         working-directory: native/crypto
         run: cargo test --release --locked

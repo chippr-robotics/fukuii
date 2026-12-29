@@ -22,7 +22,7 @@ sbt puts this host's `target/release` build into fukuii's jar, and any other pla
 `FUKUII_NATIVE_CRYPTO_REQUIRED=1` the tests fail, not skip, when it is missing. Releases carry it for Linux and macOS on x86_64
 and aarch64 and for Windows on x86_64 (`.github/workflows/native-crypto.yml`, which the release calls), and `docker/Dockerfile` builds it for the image's
 own platform. The Linux builds need glibc 2.35 or later. Elsewhere the JVM code runs. The macOS builds are cross-built on
-Linux and checked there; the Rust tests run on a Mac only when `native-crypto.yml` is started by hand.
+Linux and checked there; they run on a Mac only when `native-crypto.yml` itself is started by hand. They need macOS 11 or later, as JDK 25 does.
 
 ## Rules at the boundary
 

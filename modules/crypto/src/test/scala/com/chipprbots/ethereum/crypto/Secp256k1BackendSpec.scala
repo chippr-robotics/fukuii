@@ -80,10 +80,14 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     invalid.native shouldBe false
     invalid.warning shouldBe Some("bad value")
 
-    val missing = Secp256k1Backend.resolve(Right(Choice.Native), Left("no native build"))
+    val missing = Secp256k1Backend.resolve(Right(Choice.Native), Left(NativeCrypto.NoBuild))
     missing.native shouldBe false
     missing.description should include("no native build")
     missing.warning shouldBe None
+
+    val broken = Secp256k1Backend.resolve(Right(Choice.Native), Left("the native library did not load: x"))
+    broken.native shouldBe false
+    broken.warning.getOrElse("") should include("did not load")
   }
 
   "ECDSASignature.compactSignature" should "write r and s as 32 big-endian bytes each" taggedAs (
