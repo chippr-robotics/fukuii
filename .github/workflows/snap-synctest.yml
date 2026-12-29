@@ -11,9 +11,11 @@ name: SNAP SyncTest
 # scripts/snap-split/synctest-allowlist.txt; scripts/snap-split/synctest_report.py enforces it.
 
 on:
+  # B-1053: on promotion PRs into main, not on every PR into staging (CI load); its SyncTest suites also run in
+  # the nightly's Tier 3.
   pull_request:
     branches:
-      - staging
+      - main
   workflow_dispatch:
 
 permissions:

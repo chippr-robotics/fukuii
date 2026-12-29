@@ -79,12 +79,9 @@ class PlatabergetGenesisSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     val env = new Env
-    new GenesisDataLoader(
-      env.blockchainReader,
-      env.blockchainWriter,
-      env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
-    ).loadGenesisData()(using plataberget)
+    GenesisDataLoader
+      .over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
+      .loadGenesisData()(using plataberget)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
 

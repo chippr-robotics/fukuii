@@ -123,7 +123,7 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
     fukuii.getString("blockchains.network") shouldBe "wasp-devnet-0"
     fukuii.getBoolean("network.discovery.discovery-enabled") shouldBe true
     fukuii.getBoolean("mining.mining-enabled") shouldBe false
-    fukuii.getLong("mining.gas-limit-target") shouldBe 8000000L
+    fukuii.getLong("mining.gas-limit-target") shouldBe 30000000L
     ConfigValidator.validate(fukuii, Some(NetworkType.ETC)) shouldBe empty
   }
 
@@ -141,7 +141,8 @@ class WaspDevnet0ChainSpec extends AnyFlatSpec with Matchers:
       env.blockchainReader,
       env.blockchainWriter,
       env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
+      env.storagesInstance.storages.pathStateStorage.get,
+      () => env.storagesInstance.storages.appStateStorage.getStateLayout()
     ).loadGenesisData()(using devnet)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))

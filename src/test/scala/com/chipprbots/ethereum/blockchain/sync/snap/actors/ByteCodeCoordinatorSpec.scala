@@ -18,11 +18,9 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -96,15 +94,12 @@ class ByteCodeCoordinatorSpec extends ScalaTestWithActorTestKit() with AnyFlatSp
   private def bytecodeIngest(evmCodeStorage: EvmCodeStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = codeFilePointer.getOrElse(notReached("appState"))
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
       def pathNodes: Option[PathNodeStorage] = notReached("pathNodes")
       def bytecode: EvmCodeStorage = evmCodeStorage
       def chainReader: BlockchainReader = notReached("chainReader")
       def chainWriter: BlockchainWriter = notReached("chainWriter")
-      def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
       def durability: StateIngest.Durability = StateIngest.Durability.Default
-      def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
       def snapProgress: SnapSyncProgressStorage = progressStore
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
@@ -217,10 +212,10 @@ class ByteCodeCoordinatorSpec extends ScalaTestWithActorTestKit() with AnyFlatSp
     statusProbe.expectMessageType[ByteCodeCoordinator.ByteCodeProgress]
   }
 
-  // Verifies Fix 6 / P-5.4: ByteCodeTaskComplete must call tryRedispatchPendingTasks() so the
-  // next pending task is dispatched immediately within the same message cycle — not delayed up to
-  // 1 second waiting for the next ByteCodePeerAvailable tick from SNAPSyncController.
-  it should "dispatch pending task immediately on ByteCodeTaskComplete without a new ByteCodePeerAvailable" taggedAs UnitTest in {
+  // B-1245: a peer's reply (ByteCodesResponseMsg, what the controller forwards) must send that peer its next request in
+  // the same message cycle, not up to 1 second later on the next ByteCodePeerAvailable tick. This test used to send
+  // ByteCodeTaskComplete, which nothing in the node sends, so it passed while every slot waited for the tick.
+  it should "dispatch the next task on a served reply without a new ByteCodePeerAvailable (B-1245)" taggedAs UnitTest in {
     val evmCodeStorage = new TestEvmCodeStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
@@ -239,7 +234,8 @@ class ByteCodeCoordinatorSpec extends ScalaTestWithActorTestKit() with AnyFlatSp
       cooldownConfig = peerCooldown
     )
 
-    val hashes = Seq(kec256(ByteString("redispatch-a")), kec256(ByteString("redispatch-b")))
+    val codes = Seq(ByteString("redispatch-a"), ByteString("redispatch-b"))
+    val hashes = codes.map(kec256(_))
     coordinator ! ByteCodeCoordinator.StartByteCodeSync(hashes)
     coordinator ! ByteCodeCoordinator.NoMoreByteCodeTasks
     coordinator ! ByteCodeCoordinator.ByteCodePeerAvailable(peer)
@@ -248,18 +244,16 @@ class ByteCodeCoordinatorSpec extends ScalaTestWithActorTestKit() with AnyFlatSp
     // exists and carries its requestId — read it here instead of inspecting coordinator internal state
     // (the Typed coordinator exposes no `.underlyingActor`).
     val send1 = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
-    val reqId = send1.message.asInstanceOf[GetByteCodesEnc].underlyingMsg.requestId
+    val request1 = send1.message.asInstanceOf[GetByteCodesEnc].underlyingMsg
 
-    // ByteCodeWorker uses a `working` behavior and stashes ByteCodeWorkerFetchTask in that state.
-    // Release it first so the worker transitions to idle; the coordinator's subsequent
-    // tryRedispatchPendingTasks() dispatch will then be accepted rather than stashed.
-    resolveWorkerChild(coordinator) ! ByteCodeCoordinator.ByteCodeWorkerRelease(reqId)
+    val served = codes.filter(code => request1.hashes.contains(kec256(code)))
+    coordinator ! ByteCodeCoordinator.ByteCodesResponseMsg(ByteCodes(request1.requestId, served))
 
-    // Complete the in-flight task at coordinator level — calls markWorkerIdle + tryRedispatchPendingTasks()
-    coordinator ! ByteCodeCoordinator.ByteCodeTaskComplete(reqId, Right(1))
-
-    // The pending task must be dispatched immediately via tryRedispatchPendingTasks()
-    networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
+    val send2 = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
+    val request2 = send2.message.asInstanceOf[GetByteCodesEnc].underlyingMsg
+    withClue("the other code, in a new request: ")(
+      request2.hashes.toSet shouldBe hashes.toSet -- request1.hashes
+    )
   }
 
   it should "report completion when all bytecodes downloaded" taggedAs UnitTest in {

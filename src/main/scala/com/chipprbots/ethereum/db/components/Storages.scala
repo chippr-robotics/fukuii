@@ -1,9 +1,6 @@
 package com.chipprbots.ethereum.db.components
 
-import com.chipprbots.ethereum.db.cache.AppCaches
-import com.chipprbots.ethereum.db.cache.LruCache
 import com.chipprbots.ethereum.db.storage.*
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -30,8 +27,8 @@ object Storages:
       */
     protected def stateMayBeDestroyed: Boolean = false
 
-    /** The `state` section the unified layout runs on. Read only when the guard is on: reading it refuses `pruning.mode
-      * \= "inmemory"`, which has no place on that layout.
+    /** The `state` section the unified layout runs on. Reading it refuses `pruning.mode \= "inmemory"`, which has no
+      * place on that layout.
       */
     protected def stateConfig: StateConfig = StateConfig(Config.config)
 
@@ -43,7 +40,7 @@ object Storages:
 
     override val storages: Storages = new DefaultStorages(pruningMode)
 
-    class DefaultStorages(override val pruningMode: PruningMode) extends Storages with AppCaches:
+    class DefaultStorages(override val pruningMode: PruningMode) extends Storages:
 
       override val blockHeadersStorage: BlockHeadersStorage = new BlockHeadersStorage(dataSource)
 
@@ -54,8 +51,6 @@ object Storages:
       override val receiptStorage: ReceiptStorage = new ReceiptStorage(dataSource)
 
       override val blockAccessListStorage: BlockAccessListStorage = new BlockAccessListStorage(dataSource)
-
-      override val nodeStorage: NodeStorage = new NodeStorage(dataSource)
 
       override val fastSyncStateStorage: FastSyncStateStorage = new FastSyncStateStorage(dataSource)
 
@@ -76,19 +71,6 @@ object Storages:
       override val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
 
       override val flatAccountStorage: FlatAccountStorage = new FlatAccountStorage(dataSource)
-
-      override val stateStorage: StateStorage =
-        StateStorage(
-          pruningMode,
-          nodeStorage,
-          new LruCache[NodeHash, HeapEntry](
-            Config.inMemoryPruningNodeCacheConfig,
-            Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-          ),
-          // Whether the datadir's counts are proven exact, read at each prune so a SNAP start in this process takes
-          // effect on the next one (#1692). A datadir with no stamp deletes no trie node.
-          () => RefCountTrust.nodesMayBeDeleted(appStateStorage)
-        )
 
       // After `appStateStorage`, which it reads the state anchor from. Built only with the guard on: with it off this
       // object graph is what it was before the track.

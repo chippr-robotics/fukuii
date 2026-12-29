@@ -18,6 +18,7 @@ import io.prometheus.metrics.expositionformats.ExpositionFormats
 import io.prometheus.metrics.model.registry.PrometheusRegistry
 
 import com.chipprbots.ethereum.blockchain.sync.ChainWeightReconcile
+import com.chipprbots.ethereum.blockchain.sync.HandoffsHeldForExcluded
 import com.chipprbots.ethereum.blockchain.sync.RecoveryMetrics
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
@@ -27,8 +28,8 @@ import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.db.dataSource.RocksDbCacheMetrics
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackMetrics
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.PruningMetrics
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.jsonrpc.JsonRpcControllerMetrics
@@ -71,8 +72,9 @@ import com.chipprbots.ethereum.vm.PrecompileDivergence
   *
   * Not made here, as nothing can make them without running the code they time: `consensus.head.lock.wait.seconds`
   * (CanonicalHeadLock's private wait timer, made on the first write of the head), the per-reason
-  * `db.state.handoff.sample.stopped` counters and the two `db.state.handoff.*.consecutive` gauges (private holders
-  * started by the sync controller), and `p2p.allowlist.edits` (a tag per admin edit). No dashboard queries them.
+  * `db.state.handoff.sample.stopped` counters and the `db.state.handoff.*.consecutive` gauge of the unreadable sample
+  * (private holders started by the sync controller), and `p2p.allowlist.edits` (a tag per admin edit). No dashboard
+  * queries them.
   */
 object ExposedMetricNames:
 
@@ -134,16 +136,17 @@ object ExposedMetricNames:
       MiningMetrics,
       NetworkMetrics,
       PoWMiningMetrics,
-      PruningMetrics,
       RecoveryMetrics,
       RegularSyncMetrics,
       SNAPSyncMetrics,
-      StratumMetrics
+      StratumMetrics,
+      WriteBackMetrics
     )
     // Registered by the node once metrics are configured (StdNode).
     StateMetrics.register()
     NodeAllowlistMetrics.register()
     // Made on first use.
+    new HandoffsHeldForExcluded().handedOff()
     val _ = PrecompileDivergence.UnexplainedCounter
     JsonRpcControllerMetrics.recordMethodTime(Probe, Duration.ZERO)
     EngineApiMetrics.recordStateHole(Probe)

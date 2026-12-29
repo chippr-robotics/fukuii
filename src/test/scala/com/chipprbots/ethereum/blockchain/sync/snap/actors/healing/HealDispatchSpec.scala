@@ -14,17 +14,14 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.ActiveRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingEntry
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushBuffer
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequestBook
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealTaskQueue
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerActor
@@ -65,10 +62,7 @@ private class StubHealDispatchState(
   val peerResponseBytesTarget: mutable.Map[String, BigInt] = mutable.Map.empty
   val healAttempts: HealAttemptMap = new HealAttemptMap(() => decoupledHealMaxAttemptsNoRefresh)
   var healRate: Double = 0.0
-  var lastThrottleAdjustMs: Long = 0L
-  val rawNodeBuffer: FlushBuffer = new FlushBuffer()
   var newSubtreesPaused: Boolean = false
-  val rawFlushThreshold: Int = 1000
   var lastHealedAtMs: Long = System.currentTimeMillis()
   val healingStagnationTimeoutMs: Long = 5 * 60 * 1000
   var totalNodesHealed: Int = 0
@@ -79,9 +73,7 @@ private class StubHealDispatchState(
   val asyncLog: org.slf4j.Logger = log
   val selfInbox: TestInbox[TrieNodeHealingCoordinator.Command] = TestInbox[TrieNodeHealingCoordinator.Command]()
   val self: ActorRef[TrieNodeHealingCoordinator.Command] = selfInbox.ref
-  def mptStorage: MptStorage = throw new UnsupportedOperationException("HealDispatch read mptStorage")
   def stateIngest: StateIngest = throw new UnsupportedOperationException("HealDispatch read stateIngest")
-  val storageScheme: StorageScheme = StorageScheme.Hash
   val decoupledHealMaxAttemptsNoRefresh: Int = 2
   val frontierHighWater: Int = 100
   val frontierLowWater: Int = 10
@@ -149,49 +141,13 @@ class HealDispatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wi
     h.module.pendingTasks.clear()
     size
 
-  "HealDispatch" should "throttle the batch size up under flush backpressure, cap it, and recover to the full batch" taggedAs UnitTest in {
+  "HealDispatch" should "ask for whole batches, never less than one node, and keep the rate on each response" taggedAs UnitTest in {
     val h = new Harness(batchSize = 32)
-    val m = h.module
+    h.module.updateHealRate(delivered = 10, elapsedMs = 1000)
+    h.module.healRate should be > 0.0
+    h.module.gaugeEmits shouldBe 1
     nextBatchSize(h) shouldBe 32
-
-    // Buffer above 80% of the flush threshold: each adjustment multiplies the divisor by 1.33, capped at 4.
-    m.rawNodeBuffer ++= (0 until 900).map(i => (node(i), Array[Byte](1)))
-    m.lastThrottleAdjustMs = 0L
-    m.updateHealThrottle(delivered = 10, elapsedMs = 1000)
-    m.healRate should be > 0.0
-    m.lastThrottleAdjustMs should be > 0L
-    m.gaugeEmits shouldBe 1
-    nextBatchSize(h) shouldBe 24 // 32 / 1.33
-
-    (1 to 10).foreach { _ =>
-      m.lastThrottleAdjustMs = 0L
-      m.updateHealThrottle(delivered = 10, elapsedMs = 1000)
-    }
-    nextBatchSize(h) shouldBe 8 // 32 / MaxThrottle
-
-    // Within a second of the last adjustment the divisor holds, even with the buffer drained.
-    m.rawNodeBuffer.clear()
-    m.lastThrottleAdjustMs = System.currentTimeMillis()
-    m.updateHealThrottle(delivered = 10, elapsedMs = 1000)
-    nextBatchSize(h) shouldBe 8
-
-    // Drained buffer: the divisor falls by 1.25 per adjustment, floored at 1.
-    (1 to 10).foreach { _ =>
-      m.lastThrottleAdjustMs = 0L
-      m.updateHealThrottle(delivered = 10, elapsedMs = 1000)
-    }
-    nextBatchSize(h) shouldBe 32
-  }
-
-  it should "never request fewer than one node per batch" taggedAs UnitTest in {
-    val h = new Harness(batchSize = 2)
-    val m = h.module
-    m.rawNodeBuffer ++= (0 until 900).map(i => (node(i), Array[Byte](1)))
-    (1 to 10).foreach { _ =>
-      m.lastThrottleAdjustMs = 0L
-      m.updateHealThrottle(delivered = 1, elapsedMs = 1000)
-    }
-    nextBatchSize(h) shouldBe 1 // 2 / 4 rounds to 0, floored at 1
+    nextBatchSize(new Harness(batchSize = 0)) shouldBe 1
   }
 
   it should "send GetTrieNodes against the walk root, the serve root when decoupled, and the walk root under the moving root" taggedAs UnitTest in {
@@ -269,7 +225,7 @@ class HealDispatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wi
     sent should have size 1
     val request = sent.head._1
 
-    entries.foreach(e => m.healRequests.add(HealRequest.ofNode(e.pathset, e.hash)))
+    entries.foreach(e => m.healRequests.add(HealRequest.atPosition(e.pathset, e.hash)))
     m.handleTimeout(request.requestId, entries, p)
     m.activeRequests shouldBe empty
     m.peerCooldownUntilMs.get(p.id.value).exists(_ > System.currentTimeMillis()) shouldBe true
@@ -291,7 +247,7 @@ class HealDispatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wi
     m.totalNodesHealed = 17
     m.lastHealedAtMs = System.currentTimeMillis() - 6 * 60 * 1000
 
-    entries.foreach(e => m.healRequests.add(HealRequest.ofNode(e.pathset, e.hash)))
+    entries.foreach(e => m.healRequests.add(HealRequest.atPosition(e.pathset, e.hash)))
     m.handleTimeout(BigInt(1), entries, p)
     m.healAttempts(entries.head.hash) shouldBe 1
     m.pivotRefreshRequested shouldBe true

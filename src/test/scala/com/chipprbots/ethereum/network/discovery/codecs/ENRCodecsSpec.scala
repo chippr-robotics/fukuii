@@ -126,7 +126,7 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
     EthereumNodeRecord.validateSignature(enr, publicKey).require shouldBe true
   }
 
-  it should "verify that the node ID taggedAs (UnitTest, NetworkTest) in the example is the hash of the public key" in {
+  it should "verify that the node ID in the example is the hash of the public key" taggedAs (UnitTest, NetworkTest) in {
     // This is what we use in Kademlia, but the node ID in the wire protocol
     // should be the 64 byte public key, at least I thought so based on the spec.
     Keccak256(publicKey.value) shouldBe nodeId

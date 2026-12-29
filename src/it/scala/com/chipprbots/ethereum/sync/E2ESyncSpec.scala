@@ -19,7 +19,6 @@ import com.chipprbots.ethereum.sync.util.HandshakeItSpecSupport
 import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.ExecutedChain.*
 import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.FakePeer
 import com.chipprbots.ethereum.sync.util.SilentTcpServer
-import com.chipprbots.ethereum.sync.util.SyncCommonItSpec.*
 import com.chipprbots.ethereum.sync.util.SyncCommonItSpecUtils.retryUntilWithDelay
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
@@ -143,7 +142,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
         val blockNumber = 100
         for
           // Peer1 imports blocks
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           // Peer2 should sync all blocks from peer1
@@ -166,8 +165,8 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
         val blockNumber = 150
         for
           // Both peer1 and peer2 have blocks
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
-          _ <- peer2.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
+          _ <- peer2.importExecutedBlocksUntil(blockNumber)(NoTransactions)
         // Verify blocks match
         yield
           // Verify both peers have the same best block
@@ -188,13 +187,13 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
         val additionalBlocks = 25
         for
           // Initial sync
-          _ <- peer1.importBlocksUntil(initialBlocks)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(initialBlocks)(NoTransactions)
           _ <- peer1.startRegularSync()
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(initialBlocks)
           // Mine more blocks on peer1
-          _ <- peer1.mineNewBlocks(100.milliseconds, additionalBlocks)(IdentityUpdate)
+          _ <- peer1.mineExecutedBlocks(additionalBlocks)(NoTransactions)
           // Peer2 should sync the new blocks
           _ <- peer2.waitForRegularSyncLoadLastBlock(initialBlocks + additionalBlocks)
         yield
@@ -212,7 +211,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         val blockNumber = 1000
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
@@ -236,7 +235,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         val blockNumber = 200
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
@@ -271,8 +270,8 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
 
         for
           // Both peers sync to a common point
-          _ <- peer1.importBlocksUntil(commonBlocks)(IdentityUpdate)
-          _ <- peer2.importBlocksUntil(commonBlocks)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(commonBlocks)(NoTransactions)
+          _ <- peer2.importExecutedBlocksUntil(commonBlocks)(NoTransactions)
 
           // Peer2 forks off it with blocks of its own
           _ <- peer2.importExecutedBlocksUntil(commonBlocks + peer2ForkBlocks, OtherMiner)(NoTransactions)
@@ -306,7 +305,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         val blockNumber = 150
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
@@ -336,7 +335,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         val blockNumber = 100
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
@@ -367,13 +366,13 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
 
         for
           // Partial sync
-          _ <- peer1.importBlocksUntil(initialBlocks)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(initialBlocks)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(initialBlocks)
 
           // Add more blocks while peer2 is disconnected
-          _ <- peer1.importBlocksUntil(finalBlocks)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(finalBlocks)(NoTransactions)
 
           // Reconnect and continue sync
           _ <- peer2.connectToPeers(Set(peer1.node))
@@ -393,8 +392,8 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         for
           // Peers have different numbers of blocks
-          _ <- peer1.importBlocksUntil(300)(IdentityUpdate)
-          _ <- peer2.importBlocksUntil(200)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(300)(NoTransactions)
+          _ <- peer2.importExecutedBlocksUntil(200)(NoTransactions)
 
           // Peer2 syncs from peer1
           _ <- peer1.startRegularSync()
@@ -417,7 +416,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
       ) { case (peer1, peer2) =>
         val blockNumber = 150
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           // Allow sync to complete
@@ -441,19 +440,19 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
         val initialBlocks = 100
         for
           // Initial sync
-          _ <- peer1.importBlocksUntil(initialBlocks)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(initialBlocks)(NoTransactions)
           _ <- peer1.startRegularSync()
           _ <- peer2.startRegularSync()
           _ <- peer2.connectToPeers(Set(peer1.node))
           _ <- peer2.waitForRegularSyncLoadLastBlock(initialBlocks)
 
           // Peer2 mines new blocks
-          _ <- peer2.mineNewBlocks(100.milliseconds, 5)(IdentityUpdate)
+          _ <- peer2.mineExecutedBlocks(5)(NoTransactions)
           // Wait for peer1 to sync peer2's new blocks before peer1 starts mining
           _ <- peer1.waitForRegularSyncLoadLastBlock(initialBlocks + 5)
 
           // Peer1 mines new blocks
-          _ <- peer1.mineNewBlocks(100.milliseconds, 5)(IdentityUpdate)
+          _ <- peer1.mineExecutedBlocks(5)(NoTransactions)
           // Wait for peer2 to sync peer1's new blocks before assertions
           _ <- peer2.waitForRegularSyncLoadLastBlock(initialBlocks + 10)
         yield
@@ -473,7 +472,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
         val blockNumber = 100
         for
           // Peer1 has blocks
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
 
           // Start both peers
           _ <- peer1.startRegularSync()

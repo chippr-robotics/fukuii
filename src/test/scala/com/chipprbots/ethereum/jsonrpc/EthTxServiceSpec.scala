@@ -56,7 +56,10 @@ class EthTxServiceSpec
 
     response.transactionResponse shouldBe None
 
-  it should "answer eth_getTransactionByBlockHashAndIndex with None when there is no tx taggedAs (UnitTest, RPCTest) in requested index" in new TestSetup:
+  it should "answer eth_getTransactionByBlockHashAndIndex with None when there is no tx in requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
 
     val invalidTxIndex = blockToRequest.body.transactionList.size
@@ -103,7 +106,10 @@ class EthTxServiceSpec
     // then
     response.transactionResponse shouldBe None
 
-  it should "answer eth_getRawTransactionByBlockHashAndIndex with None when there is no tx taggedAs (UnitTest, RPCTest) in requested index" in new TestSetup:
+  it should "answer eth_getRawTransactionByBlockHashAndIndex with None when there is no tx in requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // given
     blockchainWriter.storeBlock(blockToRequest).commit()
 
@@ -139,7 +145,10 @@ class EthTxServiceSpec
     val expectedTxResponse: Option[SignedTransaction] = blockToRequest.body.transactionList.lift(txIndexToRequest)
     response.transactionResponse shouldBe expectedTxResponse
 
-  it should "handle eth_getRawTransactionByHash if the tx is not on the blockchain and not taggedAs (UnitTest, RPCTest) in the tx pool" in new TestSetup:
+  it should "handle eth_getRawTransactionByHash if the tx is not on the blockchain and not in the tx pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // given
     val request: GetTransactionByHashRequest = GetTransactionByHashRequest(txToRequestHash)
 
@@ -200,7 +209,7 @@ class EthTxServiceSpec
     blockchainWriter
       .storeBlock(block)
       .commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val response: ServiceResponse[GetGasPriceResponse] = ethTxService.getGetGasPrice(GetGasPriceRequest())
     response.unsafeRunSync() shouldEqual Right(GetGasPriceResponse(BigInt("20000000000")))
@@ -210,7 +219,7 @@ class EthTxServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val txIndex: Int = 1
     val request: GetTransactionByBlockNumberAndIndexRequest =
@@ -258,7 +267,7 @@ class EthTxServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val txIndex: Int = 1
     val request: GetTransactionByBlockNumberAndIndexRequest =
@@ -300,7 +309,10 @@ class EthTxServiceSpec
 
     response.transactionResponse shouldBe None
 
-  it should "handle get transaction by hash if the tx is not on the blockchain and not taggedAs (UnitTest, RPCTest) in the tx pool" in new TestSetup:
+  it should "handle get transaction by hash if the tx is not on the blockchain and not in the tx pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
 
     val request: GetTransactionByHashRequest = GetTransactionByHashRequest(txToRequestHash)
     val response: Future[Either[JsonRpcError, GetTransactionByHashResponse]] =
@@ -404,7 +416,7 @@ class EthTxServiceSpec
   ) in new TestSetup:
     storeCanonicalWithLookup(this, blockToRequest)
     blockchainWriter.storeReceipts(blockToRequest.header.hash, Seq(fakeReceipt, fakeReceipt)).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     // sanity: while canonical the receipt is served, so the None below is the canonical check's doing
     ethTxService
       .getTransactionReceipt(GetTransactionReceiptRequest(txToRequestHash))
@@ -460,7 +472,7 @@ class EthTxServiceSpec
         .commit()
     }
     blockchainWriter.storeReceipts(block.header.hash, cases.map(_._2)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     cases.foreach { case (tx, _, expected) =>
       val resp = ethTxService
         .getTransactionReceipt(GetTransactionReceiptRequest(tx.hash.value))
@@ -492,7 +504,7 @@ class EthTxServiceSpec
     // eth_getTransactionReceipt now requires the block to be on the canonical chain
     // (block.number <= bestBlockNumber). Promote the fixture block to best so the
     // receipt surfaces — mirrors what ChainImporter/BlockImporter do on real imports.
-    blockchainWriter.saveBestKnownBlocks(blockWithTx.header.hash, blockWithTx.header.number.value)
+    bestBlockIs(blockWithTx.header.hash, blockWithTx.header.number.value)
 
     val request: GetTransactionReceiptRequest = GetTransactionReceiptRequest(contractCreatingTransaction.hash.value)
     val response: ServiceResponse[GetTransactionReceiptResponse] = ethTxService.getTransactionReceipt(request)
@@ -549,7 +561,10 @@ class EthTxServiceSpec
 
     res.futureValue shouldBe PendingTransactionsResponse(transactions)
 
-  it should "send message to pendingTransactionsManager and return an empty GetPendingTransactionsResponse taggedAs (UnitTest, RPCTest) in case of error" in new TestSetup:
+  it should "send message to pendingTransactionsManager and return an empty GetPendingTransactionsResponse in case of error" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // With Typed ask, error injection is done by not responding (timeout) rather than sending an exception.
     // The handleError in TransactionPicker catches the AskTimeoutException and returns PendingTransactionsResponse(Nil).
     val res: PendingTransactionsResponse = ethTxService.getTransactionsFromPool.unsafeRunSync()
@@ -634,7 +649,7 @@ class EthTxServiceSpec
   class PoolNonceSetup(stateNonce: BigInt)(implicit system: ActorSystem) extends TestSetup:
     private val head: BlockHeader = Fixtures.Blocks.ValidBlock.header
     private val reader: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlockHeader: Option[BlockHeader] = Some(head)
         override def accountAt(
             @scala.annotation.unused header: BlockHeader,
@@ -711,6 +726,16 @@ class EthTxServiceSpec
     res shouldBe Left(JsonRpcError.LogicError("missing sidecar in blob transaction"))
     pendingTransactionsManager.expectNoMessage(200.millis)
 
+  it should "answer eth_sendRawTransaction of 0x with an error, not an exception (B-1155)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val res: Either[JsonRpcError, SendRawTransactionResponse] =
+      ethTxService.sendRawTransaction(SendRawTransactionRequest(ByteString.empty)).unsafeRunSync()
+
+    res shouldBe Left(JsonRpcError.InvalidRequest)
+    pendingTransactionsManager.expectNoMessage(200.millis)
+
   it should "hand a blob tx sent with its sidecar to the pool, sidecar included" taggedAs (
     UnitTest,
     RPCTest
@@ -744,7 +769,7 @@ class EthTxServiceSpec
       gasLimit = GasAmount(30_000_000)
     )
     private val readerWithFundedSender: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlockHeader: Option[BlockHeader] = Some(head)
         override def accountAt(
             @scala.annotation.unused header: BlockHeader,

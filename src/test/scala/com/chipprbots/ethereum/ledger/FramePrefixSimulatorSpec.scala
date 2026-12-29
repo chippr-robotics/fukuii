@@ -60,7 +60,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
   private val emptyWorld: InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (_: BigInt) => None,
       bogota.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

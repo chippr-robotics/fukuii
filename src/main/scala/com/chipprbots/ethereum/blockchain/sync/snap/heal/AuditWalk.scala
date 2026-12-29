@@ -86,17 +86,14 @@ final case class AuditHole(
     isCode: Boolean = false
 )
 
-/** What the walk reads. None of it writes, and a store's [[nodes]] gives one result per entry whatever the others hold.
-  */
+/** What the walk reads. None of it writes. */
 trait AuditReader:
-  def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead]
 
-  /** The entries at `requests`, a position and the hash the walk expects there, one result each. The hash store has one
-    * entry per hash and so ignores the position (this default, which is what every reader had before the position
-    * store). A position store reads the row at the position, directly and with no cache in between, and judges nothing:
-    * the walk does that, keccak first (spec 018 data-model 6.5, 9).
+  /** The entries at `requests`, a position and the hash the walk expects there, one result each whatever the others
+    * hold. The row is read at the position, directly and with no cache in between, and nothing is judged: the walk does
+    * that, keccak first (spec 018 data-model 6.5, 9).
     */
-  def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = nodes(requests.map(_._2))
+  def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead]
   def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]]
   def head(): Option[AuditHead]
 
@@ -214,8 +211,8 @@ object AuditThrottle:
   */
 object AuditWalk:
 
-  /** `multiGetOptimizedNoFill` holds the read lock for a batch, and a queued writer stalls behind it. So this is only
-    * the ceiling, and [[AuditThrottle.nextBatchSize]] picks each batch.
+  /** `multiGetOptimizedNoFill` holds the read lock for a batch, and `close()` waits for it. So this is only the
+    * ceiling, and [[AuditThrottle.nextBatchSize]] picks each batch.
     */
   val MaxBatch: Int = 256
 
@@ -423,17 +420,14 @@ object AuditWalk:
             case Some(latest) => if triesLeft > 1 then attempt(latest, triesLeft - 1) else Settled.Retry
     attempt(from, MaxResolveAttempts)
 
-  /** Decision 15's (b): does the trie at `root` still need `hole.hash` where `hole` says, and is it still bad there? */
-  def stillNeeds(hole: AuditHole, root: ByteString, read: AuditRead): Boolean =
-    if hole.isCode then
-      check(root, read(AuditPosition.AccountRoot, root)).toOption
-        .flatMap(rootNode => descendToLeaf(rootNode, AuditPosition.AccountRoot, hole.position.nibbles, read).toOption)
-        .flatMap(leaf => Account(leaf.value).toOption)
-        .exists(_.codeHash.value == hole.hash)
-    else
-      resolve(hole.position, root, read) match
-        case Resolved.Hole(hash, position, fault) => hash == hole.hash && position == hole.position && fault.isBad
-        case _                                    => false
+  /** Decision 15's (b), of code: does the account at `hole`'s position still have the code `hole.hash` under `root`? Of
+    * a node the position store judges itself, under its own lock (`PositionRepairs.deleteBadNodeAt`).
+    */
+  def stillNeedsCode(hole: AuditHole, root: ByteString, read: AuditRead): Boolean =
+    check(root, read(AuditPosition.AccountRoot, root)).toOption
+      .flatMap(rootNode => descendToLeaf(rootNode, AuditPosition.AccountRoot, hole.position.nibbles, read).toOption)
+      .flatMap(leaf => Account(leaf.value).toOption)
+      .exists(_.codeHash.value == hole.hash)
 
   // ---- one batch -----------------------------------------------------------------------------------------------------
 

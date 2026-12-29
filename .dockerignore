@@ -22,6 +22,8 @@ docs/
 target/
 project/target/
 project/project/
+# a build of the native library left by this host; the image takes native/crypto/dist only
+native/crypto/target/
 
 # Test reports
 test-output/

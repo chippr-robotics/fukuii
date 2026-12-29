@@ -45,7 +45,6 @@ import com.chipprbots.ethereum.db.storage.NodeFault
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.BlockHash
@@ -72,9 +71,9 @@ import com.chipprbots.ethereum.utils.Config.SyncConfig
   *
   * '''Threads.''' Reads run in Futures on the blocking dispatcher, one batch at a time, and their results come back as
   * messages carrying the pass's generation. Every write happens on this actor (spawned on the blocking dispatcher too,
-  * since a repair can wait on `commitLock`), so a Future that outlives a stop writes nothing (decision 9). The one
-  * exception is a repair or delete by position, which can wait for a whole head move: it runs in a Future too and its
-  * answer comes back as a message, the hole staying in flight until then.
+  * since a delete of code can wait on `StateCommitLock`), so a Future that outlives a stop writes nothing (decision 9).
+  * The one exception is a repair or delete by position, which can wait for a whole head move: it runs in a Future too
+  * and its answer comes back as a message, the hole staying in flight until then.
   */
 object BackgroundAudit:
 
@@ -118,17 +117,12 @@ object BackgroundAudit:
     case Run
     case Disabled
 
-    /** `pruning.mode = inmemory`: the trie store is the node cache, and the walk at every completion stays the repair.
-      */
-    case CannotRepair
-
     /** Nothing owed: a clean pass covered this pivot and no flag is down, or this node finished no SNAP or checkpoint.
       */
     case NotOwed
 
-  def gate(enabled: Boolean, state: StateStorage, appState: AppStateStorage): Gate =
+  def gate(enabled: Boolean, appState: AppStateStorage): Gate =
     if !enabled then Gate.Disabled
-    else if !state.canRepairNodes then Gate.CannotRepair
     else if !appState.isSnapAuditOwed() then Gate.NotOwed
     else Gate.Run
 
@@ -153,7 +147,7 @@ object BackgroundAudit:
   final case class Deps(
       appState: AppStateStorage,
       progress: SnapSyncProgressStorage,
-      state: StateStorage,
+      positions: PositionRepairs,
       code: EvmCodeStorage,
       reader: AuditReader,
       fetcher: FetcherFactory,
@@ -161,7 +155,6 @@ object BackgroundAudit:
       readEc: Option[ExecutionContext] = None,
       settings: Settings = Settings(),
       nanoTime: () => Long = () => System.nanoTime(),
-      positions: Option[PositionRepairs] = None,
       // Spec 023 S5b-1: the repairs and deletes by position, the writes this audit runs off its thread, are counted here
       // so that SyncController's pause waits for them
       writes: OffActorWrites = OffActorWrites.Unwatched
@@ -220,48 +213,40 @@ object BackgroundAudit:
   def forNode(
       blockchainReader: BlockchainReader,
       appState: AppStateStorage,
-      state: StateStorage,
+      positions: PositionRepairs,
       code: EvmCodeStorage,
       networkPeerManager: ActorRef[NetworkPeerManagerActor.Command],
       peerEventBus: ActorRef[PeerEventBusActor.Command],
       syncConfig: SyncConfig,
-      positions: Option[PositionRepairs] = None,
       writes: OffActorWrites = OffActorWrites.Unwatched
   ): Behavior[Command] =
     apply(
       Deps(
         appState,
         new SnapSyncProgressStorage(appState.dataSource),
-        state,
+        positions,
         code,
-        positions.fold[AuditReader](new StorageReader(blockchainReader, appState, state, code))(repairs =>
-          new PositionReader(
-            hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.unixTimestamp.toLong),
-            repairs,
-            code
-          )
+        new PositionReader(
+          hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.unixTimestamp.toLong),
+          positions,
+          code
         ),
         privateFetcher(networkPeerManager, peerEventBus, syncConfig),
-        positions = positions,
         writes = writes
       )
     )
 
-  /** What the walk reads on the unified layout (spec 018 C5b): the rows of CF `t` and `u` by position, read directly
-    * with no cache in front, and the anchor's block as the head. The audit's root is the anchor's, not the best
-    * block's: the best block may be ahead of the state on disk by forward layers, and only the anchor's rows are there
-    * to read. A block commit that moves the anchor under the walk makes some positions "moved", which the walk counts
-    * and resolves again from the new anchor's root, as it does for a re-peg on the hash store.
+  /** What the walk reads (spec 018 C5b): the rows of CF `t` and `u` by position, read directly with no cache in front,
+    * and the anchor's block as the head. The audit's root is the anchor's, not the best block's: the best block may be
+    * ahead of the state on disk by forward layers, and only the anchor's rows are there to read. A block commit that
+    * moves the anchor under the walk makes some positions "moved", which the walk counts and resolves again from the
+    * new anchor's root.
     */
   final class PositionReader(
       timestampOf: ByteString => Option[Long],
       positions: PositionRepairs,
       code: EvmCodeStorage
   ) extends AuditReader:
-    override def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-      throw new UnsupportedOperationException(
-        "A position store cannot find nodes by hash alone: the audit reads them by position"
-      )
     override def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
       positions.rawRowsAt(requests.map((at, hash) => (at.key, hash)))
     override def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = code.multiGetNoFill(hashes)
@@ -269,25 +254,6 @@ object BackgroundAudit:
       positions.anchor.flatMap(held =>
         timestampOf(held.hash).map(seconds => AuditHead(held.number, held.stateRoot, seconds))
       )
-
-  /** What the walk reads: the hash store on both schemes (what import reads, and Path publishes into at finalisation),
-    * a read-only view with nothing in its buffer, and the best block by its hash, as `getBestBlock` has it.
-    */
-  final class StorageReader(
-      blockchainReader: BlockchainReader,
-      appState: AppStateStorage,
-      state: StateStorage,
-      code: EvmCodeStorage
-  ) extends AuditReader:
-    private val store = state.getReadOnlyStorage
-    override def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = store.rawNodes(hashes)
-    override def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = code.multiGetNoFill(hashes)
-    override def head(): Option[AuditHead] =
-      val best = appState.getBestBlockInfo()
-      val byHash = if best.hash.nonEmpty then blockchainReader.getBlockHeaderByHash(BlockHash(best.hash)) else None
-      byHash
-        .orElse(blockchainReader.getBlockHeaderByNumber(best.number))
-        .map(h => AuditHead(h.number.value, h.stateRoot.value, h.unixTimestamp.toLong))
 
   /** Decision 2: a bad peer here is this audit's business, and its blacklist goes when it does. */
   private def privateFetcher(
@@ -357,7 +323,6 @@ object BackgroundAudit:
     private var counters: AuditCounters = AuditCounters()
     private var codeFilter: AuditCodeFilter = new AuditCodeFilter(settings.codeFilterEntries)
     private var batchLimit: Int = AuditThrottle.MinBatch
-    private var latestHead: Option[AuditHead] = None
     private var headWatch: Option[AuditHeadWatch] = None
     private var paused: Boolean = false
     private var pausedAtMillis: Long = 0L
@@ -579,7 +544,6 @@ object BackgroundAudit:
           Behaviors.same
         case Success(BatchOutcome.Paused(head, age, watch)) =>
           putBack(frames)
-          latestHead = Some(head)
           headWatch = Some(watch)
           val nowMillis = deps.nowMillis()
           if !paused then
@@ -597,7 +561,6 @@ object BackgroundAudit:
           schedule(settings.pausePoll)
           Behaviors.same
         case Success(BatchOutcome.Walked(head, step, readNanos, watch)) =>
-          latestHead = Some(head)
           headWatch = Some(watch)
           batchLimit = AuditThrottle.nextBatchSize(frames.size, readNanos)
           if paused then
@@ -772,29 +735,24 @@ object BackgroundAudit:
             case Some(bytes) if ByteString(kec256(bytes.toArray)) == hole.hash =>
               timers.cancel(FetchTimer)
               changedSincePersist = true
-              deps.positions match
-                case Some(repairs) if !hole.isCode =>
-                  // Off the actor: a repair waits for a head move under way, which can be several batches long, and a
-                  // store that has failed closed throws.
-                  writing = true
-                  val gen = generation
-                  val work =
-                    deps.writes.run(repairs.repairNodeAt(hole.position.key, hole.hash, bytes.toArray))(using readEc)
-                  ctx.pipeToSelf(work)(outcome => PositionRepaired(gen, hole, outcome))
-                  Behaviors.same
-                case _ =>
-                  afterRepair(hole, writeNow(hole, bytes))
-                  fetching = None
-                  afterFetchEnded()
+              if hole.isCode then
+                // On the actor, not in a Future: decision 1. A store that cannot write throws, and the supervisor takes it
+                // from the saved place.
+                afterRepair(hole, deps.code.repairCode(hole.hash, bytes))
+                fetching = None
+                afterFetchEnded()
+              else
+                // Off the actor: a repair waits for a head move under way, which can be several batches long, and a store
+                // that has failed closed throws. It answers as `PositionRepaired`.
+                writing = true
+                val gen = generation
+                val work =
+                  deps.writes.run(deps.positions.repairNodeAt(hole.position.key, hole.hash, bytes.toArray))(using
+                    readEc
+                  )
+                ctx.pipeToSelf(work)(outcome => PositionRepaired(gen, hole, outcome))
+                Behaviors.same
             case _ => Behaviors.same // late, for a fetch this one replaced: the timer still holds this one
-
-    /** On the actor, not in a Future: decision 1. A store that cannot write throws, and the supervisor takes it from
-      * the saved place. The write by position is the exception: it can wait for a whole head move, so it runs on the
-      * blocking dispatcher and answers as [[PositionRepaired]] ([[onPositionRepaired]]).
-      */
-    private def writeNow(hole: AuditHole, bytes: ByteString): RepairOutcome =
-      if hole.isCode then deps.code.repairCode(hole.hash, bytes)
-      else deps.state.repairNode(hole.hash, bytes.toArray, latestHead.fold(hole.rootNumber)(_.number))
 
     /** The answer of a repair by position. A store that has failed closed refuses it: that stops this audit, logged,
       * and the actor lives on. The next start resumes from the saved place. Any other failure is thrown, as a write on
@@ -826,8 +784,11 @@ object BackgroundAudit:
           log.info(s"[HEAL-AUDIT] Repaired ${hole.position.describe} (${AuditWalk.hexOf(hole.hash)})")
         case RepairOutcome.AlreadyValid =>
           log.info(s"[HEAL-AUDIT] ${hole.position.describe} was written while its fetch ran")
-        case RepairOutcome.Rejected => // the fetcher and the check above have hashed these bytes: unreachable
-          counters = counters.copy(unresolved = counters.unresolved + 1)
+        case RepairOutcome.Rejected =>
+          // `onFetchReply` hands on only bytes that hash to `hole.hash`, which is all a store rejects bytes for.
+          throw new IllegalStateException(
+            s"the repair of ${hole.position.describe} rejected bytes that hash to ${AuditWalk.hexOf(hole.hash)}"
+          )
         case RepairOutcome.NotReached =>
           // The anchor moved, or the anchor's root no longer needs this node there: not a repair of this state. The
           // position is looked at again from the current anchor.
@@ -842,21 +803,18 @@ object BackgroundAudit:
       clearBadEntry(hole.hash)
       // Whatever was missing below it comes next.
       if !hole.isCode then
-        if deps.positions.isEmpty then stack.append(AuditFrame(hole.position, Some(hole.hash)))
-        else
-          // By position, a position that was not repaired is resolved again from the anchor, up to MaxNotReached
-          // times: `AuditWalk.resolve` and `AnchorReach` could disagree for good. Not for bytes that were rejected.
-          outcome match
-            case RepairOutcome.Rejected => ()
-            case RepairOutcome.NotReached =>
-              if notReached.getOrElse(hole.position, 0) >= MaxNotReached then
-                counters = counters.copy(unresolved = counters.unresolved + 1)
-                log.error(
-                  s"[HEAL-AUDIT] ${hole.position.describe} was found not needed by the anchor's root $MaxNotReached " +
-                    "times while a repair of it was tried: it is left unresolved, and this pass is not clean"
-                )
-              else stack.append(AuditFrame(hole.position, None))
-            case _ => stack.append(AuditFrame(hole.position, Some(hole.hash)))
+        // A position that was not repaired is resolved again from the anchor, up to MaxNotReached times: `AuditWalk.resolve`
+        // and `AnchorReach` could disagree for good.
+        outcome match
+          case RepairOutcome.NotReached =>
+            if notReached.getOrElse(hole.position, 0) >= MaxNotReached then
+              counters = counters.copy(unresolved = counters.unresolved + 1)
+              log.error(
+                s"[HEAL-AUDIT] ${hole.position.describe} was found not needed by the anchor's root $MaxNotReached " +
+                  "times while a repair of it was tried: it is left unresolved, and this pass is not clean"
+              )
+            else stack.append(AuditFrame(hole.position, None))
+          case _ => stack.append(AuditFrame(hole.position, Some(hole.hash)))
 
     private def clearBadEntry(hash: ByteString): Unit =
       if badEntries.entries.contains(hash) then
@@ -865,8 +823,8 @@ object BackgroundAudit:
 
     /** Decision 15. A bad entry no peer could serve is counted, once per pass, and at the third pass it goes, if a read
       * now still finds it bad and the current root still needs it there. Both are asked inside the delete, under the
-      * commit lock, which covers block commits and not an on-demand write, so the delete reads again after the look. On
-      * the actor, as every write here is.
+      * commit lock, which neither a block commit nor an on-demand write takes, so the delete reads again after the
+      * look. On the actor, as every write here is.
       */
     private def onBadEntryUnserved(hole: AuditHole): Boolean =
       val (book, count) =
@@ -896,24 +854,20 @@ object BackgroundAudit:
 
     /** True when the delete runs off the actor (by position) and answers as [[PositionDeleted]]. */
     private def deleteBadEntry(hole: AuditHole, where: String): Boolean =
-      deps.positions match
-        case Some(repairs) if !hole.isCode =>
-          // The position store judges under its own lock, from the anchor's root: the walk's `reached` is not asked.
-          // Off the actor, as the repair is: it waits for a head move under way.
-          writing = true
-          val gen = generation
-          val work = deps.writes.run(repairs.deleteBadNodeAt(hole.position.key, hole.hash))(using readEc)
-          ctx.pipeToSelf(work)(outcome => PositionDeleted(gen, hole, where, outcome))
-          true
-        case _ =>
-          val reader = deps.reader
-          val read: AuditWalk.AuditRead = (at, hash) => reader.nodesAt(Seq((at, hash))).head
-          val reached = () => reader.head().exists(head => AuditWalk.stillNeeds(hole, head.stateRoot, read))
-          val outcome =
-            if hole.isCode then deps.code.deleteBadCode(hole.hash, reached)
-            else deps.state.deleteBadNode(hole.hash, reached)
-          afterDelete(hole, where, outcome)
-          false
+      if hole.isCode then
+        val reader = deps.reader
+        val read: AuditWalk.AuditRead = (at, hash) => reader.nodesAt(Seq((at, hash))).head
+        val reached = () => reader.head().exists(head => AuditWalk.stillNeedsCode(hole, head.stateRoot, read))
+        afterDelete(hole, where, deps.code.deleteBadCode(hole.hash, reached))
+        false
+      else
+        // The position store judges under its own lock, from the anchor's root: the walk's `reached` is not asked.
+        // Off the actor, as the repair is: it waits for a head move under way.
+        writing = true
+        val gen = generation
+        val work = deps.writes.run(deps.positions.deleteBadNodeAt(hole.position.key, hole.hash))(using readEc)
+        ctx.pipeToSelf(work)(outcome => PositionDeleted(gen, hole, where, outcome))
+        true
 
     private def onPositionDeleted(hole: AuditHole, where: String, outcome: Try[BadEntryDelete]): Behavior[Command] =
       writing = false

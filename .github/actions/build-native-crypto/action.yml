@@ -1,0 +1,20 @@
+name: Build native-crypto
+description: >-
+  Builds fukuii's native library (native/crypto) for the runner, where sbt puts it into the crypto jar, and makes the
+  tests fail instead of skip when it does not load (B-1069).
+inputs:
+  test:
+    description: Whether to run the library's own tests too (about a minute)
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Build native/crypto
+      shell: bash
+      working-directory: native/crypto
+      env:
+        RUN_TESTS: ${{ inputs.test }}
+      run: |
+        cargo build --release --locked
+        if [ "$RUN_TESTS" = true ]; then cargo fmt --check && cargo test --release --locked; fi
+        echo "FUKUII_NATIVE_CRYPTO_REQUIRED=1" >> "$GITHUB_ENV"

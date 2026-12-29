@@ -316,6 +316,10 @@ rp5-memory-tables.md §3.)*
 - `ProgramState.equals` (case-class equality) compares the stack's content at call time. Only tests use it.
 - **S4** applies the same rule to `memory: Memory = Memory.empty`: it is the frame's live buffer, shared by every
   `copy`. `withMemory` stays, for tests; its 16 uses in `OpCode.scala` go.
+- **Spec 039 S1** makes `pc` and `gas` live as well, with one difference: a `copy` does not share them, it snapshots
+  them. An instruction that only changes the stack advances both on the state it runs on and returns that state
+  (`advanceInPlace`, `jumpInPlace`, which replace `stepAndSpendGas` and `jumpAndSpendGas`); `step`, `goto` and
+  `spendGas` still return a copy. The rules are in `specs/039-evm-frame-hot-path/contracts/live-pc-gas.md`.
 
 ## 8. `Memory`: the per-frame mutable buffer (`vm/Memory.scala`, slice S4; research R-11)
 

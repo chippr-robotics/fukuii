@@ -70,7 +70,7 @@ class HandoffCrashItSpec extends AnyFlatSpec with Matchers:
         appState.getStateOrigin() shouldBe Some(pivot)
         appState.isSnapSyncDone() shouldBe true
         appState.getBestBlockInfo() shouldBe BlockInfo(pivot.hash, pivot.number)
-        appState.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+        appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
         // the rows are there with the anchor: every sampled leaf is found from the root, and a view of the state reads
         val sampled = PathHandoffSample.run(paths, pivot.stateRoot, random = new scala.util.Random(1))
         sampled.sampledAccountLeaves should be > 0

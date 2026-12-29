@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.InstanceConfig
 import com.chipprbots.ethereum.utils.StateLayoutConfig
 
 /** Spec 018 Track C, T044 and T047: the read side of the unified layout, as the node holds it. It serves the state of
@@ -116,16 +117,17 @@ class PathStateStorageSpec extends AnyFlatSpec with Matchers:
   private trait Archive extends Storages.PruningModeComponent:
     override val pruningMode: PruningMode = ArchivePruning
 
-  private class GuardOff extends EphemDataSourceComponent with Archive with Storages.DefaultStorages
+  private class GuardOff extends EphemDataSourceComponent with Archive with Storages.DefaultStorages:
+    override protected def statePathLive: Boolean = false
 
   private class GuardOn extends EphemDataSourceComponent with Archive with Storages.DefaultStorages:
     override protected def statePathLive: Boolean = true
 
-  "The in-development guard" should "ship off, in the node's configuration" taggedAs UnitTest in {
+  "The in-development guard" should "be shipped no more, and unset it is on" taggedAs UnitTest in {
     val config = ConfigFactory.load()
-    config.hasPath("fukuii.state.path-live") shouldBe true
-    config.getBoolean("fukuii.state.path-live") shouldBe false
-    StateLayoutConfig.pathLive shouldBe false
+    config.hasPath("fukuii.state.path-live") shouldBe false
+    StateLayoutConfig.pathLive shouldBe true
+    new InstanceConfig(config.getConfig("fukuii")).statePathLive shouldBe true
   }
 
   it should "leave the node without a path state storage when off, and build one when on" taggedAs UnitTest in {

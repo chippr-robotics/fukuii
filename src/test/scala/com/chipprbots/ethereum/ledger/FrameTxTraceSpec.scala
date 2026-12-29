@@ -62,7 +62,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
   private def world: InMemoryWorldStateProxy =
     val base = InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (number: BigInt) => setup.blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       bogota.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -714,14 +714,14 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
           .fold(e => fail(s"invalid: $e"), identity)
         def tracedRun = traced(t, new CallTracer(withLog = true))
         val (a, b) = (untraced, tracedRun)
-        b.result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        b.result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
         b.frames shouldBe a.frames
         b.result.gasUsed shouldBe a.result.gasUsed
         b.result.executionGasUsed shouldBe a.result.executionGasUsed
         b.result.stateGasUsed shouldBe a.result.stateGasUsed
         b.payer shouldBe a.payer
         // the opcode logger observes just as little
-        traced(t, new StructLogTracer()).result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        traced(t, new StructLogTracer()).result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
       }
   }
 
@@ -744,7 +744,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       amsterdamHeader(50, 500).copy(parentHash = parent.hash),
       BlockBody(Seq(invalid, legacy), Nil)
     )
-    setup.blockchainWriter.save(Block(parent, BlockBody.empty), Nil, ChainWeight.totalDifficultyOnly(1), true)
+    setup.holdState(Block(parent, BlockBody.empty), ChainWeight.totalDifficultyOnly(1))
     setup.blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(2), true)
 
     val ledger = ledgerOver(bogota)

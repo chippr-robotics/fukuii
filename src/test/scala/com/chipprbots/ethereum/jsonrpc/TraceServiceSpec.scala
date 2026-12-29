@@ -167,7 +167,7 @@ class TraceServiceSpec
       storagesInstance.storages.blockHeadersStorage
         .put(emptyBlock.header.parentHash.value, emptyBlock.header.copy(number = emptyBlock.header.number - 1))
         .commit()
-      blockchainWriter.saveBestKnownBlocks(emptyBlock.header.hash, emptyBlock.header.number.value)
+      bestBlockIs(emptyBlock.header.hash, emptyBlock.header.number.value)
 
       val result: Either[JsonRpcError, TraceReplayBlockTransactionsResponse] = service
         .replayBlockTransactions(

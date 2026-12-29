@@ -56,10 +56,10 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     "mordor" -> true,
     "test" -> true,
     "gorgoroth" -> false,
-    "eth" -> false,
-    "sepolia" -> false,
-    "hoodi" -> false,
-    "plataberget" -> false,
+    "eth" -> true,
+    "sepolia" -> true,
+    "hoodi" -> true,
+    "plataberget" -> true,
     "hive" -> false
   )
 
@@ -246,7 +246,7 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     val sepolia = instance("sepolia")
     val mordor = instance("mordor")
     com.chipprbots.ethereum.consensus.mining.MiningConfig(sepolia.config).protocol shouldBe Protocol.EngineApi
-    sepolia.config.getBoolean(DeploymentDerivation.SnapSyncKey) shouldBe false
+    sepolia.config.getBoolean(DeploymentDerivation.SnapSyncKey) shouldBe true
     com.chipprbots.ethereum.consensus.mining.MiningConfig(mordor.config).protocol shouldBe Protocol.PoW
     mordor.config.getBoolean(DeploymentDerivation.SnapSyncKey) shouldBe true
   }

@@ -23,9 +23,10 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *
   *   - F03 (C12): SSTORE below Phoenix (the Frontier rule), at Phoenix (EIP-2200) and at Magneto (EIP-2929, cold and
   *     warm), with keys and values that touch the sign bit: gas, refund and the storage root, as a golden table.
-  *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
-  *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
-  *     `subGasCapDivisor` is `None`).
+  *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL charge the raw request (`gasCap` returns it when
+  *     `subGasCapDivisor` is `None`). A request of 2^64 + 5 or 2^256 - 1 is out of gas with the stack unchanged, with
+  *     100,000 gas and with 2^63 - 1, all a frame can hold since spec 039 S2 (a request truncated to 64 bits would be
+  *     affordable); requests of 2^62 + 5 and 2^63 - 41 are paid exactly, and are out of gas one unit short.
   *   - F05 (C15): Wasp's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the Wasp
   *     Meta draft (ECIPs PR #592) defers them (B-924).
   *
@@ -37,7 +38,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *
   * RP-3 added F10 (forge C12): SLOAD then SLOAD, and SLOAD then SSTORE, at Magneto, cold then warm.
   *
-  * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4.
+  * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4. Spec 039 S2 rewrote F04's rows:
+  * they had run a frame holding more than 2^64 gas, which no block could give one.
   */
 // scalastyle:off magic.number
 class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
@@ -167,22 +169,35 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
       era.evmConfig.subGasCapDivisor shouldBe None
       val eoa = UInt256(Eoa.bytes)
       val GCall = BigInt(40) // Frontier/Homestead G_call; the target exists and no value moves, so nothing else
+      def stackFor(op: OpCode, request: UInt256): Stack =
+        if op == DELEGATECALL then operands(request, eoa, Zero, Zero, Zero, Zero)
+        else operands(request, eoa, Zero, Zero, Zero, Zero, Zero)
+      // A request no frame can pay: a frame's gas is a signed 64-bit integer (spec 039 S2), at most 2^63 - 1, as a
+      // block's gas limit is. The request is still priced in full, so it is out of gas even with all of that; a
+      // request read as 64 bits (2^64 + 5 as 5) would be affordable. Before S2 these rows ran a frame holding the
+      // whole request, which no block could give it.
       for
         op <- ops
         request <- Seq(u(pow2(64) + 5), Max)
+        gas <- Seq(BigInt(100_000), BigInt(Long.MaxValue))
       do
-        def stack: Stack =
-          if op == DELEGATECALL then operands(request, eoa, Zero, Zero, Zero, Zero)
-          else operands(request, eoa, Zero, Zero, Zero, Zero, Zero)
+        val stack = stackFor(op, request)
         val pre = words(stack)
-        val charged = request.toBigInt + GCall
-        withClue(s"$op, request ${request.toHexString}, 10^5 gas: ") {
-          val out = op.execute(state(era.evmConfig, era.header, stack, gas = 100_000))
+        withClue(s"$op, request ${request.toHexString}, $gas gas: ") {
+          val out = op.execute(state(era.evmConfig, era.header, stack, gas = gas))
           out.error shouldBe Some(OutOfGas)
           out.gas shouldBe 0
           words(out.stack) shouldBe pre
           out.memory.size shouldBe 0
         }
+      // The largest requests a frame can pay, to the gas: 2^62 + 5, and 2^63 - 1 less the call's own 40.
+      for
+        op <- ops
+        request <- Seq(u(pow2(62) + 5), u(BigInt(Long.MaxValue) - GCall))
+      do
+        def stack: Stack = stackFor(op, request)
+        val pre = words(stack)
+        val charged = request.toBigInt + GCall
         withClue(s"$op, request ${request.toHexString}, one gas short of the full request: ") {
           val out = op.execute(state(era.evmConfig, era.header, stack, gas = charged - 1))
           out.error shouldBe Some(OutOfGas)

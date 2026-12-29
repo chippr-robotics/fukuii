@@ -109,7 +109,10 @@ object McpStratum:
       "each miner also needs write = true in fukuii.mining.stratum.managed-miners."
 
 /** A tool's refusal or failure: `tools/call` answers it with `isError: true` and this message. */
-final class McpToolError(message: String) extends Exception(message)
+class McpToolError(message: String) extends Exception(message)
+
+/** The caller's argument is at fault, not the node. */
+final class McpArgumentError(message: String) extends McpToolError(message)
 
 /** The stratum tools (B-896). The reads answer what the `pool` RPC answers, through [[PoolService]] and its encoders,
   * and what the TUI's Miners panel shows, through [[StratumReader.minerRow]]. The writes call the functions the TUI's
@@ -304,30 +307,30 @@ object McpStratumTools:
 
   val names: Set[String] = definitions.map(_.name).toSet
 
-  /** Each tool's arguments, from its input schema: any other is refused, never ignored. */
-  private val accepted: Map[String, Set[String]] =
-    definitions.map { d =>
-      d.name -> d.inputSchema.fold(Set.empty[String])(sch =>
-        (sch \ "properties") match
-          case JObject(fields) => fields.map(_._1).toSet
-          case _               => Set.empty[String]
-      )
-    }.toMap
+  /** Each tool's arguments, from its input schema. */
+  private val accepted: Map[String, Set[String]] = definitions.map(d => d.name -> d.argumentNames).toMap
 
   /** Why `args` are not what tool `name` takes: Left, the refusal. */
   private def checked(name: String, args: Option[JValue]): Either[String, Option[JValue]] =
+    checkArguments(name, accepted.getOrElse(name, Set.empty), args)
+
+  /** `args` for a tool that takes `accepted`: any other argument is refused, never ignored, as an answer that ignored
+    * it would be to another question.
+    */
+  private[mcp] def checkArguments(
+      name: String,
+      accepted: Set[String],
+      args: Option[JValue]
+  ): Either[String, Option[JValue]] =
     args match
       case None | Some(JNothing) | Some(JNull) => Right(None)
       case Some(o: JObject) =>
-        val unknown = o.obj.map(_._1).filterNot(accepted.getOrElse(name, Set.empty).contains)
+        val unknown = o.obj.map(_._1).filterNot(accepted.contains)
         Either.cond(
           unknown.isEmpty,
           Some(o),
           s"$name takes no argument ${unknown.map(clean(_, 64)).mkString(", ")}: it takes " +
-            s"${
-                if accepted.getOrElse(name, Set.empty).isEmpty then "none"
-                else accepted(name).toSeq.sorted.mkString(", ")
-              }"
+            (if accepted.isEmpty then "none" else accepted.toSeq.sorted.mkString(", "))
         )
       case Some(_) => Left(s"$name: arguments must be an object")
 
@@ -616,4 +619,4 @@ object McpStratumTools:
             case Left(why) =>
               log.warn("MCP miner write: tool={} miner={} outcome=refused: {}", tool, miner, why)
               IO.raiseError(new McpToolError(why))
-        }
+        }.uncancelable // a caller that is gone, or a batch out of time, must not lose the log line of a write that ran

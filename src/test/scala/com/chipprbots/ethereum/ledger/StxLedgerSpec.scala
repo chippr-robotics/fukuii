@@ -11,10 +11,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
+import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 import com.chipprbots.ethereum.vm.CallTracer
@@ -463,12 +464,10 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     val header: BlockHeader =
       preparedBlock.block.header.copy(number = BlockNumber(1), stateRoot = TrieRoot(preparedBlock.stateRootHash))
 
-    /** All operations in `ledger.prepareBlock` are performed on ReadOnlyWorldStateProxy so there are no updates in
-      * underlying storages, but StateRootHash returned by it `expect` this updates to be in storages. It leads to
-      * MPTexception.RootNotFound
+    /** `prepareBlock` keeps what it executes in its world: the node holds no state for the block it prepared, and says
+      * so when asked for it. In a scope of reads, as every RPC asks: outside one any block but the head is refused.
       */
-
-    assertThrows[MPTException](stxLedger.simulateTransaction(stxFromAddress, header, stxLedger.worldAt(header)))
+    intercept[StateUnavailable](StateRead.scoped(stxLedger.worldAt(header))).askAgain shouldBe false
 
     /** Solution is to return this ReadOnlyWorldStateProxy from `ledger.prepareBlock` along side with preparedBlock and
       * perform simulateTransaction on this world.
@@ -504,6 +503,51 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
 
     stxLedger.binarySearchGasEstimation(stx, genesisHeader, stxLedger.worldAt(genesisHeader)) should be > BigInt(0)
     codeStore.get(runtimeHash) shouldBe None
+
+  // B-1054: a contract that calls itself until the EVM refuses the call at depth 1,025 overflowed the 1 MiB stack of the
+  // thread that imported ETC mainnet block 1,431,916. The EVM now runs on its own threads, whatever thread asks.
+  it should "run a call 1,025 frames deep for eth_call and for block import, from a caller with a 256 KiB stack" taggedAs (
+    UnitTest,
+    StateTest
+  ) in new HiveGraphQLScenarioSetup:
+    // Frontier: PUSH1 0, SLOAD, PUSH1 1, ADD, PUSH1 0, SSTORE (a count of the frames that ran), then PUSH1 0 x5,
+    // ADDRESS, PUSH1 0x40, GAS, SUB, CALL, STOP: it calls itself with all its gas but 64. The count, read from the world
+    // the execution leaves, is 1,025 when frames at call depths 0 to 1,024 ran. (A tracer is not used: on these paths
+    // it sees the top-level frame only.)
+    val deepAddress: Address = Address(0xdee9)
+    val deepCode: ByteString = ByteString(Hex.decode("600054600101600055" + "600060006000600060003060405a03f100"))
+    val world: InMemoryWorldStateProxy =
+      worldWithAccount.saveAccount(deepAddress, Account.empty()).saveCode(deepAddress, deepCode)
+    // 1,025 nonzero-to-nonzero SSTOREs at 5,000 gas each do not fit the block's 1,000,000; the execution checks no limit
+    val tx: LegacyTransaction =
+      LegacyTransaction(0, GasPrice.Zero, GasAmount(10_000_000L), deepAddress, 0, ByteString.empty)
+    val stx: SignedTransaction = SignedTransaction(tx, noSignature)
+    val stxWithSender: SignedTransactionWithSender = SignedTransactionWithSender(stx, fromAddress)
+    val ledger: StxLedger = stxLedger
+    val preparator: BlockPreparator = mining.blockPreparator
+
+    /** `body` on a new thread with a 256 KiB stack. */
+    def onSmallStack[A](body: => A): A =
+      val outcome = new java.util.concurrent.atomic.AtomicReference[Either[Throwable, A]](
+        Left(new IllegalStateException("did not run"))
+      )
+      val work: Runnable = () =>
+        try outcome.set(Right(body))
+        catch case e: Throwable => outcome.set(Left(e))
+      val thread = new Thread(null, work, "small-stack-caller", 256L * 1024)
+      thread.start()
+      thread.join()
+      outcome.get.fold(e => throw e, identity)
+
+    def frames(result: TxResult): BigInt = result.worldState.getStorage(deepAddress).load(0)
+
+    val called: TxResult = onSmallStack(ledger.simulateTransaction(stxWithSender, block32Header, world))
+    val imported: TxResult = onSmallStack(preparator.executeTransaction(stx, fromAddress, block32Header, world))
+    called.vmError shouldBe None
+    imported.vmError shouldBe None
+    frames(called) shouldBe BigInt(com.chipprbots.ethereum.vm.EvmConfig.MaxCallDepth + 1)
+    frames(imported) shouldBe frames(called)
+    imported.gasUsed shouldBe called.gasUsed
 
   // migrated from old LedgerSpec
   "binaryChop" should "properly find minimal required gas limit to execute transaction" in new BinarySimulationChopSetup:
@@ -560,7 +604,7 @@ trait ScenarioSetup extends EphemBlockchainTestSetup:
   val emptyWorld: InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -625,11 +669,16 @@ trait ScenarioSetup extends EphemBlockchainTestSetup:
   val genesisWeight: ChainWeight = ChainWeight.zero.increase(genesisHeader)
   val lastBlockGasLimit: GasAmount = genesisBlock.header.gasLimit
 
-  blockchainWriter
-    .storeBlock(genesisBlock)
-    .and(blockchainWriter.storeReceipts(BlockHash(genesisHash), Nil))
-    .and(blockchainWriter.storeChainWeight(BlockHash(genesisHash), genesisWeight))
-    .commit()
+  /** The block whose state the node holds. A state is asked for by its block, so it is the block the calls run on. */
+  def heldBlock: Block = genesisBlock
+
+  if heldBlock != genesisBlock then
+    blockchainWriter
+      .storeBlock(genesisBlock)
+      .and(blockchainWriter.storeReceipts(BlockHash(genesisHash), Nil))
+      .and(blockchainWriter.storeChainWeight(BlockHash(genesisHash), genesisWeight))
+      .commit()
+  holdState(heldBlock, genesisWeight)
 
 /** Reproduces the fork state of hive's OWN `ethereum/graphql` simulator fixture chain — NOT the shared `execution-apis`
   * chain that `rpc-compat` uses (that was the initial, WRONG assumption investigating this defect; see the
@@ -662,8 +711,9 @@ trait HiveGraphQLScenarioSetup extends ScenarioSetup:
     * the fixture's own block-32 timestamp (irrelevant to gas cost here since no timestamp-gated fork exists this early
     * anyway, but kept faithful to the source chain for anyone re-deriving other numbers from this fixture later).
     */
-  val block32Header: BlockHeader = genesisHeader.copy(
+  lazy val block32Header: BlockHeader = genesisHeader.copy(
     number = BlockNumber(32),
     unixTimestamp = Timestamp(1444660029L),
     extraFields = BlockHeader.HeaderExtraFields.HefEmpty
   )
+  override def heldBlock: Block = genesisBlock.copy(header = block32Header)

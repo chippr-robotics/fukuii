@@ -133,6 +133,9 @@ object EthMiningService:
   * @param fence
   *   the node's fence (spec 023 S5b-2): while it is up no work is given, and a solution or a start of the miner is
   *   refused with -32021
+  * @param held
+  *   whether the node waits for its operator on a chain that is not the one to follow (an archive, B-1149): work
+  *   submitted meanwhile is answered false. No work is given either, by `syncing`
   */
 class EthMiningService(
     blockchainReader: BlockchainReader,
@@ -145,7 +148,8 @@ class EthMiningService(
     syncing: SyncingProbe = SyncingProbe.Never,
     nanoTime: () => Long = () => System.nanoTime(),
     onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L), // duration tracked at coordinator level
-    fence: FenceState = FenceState.Never
+    fence: FenceState = FenceState.Never,
+    held: () => Boolean = () => false
 ) extends Logger:
   import configBuilder.*
   import EthMiningService.*
@@ -264,71 +268,80 @@ class EthMiningService(
   private def workSubmitted(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] =
     mining.ifEthash[ServiceResponse[SubmitWorkResponse]] { ethash =>
       reportActive()
-      IO {
-        ethash.blockGenerator.getPrepared(req.powHeaderHash) match
-          case Some(pendingBlock) if pendingBlock.block.header.beneficiary == EthMiningService.ZeroCoinbase =>
-            // a pending block built while no etherbase was set pays the zero address; it is never handed out as work,
-            // and core-geth's works map holds only blocks its miner sealed for an etherbase (forge review of B-652).
-            // The node's generator keeps no work for one (B-678): this refusal is for a generator that does
-            log.warn(
-              "Work submitted for block {} with no etherbase (sealhash {}): refused",
-              pendingBlock.block.header.number,
-              ByteStringUtils.hash2string(req.powHeaderHash)
-            )
-            Right(SubmitWorkResponse(false))
-          case Some(pendingBlock) =>
-            import pendingBlock.*
-            val sealedHeader = block.header.copy(nonce = req.nonce, mixHash = BlockHash(req.mixHash))
-            // core-geth reference: consensus/ethash/sealer.go remoteSealer.submitWork, in its order: the seal is
-            // verified first, and a submit that fails it answers false (spec 031 Phase 0, D-1). The protocol's own
-            // header check: on PoW the Ethash seal; the mocked and restricted variants keep their own rules.
-            ethash.validators.blockHeaderValidator.validateHeaderOnly(sealedHeader)(using blockchainConfig) match
-              case Left(error) =>
-                log.warn(
-                  "Invalid proof-of-work submitted for block {} (sealhash {}): {}",
-                  sealedHeader.number,
-                  ByteStringUtils.hash2string(req.powHeaderHash),
-                  error
-                )
-                Right(SubmitWorkResponse(false))
-              case Right(_) =>
-                // then the age: core-geth takes the solution while `number + staleThreshold > currentBlock.number`,
-                // where currentBlock is the latest work, a block on the head (head + 1). The former `best - number >
-                // threshold` took work two blocks older than core-geth does (forge, Phase 0 review).
-                val currentWorkNumber = blockchainReader.getBestBlockNumber + 1
-                val staleThreshold = ethash.config.generic.staleThreshold
-                if sealedHeader.number.value + staleThreshold <= currentWorkNumber then
+      // B-1149: an archive that waits for its operator is on a chain that is not the one to follow, and imports no block
+      // sealed on it: false, as for any work that is not taken, and nothing is counted. It gives no work either
+      if held() then
+        log.warn(
+          "Work submitted (sealhash {}) and not taken: this archive waits for its operator, see [STATE-HOLD]",
+          ByteStringUtils.hash2string(req.powHeaderHash)
+        )
+        IO.pure(Right(SubmitWorkResponse(false)))
+      else
+        IO {
+          ethash.blockGenerator.getPrepared(req.powHeaderHash) match
+            case Some(pendingBlock) if pendingBlock.block.header.beneficiary == EthMiningService.ZeroCoinbase =>
+              // a pending block built while no etherbase was set pays the zero address; it is never handed out as work,
+              // and core-geth's works map holds only blocks its miner sealed for an etherbase (forge review of B-652).
+              // The node's generator keeps no work for one (B-678): this refusal is for a generator that does
+              log.warn(
+                "Work submitted for block {} with no etherbase (sealhash {}): refused",
+                pendingBlock.block.header.number,
+                ByteStringUtils.hash2string(req.powHeaderHash)
+              )
+              Right(SubmitWorkResponse(false))
+            case Some(pendingBlock) =>
+              import pendingBlock.*
+              val sealedHeader = block.header.copy(nonce = req.nonce, mixHash = BlockHash(req.mixHash))
+              // core-geth reference: consensus/ethash/sealer.go remoteSealer.submitWork, in its order: the seal is
+              // verified first, and a submit that fails it answers false (spec 031 Phase 0, D-1). The protocol's own
+              // header check: on PoW the Ethash seal; the mocked and restricted variants keep their own rules.
+              ethash.validators.blockHeaderValidator.validateHeaderOnly(sealedHeader)(using blockchainConfig) match
+                case Left(error) =>
                   log.warn(
-                    "Work submitted is too old: block {}, current work {}, threshold {}",
+                    "Invalid proof-of-work submitted for block {} (sealhash {}): {}",
                     sealedHeader.number,
-                    currentWorkNumber,
-                    staleThreshold
+                    ByteStringUtils.hash2string(req.powHeaderHash),
+                    error
                   )
-                  PoWMiningMetrics.recordStaleShare()
                   Right(SubmitWorkResponse(false))
-                else
-                  // a solution sent again is answered true, as core-geth answers it (the works map still holds the
-                  // block), and is neither imported nor counted again (B-639): the import is told once for a sealed
-                  // block, the block mined once for a sealhash
-                  val number = sealedHeader.number.value
-                  forgetStaleSolutions(currentWorkNumber, staleThreshold)
-                  val first = takenSolutions.putIfAbsent(sealedHeader.hash.value, number).isEmpty &&
-                    blockchainReader.getBlockHeaderByHash(sealedHeader.hash).isEmpty
-                  if first then
-                    syncingController ! SyncController.WrappedSyncProtocol(
-                      SyncProtocol.MinedBlock(block.copy(header = sealedHeader))
-                    )
-                  else
-                    log.debug(
-                      "Work submitted again for block {} (sealhash {}): taken once",
+                case Right(_) =>
+                  // then the age: core-geth takes the solution while `number + staleThreshold > currentBlock.number`,
+                  // where currentBlock is the latest work, a block on the head (head + 1). The former `best - number >
+                  // threshold` took work two blocks older than core-geth does (forge, Phase 0 review).
+                  val currentWorkNumber = blockchainReader.getBestBlockNumber + 1
+                  val staleThreshold = ethash.config.generic.staleThreshold
+                  if sealedHeader.number.value + staleThreshold <= currentWorkNumber then
+                    log.warn(
+                      "Work submitted is too old: block {}, current work {}, threshold {}",
                       sealedHeader.number,
-                      ByteStringUtils.hash2string(req.powHeaderHash)
+                      currentWorkNumber,
+                      staleThreshold
                     )
-                  if countedWork.putIfAbsent(req.powHeaderHash, number).isEmpty then onBlockMined()
-                  Right(SubmitWorkResponse(true))
-          case _ =>
-            Right(SubmitWorkResponse(false))
-      }
+                    PoWMiningMetrics.recordStaleShare()
+                    Right(SubmitWorkResponse(false))
+                  else
+                    // a solution sent again is answered true, as core-geth answers it (the works map still holds the
+                    // block), and is neither imported nor counted again (B-639): the import is told once for a sealed
+                    // block, the block mined once for a sealhash
+                    val number = sealedHeader.number.value
+                    forgetStaleSolutions(currentWorkNumber, staleThreshold)
+                    val first = takenSolutions.putIfAbsent(sealedHeader.hash.value, number).isEmpty &&
+                      blockchainReader.getBlockHeaderByHash(sealedHeader.hash).isEmpty
+                    if first then
+                      syncingController ! SyncController.WrappedSyncProtocol(
+                        SyncProtocol.MinedBlock(block.copy(header = sealedHeader))
+                      )
+                    else
+                      log.debug(
+                        "Work submitted again for block {} (sealhash {}): taken once",
+                        sealedHeader.number,
+                        ByteStringUtils.hash2string(req.powHeaderHash)
+                      )
+                    if countedWork.putIfAbsent(req.powHeaderHash, number).isEmpty then onBlockMined()
+                    Right(SubmitWorkResponse(true))
+            case _ =>
+              Right(SubmitWorkResponse(false))
+        }
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   // the solutions of work that can no longer be taken are let go: core-geth prunes its works the same way

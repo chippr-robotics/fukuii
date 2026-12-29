@@ -33,6 +33,20 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     *   result of the execution
     */
   def run(context: ProgramContext[W, S]): ProgramResult[W, S] =
+    // On a thread whose stack holds the deepest execution the EVM allows (B-1054): every nested frame is a nested JVM
+    // call, and a caller's own stack may not hold 1,025 of them.
+    //
+    // Nothing the execution runs may take a lock of the chain: CanonicalHeadLock, ChainInsertLock, BlockImportGate,
+    // ImportLock or a StateLock. Its caller may hold any of them while it waits here (the Engine API's newPayload holds
+    // ChainInsertLock and executes each transaction through here), and the execution runs on another thread, for which
+    // a reentrant lock its caller holds is someone else's: it would wait for its own caller, forever.
+    // EvmThreadsSpec runs a deep execution with the head's lock and the insert lock held to pin this.
+    // `exec`, `call`, `create` and `runTopLevel` are `private[vm]`, and the only override of this is a test mock
+    // (`Mocks.MockVM`), so every execution of main code starts here.
+    EvmThreads.run(runTopLevel(context))
+
+  /** [[run]] on the calling thread, whatever its stack: for a test that measures what a stack must hold. */
+  private[vm] def runTopLevel(context: ProgramContext[W, S]): ProgramResult[W, S] =
     {
       import context.*
       import org.bouncycastle.util.encoders.Hex
@@ -365,46 +379,81 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           )
     (result, newAddress)
 
+  /** Whether nothing watches this frame's steps: no tracer on the VM or in the frame's environment, the interpreter's
+    * TRACE log off, and no `DebugTrace` for the frame's block (at any depth, which is wider than the depth-0 line it
+    * prints). None of these can change execution, so the two loops of `exec` reach the same state (B-1167;
+    * `ExecPathEquivalenceSpec`). The tracers and the block are fixed for a frame; the log level can be changed while a
+    * node runs (`admin_changeLogLevel`): a frame already in the unwatched loop finishes there, and a watched one asks
+    * again at each step.
+    */
+  private def unwatched(state: ProgramState[W, S]): Boolean =
+    tracer.isEmpty && state.env.tracer.isEmpty && !log.underlying.isTraceEnabled &&
+      !DebugTrace.enabledForBlock(state.env.blockHeader.number.value)
+
+  /** Run a frame's code from `state` until it halts. An unwatched frame (see `unwatched`) runs in a loop that does
+    * nothing per step but fetch, look up and execute; a watched one runs the loop below it, which tells the tracers and
+    * the logs of every step. Both are in this one method, so neither adds a JVM frame to an EVM call
+    * (`EvmStackSizeSpec`).
+    */
   @tailrec
   final private[vm] def exec(state: ProgramState[W, S]): ProgramState[W, S] =
-    val byte = state.program.getByte(state.pc)
-    state.config.opCodeFor(byte) match
-      case Some(opCode) =>
-        tracer.foreach(_.onStepStart(opCode, state))
-        state.env.tracer.foreach(_.onStepStart(opCode, state))
-        // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
-        // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
-        // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
-        val traced = tracer.isDefined || state.env.tracer.isDefined
-        val before = if traced then state.withStack(state.stack.snapshot()) else state
-        val newState = opCode.execute(state)
-        // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
-        // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
-        // either way observe the step.
-        tracer.foreach(_.onStep(opCode, before, newState))
-        state.env.tracer.foreach(_.onStep(opCode, before, newState))
-        import newState.*
-        log.trace(
-          "op={} pc={} depth={} gasUsed={} gas={} stack={}",
-          opCode,
-          pc,
-          env.callDepth,
-          state.gas - gas,
-          gas,
-          stack
-        )
-        // Opcode-level tracing for targeted debugging
-        if DebugTrace.enabledForBlock(state.env.blockHeader.number.value) && state.env.callDepth == 0 then
-          log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", state.pc, opCode, state.gas, gas, env.callDepth)
-        if newState.halted then newState
-        else exec(newState)
+    if unwatched(state) then
+      var current = state
+      var halted = false
+      while !halted do
+        val byte = current.program.getByte(current.pc)
+        current.config.opCodeFor(byte) match
+          case Some(opCode) =>
+            current = opCode.execute(current)
+            halted = current.halted
+          case None =>
+            current = current.withError(InvalidOpCode(byte)).halt
+            halted = true
+      current
+    else
+      val byte = state.program.getByte(state.pc)
+      state.config.opCodeFor(byte) match
+        case Some(opCode) =>
+          tracer.foreach(_.onStepStart(opCode, state))
+          state.env.tracer.foreach(_.onStepStart(opCode, state))
+          // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
+          // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
+          // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
+          val traced = tracer.isDefined || state.env.tracer.isDefined
+          val before = if traced then state.withStack(state.stack.snapshot()) else state
+          // Spec 039 S1 (contracts/live-pc-gas.md §4): many instructions advance `pc` and
+          // `gas` on `state` itself and returns it, so the two log lines below take both from here. `before`, when
+          // traced, is a copy and keeps its own.
+          val pcBefore = state.pc
+          val gasBefore = state.gas
+          val newState = opCode.execute(state)
+          // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
+          // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
+          // either way observe the step.
+          tracer.foreach(_.onStep(opCode, before, newState))
+          state.env.tracer.foreach(_.onStep(opCode, before, newState))
+          import newState.*
+          log.trace(
+            "op={} pc={} depth={} gasUsed={} gas={} stack={}",
+            opCode,
+            pc,
+            env.callDepth,
+            gasBefore - gas,
+            gas,
+            stack
+          )
+          // Opcode-level tracing for targeted debugging
+          if DebugTrace.enabledForBlock(state.env.blockHeader.number.value) && state.env.callDepth == 0 then
+            log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", pcBefore, opCode, gasBefore, gas, env.callDepth)
+          if newState.halted then newState
+          else exec(newState)
 
-      case None =>
-        // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
-        // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
-        tracer.foreach(_.onUndefinedOpcode(byte, state))
-        state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
-        state.withError(InvalidOpCode(byte)).halt
+        case None =>
+          // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
+          // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
+          tracer.foreach(_.onUndefinedOpcode(byte, state))
+          state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
+          state.withError(InvalidOpCode(byte)).halt
 
   /** The address a sub-call CREATE or CREATE2 creates, for the tracer's `onCallEnter`: go-ethereum's `Create` and
     * `Create2` work it out before `create` checks anything and hand it to `captureBegin` (core/vm/evm.go), so a
@@ -452,9 +501,9 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     * address cold, and charges only the CREATE base cost).
     *
     * Unconditional, as in go-ethereum, core-geth and Besu: no fork gate. `context.world` already carries the creator's
-    * bumped nonce (CreateOp.exec and the tx-level upfront step both increment before calling create), so overflow shows
-    * up as a bumped nonce above 2^64 - 1. At tx level it cannot: StdSignedTransactionValidator rejects tx nonces >=
-    * 2^64 - 1, so the bumped sender nonce is at most 2^64 - 1.
+    * bumped nonce (CreateOp and the tx-level upfront step both increment before calling create), so overflow shows up
+    * as a bumped nonce above 2^64 - 1. At tx level it cannot: StdSignedTransactionValidator rejects tx nonces >= 2^64 -
+    * 1, so the bumped sender nonce is at most 2^64 - 1.
     */
   private def creatorNonceOverflowed(context: PC): Boolean =
     context.world.getAccount(context.callerAddr).exists(_.nonce.toBigInt > CreateOp.MaxNonce)

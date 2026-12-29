@@ -9,7 +9,7 @@ ethpandaops image builder uses for client teams, whether or not fukuii is listed
 - **One branch per devnet, named after it:** `<fork>-devnet-<n>`, for example `hegota-devnet-1` or `wasp-devnet-0`.
   The name is the devnet's own name, so the branch, the image tag and the network agree.
 - **One image per branch.** Every push to a devnet branch builds `chipprbots/fukuii:<branch>` and
-  `ghcr.io/chippr-robotics/fukuii:<branch>`, plus `:<branch>-sha-<commit>` to pin a run
+  `ghcr.io/chippr-robotics/fukuii:<branch>`, plus `:<branch>-<commit>` (the 7-character commit) to pin a run
   (`.github/workflows/devnet-image.yml`). The branch tag always runs the branch tip.
 - **The devnet stays on its branch.** Its chain config, genesis, launcher config, devnet scripts and any protocol
   change that breaks an earlier devnet live only on the devnet branch. They never go into main's or staging's chain
@@ -42,4 +42,4 @@ or by cherry-picking.
 |---|---|---|
 | `hegota-devnet-0` | main at v0.15.8 | The devnet-0 build after it left main (B-1022) |
 | `hegota-devnet-1` | staging, 2026-12-18 | Hegotá devnet-1 (B-1007 to B-1019) |
-| `wasp-devnet-0` | staging, 2026-12-18 | ETC Wasp (Fork 1, ECIP-1132) devnet (B-1023, B-1024): the community network of [etc-clients/devnets](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), chain id 655271796, Wasp at block 100 ([runbook](../runbooks/wasp-devnet-0.md)) |
+| `wasp-devnet-0` | v1.0.0 and the EVM speed work, 2026-12-28 | ETC Wasp (Fork 1, ECIP-1132) devnet (B-1023, B-1024): the community network of [etc-clients/devnets](https://github.com/etc-clients/devnets/tree/main/wasp-devnet-0), chain id 655271796, Wasp at block 100 ([runbook](../runbooks/wasp-devnet-0.md)) |

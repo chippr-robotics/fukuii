@@ -13,14 +13,13 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
-import com.chipprbots.ethereum.blockchain.sync.regular.BlockImporterRewindAccess
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
@@ -35,7 +34,10 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.ledger.NewBetterBranch
@@ -45,15 +47,15 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Spec 018 Track C, C6, T237 (forge): the ETC proof-of-work reorganisation matrix, in process, on the unified state
-  * layout and on the hash layout side by side.
+  * layout and on the reference side by side.
   *
   * Every case is played on two nodes, one on each layout, offered the same blocks in the same order. The blocks are
-  * sealed by an oracle on the hash store that executes each one (so a block's state root, gas used and rewards are what
+  * sealed by an oracle on a reference that executes each one (so a block's state root, gas used and rewards are what
   * execution gives) and stores it. Each block carries a call that writes `BLOCKHASH(parent)` into a storage slot, so
   * every branch has storage of its own, and some carry ommers, paid by the import. Each case then holds:
   *
-  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the same balances
-  *     at the head;
+  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the balances that
+  *     the blocks of that chain pay;
   *   - on the unified layout, the anchor is the head and the disk is the head's state row for row (the oracle's trie at
   *     that root, walked into positions), and no changeset record of any block is a tombstone.
   *
@@ -92,7 +94,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
 
   // `history`: how far below the head the unified layout keeps changeset records (no finality on proof of work:
   // `retention.without-finality`, here 6). A fork at that depth is adopted; one block deeper is refused there, retryably,
-  // and is the escalation's (C5a); the hash layout of an archive takes it.
+  // and is the escalation's (C5a); the reference of an archive takes it.
   "A heavier fork of depth `history`" should "be adopted on both layouts, and one block deeper refused retryably on the unified layout" taggedAs (
     UnitTest,
     ConsensusTest
@@ -111,6 +113,42 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     onPositions shouldBe a[BlockImportStateFault]
     unified.bestHash shouldBe atHistory.last.hash
     unifiedHolds(atHistory.last)
+
+  // B-1145: an offline import that stopped below the floor leaves a head with no records behind it. Started on all the
+  // same (`state.import.accept-incomplete`), the node meets a heavier fork of depth 1 as one it cannot follow.
+  "A heavier fork on a node started on an unfinished offline import" should "be refused as too deep, move nothing and leave the state open, until the head has records behind it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Matrix(History):
+    val h: List[Block] = oracle.extend(oracle.genesis, 30, difficulty = 1000)
+    // as the import command adopts its blocks, for files that end at block 40: records from 35 on
+    h.take(20).foreach(unified.importWithNoRecord(_, recordsFrom = 35))
+    hashes.importAll(h.take(20)) shouldBe a[BlockImportedToTop]
+    val storages = unified.storagesInstance.storages
+    PathLiveSync.unfinishedImportRefusal(storages.appStateStorage, accepted = false) should not be empty
+    PathLiveSync.unfinishedImportRefusal(storages.appStateStorage, accepted = true) shouldBe None
+    headIs(h(19), canonical = h.take(20))
+
+    val side: List[Block] = oracle.side(h(18), 2, difficulty = 1000, tag = 0x35)
+    val (onHashes, onPositions) = both(_.importAll(side))
+    onHashes shouldBe a[ChainReorganised]
+    onPositions match
+      case BlockImportStateFault(deep: ReorgTooDeep, imported) =>
+        (deep.reason, imported) shouldBe (ReorgRefusal.Deep, Nil)
+      case other => fail(s"not refused for its depth: $other")
+    unified.bestHash shouldBe h(19).hash
+    storages.pathStateStorage.get.anchor shouldBe Some(refOf(h(19).header))
+    unifiedHolds(h(19))
+    storages.pathStateStorage.get.hasFailedClosed shouldBe false
+    storages.appStateStorage.getStateFault() shouldBe None
+    storages.appStateStorage.getStateImportIncomplete() should not be empty
+
+    // it goes on with its own chain, and has the depth of a synced node six blocks on
+    unified.importAll(h.slice(20, 26)) shouldBe a[BlockImportedToTop]
+    storages.appStateStorage.getStateImportIncomplete() shouldBe None
+    val deeper: List[Block] = oracle.side(h(19), HistoryBlocks + 1, difficulty = 1000, tag = 0x36)
+    unified.importAll(deeper) shouldBe a[ChainReorganised]
+    unifiedHolds(deeper.last)
 
   // REORG-PARTIAL: the branch as a whole outweighs the head, its executed prefix does not, and its last block is not
   // valid. The old head stays; the prefix is executed, kept beside it, and queued again; the invalid block is not. A
@@ -150,43 +188,51 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     val branch: List[Block] = s9 ++ s10 ++ s11
     importAll(branch) shouldBe BothReorganised
     headIs(s11.last, canonical = h.take(8) ++ branch)
-    // the miners of the abandoned blocks are paid as ommers: h9's and h10's
-    Seq(h(8), h(9)).foreach(o => paidAlike(s11.last, Address(o.header.beneficiary)))
+    // `Miner` sealed h1..h8, and h9 and h10, which are paid as ommers one block below the block that names them;
+    // `OtherMiner` sealed s9, s10 and s11, and has a thirty-second of the reward for each ommer
+    val fees: BigInt = h.take(8).map(_.header.gasUsed.value).sum
+    balanceOf(Miner, s11.last) shouldBe Reward * 8 + Reward * 7 / 8 * 2 + fees
+    balanceOf(OtherMiner, s11.last) shouldBe
+      Reward * 3 + Reward / 32 * 2 + branch.map(_.header.gasUsed.value).sum
 
-  // SYNC-FORK: on the hash layout the fork recovery rewinds the index to the common block and the branch is imported on
-  // it; on the unified layout nothing is rewound (the writer refuses), and the branch, fetched from the common block, is
-  // weighed and adopted by the reorganisation. Both end on the branch, with its state.
-  "The SYNC-FORK rewind" should "be refused on the unified layout, where the fetched branch is adopted by the reorganisation, to the hash layout's state" taggedAs (
+  it should "leave an archive the state and the history of a node that only ever had that chain (B-1149)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Matrix(tune = c => c.copy(pruning = c.pruning.copy(mode = StateConfig.Mode.Archive))):
+    val h: List[Block] = oracle.extend(oracle.genesis, 10, difficulty = 1000)
+    importAll(h) shouldBe BothImported
+    val s9: List[Block] = oracle.side(h(7), 1, difficulty = 1000, tag = 0x51)
+    val s10: List[Block] = oracle.side(s9.last, 1, difficulty = 1000, tag = 0x52, ommers = Seq(h(8).header))
+    val s11: List[Block] = oracle.side(s10.last, 1, difficulty = 1000, tag = 0x53, ommers = Seq(h(9).header))
+    val branch: List[Block] = s9 ++ s10 ++ s11
+    importAll(branch) shouldBe BothReorganised
+    val straight = new Matrix(tune = c => c.copy(pruning = c.pruning.copy(mode = StateConfig.Mode.Archive)))
+    straight.importAll(h.take(8) ++ branch) shouldBe BothImported
+    def families(source: EphemDataSource): Seq[Map[ByteString, ByteString]] =
+      val rows = source.storage.map((key, value) => ByteString(key.array()) -> ByteString(value))
+      "tuyz".map(family => rows.filter(_._1.head == family.toByte))
+    families(straight.unified.source).foreach(_ should not be empty)
+    families(unified.source) shouldBe families(straight.unified.source)
+    // and of `v` the undo record of each block of the chain
+    def undoOfTheChain(source: EphemDataSource): List[Option[ByteString]] =
+      (h.take(8) ++ branch).map { block =>
+        val key = 'v'.toByte +: ChangesetStorage.undoKey(block.number.value, block.hash.value)
+        source.storage.get(java.nio.ByteBuffer.wrap(key)).map(ByteString(_))
+      }
+    undoOfTheChain(straight.unified.source).foreach(_ should not be empty)
+    undoOfTheChain(unified.source) shouldBe undoOfTheChain(straight.unified.source)
+
+  // SYNC-FORK: a fork recovery rewinds nothing. The branch, fetched from the common block, is weighed and adopted by the
+  // reorganisation.
+  "The branch a SYNC-FORK recovery fetched" should "be adopted by the reorganisation, with nothing rewound for it" taggedAs (
     UnitTest,
     ConsensusTest
   ) in new Matrix():
     val h: List[Block] = oracle.extend(oracle.genesis, 6, difficulty = 1000)
     importAll(h) shouldBe BothImported
     val lca: Block = h(2)
-    BlockImporterRewindAccess.rewind(
-      hashes.blockchainReader,
-      hashes.blockchainWriter,
-      hashes.blockchain,
-      lca.number.value,
-      lca.hash,
-      h.last.number.value
-    )
-    hashes.blockchainReader.getBestBlockNumber shouldBe lca.number.value
-    an[IllegalStateException] should be thrownBy BlockImporterRewindAccess.rewind(
-      unified.blockchainReader,
-      unified.blockchainWriter,
-      unified.blockchain,
-      lca.number.value,
-      lca.hash,
-      h.last.number.value
-    )
-    unified.bestHash shouldBe h.last.hash
-    unifiedHolds(h.last)
-
     val branch: List[Block] = oracle.side(lca, 4, difficulty = 1000, tag = 0x61)
-    val (onHashes, onPositions) = both(_.importAll(branch))
-    onHashes shouldBe a[BlockImportedToTop]
-    onPositions shouldBe a[ChainReorganised]
+    importAll(branch) shouldBe BothReorganised
     headIs(branch.last, canonical = h.take(3) ++ branch)
 
   "An import batch of many blocks" should "adopt each in turn, with a record of each and no tombstone" taggedAs (
@@ -202,7 +248,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     }
     headIs(h.last, canonical = h)
     h.foreach(block =>
-      unifiedRecords.get(block.hash.value).map(_.map(_.number)) shouldBe Some(Right(block.number.value))
+      unifiedRecords.undoOf(block.hash.value).map(_.map(_.number)) shouldBe Some(Right(block.number.value))
     )
 
   // MinedBlockImport (BlockImporter's `MinedBlock` arm) imports a block this node sealed through
@@ -221,12 +267,14 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     mined.head.body.uncleNodesList shouldBe ommers
     hashes.importOne(mined.head) shouldBe a[BlockImportedToTop]
     unified.importOne(mined(1)) shouldBe a[BlockImportedToTop]
-    headIs(mined.head, canonical = h :+ mined.head, oracleHolds = false)
-    unifiedHoldsItsOwn(mined.head)
-    ommers.foreach(o => paidAlike(mined.head, Address(o.beneficiary)))
+    // the root the block carries is the one its execution on the oracle gives, and the disk is that state
+    oracle.holds(mined.head)
+    headIs(mined.head, canonical = h :+ mined.head)
+    // the ommers, of heights 6 and 5, are `OtherMiner`'s: one and two blocks below the block that names them
+    balanceOf(OtherMiner, mined.head) shouldBe Reward * 7 / 8 + Reward * 6 / 8
 
   // A proposer run on a parent the head leaves during the build (`SettledHeadBuild`, B-293). On the unified layout the
-  // build is not kept and is made again on the new head; on the hash layout the generation never moves and the block
+  // build is not kept and is made again on the new head; on the reference the generation never moves and the block
   // is kept on the old parent: a side block like any other, judged as one. Both nodes are then offered both blocks: they
   // end on the same head, with its state.
   "A proposer run on a stale parent" should "build again on the new head on the unified layout, and leave both layouts on the same head" taggedAs (
@@ -256,13 +304,14 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     onOldParent.header.parentHash shouldBe h.last.hash
     unifiedParent.hash shouldBe heavier.last.hash
     onNewHead.header.parentHash shouldBe heavier.last.hash
-    // the block the unified layout built again is the one the hash layout builds on that head
-    hashes.mine(heavier.last, Nil).hash shouldBe onNewHead.hash
+    // the block the unified layout built again carries the root its execution on that head gives
+    oracle.holds(onNewHead)
+    onNewHead.body.transactionList shouldBe Seq(recordParent(heavier.last))
 
     importOne(onNewHead) shouldBe BothImported
     // the stale block, on the old head, is the lighter branch now on both
     both(_.importOne(onOldParent)) shouldBe (BlockEnqueued, BlockEnqueued)
-    headIs(onNewHead, canonical = h.take(7) ++ heavier :+ onNewHead, oracleHolds = false)
+    headIs(onNewHead, canonical = h.take(7) ++ heavier :+ onNewHead)
 
   // T240's MESS case: Olympia re-opens ECBP-1100 (`reactivationBlock`). On real storage the common block's header is
   // there, and the verdict is the rule's, on both layouts: a heavier branch 30 blocks deep that does not meet the
@@ -437,7 +486,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
       forkChoice: () => PowForkChoice = () => new PowForkChoice(_ => false, PowForkChoiceSpec.NoCoin)
   ):
     val oracle = new Oracle
-    val hashes = new Node("the hash layout", guard = false, tune, forkChoice())
+    val hashes = new Node("the reference", guard = false, tune, forkChoice())
     val unified = new Node("the unified layout", guard = true, tune, forkChoice())
     val nodes: Seq[Node] = Seq(hashes, unified)
     val unifiedRecords = new ChangesetStorage(unified.source)
@@ -453,10 +502,10 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
       case (_: ChainReorganised, _: ChainReorganised)     => BothReorganised
       case other                                          => Differ(other)
 
-    /** Both nodes are on `head`, with `canonical` (above genesis) as their index and the same balances at the head; on
+    /** Both nodes are on `head`, with `canonical` (above genesis) as their index and the balances those blocks pay; on
       * the unified layout the anchor is the head, the disk its state, and no record a tombstone.
       */
-    def headIs(head: Block, canonical: List[Block], oracleHolds: Boolean = true): Unit =
+    def headIs(head: Block, canonical: List[Block]): Unit =
       nodes.foreach { node =>
         withClue(s"${node.layout}: ") {
           node.bestHash shouldBe head.hash
@@ -464,32 +513,34 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
           node.indexed(head.number.value + 1) shouldBe None
         }
       }
-      (Seq(Miner, OtherMiner, SenderAddress, BlockhashRecorder) ++ canonical.map(b =>
-        Address(b.header.beneficiary)
-      )).distinct
-        .foreach(paidAlike(head, _))
-      if oracleHolds then unifiedHolds(head) else unifiedHoldsItsOwn(head)
+      canonical.last.hash shouldBe head.hash
+      nodes.foreach { node =>
+        withClue(s"${node.layout}, paid by the chain: ") {
+          Seq(Miner, OtherMiner).foreach(who =>
+            withClue(s"$who: ")(node.balanceAt(head, who) shouldBe paidBy(canonical, who))
+          )
+          // the sender pays the gas of its one call a block, at a price of 1
+          node.balanceAt(head, SenderAddress) shouldBe BigInt(10).pow(20) - canonical.map(_.header.gasUsed.value).sum
+        }
+      }
+      unifiedHolds(head)
       unified.storagesInstance.storages.pathStateStorage.get.anchor shouldBe Some(refOf(head.header))
       tombstones shouldBe 0
       info(s"head ${head.number}: root ${head.header.stateRoot.toHexString} on both layouts, tombstones $tombstones")
 
-    def paidAlike(head: Block, who: Address): Unit =
-      withClue(s"$who at block ${head.number}: ") {
-        unified.blockchainReader
-          .accountAt(head.header, who) shouldBe hashes.blockchainReader.accountAt(head.header, who)
-      }
+    /** What `who` holds at `head` on each node, which is one amount. */
+    def balanceOf(who: Address, head: Block): BigInt =
+      nodes.map(_.balanceAt(head, who)).distinct match
+        case Seq(one) => one
+        case several  => fail(s"$who has $several at block ${head.number}")
 
     /** The unified layout's disk is `head`'s state, as the oracle holds it. */
     def unifiedHolds(head: Block): Unit =
       PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(oracle, head.header)
 
-    /** The same, from the hash layout's node: for a block the oracle did not seal. */
-    def unifiedHoldsItsOwn(head: Block): Unit =
-      PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(hashes, head.header)
-
     /** The changeset records of the blocks offered to the unified layout that are tombstones. */
     def tombstones: Int =
-      unified.offered.toSeq.flatMap(block => unifiedRecords.get(block.hash.value)).count {
+      unified.offered.toSeq.flatMap(block => unifiedRecords.undoOf(block.hash.value)).count {
         case Right(diff) => diff.incomplete
         case Left(why)   => fail(s"a record that does not decode: $why")
       }
@@ -512,6 +563,27 @@ object EtcPowReorgMatrixSpec:
   val SenderKeyPair: AsymmetricCipherKeyPair =
     keyPairFromPrvKey(BigInt(1, Hex.decode("f3202185c84325302d43887e90a2e23e7bc058d0450bb58ef2f7585765d7d48b")))
   val SenderAddress: Address = Address(SenderKeyPair)
+
+  /** The block reward of the first era (ECIP-1017). */
+  val Reward: BigInt = BigInt(5) * BigInt(10).pow(18)
+
+  /** What the blocks of `chain`, from genesis, pay `who`: the reward and the fees (at a gas price of 1) of each it
+    * sealed, a thirty-second of the reward for each ommer it named, and for each ommer of its own an eighth less a
+    * block of distance.
+    */
+  def paidBy(chain: List[Block], who: Address): BigInt =
+    chain.map { block =>
+      val ommers = block.body.uncleNodesList
+      val sealing =
+        if Address(block.header.beneficiary) == who then Reward + Reward / 32 * ommers.size + block.header.gasUsed.value
+        else BigInt(0)
+      val asOmmer = ommers
+        .filter(ommer => Address(ommer.beneficiary) == who)
+        .map(ommer => Reward * (8 - (block.header.number.value - ommer.number.value)) / 8)
+        .sum
+      sealing + asOmmer
+    }.sum
+
   val Miner: Address = Address(0x6d696e)
   val OtherMiner: Address = Address(0x6f746872)
 
@@ -538,9 +610,9 @@ object EtcPowReorgMatrixSpec:
       None
     )
 
-  /** `header`'s state on `host`'s hash store, as rows of the position store. */
+  /** `header`'s state on `host`, as rows of the position store. */
   def stateOf(host: Host, header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
-    val nodes = host.storagesInstance.storages.nodeStorage
+    val nodes = host.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
@@ -560,6 +632,8 @@ object EtcPowReorgMatrixSpec:
       tune: StateConfig => StateConfig,
       val source: EphemDataSource = EphemDataSource()
   ) extends EphemBlockchainTestSetup:
+    // on the unified layout, or the reference, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit val runtime: IORuntime = IORuntime.global
 
     private trait OnTheDatadir extends EphemDataSourceComponent:
@@ -576,9 +650,8 @@ object EtcPowReorgMatrixSpec:
           tune(StateConfig(com.chipprbots.ethereum.utils.Config.config))
 
     val genesis: Block =
-      GenesisDataLoader
-        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-        .loadGenesisData(
+      loadGenesisWith(
+        _.loadGenesisData(
           GenesisData(
             nonce = ByteString(new Array[Byte](8)),
             mixHash = None,
@@ -594,12 +667,12 @@ object EtcPowReorgMatrixSpec:
                 GenesisAccount(None, UInt256.Zero, Some(BlockhashRecorderCode), None, None)
             )
           )
-        )
-        .get
+        ).get
+      )
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
-  /** Seals blocks by executing them on its hash store. The first chain from genesis is indexed; every other block is
-    * stored by its hash only.
+  /** Seals blocks by executing them on its states. The first chain from genesis is indexed; every other block is stored
+    * by its hash only.
     */
   final class Oracle extends Host(false, identity):
     def extend(parent: Block, count: Int, difficulty: BigInt): List[Block] =
@@ -616,6 +689,17 @@ object EtcPowReorgMatrixSpec:
       chain(parent, count, difficulty, tag, miner, ommers)(block =>
         blockchainWriter.storeBlockByHashOnly(block).commit()
       )
+
+    /** Executes a block a node made: its header carries the root and the gas this gives, and its state is held here. */
+    def holds(block: Block): Unit =
+      blockExecution.executeBlockNoValidation(block) match
+        case Right((_, gasUsed, stateRoot)) =>
+          if stateRoot != block.header.stateRoot.value || gasUsed != block.header.gasUsed.value then
+            throw new IllegalStateException(
+              s"block ${block.number} carries another root or gas than its execution gives"
+            )
+          blockchainWriter.storeBlockByHashOnly(block).commit()
+        case Left(error) => throw new IllegalStateException(s"the oracle could not execute ${block.number}: $error")
 
     /** A child of `parent` whose header commits to a state root no execution gives. */
     def invalidChild(parent: Block, difficulty: BigInt): Block =
@@ -675,6 +759,14 @@ object EtcPowReorgMatrixSpec:
       offered ++= blocks
       consensusAdapter.evaluateBranch(NonEmptyList.fromListUnsafe(blocks)).unsafeRunSync()
 
+    /** `block` adopted as the offline import command adopts one below the height it writes records from (B-1145). */
+    def importWithNoRecord(block: Block, recordsFrom: BigInt): Unit =
+      offered += block
+      val weight = blockchainReader.getChainWeightByHash(block.header.parentHash).get
+      blockExecution.executeAndAdoptBlockIf(block, weight, () => None, Some(recordsFrom)) match
+        case Right(_)    => ()
+        case Left(error) => throw new IllegalStateException(s"block ${block.number} was not imported: $error")
+
     /** As BlockImporter's `MinedBlock` arm imports a block this node sealed. */
     def importOne(block: Block): BlockImportResult =
       offered += block
@@ -683,6 +775,8 @@ object EtcPowReorgMatrixSpec:
     def head: Block = blockchainReader.getBestBlock.get
     def bestHash: BlockHash = BlockHash(storagesInstance.storages.appStateStorage.getBestBlockInfo().hash)
     def indexed(number: BigInt): Option[BlockHash] = blockchainReader.getBlockHeaderByNumber(number).map(_.hash)
+    def balanceAt(block: Block, who: Address): BigInt =
+      blockchainReader.accountAt(block.header, who).fold(BigInt(0))(_.balance.toBigInt)
 
     /** The block this node's generator prepares on `parent`, with the sender's next call and `ommers`. */
     def mine(parent: Block, ommers: Seq[BlockHeader]): Block =

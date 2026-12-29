@@ -10,6 +10,8 @@ import org.json4s.JsonAST.JString
 import org.json4s.JsonAST.JValue
 import org.json4s.native.Serialization.write
 
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+
 trait SensitiveInformationToString:
   val method: String
 
@@ -44,11 +46,19 @@ object JsonRpcRequest:
     *   - `Left(None)`: a notification whose params are neither an array nor null. It cannot be run, and a notification
     *     is never answered, so nothing is done.
     *
-    * A call whose params are neither an array nor null is answered -32602, as go-ethereum answers "non-array args".
-    * json4s's `extract[JsonRpcRequest]` read a missing id and a null id alike, as `None`, so a notification could not
-    * be told from a call with a null id.
+    * A call whose params are neither an array nor null is answered -32602, as go-ethereum answers "non-array args". An
+    * MCP method is the exception (B-1258): the protocol sends its params as an object, which reads as an array of that
+    * one object, the form the `mcp` decoders take. json4s's `extract[JsonRpcRequest]` read a missing id and a null id
+    * alike, as `None`, so a notification could not be told from a call with a null id.
     */
-  def fromJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] =
+  def fromJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] = read(json, McpProtocol.isMethod)
+
+  /** [[fromJson]] for an endpoint that speaks MCP alone: a method that is not MCP's is there one it does not have, not
+    * one with bad params.
+    */
+  def fromMcpJson(json: JValue): Either[Option[JsonRpcResponse], JsonRpcRequest] = read(json, _ => true)
+
+  private def read(json: JValue, objectParams: String => Boolean): Either[Option[JsonRpcResponse], JsonRpcRequest] =
     json match
       case obj: JObject =>
         // A member named twice is read as its last value, as Go's encoding/json reads it: json4s's `\` would answer
@@ -68,7 +78,9 @@ object JsonRpcRequest:
                 member("params") match
                   case JNothing | JNull => Right(JsonRpcRequest(Version, method, None, id))
                   case params: JArray   => Right(JsonRpcRequest(Version, method, Some(params), id))
-                  case _ if id.isEmpty  => Left(None)
-                  case _                => refuse(JsonRpcError.InvalidParams("non-array params"), answerId)
+                  case params: JObject if objectParams(method) =>
+                    Right(JsonRpcRequest(Version, method, Some(JArray(List(params))), id))
+                  case _ if id.isEmpty => Left(None)
+                  case _               => refuse(JsonRpcError.InvalidParams("non-array params"), answerId)
               case _ => refuse(JsonRpcError.InvalidRequest, answerId)
       case _ => Left(Some(JsonRpcResponse(Version, None, Some(JsonRpcError.InvalidRequest), JNull)))

@@ -86,3 +86,19 @@ class PathNodeStorageSpec extends AnyFlatSpec with Matchers:
     pns.writeNodeWithDeletes(None, nibbles(3), rlp, Seq((None, nibbles(3))))
     pns.readAccountNode(nibbles(3)).map(_.toSeq) shouldBe Some(rlp.toSeq)
   }
+
+  it should "delete every row of one owner in a batch, ahead of what the batch writes, and no other owner's" taggedAs UnitTest in {
+    val pns = new PathNodeStorage(EphemDataSource())
+    val neighbours = Seq(0x3b, 0x3d).map(b => owner.dropRight(1) ++ ByteString(b.toByte))
+    // the lowest and the highest first byte of a stored path, and one of odd length
+    val paths = Seq(nibbles(), Array.fill[Byte](64)(0xf), Array.fill[Byte](63)(0xf))
+    neighbours.foreach(o => paths.foreach(pns.writeStorageNode(o, _, rlp)))
+    pns.hasRowsOf(owner) shouldBe false
+    paths.foreach(pns.writeStorageNode(owner, _, rlp))
+    pns.hasRowsOf(owner) shouldBe true
+
+    pns.commitDirect(Seq(pns.removalOfRowsOf(owner), pns.storageNodeUpsert(owner, nibbles(1), rlp)))
+    paths.flatMap(pns.readStorageNode(owner, _)) shouldBe empty
+    pns.readStorageNode(owner, nibbles(1)).map(_.toSeq) shouldBe Some(rlp.toSeq)
+    neighbours.flatMap(o => paths.flatMap(pns.readStorageNode(o, _))) should have size 6
+  }

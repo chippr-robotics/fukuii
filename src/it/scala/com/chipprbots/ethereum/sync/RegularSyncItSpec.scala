@@ -2,8 +2,6 @@ package com.chipprbots.ethereum.sync
 
 import cats.effect.unsafe.IORuntime
 
-import scala.concurrent.duration.*
-
 import com.typesafe.config.ConfigValueFactory
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.matchers.should.Matchers
@@ -11,8 +9,8 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.FreeSpecBase
 import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.metrics.MetricsConfig
+import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.ExecutedChain.NoTransactions
 import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.FakePeer
-import com.chipprbots.ethereum.sync.util.SyncCommonItSpec.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
 
@@ -36,7 +34,7 @@ class RegularSyncItSpec extends FreeSpecBase with Matchers with BeforeAndAfterAl
     ) { case (peer1, peer2) =>
       val blockNumber: Int = 2000
       for
-        _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+        _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
         _ <- peer2.startRegularSync()
         _ <- peer2.connectToPeers(Set(peer1.node))
         _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
@@ -49,7 +47,7 @@ class RegularSyncItSpec extends FreeSpecBase with Matchers with BeforeAndAfterAl
       val blockHeadersPerRequest = peer2.syncConfig.blockHeadersPerRequest
       for
         _ <- peer1.startRegularSync()
-        _ <- peer1.mineNewBlocks(500.milliseconds, blockHeadersPerRequest + 1)(IdentityUpdate)
+        _ <- peer1.mineExecutedBlocks(blockHeadersPerRequest + 1)(NoTransactions)
         _ <- peer1.waitForRegularSyncLoadLastBlock(blockHeadersPerRequest + 1)
         _ <- peer2.startRegularSync()
         _ <- peer2.connectToPeers(Set(peer1.node))
@@ -67,14 +65,14 @@ class RegularSyncItSpec extends FreeSpecBase with Matchers with BeforeAndAfterAl
   ) { case (peer1, peer2) =>
     val blockNumer: Int = 2000
     for
-      _ <- peer1.importBlocksUntil(blockNumer)(IdentityUpdate)
+      _ <- peer1.importExecutedBlocksUntil(blockNumer)(NoTransactions)
       _ <- peer1.startRegularSync()
       _ <- peer2.startRegularSync()
       _ <- peer2.connectToPeers(Set(peer1.node))
       _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumer)
-      _ <- peer2.mineNewBlocks(100.milliseconds, 2)(IdentityUpdate)
+      _ <- peer2.mineExecutedBlocks(2)(NoTransactions)
       _ <- peer1.waitForRegularSyncLoadLastBlock(blockNumer + 2)
-      _ <- peer1.mineNewBlocks(100.milliseconds, 2)(IdentityUpdate)
+      _ <- peer1.mineExecutedBlocks(2)(NoTransactions)
       _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumer + 4)
     yield assert(peer1.blockchainReader.getBestBlock.get.hash == peer2.blockchainReader.getBestBlock.get.hash)
   }
@@ -88,12 +86,12 @@ class RegularSyncItSpec extends FreeSpecBase with Matchers with BeforeAndAfterAl
   ) { case (peer1, peer2) =>
     val blockNumer: Int = 2000
     for
-      _ <- peer1.importBlocksUntil(blockNumer)(IdentityUpdate)
-      _ <- peer2.importBlocksUntil(blockNumer)(IdentityUpdate)
+      _ <- peer1.importExecutedBlocksUntil(blockNumer)(NoTransactions)
+      _ <- peer2.importExecutedBlocksUntil(blockNumer)(NoTransactions)
       _ <- peer1.startRegularSync()
       _ <- peer2.startRegularSync()
-      _ <- peer1.mineNewBlock()(IdentityUpdate)
-      _ <- peer2.mineNewBlocks(100.milliseconds, 3)(IdentityUpdate)
+      _ <- peer1.mineExecutedBlocks(1)(NoTransactions)
+      _ <- peer2.mineExecutedBlocks(3)(NoTransactions)
       _ <- peer2.waitForRegularSyncLoadLastBlock(blockNumer + 3)
       _ <- peer1.waitForRegularSyncLoadLastBlock(blockNumer + 1)
       _ <- peer2.connectToPeers(Set(peer1.node))
@@ -135,7 +133,7 @@ class RegularSyncItSpec extends FreeSpecBase with Matchers with BeforeAndAfterAl
 
     for
       _ <- peer1.startRegularSync()
-      _ <- peer1.mineNewBlocks(10.milliseconds, 1)(IdentityUpdate)
+      _ <- peer1.mineExecutedBlocks(1)(NoTransactions)
       _ <- peer1.waitForRegularSyncLoadLastBlock(1)
       _ <- peer2.startRegularSync()
       _ <- peer2.connectToPeers(Set(peer1.node))

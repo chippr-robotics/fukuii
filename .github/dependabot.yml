@@ -23,5 +23,13 @@ updates:
     groups:
       base-images:
         patterns: ['*']
+    # The JDK stays on its LTS line (ADR INF-007): a new major is a decision, taken with CI's java-version and the
+    # launch flags, not a weekly update. The grouped update of 2026-12-17 (#2395) moved the images to JDK 26, and 0.16.0
+    # shipped on it (B-1132). Patch releases of the pinned line still arrive. scripts/ci/check_image_jdk.sh fails CI on
+    # any JDK image off the line, however it got there. The distroless runtime image names its JDK in the image name
+    # (`java25-debian13`) and has no versioned tag, so there is nothing here for Dependabot to move.
+    ignore:
+      - dependency-name: eclipse-temurin
+        update-types: ['version-update:semver-major']
     commit-message:
       prefix: docker

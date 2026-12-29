@@ -23,11 +23,9 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedRecorder
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedSweep
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -36,15 +34,16 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.*
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 // The call-site map for the snap-split verify adoption mode (spec 016 T067, C-S2): the dropped parameter and the
-// StateIngest member that replaces it. `mptStorage` (the core's per-pivot trie store) and `snapProgressStorage` (the
-// per-spawn cursor store) stay explicit parameters: session values, not capabilities (the named FR-042 exception, user
+// StateIngest member that replaces it. `snapProgressStorage` (the
+// per-spawn cursor store) stays an explicit parameter: a session value, not a capability (the named FR-042 exception, user
 // decisions 2026-10-13).
 // adopt-map: pathNodeStorage -> pathNodes
-// `flatSlotStorage` (C-S3, T068) maps to `flatSlots` by the capability's own map entry in StateIngest.scala.
+// `flatSlotStorage` (C-S3, T068) maps to `flatSlots` by the capability's own map entry in StateIngest.scala: only the
+// data source it shares with the done markers is used here, no slot is written to it (B-1252).
 
 /** StorageRangeCoordinator manages storage range download workers and orchestrates the storage sync phase.
   *
-  * Downloads storage ranges for contract accounts in parallel, verifies storage proofs, and stores storage slots
+  * Downloads storage ranges for contract accounts in parallel, verifies storage proofs, and stores the storage tries
   * locally. Uses adaptive per-peer tuning for response size, batch size, and stateless peer detection to maximize
   * throughput within snap/1 protocol limits.
   *
@@ -54,8 +53,6 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
   *   Network manager
   * @param requestTracker
   *   Request tracker
-  * @param mptStorage
-  *   MPT storage
   * @param maxAccountsPerBatch
   *   Max accounts per batch
   * @param maxInFlightRequests
@@ -71,7 +68,6 @@ private[actors] class StorageRangeCoordinatorImpl(
     initialStateRoot: ByteString,
     val networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
-    val mptStorage: MptStorage,
     val maxAccountsPerBatch: Int,
     val maxInFlightRequests: Int,
     val requestTimeout: FiniteDuration,
@@ -80,21 +76,18 @@ private[actors] class StorageRangeCoordinatorImpl(
     val configInitialResponseBytes: Int = 1048576,
     val configMinResponseBytes: Int = 131072,
     val deferredMerkleization: Boolean = true,
-    val flatBatchEntryThreshold: Int = 1000,
-    flatBatchEcOverride: Option[ExecutionContext] = None,
+    writerEcOverride: Option[ExecutionContext] = None,
     // Back-pressure watermarks — overridable in tests so we don't have to enqueue 100K StorageTasks
     // just to verify the pause/resume transition. Production defaults match the values quoted in
     // the design discussion.
     backpressureHighWatermark: Int = 100000,
     backpressureLowWatermark: Int = 50000,
-    // Streaming storage-trie cap: how many per-account `SnapHashTrie` instances may be live at
-    // once. The trie wrapper bounds each instance to ~8 MiB (DefaultBatchSizeBytes), so the
-    // worst-case storage-processing footprint is `maxConcurrentStorageAccounts × 8 MiB`. Default
-    // 256 → ~2 GiB ceiling, independent of chain size. Raise via sync.conf if the peer pool
+    // Streaming storage-trie cap: how many per-account `SnapPathTrie` instances may be live at
+    // once. Each holds its open right-hand spine only (its finished nodes go to `trieNodeWrites`,
+    // committed after each response), so the footprint follows this, not chain size. Raise via sync.conf if the peer pool
     // can justify a larger working set; lower if running with smaller `-Xmx`.
     val maxConcurrentStorageAccounts: Int = 256,
     val snapProgressStorage: Option[SnapSyncProgressStorage] = None,
-    val storageScheme: StorageScheme = StorageScheme.Hash,
     val stateIngest: StateIngest,
     // Persist a completion marker per fully-downloaded account (SnapStorageDoneStorage) so a resume re-queues only
     // unfinished storage tasks. Off by default: only SNAPSyncController's account-phase and recovery coordinators read
@@ -152,8 +145,7 @@ private[actors] class StorageRangeCoordinatorImpl(
   // OOM at 22M completed tasks). Only the aggregate counts are ever consumed downstream; we don't need
   // to hold the task structs themselves.
   var completedTaskCount: Long = 0L
-  // Unique accounts whose full storage has been written (small-contract flat path) OR whose async
-  // trie construction has finished. Incremented exactly once per account at the "no more
+  // Unique accounts whose whole storage has been applied. Incremented exactly once per account at the "no more
   // continuations expected" transition, so this is bounded by the number of contracts in the snapshot
   // rather than the number of range requests issued — replaces the previously unbounded
   // `completedAccountHashes: Set[ByteString]` and its O(N²) progress-rebuild.
@@ -320,6 +312,9 @@ private[actors] class StorageRangeCoordinatorImpl(
     */
   var staleRootFailureEvents: Long = 0L
 
+  /** The accounts whose storage root is being asked for again, with their parked ranges: open work like `tasks`. */
+  val rootRefresh: StorageRootRefresh = new StorageRootRefresh
+
   // Sentinel: when true, no more AddStorageTasks will arrive (all accounts downloaded).
   // Completion is only reported after this is set AND pending+active tasks drain.
   // Geth-aligned: coordinators run from start, tasks arrive inline during account download.
@@ -336,17 +331,16 @@ private[actors] class StorageRangeCoordinatorImpl(
   // Streaming storage-trie construction (replaces the legacy two-phase Phase 1 slot buffer)
   // ========================================
   //
-  // Per-account `SnapHashTrie` instances stream verified slots straight into a bounded
-  // stack-trie. The wrapper auto-flushes emitted nodes to RocksDB at the 8 MiB threshold
-  // (`SnapHashTrie.DefaultBatchSizeBytes`), so a contract with millions of slots never holds
-  // more than ~8 MiB of buffered nodes in heap. When the account's full storage range has
-  // been served, `commit()` finalises the right boundary, flushes the remaining batch, and
-  // returns the trie root. Aborted accounts (pivot refresh, max-empty skip, force-complete)
-  // call `reset()`; partially-flushed content-addressed nodes are left on disk and unreferenced
-  // until pruning collects them — they don't have to be rolled back.
+  // Per-account `SnapPathTrie` instances stream verified slots straight into a bounded
+  // stack-trie. Emitted nodes go to `trieNodeWrites`, which is committed as one batch after
+  // each applied response, so a contract with millions of slots never holds more than one
+  // response's nodes in heap. When the account's full storage range has been served,
+  // `commit()` finalises the right boundary and returns the trie root. Aborted accounts
+  // (pivot refresh, max-empty skip, force-complete) call `reset()`, which deletes the stubs of
+  // the open right boundary; the complete nodes below stay at their positions, and healing
+  // verifies them there.
   //
-  // Memory ceiling: `maxConcurrentStorageAccounts × 8 MiB` (default 256 × 8 MiB = 2 GiB),
-  // **regardless of chain size**. Replaces the pre-PR pattern where per-account
+  // Memory follows `maxConcurrentStorageAccounts`, **regardless of chain size**. Replaces the pre-PR pattern where per-account
   // `ArrayBuffer[(slotHash, slotValue)]` grew proportional to contract size and total
   // concurrent-contract count, OOM'ing ETC mainnet at ~12M accounts on -Xmx3g.
 
@@ -404,68 +398,37 @@ private[actors] class StorageRangeCoordinatorImpl(
   // silently accepting inconsistent peer data.
   val lastAppliedSlot: mutable.Map[ByteString, (ByteString, ByteString)] = mutable.Map.empty
 
-  // ========================================
-  // Aggregated flat-slot writes (small-contract path)
-  // ========================================
-  //
-  // ~95% of ETC contracts hit the small-contract path. Doing a synchronous
-  // RocksDB commit per contract on the actor mailbox produces a commit storm
-  // and starves the coordinator's other work. Instead, accumulate completed
-  // small contracts here and flush them off-thread in batches.
-  //
-  // Stale flushes after a pivot refresh are tagged with the state root they
-  // were aggregated under and dropped at the completion-message handler — the
-  // data is still written (writes are idempotent and any account that
-  // legitimately needs different slot values at a later root will be re-fetched
-  // and overwrite), the bookkeeping just doesn't double-count.
-
-  /** Pending (accountHash, sortedSlots) pairs awaiting flush. Package-private for unit tests. */
-  val pendingFlatBatchAccounts: ArrayBuffer[(ByteString, Seq[(ByteString, ByteString)])] =
-    mutable.ArrayBuffer.empty[(ByteString, Seq[(ByteString, ByteString)])]
-
-  /** Total slot entries currently buffered in `pendingFlatBatchAccounts`. Package-private for unit tests. */
-  var pendingFlatBatchEntries: Int = 0
-
-  /** Number of in-flight async flat-batch flushes — used to gate completion. Package-private for unit tests. */
-  var inFlightFlatBatches: Int = 0
+  /** Number of in-flight async marker batches — used to gate completion. Package-private for unit tests. */
+  var inFlightMarkerBatches: Int = 0
 
   // ── Storage-task completion markers (a resume skips finished tasks; see SnapStorageDoneStorage) ──
   //
-  // Crash-consistency rule: a marker may only become durable after every byte of the account's data.
-  //   - Trie nodes: written synchronously on this thread before the marker is staged (`commitAccountTrie`).
-  //   - Flat slots: every flat batch gets a sequence number. When the marker is staged, the account's slots are in
-  //     batches <= `flatBatchSeq` (already submitted) or still in `pendingFlatBatchAccounts`, which the NEXT batch
-  //     (`flatBatchSeq + 1`) carries. The marker records that number as `lastSlotBatch` and may ride in batch `b` only
-  //     if every batch <= lastSlotBatch has committed, or `b` IS lastSlotBatch (same atomic WriteBatch) and every
-  //     earlier one has. This holds however many threads the writer dispatcher has, and a marker never waits on
-  //     batches submitted after it (no starvation under sustained load).
-  // A batch that fails disables markers for the rest of this coordinator's life: its slots are lost and any staged
-  // account could have had a chunk in it. Losing a staged marker (crash before its batch commits) only means the task
-  // is downloaded again after a restart — today's behaviour.
+  // Crash-consistency rule: a marker may only become durable after every byte of the account's data. That data is the
+  // storage trie, whose nodes `commitAccountTrie` puts in `trieNodeWrites` before the marker is staged. `flushDoneMarkers`
+  // and `onPostStop` write that buffer on this thread, and only once the write has returned hand the markers to a batch
+  // of their own. Both stores are one RocksDB, whose WAL replays as a prefix, so no crash keeps a marker without its
+  // nodes. This holds however many threads the writer dispatcher has. No slot is stored apart from the trie (B-1252).
+  // A batch that fails disables markers for the rest of this coordinator's life. Losing a staged marker (crash before
+  // its batch commits) only means the task is downloaded again after a restart.
   val storageDoneStorage: Option[SnapStorageDoneStorage] =
     Option.when(recordStorageDone)(new SnapStorageDoneStorage(stateIngest.flatSlots.dataSource))
 
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(stateIngest.snapProgress, recordExcluded, log)
 
-  /** Fully-downloaded `(accountHash, storageRoot, lastSlotBatch)` whose marker is not written yet. Package-private for
-    * tests.
-    */
-  val pendingDoneMarkers: ArrayBuffer[(ByteString, ByteString, Long)] =
-    mutable.ArrayBuffer.empty[(ByteString, ByteString, Long)]
+  /** Fully-downloaded `(accountHash, storageRoot)` whose marker is not written yet. Package-private for tests. */
+  val pendingDoneMarkers: ArrayBuffer[(ByteString, ByteString)] = mutable.ArrayBuffer.empty[(ByteString, ByteString)]
 
-  /** Set once a flat batch failed: this coordinator writes no further markers. Package-private for tests. */
+  /** Set once a marker batch failed: this coordinator writes no further markers. Package-private for tests. */
   var doneMarkersDisabled: Boolean = false
 
-  /** Sequence number of the last submitted flat batch (1-based). */
-  var flatBatchSeq: Long = 0L
+  /** Sequence number of the last submitted marker batch (1-based). */
+  var markerBatchSeq: Long = 0L
 
-  val flatBatchesDoneAhead: mutable.Set[Long] = mutable.Set.empty[Long]
-
-  /** Dedicated dispatcher for flat-batch RocksDB commits. Tests can inject their own ExecutionContext to keep timing
-    * deterministic; production looks up `storage-writer-dispatcher` from the actor system.
+  /** Dedicated dispatcher for the marker commits and the task-file sweep. Tests can inject their own ExecutionContext
+    * to keep timing deterministic; production looks up `storage-writer-dispatcher` from the actor system.
     */
-  val flatBatchEc: ExecutionContext =
-    flatBatchEcOverride.getOrElse(context.system.classicSystem.dispatchers.lookup("storage-writer-dispatcher"))
+  val writerEc: ExecutionContext =
+    writerEcOverride.getOrElse(context.system.classicSystem.dispatchers.lookup("storage-writer-dispatcher"))
 
   // ========================================
   // Off-actor response processing (#1533)
@@ -508,7 +471,7 @@ private[actors] class StorageRangeCoordinatorImpl(
       .orElse(processingPool.map(pool => ExecutionContext.fromExecutorService(pool)))
       .getOrElse(ExecutionContext.parasitic)
 
-  /** Storage-trie node writes (Path scheme) not yet committed; see flushTrieNodeWrites. */
+  /** Storage-trie node writes not yet committed; see flushTrieNodeWrites. */
   val trieNodeWrites: ArrayBuffer[DataUpdate] = mutable.ArrayBuffer.empty[DataUpdate]
 
   // Per-applied-response timings for the [STORAGE-PERF] line.
@@ -546,14 +509,15 @@ private[actors] class StorageRangeCoordinatorImpl(
       )
       snapSyncController ! SNAPSyncController.StorageBackpressureChanged(paused = false)
 
-  /** Discard any in-memory streaming tries and flush the tail of accumulated flat-slot writes when the actor stops.
-    * Formerly `postStop`; now invoked from the `PostStop` signal handler in `active()`.
+  /** Discard any in-memory streaming tries and write the staged completion markers when the actor stops. Formerly
+    * `postStop`; now invoked from the `PostStop` signal handler in `active()`.
     */
   private def onPostStop(): Unit =
     excludedRecorder.flush(): Unit // only a decision whose write has been failing is left
     taskFileSweep.cancel()
     // The tracker's timers outlive this actor; cancel ours so none fires for a stopped coordinator.
     activeTasks.keys.foreach(requestTracker.cancelRequest)
+    rootRefresh.clear().foreach(requestTracker.cancelRequest)
     // Discard any in-memory streaming tries — already-flushed nodes stay on disk
     // (content-addressed; healing reconciles).
     if pendingAccountTries.nonEmpty then
@@ -577,31 +541,17 @@ private[actors] class StorageRangeCoordinatorImpl(
     // The pool goes down even if the final node flush throws (#1549).
     try flushTrieNodeWrites()
     finally shutdownProcessingPool()
-    // If the node flush above throws, the best-effort flat-slot flush below is skipped on purpose (fail loudly).
-    // Best-effort: flush any tail of accumulated flat-slot entries synchronously here so we
-    // don't lose data when the actor terminates (force-complete, restart).
-    // This synchronous commit is the next batch in sequence; the same rule picks which staged markers may ride in it
-    // (an async batch still in flight blocks the markers whose slots it carries). The rest are dropped: re-downloaded.
-    val stopBatchSeq = flatBatchSeq + 1
-    val doneMarkers = takeDoneMarkersFor(stopBatchSeq)
-    flatBatchSeq = stopBatchSeq
+    // If the node flush above throws, the markers below are not written: they would vouch for nodes that are not there.
+    // Best-effort and synchronous, so a stop (force-complete, restart) does not download finished accounts again.
+    val doneMarkers = pendingDoneMarkers.toList
     pendingDoneMarkers.clear()
-    if pendingFlatBatchAccounts.nonEmpty || doneMarkers.nonEmpty then
+    if doneMarkers.nonEmpty then
       try
-        var combined: DataSourceBatchUpdate = stateIngest.flatSlots.emptyBatchUpdate
-        pendingFlatBatchAccounts.foreach { case (accountHash, slots) =>
-          combined = combined.and(stateIngest.flatSlots.putSlotsBatch(accountHash, slots))
-        }
-        if doneMarkers.nonEmpty then storageDoneStorage.foreach(d => combined = combined.and(d.markDone(doneMarkers)))
-        combined.commit()
-        log.info(
-          s"postStop: flushed final ${pendingFlatBatchEntries} flat slot entries, ${doneMarkers.size} completion markers"
-        )
+        storageDoneStorage.foreach(_.markDone(doneMarkers).commit())
+        log.info(s"postStop: wrote ${doneMarkers.size} completion markers")
       catch
         case e: Exception =>
-          log.error(s"postStop: failed to flush final flat batch: ${e.getMessage}")
-      pendingFlatBatchAccounts.clear()
-      pendingFlatBatchEntries = 0
+          log.error(s"postStop: failed to write ${doneMarkers.size} completion markers: ${e.getMessage}")
 
   // Storage management.
   // MerkleProofVerifier is constructed inline per response (see verifyStorageRange call).
@@ -620,7 +570,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     // Periodic liveness: re-evaluate dispatch and pivot refresh even when no events flow.
     // Without this, ghost peers cause a silent stall with no incoming messages to trigger re-evaluation.
     timers.startTimerWithFixedDelay(StorageCheckCompletion, 30.seconds)
-    // Bounds how long a completion marker waits for a batch to ride in while slots trickle in below the threshold.
+    // How long a completion marker waits to be written while the download goes on.
     if recordStorageDone then timers.startTimerWithFixedDelay(FlushStorageDoneMarkers, DoneMarkerFlushInterval)
     // A new (or supervisor-restarted) instance starts with an empty queue: drop the previous instance's counts.
     intakeBudget.foreach(_.attachStorageConsumer())
@@ -644,6 +594,7 @@ private[actors] class StorageRangeCoordinatorImpl(
         // effort: the write may be why this is restarting, and the next incarnation reads what it loses from the task file.
         stageUndecidedAccounts()
         excludedRecorder.flush(): Unit
+        // The open tries are not reset: what is on disk of each is children without a parent yet (`dropEarlierRows`).
         taskFileSweep.cancel()
         // A supervisor restart builds a new instance (and pool); this one's workers must not linger.
         shutdownProcessingPool()
@@ -651,7 +602,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     }
 
   /** spec 022 T033: every account in memory whose storage is not complete: queued, in flight, answered but not applied,
-    * waiting in the ordering gate, or with a partial trie and no task left.
+    * parked until its storage root is known, waiting in the ordering gate, or with a partial trie and no task left.
     */
   private def stageUndecidedAccounts(): Unit =
     val entries = mutable.LinkedHashMap.empty[ByteString, ExcludedAccount]
@@ -661,6 +612,7 @@ private[actors] class StorageRangeCoordinatorImpl(
     tasks.foreach(abandon)
     activeTasks.values.foreach { case (_, batch, _) => batch.foreach(abandon) }
     pendingResponses.foreach(_.tasks.foreach(abandon))
+    rootRefresh.ranges.foreach(abandon)
     pendingOrderedChunks.values.foreach(_.values.foreach(chunk => abandon(chunk.task)))
     pendingAccountTries.keysIterator
       .filterNot(entries.contains)
@@ -707,11 +659,9 @@ private[actors] class StorageRangeCoordinatorImpl(
     * `storage-writer-dispatcher`: its end sends `TaskFileSwept`, and that brings back whatever was waiting. False when
     * it cannot run:
     *   - no file, or no done markers (without which the file would name every account), after a restart: the run has
-    *     lost track (spec 022 T050a), and what the restart lost is left to the walk and the scan. No done markers is
-    *     Hash under `pruning.mode = inmemory` (`HealInvariant.doneMarkersHold`), where no invariant marker stands to
-    *     withdraw; what counts there is the debt, or a lazy hand-off writes `storageRecoveryDone` over what was lost
-    *     (forge). True, as if a sweep ran, when that could not be written: the phase does not end over it, and the next
-    *     check or force-complete comes back here;
+    *     lost track (spec 022 T050a), and what the restart lost is left to the walk and the scan. (No done markers is a
+    *     coordinator the controller did not spawn.) True, as if a sweep ran, when that could not be written: the phase
+    *     does not end over it, and the next check or force-complete comes back here;
     *   - either of those on a coordinator that has not restarted: its own force-complete during the account phase
     *     (peers not serving storage), which has no file yet. It holds all it was given, and has recorded it. Nothing is
     *     lost, so the marker stays. Said at WARN.
@@ -721,7 +671,7 @@ private[actors] class StorageRangeCoordinatorImpl(
       case (Some(done), Some((file, expected))) =>
         val record = excludedRecorder.recordNow
         val selfRef = self
-        val token = taskFileSweep.start(flatBatchEc, stateIngest.writes)(work =>
+        val token = taskFileSweep.start(writerEc, stateIngest.writes)(work =>
           ExcludedTaskFile.recordUnfinished(file, expected, done, record, work.cancelled, chunkDone = work.chunkDone)
         )((t, outcome) => selfRef ! TaskFileSwept(t, outcome))
         timers.startSingleTimer(TaskFileSweepTimedOut(token), ExcludedSweep.NoChunkLimit)
@@ -831,7 +781,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           log.debug(s"Ignoring StoragePeerAvailable(${peer.id.value}) due to cooldown")
         else if peerHealth.isPenalised(peer.id.value, System.currentTimeMillis()) then
           log.debug(s"Ignoring StoragePeerAvailable(${peer.id.value}) - peer is penalised for repeated timeouts")
-        else if !isComplete && tasks.nonEmpty then
+        else if !isComplete && (tasks.nonEmpty || rootRefresh.nonEmpty) then
           // Pipeline multiple requests per peer (core-geth parity).
           dispatchIfPossible(peer)
         Behaviors.same
@@ -859,6 +809,7 @@ private[actors] class StorageRangeCoordinatorImpl(
               }
             }
           }
+        rootRefresh.peerGone(peerId).foreach(requestTracker.cancelRequest)
         tryRedispatchPendingTasks()
         Behaviors.same
 
@@ -870,6 +821,10 @@ private[actors] class StorageRangeCoordinatorImpl(
 
       case StorageRangesResponseMsg(response) =>
         handleResponse(response)
+        Behaviors.same
+
+      case StorageAccountRecord(response) =>
+        handleAccountRecord(response)
         Behaviors.same
 
       case StorageTaskComplete(requestId, result) =>
@@ -884,16 +839,23 @@ private[actors] class StorageRangeCoordinatorImpl(
         Behaviors.same
 
       case StorageCheckCompletion =>
+        // Buffered chunks with nothing queued, in flight or unapplied have nobody left to unblock them.
+        if pendingOrderedChunks.nonEmpty && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty &&
+          rootRefresh.isEmpty
+        then
+          rescueStrandedChunks()
+          // Nothing was queued, so an account that has no cursor now is complete.
+          rootRefresh.forgetComplete(storageTrieCursor.contains)
         // Update contract completion progress for the progress monitor
         updateContractProgress()
         // Drain side of the back-pressure watermark — if dispatches and completions have shrunk
         // the queue below the low-water mark, release AccountRangeCoordinator's pause.
         notifyBackpressureIfChanged()
-        // Drain the flat-batch accumulator once no more downloads are coming.
+        // Write the last completion markers once no more downloads are coming.
         if noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then
-          flushPendingFlatBatch()
+          flushDoneMarkers()
         if isComplete then endPhaseCleanly()
-        else if tasks.nonEmpty then
+        else if tasks.nonEmpty || rootRefresh.nonEmpty then
           // Try to dispatch pending tasks — per-peer and global limits enforced in dispatchIfPossible().
           // Previously guarded by activeTasks.isEmpty which defeated pipelining.
           maybeRequestPivotRefresh()
@@ -921,9 +883,11 @@ private[actors] class StorageRangeCoordinatorImpl(
           s"No more storage tasks expected. Pending: ${tasks.size}, active: ${activeTasks.size}, " +
             s"in-flight tries: ${pendingAccountTries.size}"
         )
-        // Flush the final flat-slot tail if all downloads are done.
-        if tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then flushPendingFlatBatch()
+        // Write the last completion markers if all downloads are done.
+        if tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty then flushDoneMarkers()
         if isComplete then endPhaseCleanly()
+        // Buffered chunks keep the phase open: the check moves them on if nothing else can.
+        else if pendingOrderedChunks.nonEmpty then self ! StorageCheckCompletion
         Behaviors.same
 
       case TaskFileSwept(token, outcome) =>
@@ -961,7 +925,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           forceCompleteExecuted = true
           // Responses received but not applied are abandoned with the in-flight requests (healing recovers them).
           val droppedResponses = abandonPendingResponses()
-          val abandoned = tasks.size + activeTasks.size + droppedResponses.size
+          val abandoned = tasks.size + activeTasks.size + droppedResponses.size + rootRefresh.rangeCount
           val abandonedTries = pendingAccountTries.size
           log.warn(
             s"Force-completing storage sync: $slotsDownloaded slots downloaded, " +
@@ -983,8 +947,9 @@ private[actors] class StorageRangeCoordinatorImpl(
           // re-count failures (and re-send ForceCompleteStorage) for work this coordinator no longer owns.
           activeTasks.keys.foreach(requestTracker.cancelRequest)
           activeTasks.clear()
-          // Hand off any flat-slot tail still in the accumulator.
-          flushPendingFlatBatch()
+          rootRefresh.clear().foreach(requestTracker.cancelRequest)
+          // Hand off the completion markers still staged.
+          flushDoneMarkers()
           log.info("Storage range sync force-completed (promoting to healing phase)")
           snapSyncController ! SNAPSyncController.StorageRangeSyncForceCompleted
         Behaviors.same
@@ -994,48 +959,52 @@ private[actors] class StorageRangeCoordinatorImpl(
         log.debug(s"Storage consecutive task failures reset on pivot refresh (was $consecutiveTaskFailures)")
         consecutiveTaskFailures = 0
 
-        // Flush before mutating `stateRoot` so the off-actor commit is tagged with the OLD root.
-        // The completion message will then arrive when `stateRoot` is the NEW root, take the stale
-        // branch in the handler, and emit the "bookkeeping ignored, data on disk" debug line. Done
-        // before the buffer-clears below so we don't have to coordinate the order with `pendingFlatBatchAccounts`.
-        flushPendingFlatBatch()
+        // The nodes and markers of the old root go out before the open tries are dropped below.
+        flushDoneMarkers()
 
         stateRoot = newStateRoot
 
         // Cancel all in-flight requests: their responses are for the old root and will
         // contaminate stateless detection if processed. Re-queue tasks for the new root.
         //
-        // Also track, per account, the LOWEST `next` among survivors (this loop plus the buffered
+        // Also track, per account, the LOWEST `next` among survivors (the queue, this loop and the buffered
         // chunks handled below) — this becomes the re-derived ordering-gate cursor once the tries
         // are wiped further down. Chunks that had already fully completed before the refresh are
-        // NOT survivors (they are neither re-queued here nor buffered) and are correctly excluded:
-        // they are abandoned along with the discarded trie, exactly like today's pre-fix behaviour.
+        // NOT survivors (they are neither queued, re-queued here nor buffered) and are correctly excluded:
+        // the gate only ever lets ranges complete from the lowest up, so they all lie below the cursor.
         val survivingChunkStarts = mutable.Map.empty[ByteString, ByteString]
-        def trackSurvivor(t: StorageTask): Unit =
+        def trackSurvivorIn(starts: mutable.Map[ByteString, ByteString], t: StorageTask): Unit =
           if t.next != zeroSlotHash then
-            val isNewMinimum = survivingChunkStarts.get(t.accountHash).forall(cur => ByteStringOrdering.lt(t.next, cur))
-            if isNewMinimum then survivingChunkStarts(t.accountHash) = t.next
+            val isNewMinimum = starts.get(t.accountHash).forall(cur => ByteStringOrdering.lt(t.next, cur))
+            if isNewMinimum then starts(t.accountHash) = t.next
+        def trackSurvivor(t: StorageTask): Unit = trackSurvivorIn(survivingChunkStarts, t)
+        // Ranges still queued survive too, and a continuation, queued at the tail, is usually the account's lowest one.
+        // Left out, the cursor started above it: its answer was buffered under the cursor and never drained, and the
+        // account's trie never committed. One pass over the queue, taken before anything is re-queued onto it.
+        val queuedStarts = mutable.Map.empty[ByteString, ByteString]
+        tasks.foreach(t => trackSurvivorIn(queuedStarts, t))
 
-        val cancelledCount = activeTasks.size
-        activeTasks.values.foreach { case (_, batchTasks, _) =>
-          batchTasks.foreach { task =>
+        // A range of an account already given up on is finished with: asked for again, its answer would be ignored.
+        def requeueSurvivor(task: StorageTask): Unit =
+          if abandonedAccounts.contains(task.accountHash) then
+            recordCompletedTask(task.copy(done = true, pending = false))
+          else
             tasks.enqueue(task.copy(pending = false))
             trackSurvivor(task)
-          }
-        }
+
+        val cancelledCount = activeTasks.size
+        activeTasks.values.foreach { case (_, batchTasks, _) => batchTasks.foreach(requeueSurvivor) }
         // Responses received but not yet applied (#1533) answered for the OLD root: re-queue their tasks exactly like the
         // cancelled requests, and start a new processing generation so their late results are dropped unwritten.
         val unappliedResponses = abandonPendingResponses()
-        unappliedResponses.foreach { job =>
-          job.tasks.foreach { task =>
-            tasks.enqueue(task.copy(pending = false))
-            trackSurvivor(task)
-          }
-        }
+        unappliedResponses.foreach(_.tasks.foreach(requeueSurvivor))
         if unappliedResponses.nonEmpty then
           log.info(
             s"Re-queued the tasks of ${unappliedResponses.size} storage response(s) not yet applied (stale root)"
           )
+        // Accounts waiting for their record keep their ranges parked, and are asked for again at the new root.
+        rootRefresh.ranges.foreach(trackSurvivor)
+        rootRefresh.pivotMoved().foreach(requestTracker.cancelRequest)
         // Old-root replies still in flight are discarded as "No pending request", as before.
         activeTasks.keys.foreach(requestTracker.cancelRequest)
         activeTasks.clear()
@@ -1117,8 +1086,28 @@ private[actors] class StorageRangeCoordinatorImpl(
         // entirely; explicitly setting it to each account's lowest surviving `next` keeps the
         // invariant applyOrderedStorageChunk relies on: a non-zeroSlotHash task with no tracked
         // cursor is always genuinely first-of-its-generation.
+        // `queuedStarts` holds one range start per account, so this does not scan the queue again.
+        val nonQueuedAccounts = survivingChunkStarts.size
+        var loweredByQueue = 0
+        var onlyQueued = 0
+        queuedStarts.foreach { case (accountHash, queuedStart) =>
+          survivingChunkStarts.get(accountHash) match
+            case None =>
+              onlyQueued += 1
+              survivingChunkStarts(accountHash) = queuedStart
+            case Some(start) if ByteStringOrdering.lt(queuedStart, start) =>
+              loweredByQueue += 1
+              survivingChunkStarts(accountHash) = queuedStart
+            case _ => ()
+        }
         storageTrieCursor.clear()
         storageTrieCursor ++= survivingChunkStarts
+        if survivingChunkStarts.nonEmpty then
+          log.info(
+            s"[STORAGE-ORDER] Pivot refresh: ${survivingChunkStarts.size} partly downloaded account(s) go on from " +
+              s"their lowest open range ($nonQueuedAccounts with one in flight or buffered, $onlyQueued with queued " +
+              s"ranges only); for $loweredByQueue of them the lowest was only in the queue"
+          )
 
         // Set post-refresh cooldown: peers need time to sync to the new root.
         // Dispatching immediately causes all peers to return empty → marked stateless →
@@ -1138,7 +1127,7 @@ private[actors] class StorageRangeCoordinatorImpl(
           bytesDownloaded = bytesDownloaded,
           tasksCompleted = completedTaskCount.toInt,
           tasksActive = activeTasks.values.map(_._2.size).sum + pendingResponses.iterator.map(_.tasks.size).sum,
-          tasksPending = tasks.size,
+          tasksPending = tasks.size + rootRefresh.rangeCount,
           elapsedTimeMs = System.currentTimeMillis() - startTime,
           progress = progress,
           staleRootFailureEvents = staleRootFailureEvents
@@ -1147,39 +1136,26 @@ private[actors] class StorageRangeCoordinatorImpl(
         Behaviors.same
 
       case FlushStorageDoneMarkers =>
-        // Submits the staged slots a marker waits on, and every marker whose slots have committed.
-        if pendingDoneMarkers.nonEmpty then flushPendingFlatBatch()
+        if pendingDoneMarkers.nonEmpty then flushDoneMarkers()
         Behaviors.same
 
-      case FlatBatchFlushComplete(forStateRoot, entryCount, elapsedMs, seq) =>
-        inFlightFlatBatches = (inFlightFlatBatches - 1).max(0)
-        recordFlatBatchDone(seq)
-        if forStateRoot != stateRoot then
-          log.debug(
-            s"Flat batch flush completed for stale root ${forStateRoot.take(4).toHex} " +
-              s"($entryCount entries) — bookkeeping ignored, data on disk"
-          )
-        else
-          val rate = if elapsedMs > 0 then entryCount * 1000L / elapsedMs else entryCount.toLong
-          log.debug(s"Flat batch flushed: $entryCount slots in ${elapsedMs}ms ($rate slots/s)")
+      case DoneMarkersWritten(count, seq) =>
+        inFlightMarkerBatches = (inFlightMarkerBatches - 1).max(0)
+        recordMarkersWritten(seq)
+        log.debug(s"Wrote $count storage completion markers")
         // A drained flush may have unblocked completion (NoMore + empty queues).
         self ! StorageCheckCompletion
         Behaviors.same
 
-      case FlatBatchFlushFailed(forStateRoot, entryCount, error) =>
-        inFlightFlatBatches = (inFlightFlatBatches - 1).max(0)
-        if storageDoneStorage.isDefined && !doneMarkersDisabled then
-          // The failed batch's slots are gone, and any staged account may have had a chunk in it: stop vouching.
-          doneMarkersDisabled = true
-          log.warn(
-            s"Flat batch failed: disabling storage completion markers for this coordinator " +
-              s"(${pendingDoneMarkers.size} staged markers dropped; those tasks are re-downloaded after a restart)"
-          )
-          pendingDoneMarkers.clear()
+      case DoneMarkersFailed(count, error) =>
+        inFlightMarkerBatches = (inFlightMarkerBatches - 1).max(0)
+        // Only the skip on a resume is lost: the trie nodes were written before.
         log.error(
-          s"Flat batch flush failed for $entryCount slots " +
-            s"(root ${forStateRoot.take(4).toHex}): $error. Healing phase will recover."
+          s"Writing $count storage completion markers failed: $error. This coordinator writes no more " +
+            s"(${pendingDoneMarkers.size} staged markers dropped; those tasks are downloaded again after a restart)"
         )
+        doneMarkersDisabled = true
+        pendingDoneMarkers.clear()
         self ! StorageCheckCompletion
         Behaviors.same
 
@@ -1191,6 +1167,11 @@ private[actors] class StorageRangeCoordinatorImpl(
         requestTracker.expireRequest(requestId)
         // A request already completed or abandoned (force-complete) is no longer in activeTasks: nothing to retry.
         if activeTasks.contains(requestId) then handleTimeout(requestId)
+        else
+          rootRefresh.asked(requestId).foreach { asked =>
+            peerHealth.recordTimeout(asked.peer.id.value, System.currentTimeMillis(), knownAvailablePeers.size): Unit
+            accountRecordUnanswered(asked, "request timeout")
+          }
         Behaviors.same
 
       // Defensive: `Command` is non-sealed (cross-file constraint), so the compiler cannot prove
@@ -1220,14 +1201,14 @@ private[actors] class StorageRangeCoordinatorImpl(
 
   def progress: Double =
     val activeCount = activeTasks.values.map(_._2.size).sum + pendingResponses.iterator.map(_.tasks.size).sum
-    val total = completedTaskCount + activeCount + tasks.size
+    val total = completedTaskCount + activeCount + tasks.size + rootRefresh.rangeCount
     if total == 0 then 1.0
     else completedTaskCount.toDouble / total
 
-  private def isComplete: Boolean =
-    noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty &&
-      pendingAccountTries.isEmpty &&
-      pendingFlatBatchAccounts.isEmpty && inFlightFlatBatches == 0 && !excludedRecorder.pending
+  private[actors] def isComplete: Boolean =
+    noMoreTasksExpected && tasks.isEmpty && activeTasks.isEmpty && pendingResponses.isEmpty && rootRefresh.isEmpty &&
+      pendingAccountTries.isEmpty && pendingOrderedChunks.isEmpty &&
+      pendingDoneMarkers.isEmpty && inFlightMarkerBatches == 0 && !excludedRecorder.pending
 
   /** Update contract completion counts and send progress to controller. The counter is incremented exactly once per
     * account at the "no continuation needed" branch of `processStorageRanges`; we just broadcast its current value,
@@ -1325,30 +1306,18 @@ object StorageRangeCoordinator:
     */
   case class UpdateMaxInFlightPerPeer(newLimit: Int) extends Command
 
-  /** An aggregated flat-slot batch (small-contract writes) finished committing on the storage-writer dispatcher.
-    * `forStateRoot` lets the coordinator drop completion messages from a superseded generation. `seq` is the batch's
-    * sequence number (completion markers wait on it); 0 = unnumbered.
-    */
-  private[actors] case class FlatBatchFlushComplete(
-      forStateRoot: ByteString,
-      entryCount: Int,
-      elapsedMs: Long,
-      seq: Long = 0L
-  ) extends Command
+  /** A batch of completion markers was committed on the storage-writer dispatcher. `seq` is its number. */
+  private[actors] case class DoneMarkersWritten(count: Int, seq: Long) extends Command
 
-  /** Periodic: submit buffered flat slots that staged completion markers wait on, and every marker that may ride. */
+  /** Periodic: write the staged completion markers. */
   private[actors] case object FlushStorageDoneMarkers extends Command
   private[actors] val DoneMarkerFlushInterval: FiniteDuration = 10.seconds
 
   /** spec 022 T033: how soon a force-complete whose excluded-set write failed tries again. */
   private[actors] val ForceCompleteRetryDelay: FiniteDuration = 5.seconds
 
-  /** Aggregated flat-slot batch failed to commit. Healing phase is expected to re-fetch the missing slots. */
-  private[actors] case class FlatBatchFlushFailed(
-      forStateRoot: ByteString,
-      entryCount: Int,
-      error: String
-  ) extends Command
+  /** A batch of completion markers failed to commit. */
+  private[actors] case class DoneMarkersFailed(count: Int, error: String) extends Command
 
   // ── Off-actor response processing (#1533) ───────────────────────────────
 
@@ -1396,19 +1365,13 @@ object StorageRangeCoordinator:
             maxPendingBytes = if maxBytes > 0 then maxBytes else Long.MaxValue
           )
 
-  /** One storage-trie node write a worker recorded for the coordinator to replay (Path scheme). */
+  /** One storage-trie node write a worker recorded for the coordinator to replay. */
   private[actors] enum PathNodeOp:
     case Put(path: Array[Byte], blob: Array[Byte])
     case Delete(path: Array[Byte])
 
   /** The trie of an account served whole in one response, built by a worker: its node writes and root. */
-  private[actors] enum PrebuiltStorageTrie:
-    case Path(ops: Vector[PathNodeOp], rootHash: ByteString)
-    case Hash(batches: Vector[Seq[(ByteString, Array[Byte])]], rootHash: ByteString)
-
-    def root: ByteString = this match
-      case Path(_, r) => r
-      case Hash(_, r) => r
+  final private[actors] case class PrebuiltStorageTrie(ops: Vector[PathNodeOp], root: ByteString)
 
   /** A worker's result for one response.
     *
@@ -1421,7 +1384,13 @@ object StorageRangeCoordinator:
       verifications: Vector[Option[Either[String, Unit]]],
       prebuilt: Map[Int, PrebuiltStorageTrie],
       workerNanos: Long
-  )
+  ):
+    /** Without the results for the accounts at `indexes`: the coordinator verifies those itself. */
+    def without(indexes: Set[Int]): VerifiedStorageResponse =
+      copy(
+        verifications = verifications.zipWithIndex.map((result, i) => if indexes(i) then None else result),
+        prebuilt = prebuilt.removedAll(indexes)
+      )
 
   /** A processing job finished (any thread) — delivered through the mailbox. */
   final private[actors] case class StorageResponseProcessed(
@@ -1430,19 +1399,12 @@ object StorageRangeCoordinator:
       outcome: Try[VerifiedStorageResponse]
   ) extends Command
 
-  /** One buffered storage-trie node write (Path scheme): what `PathNodeStorage.storageNodeUpsert` /
-    * `storageNodeRemoval` return, held in the coordinator's `trieNodeWrites` until `flushTrieNodeWrites` commits the
-    * batch. A name for the module state interface, so the module file needs no raw `DataSource` import (spec 016 C-S2);
-    * the raw type stays in this file, whose import is baselined.
+  /** One buffered storage-trie node write: what `PathNodeStorage.storageNodeUpsert` / `storageNodeRemoval` return, held
+    * in the coordinator's `trieNodeWrites` until `flushTrieNodeWrites` commits the batch. A name for the module state
+    * interface, so the module file needs no raw `DataSource` import (spec 016 C-S2); the raw type stays in this file,
+    * whose import is baselined.
     */
   private[actors] type TrieNodeWrite = DataUpdate
-
-  /** The batch the flat-slot writes and the completion markers commit in (`FlatSlotStorage.putSlotsBatch`,
-    * `SnapStorageDoneStorage.markDone`, joined with `and`). A name for the module file, so it needs no raw `DataSource`
-    * import (spec 016 C-S3): it imports this alias under the raw type's own name, which keeps the moved bodies
-    * byte-identical. The raw type stays in this file, whose import is baselined.
-    */
-  private[actors] type FlatSlotBatch = DataSourceBatchUpdate
 
   /** A response that completed its request and waits to be applied. Mutable fields are touched only on the actor. */
   final private[actors] class PendingResponse(
@@ -1504,13 +1466,13 @@ object StorageRangeCoordinator:
     MerkleProofVerifier(task.storageRoot).verifyStorageRange(accountSlots, proof, task.next, storageEndHash)
 
   /** The off-actor job: verify every served account of a response and, for an account served whole (first chunk, no
-    * proof), build its trie with the coordinator's scheme. Pure: reads only its arguments.
+    * proof), build its trie. Pure: reads only its arguments.
     */
   private[actors] def verifyServedSlots(
       tasks: Seq[StorageTask],
       response: StorageRanges,
       skipAccounts: Set[ByteString],
-      prebuildScheme: Option[StorageScheme]
+      prebuild: Boolean
   ): VerifiedStorageResponse =
     val startNs = System.nanoTime()
     val servedCount = response.slots.count(_.nonEmpty)
@@ -1525,38 +1487,27 @@ object StorageRangeCoordinator:
         val proof = proofAt(response, idx, servedCount)
         val result = verifyStorageChunk(task, accountSlots, proof)
         verifications += Some(result)
-        if result.isRight && proof.isEmpty && accountSlots.nonEmpty && task.next == ZeroSlotHash then
+        if prebuild && result.isRight && proof.isEmpty && accountSlots.nonEmpty && task.next == ZeroSlotHash then
           // A failure here only means the coordinator builds this trie itself, as before.
-          prebuildScheme.foreach { scheme =>
-            Try(buildWholeAccountTrie(scheme, task.accountHash, accountSlots)).foreach(t => prebuilt += idx -> t)
-          }
+          Try(buildWholeAccountTrie(task.accountHash, accountSlots)).foreach(t => prebuilt += idx -> t)
     }
     VerifiedStorageResponse(verifications.result(), prebuilt.result(), System.nanoTime() - startNs)
 
   /** Build an account's whole storage trie, recording the writes the coordinator's own trie would make. */
   private[actors] def buildWholeAccountTrie(
-      scheme: StorageScheme,
       accountHash: ByteString,
       slots: Seq[(ByteString, ByteString)]
   ): PrebuiltStorageTrie =
-    scheme match
-      case StorageScheme.Hash =>
-        val batches = Vector.newBuilder[Seq[(ByteString, Array[Byte])]]
-        val trie = new SnapHashTrie(batch => batches += batch)
-        slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
-        val root = trie.commit()
-        PrebuiltStorageTrie.Hash(batches.result(), root)
-      case StorageScheme.Path =>
-        val ops = Vector.newBuilder[PathNodeOp]
-        val trie = new SnapPathTrie(
-          owner = accountHash,
-          skipLeftBoundary = false,
-          writePath = (path, _, blob) => ops += PathNodeOp.Put(path, blob),
-          deleteExact = path => ops += PathNodeOp.Delete(path)
-        )
-        slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
-        val root = trie.commit()
-        PrebuiltStorageTrie.Path(ops.result(), root)
+    val ops = Vector.newBuilder[PathNodeOp]
+    val trie = new SnapPathTrie(
+      owner = accountHash,
+      skipLeftBoundary = false,
+      writePath = (path, _, blob) => ops += PathNodeOp.Put(path, blob),
+      deleteExact = path => ops += PathNodeOp.Delete(path)
+    )
+    slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
+    val root = trie.commit()
+    PrebuiltStorageTrie(ops.result(), root)
 
   /** The response with indexed (Vector) collections, whatever `Seq` it was built with. Decoded RLP lists are `Vector`s
     * now; the decoder's old `immutable.Queue` made `apply(i)` O(i) (#1672/#1675).
@@ -1599,15 +1550,19 @@ object StorageRangeCoordinator:
   private[actors] case class StorageRequestTimedOut(requestId: BigInt) extends Command
   case object StorageCheckIdle extends WorkerMessage
 
-  /** Behavior factory (Group S3). SNAPSyncController (through `ChildFactories`) and StorageRecoveryActor, both Typed,
-    * spawn this as a child with `ctx.spawn` and hold a typed `ActorRef[Command]`. SRC spawns no child workers — it
-    * dispatches GetStorageRanges directly to `networkPeerManager` (the Typed NetworkPeerManagerActor).
+  /** An `AccountRange` reply, which may be the one to this coordinator's request for a single account
+    * ([[StorageRootRefresh]]). The account coordinator's replies come too, and are ignored by their request id.
+    */
+  case class StorageAccountRecord(response: AccountRange) extends Command
+
+  /** Behavior factory (Group S3). SNAPSyncController (through `ChildFactories`), Typed, spawns this as a child with
+    * `ctx.spawn` and holds a typed `ActorRef[Command]`. SRC spawns no child workers — it dispatches GetStorageRanges
+    * directly to `networkPeerManager` (the Typed NetworkPeerManagerActor).
     */
   def apply(
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       maxAccountsPerBatch: Int,
       maxInFlightRequests: Int,
       requestTimeout: FiniteDuration,
@@ -1616,13 +1571,11 @@ object StorageRangeCoordinator:
       initialResponseBytes: Int = 1048576,
       minResponseBytes: Int = 131072,
       deferredMerkleization: Boolean = true,
-      flatBatchEntryThreshold: Int = 1000,
-      flatBatchEcOverride: Option[ExecutionContext] = None,
+      writerEcOverride: Option[ExecutionContext] = None,
       backpressureHighWatermark: Int = 100000,
       backpressureLowWatermark: Int = 50000,
       maxConcurrentStorageAccounts: Int = 256,
       snapProgressStorage: Option[SnapSyncProgressStorage] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       stateIngest: StateIngest,
       recordStorageDone: Boolean = false,
       intakeBudget: Option[SnapIntakeBudget] = None,
@@ -1646,7 +1599,6 @@ object StorageRangeCoordinator:
           initialStateRoot = stateRoot,
           networkPeerManager = networkPeerManager,
           requestTracker = requestTracker,
-          mptStorage = mptStorage,
           maxAccountsPerBatch = maxAccountsPerBatch,
           maxInFlightRequests = maxInFlightRequests,
           requestTimeout = requestTimeout,
@@ -1655,13 +1607,11 @@ object StorageRangeCoordinator:
           configInitialResponseBytes = initialResponseBytes,
           configMinResponseBytes = minResponseBytes,
           deferredMerkleization = deferredMerkleization,
-          flatBatchEntryThreshold = flatBatchEntryThreshold,
-          flatBatchEcOverride = flatBatchEcOverride,
+          writerEcOverride = writerEcOverride,
           backpressureHighWatermark = backpressureHighWatermark,
           backpressureLowWatermark = backpressureLowWatermark,
           maxConcurrentStorageAccounts = maxConcurrentStorageAccounts,
           snapProgressStorage = snapProgressStorage,
-          storageScheme = storageScheme,
           stateIngest = stateIngest,
           recordStorageDone = recordStorageDone,
           recordExcluded = recordExcluded,

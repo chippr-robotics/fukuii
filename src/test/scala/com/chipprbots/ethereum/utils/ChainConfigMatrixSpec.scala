@@ -90,12 +90,13 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   // T006 as amended 2026-09-24 (specs/009-amsterdam-fork-support/tasks.md): Amsterdam is declared exactly where it
   // is scheduled, at exactly the published value, and nowhere else. A wrong value is a chain split at the fork
   // boundary and a missing one is a node that stops there, so each value is pinned, not merely checked for presence.
-  "the live ETH-family shipped configs" should "leave Amsterdam undeclared on mainnet, which has not scheduled it" taggedAs (
+  "the live ETH-family shipped configs" should "declare Amsterdam on mainnet at exactly its published activation" taggedAs (
     UnitTest
   ) in {
-    withClue("eth-chain.conf declared an Amsterdam activation timestamp: ") {
-      shippedChain("eth").forkTimestamps.amsterdamTimestamp shouldBe None
-    }
+    // 2027-01-26 14:40:23 UTC, Gloas epoch 505600: eth-clients/mainnet metadata/genesis.json `amsterdamTime`,
+    // consensus-specs configs/mainnet.yaml, Besu 26.12.1 mainnet.json (B-1089).
+    shippedChain("eth").forkTimestamps.amsterdamTimestamp shouldBe Some(1800974423L)
+    1606824023L + 505600L * 384L shouldBe 1800974423L // beacon genesis + epoch * 32 slots * 12 s
   }
 
   it should "declare Amsterdam on Sepolia at exactly its published activation" taggedAs (UnitTest) in {
@@ -237,7 +238,8 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "refuse bogota-timestamp on a chain without amsterdam-timestamp" taggedAs (UnitTest) in {
-    val eth = shippedRoot.getConfig("fukuii.blockchains.eth") // mainnet: Amsterdam not scheduled
+    // every shipped ETH chain schedules Amsterdam now, so it is taken out of mainnet's
+    val eth = shippedRoot.getConfig("fukuii.blockchains.eth").withoutPath("amsterdam-timestamp")
     val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(eth)
     intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withBogota)).getMessage should include(
       "declared without amsterdam-timestamp"

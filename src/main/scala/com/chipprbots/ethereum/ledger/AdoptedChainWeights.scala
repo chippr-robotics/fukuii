@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.ledger
 
 import scala.util.control.NonFatal
 
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -58,6 +59,28 @@ object AdoptedChainWeights extends Logger:
           "executed with: not re-derived"
       )
       Nil
+
+  /** B-1066: the blocks the plan a move of the head on the unified layout was last admitted with applies, the head's
+    * chain above the fork, lowest first. A move is planned, and planned again, against the anchor under the state's
+    * lock, and the plan it writes is the last one admitted ([[admitting]]): what was read before the move
+    * ([[notCanonicalBelow]], outside the lock) misses the blocks of the head's chain that another writer took off it in
+    * between, and the move makes those canonical again. Read once the move has returned or thrown; a plan longer than
+    * [[MaxWalk]] gives none, as [[notCanonicalBelow]] does. One per move; not shared between threads.
+    */
+  final class PlannedForward:
+    @volatile private var planned: Seq[BlockHash] = Nil
+
+    /** `admit`, which records the plan it admits. */
+    def admitting(admit: HeadMovePlan => Option[String]): HeadMovePlan => Option[String] = plan =>
+      val refused = admit(plan)
+      if refused.isEmpty then
+        planned = if plan.forward.size >= MaxWalk then Nil else plan.forward.map(step => BlockHash(step.block.hash))
+      refused
+
+    /** Of `before` (read before the move) and the blocks the last plan admitted applies, the longer: both are the
+      * head's chain down from it, so the longer holds the other.
+      */
+    def orRead(before: Seq[BlockHash]): Seq[BlockHash] = if planned.size > before.size then planned else before
 
   /** `body`, then [[rederive]] of `adopted`, read once `body` has returned or thrown (B-510): a block that `body`
     * committed or made canonical before it threw keeps no weight its parent's repair has made stale. Called outside the

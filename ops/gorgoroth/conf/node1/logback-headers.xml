@@ -223,7 +223,6 @@
     <!-- Set to DEBUG for database operation troubleshooting -->
     <logger name="com.chipprbots.ethereum.db" level="INFO" />
     <logger name="com.chipprbots.ethereum.db.dataSource.RocksDbDataSource" level="INFO" />
-    <logger name="com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage" level="INFO" />
     
     <!-- =================================================================== -->
     <!-- MPT - Merkle Patricia Trie                                          -->

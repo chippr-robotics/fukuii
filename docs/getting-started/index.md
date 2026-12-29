@@ -1,16 +1,18 @@
 # Getting Started
 
-Install Fukuii from a package manager, a release archive or a signed container image, or build it from source.
+Install Fukuii with an installer, from a package manager, a release archive or a signed container image, or build it
+from source.
 
 ## Choose Your Path
 
 <div class="grid cards" markdown>
 
--   :package: **Packages**
+-   :package: **Installers and packages**
 
     ---
 
-    `ppa:chipprbots/fukuii` for Ubuntu (noble, jammy) and the `fukuii` package on Chocolatey for Windows.
+    A `.deb` for Ubuntu and an `.msi` for Windows on every release, `ppa:chipprbots/fukuii` for Ubuntu (noble, jammy)
+    and the `fukuii` package on Chocolatey for Windows.
 
     [:octicons-arrow-right-24: Quick Start](quickstart.md)
 
@@ -56,9 +58,11 @@ see [Known Issues](../runbooks/known-issues.md) and [Disk Management](../runbook
 
 ### Software
 
-=== "Packages"
+=== "Installers and packages"
 
-    - Ubuntu PPA: Ubuntu 24.04 (noble) or 22.04 (jammy). The package depends on an OpenJDK 25 runtime.
+    - Ubuntu `.deb` and PPA: Ubuntu 24.04 (noble) or 22.04 (jammy). The package depends on an OpenJDK 25 runtime,
+      which `apt` installs with it.
+    - Windows installer (`.msi`): 64-bit Windows. It brings its own Java 25 runtime.
     - Chocolatey: Windows with Chocolatey. The package installs the Temurin 25 JRE.
 
 === "Release archive"
@@ -109,6 +113,26 @@ from the network.
     [Security Runbook](../runbooks/security.md) for details.
 
 ## Quick Install
+
+=== "Ubuntu (.deb)"
+
+    Download `fukuii_<version>_all.deb` from the
+    [latest release](https://github.com/chippr-robotics/fukuii/releases/latest), then:
+
+    ```bash
+    sudo apt install ./fukuii_<version>_all.deb
+
+    fukuii etc      # or mordor, eth, sepolia, hoodi, ephemery
+    ```
+
+=== "Windows (installer)"
+
+    Download `fukuii-<version>-windows-x64.msi` from the
+    [latest release](https://github.com/chippr-robotics/fukuii/releases/latest) and run it. Then, in a new terminal:
+
+    ```powershell
+    fukuii etc      # or mordor, eth, sepolia, hoodi, ephemery
+    ```
 
 === "Ubuntu (PPA)"
 

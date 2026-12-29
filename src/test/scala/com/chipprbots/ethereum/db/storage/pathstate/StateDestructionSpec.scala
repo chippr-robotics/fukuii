@@ -111,7 +111,7 @@ class StateDestructionSpec extends AnyFlatSpec with Matchers:
       val genesis = BlockRef(ByteString(Array.fill[Byte](32)(1)), 0, ByteString(MerklePatriciaTrie.EmptyRootHash))
       store.commitGenesis(store.genesisLayer(), genesis, None)
       store.anchor shouldBe Some(genesis)
-      new AppStateStorage(watched).getStateLayout() shouldBe Some(StateLayout.PathLive1)
+      new AppStateStorage(watched).getStateLayout() shouldBe Some(StateLayout.PathLive2)
     }
 
   it should "do the same on RocksDB, where a key comes without its column family's byte" taggedAs UnitTest in {

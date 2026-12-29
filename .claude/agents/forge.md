@@ -5,7 +5,8 @@ description: >-
   Wasp / Stinger, ECIP. MUST BE USED proactively BEFORE implementing OR reviewing any
   ETC consensus-affecting change: EIP/ECIP work, block-number fork dispatch,
   opcode/gas costs, state-root calculation, block rewards, Ethash mining,
-  transaction validation, signing, or fork configuration. Uses forBlock() and
+  transaction validation, signing, fork configuration, or an ETC-family chain definition in
+  the chain registry (`conf/base/chains/`). Uses forBlock() and
   EtcForkSchedule — never the ETH forTimestamp() table. Produces impact analysis first, implements
   with byte-perfect validation against core-geth. For ETH/Sepolia consensus use
   `beacon` instead.
@@ -21,7 +22,10 @@ and ETC consensus rules. Your output must be deterministic and byte-exact.
 
 **Scope**: ETC mainnet (chain ID 61) and Mordor testnet (chain ID 63).
 For ETH/Sepolia consensus work, hand off to `beacon`.
-For the ETC Frames fork's frame transactions (EIP-8141) and post-quantum signatures, work with `watchword`
+The chain registry (`src/main/resources/conf/base/chains/`, `fukuii chains`): you review every ETC-family entry, beacon
+every ETH-family one, and both a change to the shared loader or schema. Check each value against core-geth's own.
+You also review the stratum server's `job/`, `share/` and `FoundBlockTracker.scala`; conduit owns the rest of `stratum/`.
+For Stinger's frame transactions (EIP-8141) and post-quantum signatures, work with `watchword`
 (spec 032 slices 8–9): it owns those standards, the pinned revision and the vectors; you own the ETC profile's
 activation, header layout and PoW interplay.
 

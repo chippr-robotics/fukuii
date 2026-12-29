@@ -31,11 +31,12 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.*
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.*
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
 import com.chipprbots.ethereum.network.Peer
@@ -100,7 +101,6 @@ trait RegularSyncFixtures:
     val blacklist: CacheBasedBlacklist = CacheBasedBlacklist.empty(100)
     lazy val branchResolution = new BranchResolution(blockchainReader)
 
-    lazy val stateStorage: StateStorage = stub[StateStorage]
     val evmCodeStorage: EvmCodeStorage = stub[EvmCodeStorage]
     // The session's exhaust count, handed to `regularSync` and through it to every importer it spawns.
     val exhausts: BlockImporter.ExhaustCount = new BlockImporter.ExhaustCount
@@ -131,10 +131,8 @@ trait RegularSyncFixtures:
           networkPeerManager.ref,
           peerEventBus.ref,
           consensusAdapter,
-          blockchain,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           validators.blockValidator,
@@ -160,6 +158,9 @@ trait RegularSyncFixtures:
     val testBlocks: List[Block] = BlockHelpers.generateChain(20, BlockHelpers.genesis)
     val testBlocksChunked: List[List[Block]] = testBlocks.grouped(syncConfig.blockHeadersPerRequest).toList
 
+    // what the escalation's feed was told of a hole no fetch fills (B-291)
+    val unrepairedHolesTold = new java.util.concurrent.ConcurrentLinkedQueue[(List[Block], MissingNodeException)]()
+
     override lazy val consensusAdapter: ConsensusAdapter =
       val adapter = stub[ConsensusAdapter]
       // Per-block path: mined/broadcast blocks via importBlock
@@ -171,6 +172,12 @@ trait RegularSyncFixtures:
           results
             .getOrElse(block.header.hash.value, IO.pure(BlockEnqueued))
             .flatTap(_ => importedBlocksSubject.publish1(block).void)
+        }
+      (adapter
+        .holeNotRepaired(_: List[Block], _: MissingNodeException)(using _: BlockchainConfig))
+        .when(*, *, *)
+        .onCall { case (blocks: (List[Block] @unchecked), missing: MissingNodeException, _) =>
+          unrepairedHolesTold.add((blocks, missing)): Unit
         }
       // B-297: whether a batch hangs from a branch refused while the head stays; no by default
       (adapter.refusedWithTheirParent(_: NonEmptyList[Block])).when(*).onCall { (blocks: NonEmptyList[Block]) =>

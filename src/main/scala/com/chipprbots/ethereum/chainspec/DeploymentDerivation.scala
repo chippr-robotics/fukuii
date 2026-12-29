@@ -14,8 +14,6 @@ import com.chipprbots.ethereum.utils.Role
   *   - `mining.protocol`: the consensus type's protocol (`pow` on `ethash-pow`, `engine-api` on `engine-api`).
   *   - `sync.do-snap-sync`: the entry's own `sync.do-snap-sync`. A preference, never refused.
   *
-  * `sync.snap-sync.storage-scheme` is not derived (decision D-3): spec 018 owns it.
-  *
   * [[inject]] is total and runs in every `InstanceConfig`, so every reader of the configuration sees one value.
   * [[errors]] runs in `ConfigValidator.validate`, before the datadir or a port exists, and only for a registry load:
   * the legacy loader (`registry.enabled = false`) is the one-release escape hatch, and refuses nothing new.

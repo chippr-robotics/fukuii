@@ -240,7 +240,7 @@ class StxLedger(
     if !blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp) then
       val world0 = InMemoryWorldStateProxy(
         evmCodeStorage = evmCodeStorage,
-        mptStorage = blockchainReader.scratchStateAt(parentHeader),
+        mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
         // BLOCKHASH walks the block's own ancestry, as block import does (BlockExecution.buildInitialWorld), not the
         // canonical index, which names another chain above the fork point of a traced side-chain block.
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),

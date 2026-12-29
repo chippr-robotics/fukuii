@@ -19,7 +19,7 @@ Read `../CONVENTIONS.md` first. Diagnosis is 🟢; config/tuning edits are 🔴
 
 **Network-specific sync model:**
 - **ETC/Mordor**: SNAP sync is enabled by default (base `sync.conf` defaults). The EL manages sync independently; no CL required. Both ETC mainnet and Mordor use this path.
-- **ETH/Sepolia (base config)**: `do-snap-sync = false` in `sepolia.conf`; sync is driven by the Consensus Layer (CL) via Engine API (`engine_newPayload`, `engine_forkchoiceUpdated`). Ops deployments may enable SNAP for initial state download, after which the CL takes over for ongoing block import. If the CL is not connected, `eth_syncing` will not advance.
+- **ETH/Sepolia/Hoodi**: SNAP sync is enabled by default from 1.0.0 (the chain entry's `sync.do-snap-sync`), toward the head the Consensus Layer (CL) names via Engine API (`engine_newPayload`, `engine_forkchoiceUpdated`); after it the CL drives block import. Ephemery syncs from genesis. If the CL is not connected, `eth_syncing` will not advance.
 
 ## When to use
 - `eth_syncing` shows no forward progress over several minutes.

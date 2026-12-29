@@ -1,14 +1,14 @@
-# ETC Fork 2 draft: review notes for the ECIPs pull request
+# Stinger draft: review notes for the ECIPs pull request
 
 Not part of the ECIP. This file holds the material for the description of the new pull request to
 ethereumclassic/ECIPs that carries `frames.md`.
 
 ## Changes for the 2026-12-08 framing (discussion #593)
 
-- The fork is ETC Fork 2. It requires ETC Fork 1 (the EVM set, the zero base fee and EIP-7702), not Bastion and
+- The fork is Stinger. It requires Wasp (the EVM set, the zero base fee and EIP-7702), not Bastion and
   Olympia Zero.
-- EIP-7702 moved to ETC Fork 1. EIP-7623 and EIP-7825 are decided for Fork 2 on their own.
-- Closed transaction-type lists: Fork 1 types 0, 1, 2 and 4; Fork 2 adds type 6 (ETC profile: empty
+- EIP-7702 moved to Wasp. EIP-7623 and EIP-7825 are decided for Stinger on their own.
+- Closed transaction-type lists: Wasp types 0, 1, 2 and 4; Stinger adds type 6 (ETC profile: empty
   `blob_versioned_hashes`); type 3 is invalid at every ETC block.
 - Header: option C (no header change) is chosen; EIP-7928's header commitment is not adopted.
 - Activation by block number; the timestamp mode (EIP-6122) is parked.
@@ -17,7 +17,7 @@ ethereumclassic/ECIPs that carries `frames.md`.
 
 A new design draft, to go beside the Zero Base Fee revision of PR #592. It builds on the "Frame Transactions and a
 Post-Quantum Account Path" draft in PR #592 (head `60de16d`). It was prepared from fukuii's work on fork activation
-and ETC Fork 1 (fukuii PRs #2216, #2217, #2218, #2220, #2221 and #2222). No client implements EIP-8141's ETC profile yet.
+and Wasp (fukuii PRs #2216, #2217, #2218, #2220, #2221 and #2222). No client implements EIP-8141's ETC profile yet.
 
 Front matter: `author` stays TBD until the authors are agreed with draft 1's authors.
 

@@ -46,7 +46,7 @@ class FailedCreateMemoryExpansionSpec extends AnyFlatSpec with Matchers with Ams
   private def world(code: ByteString): InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

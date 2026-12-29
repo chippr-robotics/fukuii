@@ -447,8 +447,10 @@ class DebugTracingService(
     *      For each tx: replay it (StxLedger.replayTransaction) → capture worldState.stateRootHash (equivalent to
     *      statedb.IntermediateRoot) 4. Return list of ByteString roots (one per tx)
     *
-    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled
-    * and persisted), so each root is the state root block execution reached after that transaction.
+    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled),
+    * so each root is the state root block execution reached after that transaction. Before Amsterdam it is the bare
+    * message call: no gas refund, no payment to the miner and no deletions, so the roots are not block execution's
+    * (B-1271).
     */
   def intermediateRoots(req: IntermediateRootsRequest): ServiceResponse[IntermediateRootsResponse] =
     StateRead
@@ -475,9 +477,10 @@ class DebugTracingService(
               val rootBuf = scala.collection.mutable.ArrayBuffer[ByteString]()
               stxs.foreach { stx =>
                 val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, tracer = None)
-                // stateRootHash computes the MPT root of the in-memory trie (equivalent to IntermediateRoot)
-                rootBuf += txResult.worldState.stateRootHash
-                currentWorld = txResult.worldState
+                // The next transaction runs on the persisted world: a storage that stages its writes takes one line of
+                // worlds, never two from the same one.
+                currentWorld = InMemoryWorldStateProxy.persistState(txResult.worldState)
+                rootBuf += currentWorld.stateRootHash
               }
               rootBuf.toSeq
         yield IntermediateRootsResponse(roots)
@@ -487,36 +490,33 @@ class DebugTracingService(
       }
 
   /** One block of debug_traceChain, on its parent's state. A read of that state that the disk moved under is run again
-    * on a fresh view, the whole block of it ([[StateRead.attempting]]), so one stale read does not fail the range; a
+    * on a fresh view, the whole block of it ([[StateRead.answering]]), so one stale read does not fail the range; a
     * state that stays unreadable ends the range with the error [[StateRead.unavailable]] says.
     */
   private def traceChainBlock(
       blockNum: Long,
       config: TraceConfig
   ): Either[JsonRpcError, Option[TraceChainBlockResult]] =
-    val branch = blockchainReader.getBestBranch
-    blockchainReader.getBlockByNumber(branch, blockNum) match
-      case None => Right(None)
-      case Some(block) =>
-        blockchainReader.getBlockHeaderByHash(block.header.parentHash) match
-          case None => Right(None)
-          case Some(parentHeader) =>
-            val stxs =
-              SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-            // One scope of reads for each attempt at a block of the range: the state the block is traced on is its
-            // parent's, which is behind the head, and is held for this block and no longer.
-            StateRead
-              .attempting {
-                var logsBefore = BigInt(0)
-                stxs.zipWithIndex.map { case (stx, txIndex) =>
-                  val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-                  val tracer = selectTracer(config, Some(world), TracedTx.of(stx, logsBefore))
-                  val txResult = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
-                  if config.withLog then logsBefore += txResult.logs.size
-                  tracer.getResult
-                }
-              }
-              .map(traces => Some(TraceChainBlockResult(block.header.number.value, block.header.hash.value, traces)))
+    // One scope of reads for each attempt at a block of the range: the state the block is traced on is its parent's,
+    // which is behind the head, and is held for this block and no longer. The block is looked up inside it.
+    StateRead.answering {
+      val found =
+        for
+          block <- blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, blockNum)
+          parentHeader <- blockchainReader.getBlockHeaderByHash(block.header.parentHash)
+        yield
+          val stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
+          var logsBefore = BigInt(0)
+          val traces = stxs.zipWithIndex.map { case (stx, txIndex) =>
+            val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
+            val tracer = selectTracer(config, Some(world), TracedTx.of(stx, logsBefore))
+            val txResult = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+            if config.withLog then logsBefore += txResult.logs.size
+            tracer.getResult
+          }
+          TraceChainBlockResult(block.header.number.value, block.header.hash.value, traces)
+      Right(found)
+    }
 
   /** Returns traced results for all blocks in [fromBlock+1, toBlock], one entry per block. Used by debug_traceChain
     * (streaming via WebSocket).
@@ -529,27 +529,29 @@ class DebugTracingService(
       toBlock: BlockParam,
       config: TraceConfig
   ): IO[Either[JsonRpcError, Seq[TraceChainBlockResult]]] =
-    IO {
-      for
-        fromResolved <- resolveBlock(fromBlock)
-        toResolved <- resolveBlock(toBlock)
-        fromNum = fromResolved.block.header.number.toLong
-        toNum = toResolved.block.header.number.toLong
-        _ <- Either.cond(toNum > fromNum, (), JsonRpcError.InvalidParams("end block must come after start block"))
-        _ <- Either.cond(
-          toNum - fromNum <= MaxTraceChainRange,
-          (),
-          JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceChainRange blocks")
-        )
-        results <- ((fromNum + 1) to toNum).foldLeft[Either[JsonRpcError, Vector[TraceChainBlockResult]]](
-          Right(Vector.empty)
-        ) { case (acc, blockNum) =>
-          acc.flatMap(done => traceChainBlock(blockNum, config).map(done ++ _))
-        }
-      yield results
-    }.recover { case _: MissingNodeException =>
-      Left(JsonRpcError.NodeNotFound)
-    }
+    StateRead
+      .ranging {
+        for
+          fromResolved <- resolveBlock(fromBlock)
+          toResolved <- resolveBlock(toBlock)
+          fromNum = fromResolved.block.header.number.toLong
+          toNum = toResolved.block.header.number.toLong
+          _ <- Either.cond(toNum > fromNum, (), JsonRpcError.InvalidParams("end block must come after start block"))
+          _ <- Either.cond(
+            toNum - fromNum <= MaxTraceChainRange,
+            (),
+            JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceChainRange blocks")
+          )
+          results <- ((fromNum + 1) to toNum).foldLeft[Either[JsonRpcError, Vector[TraceChainBlockResult]]](
+            Right(Vector.empty)
+          ) { case (acc, blockNum) =>
+            acc.flatMap(done => traceChainBlock(blockNum, config).map(done ++ _))
+          }
+        yield results
+      }
+      .recover { case _: MissingNodeException =>
+        Left(JsonRpcError.NodeNotFound)
+      }
 
   /** go-ethereum's `blockByNumber` names a number that is no block `block #N not found`, a plain error (-32000); the
     * resolver's `-32602 Block N not found` is what the other debug_trace methods have always answered, so only

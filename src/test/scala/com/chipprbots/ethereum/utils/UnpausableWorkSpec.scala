@@ -25,11 +25,11 @@ class UnpausableWorkSpec extends AnyFlatSpec with Matchers:
 
   it should "ignore an end of work that is not running" taggedAs UnitTest in {
     val work = new UnpausableWork
-    work.ended(UnpausableWork.PathPublish)
+    work.ended(UnpausableWork.RecoveryScan)
     work.running shouldBe Nil
-    work.started(UnpausableWork.PathPublish)
-    work.ended(UnpausableWork.PathPublish)
-    work.ended(UnpausableWork.PathPublish)
+    work.started(UnpausableWork.RecoveryScan)
+    work.ended(UnpausableWork.RecoveryScan)
+    work.ended(UnpausableWork.RecoveryScan)
     work.running shouldBe Nil
   }
 

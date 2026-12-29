@@ -40,6 +40,11 @@ class BlockchainWriter(
   /** Whether this node holds its state on the unified layout, where the head moves with the state or not at all. */
   def holdsStateInPlace: Boolean = pathState.isDefined
 
+  /** Whether this node is an archive: it keeps the history of its state, and waits for its operator where it cannot
+    * follow its chain.
+    */
+  def keepsHistory: Boolean = pathState.exists(_.keepsHistory)
+
   /** The position store's repairs, where this node holds its state on the unified layout: what the importer's on-demand
     * fetch writes through (spec 018 C5b, data-model 7.5).
     */
@@ -241,23 +246,6 @@ class BlockchainWriter(
   ): Unit =
     refuseOnTheUnifiedLayout(s"saveBestKnownBlocks to block $bestBlockNumber")
     appStateStorage.putBestBlockInfo(BlockInfo(bestBlockHash.value, bestBlockNumber)).commit()
-
-  /** Roll back the canonical chain index to `targetNumber`, removing number→hash entries for all blocks above
-    * `targetNumber`. Used by fork recovery (SYNC-FORK) to truncate stale canonical chain entries before re-syncing from
-    * the fork point.
-    *
-    * Only the number→hash index is modified — block headers/bodies/receipts are kept in storage. Orphaned header
-    * entries are benign in RocksDB and will be compacted away in time.
-    *
-    * No-op if `currentBest <= targetNumber`.
-    */
-  def setCanonicalChainHead(targetNumber: BigInt, targetHash: BlockHash, currentBest: BigInt): Unit =
-    refuseOnTheUnifiedLayout(s"setCanonicalChainHead to block $targetNumber")
-    if currentBest > targetNumber then
-      val batch = ((targetNumber + 1) to currentBest).foldLeft(blockNumberMappingStorage.emptyBatchUpdate) { (acc, n) =>
-        acc.and(blockNumberMappingStorage.remove(n))
-      }
-      batch.and(appStateStorage.putBestBlockInfo(BlockInfo(targetHash.value, targetNumber))).commit()
 
   /** Rewrite part of the canonical number→hash index in ONE atomic batch: write `put` (and re-point the transaction
     * locations of those blocks at them), delete the `remove` heights, move the best block if `newBest` is given, and
@@ -509,7 +497,7 @@ class BlockchainWriter(
     val batch = canonicalIndexUpdate(put, remove, Some((head.hash, headNumber)), reader).and(staleLookups)
     CanonicalHeadUpdate(
       batch = batch,
-      move = CanonicalMove(adopted = put, dropped = droppedAt),
+      move = CanonicalMove(adopted = put, dropped = droppedAt, previousBest = oldBest),
       previousBest = oldBest,
       cleared = remove.size,
       droppedTxLookups = droppedTxLookups,
@@ -574,7 +562,9 @@ class BlockchainWriter(
                   s"the header of block ${chunk.head.show}, which a move of the head was planned through, is gone"
                 )
               )
-        Some(canonicalHeadUpdate(head, reader).batch)
+        val rows = canonicalHeadUpdate(head, reader).batch
+        // the head is where a fork choice put it, after any batch of its move (B-1177)
+        Some(if forkChoice then rows.and(appStateStorage.putStateFollowedHead(head.hash.value)) else rows)
       ,
       finalized,
       admit,
@@ -712,6 +702,11 @@ class BlockchainWriter(
   /** The finalized block the state on the unified layout is held to ([[PathStateStorage.finalizedBlock]]). */
   def finalizedOfTheState: Option[FinalizedBlock] = pathState.flatMap(_.finalizedBlock)
 
+  /** Whether the head at block `hash` is one a fork choice put there on the unified layout, and no import since
+    * ([[com.chipprbots.ethereum.db.storage.AppStateStorage.getStateFollowedHead]], B-1177).
+    */
+  def isSetByForkChoice(hash: ByteString): Boolean = appStateStorage.getStateFollowedHead().contains(hash)
+
   private def saveBlockNumberMapping(number: BigInt, hash: BlockHash): DataSourceBatchUpdate =
     blockNumberMappingStorage.put(number, hash.value)
 
@@ -723,10 +718,15 @@ class BlockchainWriter(
 
 /** What [[BlockchainWriter.promoteToCanonicalHead]] changed in the number→hash index, as `(height, block hash)` pairs:
   * the blocks it wrote (`adopted`, ascending, including any the index already named above the old best block) and the
-  * ones it displaced or deleted (`dropped`). The caller owns the reference-count side of this (see
+  * ones it displaced or deleted (`dropped`, which also holds entries above `previousBest`, the old best block, that
+  * were indexed but never the head: B-1060). The caller owns the reference-count side of this (see
   * `ReorgStateHandler`), which the index write cannot do atomically.
   */
-final case class CanonicalMove(adopted: Seq[(BigInt, BlockHash)], dropped: Seq[(BigInt, BlockHash)])
+final case class CanonicalMove(
+    adopted: Seq[(BigInt, BlockHash)],
+    dropped: Seq[(BigInt, BlockHash)],
+    previousBest: BigInt
+)
 
 /** What [[BlockchainWriter.rewriteCanonicalIndex]] wrote: how many transaction lookups it deleted (`droppedTxLookups`),
   * and the entries it deleted or replaced (`removed`, by height and the hash the index named there), read with the

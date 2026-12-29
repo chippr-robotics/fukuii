@@ -1,30 +1,24 @@
 package com.chipprbots.ethereum.blockchain.sync.snap.controller
 
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 
 // The call-site map for the snap-split verify capability mode (spec 016 T054b): each env storage handle and the
 // member that replaces it.
 // capability-map: appStateStorage -> appState
-// capability-map: stateStorage -> stateTries
 // capability-map: flatSlotStorage -> flatSlots
 // capability-map: pathNodeStorageOpt -> pathNodes
 // capability-map: evmCodeStorage -> bytecode
 // capability-map: blockchainReader -> chainReader
 // capability-map: blockchainWriter -> chainWriter
-// capability-map: validatorFactory -> validatorFactory
-// capability-map: stateStorage.getBackingStorage -> trieStore
 // capability-map: snapProgressStorage -> snapProgress
 // capability-map: storageDoneStorage -> storageDone
 // capability-map: bfsQueueStorageOpt -> bfsQueue
@@ -36,17 +30,16 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   * trait is the SNAP side of that boundary: everything SNAP reads or writes in storage goes through it. It exposes no
   * EVM execution read or write; SNAP code never holds `StateAccess` (FR-042).
   *
-  * '''Members''' (the eight storage handles `SnapControllerEnv` held before T055; one member per handle):
+  * '''Members''' (the storage handles `SnapControllerEnv` held before T055, one member per handle, less the hash-keyed
+  * node store, which SNAP neither writes nor reads: spec 018 C8b):
   *   - progress, resume and completion markers, pivot persistence: [[appState]];
-  *   - trie stores: [[stateTries]] (the writable per-pivot trie store, `getBackingStorage`), [[flatSlots]] (flat slots,
-  *     and the data source the derived SNAP stores share), [[pathNodes]] (Path scheme only), [[bytecode]];
+  *   - trie stores: [[flatSlots]] (its slots, which nothing writes, and the data source the derived SNAP stores share),
+  *     [[pathNodes]] (the position store healing and both downloads write), [[bytecode]];
   *   - chain data (headers, pivot block, chain weight, best block): [[chainReader]], [[chainWriter]]. These are not
   *     trie state; ADR INF-006 records why they stay on this trait for now instead of a separate header/chain
   *     capability;
-  *   - verification: [[validatorFactory]];
-  *   - derived stores (spec 016 T060d, D-T060-1): [[trieStore]] (the per-pivot trie store), [[snapProgress]] (download
-  *     progress, namespace `p`), [[storageDone]] (storage-task completion markers). They hand out what the core hands
-  *     out today, built where it builds them;
+  *   - derived stores (spec 016 T060d, D-T060-1): [[snapProgress]] (download progress, namespace `p`), [[storageDone]]
+  *     (storage-task completion markers). They hand out what the core hands out today, built where it builds them;
   *   - healing store (spec 016 C-H1, D-T060-1, #1584): [[bfsQueue]] (the frontier-rebuild BFS queue). It is
   *     `HealingOrchestrator`'s lazy val, handed in by-name, so building the capability does not build it; the first
   *     read (the healing coordinator's setup) does, as the spawn did before. The persisted healing frontier (CF `g`) it
@@ -54,56 +47,42 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   *
   * '''Verification reads are ingest.''' SNAP reads what it needs to decide what to write, and those reads belong here,
   * not to `StateAccess`: proof checks (the coordinators' `MerkleProofVerifier` over the trie store), healing presence
-  * checks ([[bytecode]] for healed-account code, the trie stores for missing nodes), state validation
-  * ([[validatorFactory]]) and the publish verification (the pivot root read back from the hash-keyed store after the
-  * Path-to-hash publish, and the #1555 pivot-root presence check over [[pathNodes]]).
+  * checks ([[bytecode]] for healed-account code, the position store for missing nodes) and the #1555 pivot-root
+  * presence check over [[pathNodes]].
   *
-  * '''The batched storage-trie node-write path (Path scheme, #1548).''' `StorageRangeCoordinator` builds each node's
-  * update with `PathNodeStorage.storageNodeUpsert` / `storageNodeRemoval` (the `SnapPathTrie` write callbacks), buffers
-  * them in `trieNodeWrites`, and commits one batch per applied response in `flushTrieNodeWrites`. That path's store is
+  * '''The batched storage-trie node-write path (#1548).''' `StorageRangeCoordinator` builds each node's update with
+  * `PathNodeStorage.storageNodeUpsert` / `storageNodeRemoval` (the `SnapPathTrie` write callbacks), buffers them in
+  * `trieNodeWrites`, and commits one batch per applied response in `flushTrieNodeWrites`. That path's store is
   * [[pathNodes]]. The capability hands out the store itself, once per batch, so the per-node calls stay direct calls on
   * `PathNodeStorage`: no wrapper call and no allocation per node (SC-010). The coordinator's call sites move onto this
-  * member in its own narrowing (C-S2, T067). The Hash scheme already batches its trie writes (8 MiB).
+  * member in its own narrowing (C-S2, T067).
   *
   * '''Durability policy (FR-045).''' A policy is per capability; [[durability]] is this one's. The only policy is
   * [[StateIngest.Durability.Default]], today's behaviour, and nothing reads it yet. A relaxed policy (a lighter WAL,
-  * T056) may be set here only, never on `StateAccess` and never on the execution store, on either scheme.
+  * T056) may be set here only, never on `StateAccess` and never on the execution store.
   *
-  * '''Exporter durability property (FR-044).''' `PathToHashExporter`'s publish is this capability's '''commit to the
-  * access store''': on the Path scheme SNAP writes the path-keyed store, and the publish copies the finished trie into
-  * the hash-keyed store that block execution reads. Its output must be durable (flushed and synced) before SNAP
-  * finalization marks SNAP complete (`snapSyncDone`) and before execution reads from it, whatever policy the ingest
-  * writes ran under. Otherwise a crash during finalization leaves execution reading a store that was never durably
-  * written. On the Hash scheme (ETC/Mordor) SNAP writes the execution store directly and there is no export step, so
-  * the same property needs a durable flush/sync barrier before `completeSnapSync` marks completion.
-  *
-  * How today's code meets it (T055 finding, ADR INF-006): the node runs one RocksDB instance with the WAL on for every
-  * write, and no write disables it. The three completion flags (`snapSyncDone`, `storageRecoveryDone`,
-  * `bytecodeRecoveryDone`) are written in one batch with `commitSync()`, the only synced write on the finalization
-  * path. Its WAL sync persists every earlier WAL record too, so a recovered `snapSyncDone` implies every earlier write
-  * that went to RocksDB. Under archive and basic pruning (the default is basic) the ingest writes and the publish's
-  * writes are such writes: plain commits, WAL appended, not fsynced, so the property holds on both schemes. Under
-  * `pruning.mode = "inmemory"` it does not: the trie store (`stateTries.getBackingStorage`, a
-  * `CachedReferenceCountedStorage`, which is also the Path publish's target) keeps nodes in its LRU cache and change
-  * log, and its `persist()` does nothing, so those nodes are not in the WAL when the flags sync, on either scheme. To
-  * close that gap, finalization calls `stateTries.forcePersist(StateStorage.SnapSyncFinalization)` just before the
-  * flags (#1581): under inmemory pruning it flushes the node cache to the data source, so the flags' synced WAL commit
-  * covers the nodes too; under archive and basic pruning it writes nothing. No memtable flush is needed while the WAL
-  * is on. A relaxed WAL policy (T056, user decision 2026-10-11) must add a memtable flush and WAL sync to this barrier.
-  * `StateIngestDurabilitySpec` pins the call ordering on both schemes, including inmemory pruning.
+  * '''Durability at the hand-off (FR-044).''' What SNAP wrote must be durable before the node acts on "SNAP complete".
+  * The node runs one RocksDB instance with the WAL on for every write, and no write disables it. The ingest writes are
+  * plain commits, WAL appended, not fsynced. The hand-off is one synced batch (`SyncHandoff.commit`,
+  * `PathStateStorage.commitHandoff`): the state's anchor, `snapSyncDone`, the recovery flags, the pivot's header,
+  * weight and best block. Its WAL sync persists every earlier WAL record too, so a recovered anchor, or a recovered
+  * `snapSyncDone`, implies every row the sync wrote before it. The copy to a hash-keyed store this property was first
+  * written for (`PathToHash` export) went with spec 018 C8a. No memtable flush is needed while the WAL is on; a relaxed
+  * WAL policy (T056, user decision 2026-10-11) must add a memtable flush and WAL sync before the hand-off.
+  * `StateIngestDurabilitySpec` and `HandoffCrashItSpec` pin it.
   */
 private[sync] trait StateIngest:
 
   /** SNAP progress, resume checkpoints, completion markers and pivot persistence (the app-state column family). */
   def appState: AppStateStorage
 
-  /** The node store; SNAP takes the writable per-pivot trie store from it (`getBackingStorage`). */
-  def stateTries: StateStorage
-
-  /** Flat storage slots. Its data source also backs the derived SNAP stores (Path nodes, done markers, BFS queue). */
+  /** Flat storage slots: nothing writes them (B-1252). Its data source backs the derived SNAP stores (Path nodes, done
+    * markers, BFS queue).
+    */
   def flatSlots: FlatSlotStorage
 
-  /** The Path-scheme node store (`None` on the Hash scheme, i.e. ETC), and the batched storage-trie write path's store.
+  /** The position store: what the account and storage downloads and healing write. Always there on a node; `None` only
+    * in a fixture that must not reach it.
     */
   def pathNodes: Option[PathNodeStorage]
 
@@ -116,16 +95,8 @@ private[sync] trait StateIngest:
   /** Write access to the chain: the pivot header and block, its chain weight. */
   def chainWriter: BlockchainWriter
 
-  /** Builds the `StateValidator` for a trie store (test seam; production: `new StateValidator(_)`). */
-  def validatorFactory: MptStorage => StateValidator
-
   /** This capability's durability policy (FR-045). */
   def durability: StateIngest.Durability
-
-  /** The writable trie store for `pivot` (`stateTries.getBackingStorage`). On the Hash scheme each call returns a new
-    * `MptStorage`, so the core's per-pivot cache (`getOrCreateMptStorage`) is its only caller; never call it per use.
-    */
-  def trieStore(pivot: BigInt): MptStorage
 
   /** SNAP download progress and resume cursors (namespace `p`): the core's `snapProgressStorage`. */
   def snapProgress: SnapSyncProgressStorage
@@ -157,13 +128,11 @@ private[sync] object StateIngest:
   /** The production capability over the controller's stores. */
   def apply(
       appState: AppStateStorage,
-      stateTries: StateStorage,
       flatSlots: FlatSlotStorage,
       pathNodes: Option[PathNodeStorage],
       bytecode: EvmCodeStorage,
       chainReader: BlockchainReader,
       chainWriter: BlockchainWriter,
-      validatorFactory: MptStorage => StateValidator,
       durability: Durability,
       snapProgress: SnapSyncProgressStorage,
       storageDoneStorage: => SnapStorageDoneStorage,
@@ -172,13 +141,11 @@ private[sync] object StateIngest:
   ): StateIngest =
     new Stores(
       appState,
-      stateTries,
       flatSlots,
       pathNodes,
       bytecode,
       chainReader,
       chainWriter,
-      validatorFactory,
       durability,
       snapProgress,
       storageDoneStorage,
@@ -187,25 +154,21 @@ private[sync] object StateIngest:
     )
 
   /** A final class of constructor `val`s and pure forwarders: the controller makes one at construction. Every member is
-    * a field read, except [[trieStore]] (a call on `stateTries`) and [[storageDone]] and [[bfsQueue]] (a read of the
-    * core's store through the by-name parameter). It is the only production implementation, so each call through the
-    * trait has one receiver class.
+    * a field read, except [[storageDone]] and [[bfsQueue]] (a read of the core's store through the by-name parameter).
+    * It is the only production implementation, so each call through the trait has one receiver class.
     */
   final private class Stores(
       val appState: AppStateStorage,
-      val stateTries: StateStorage,
       val flatSlots: FlatSlotStorage,
       val pathNodes: Option[PathNodeStorage],
       val bytecode: EvmCodeStorage,
       val chainReader: BlockchainReader,
       val chainWriter: BlockchainWriter,
-      val validatorFactory: MptStorage => StateValidator,
       val durability: Durability,
       val snapProgress: SnapSyncProgressStorage,
       storageDoneStorage: => SnapStorageDoneStorage,
       bfsQueueStorageOpt: => Option[BfsQueueStorage],
       override val writes: OffActorWrites
   ) extends StateIngest:
-    def trieStore(pivot: BigInt): MptStorage = stateTries.getBackingStorage(pivot)
     def storageDone: SnapStorageDoneStorage = storageDoneStorage
     def bfsQueue: Option[BfsQueueStorage] = bfsQueueStorageOpt

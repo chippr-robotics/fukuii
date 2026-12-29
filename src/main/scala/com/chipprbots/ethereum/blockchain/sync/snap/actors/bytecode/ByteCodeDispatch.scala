@@ -30,7 +30,7 @@ private[actors] trait ByteCodeDispatchState:
   def workers: mutable.ArrayBuffer[WorkerRef]
 
 /** What `ByteCodeResponseHandling` calls in `ByteCodeDispatch`: the clock, the peer cooldowns, the per-peer response
-  * budget and the worker pool's idle set.
+  * budget, the worker pool's idle set and the next request to the peer that just answered.
   */
 private[actors] trait ByteCodeDispatchApi:
   def nowMillis: Long
@@ -40,6 +40,7 @@ private[actors] trait ByteCodeDispatchApi:
   def adjustResponseBytesTargetOnSuccess(peer: Peer, requested: BigInt, received: BigInt): Unit
   def adjustResponseBytesTargetOnFailure(peer: Peer, reason: String): Unit
   def markWorkerIdle(worker: WorkerRef): Unit
+  def dispatchIfPossible(peer: Peer): Unit
 
 /** What `ByteCodeDispatch` calls in the coordinator core: the queue's pending work in codeHashes. */
 private[actors] trait ByteCodeQueueApi:
@@ -143,7 +144,8 @@ private[actors] trait ByteCodeDispatch extends ByteCodeDispatchApi:
             assignTaskToWorker(worker, peer)
             inflight += 1
           case None =>
-            log.warn(
+            // Every worker busy is the normal state of a full pipeline, and is reached on most replies: not a warning.
+            log.debug(
               s"ByteCode dispatch blocked: workers=${workers.size}/$maxWorkers, idle=${idleWorkers.size}, " +
                 s"pending=${pendingTasks.size}, peer=${peer.id.value}"
             )

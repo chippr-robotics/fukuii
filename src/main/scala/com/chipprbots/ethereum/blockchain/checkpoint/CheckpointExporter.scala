@@ -227,8 +227,11 @@ final class CheckpointExporter(
       case Some(UnavailableCause.RecordsReach(atMost)) =>
         s"${lead}the changeset records are followed at most $atMost blocks " +
           s"back from it, and no further: $detail"
-      case None if where.nonEmpty => s"$where: $detail"
-      case None                   => detail
+      case Some(UnavailableCause.BeforeHistory(first)) =>
+        s"${lead}this archive's state history begins at block $first: $detail"
+      // these say it in their own words, as a fault with no cause does
+      case Some(UnavailableCause.NotOnTheChain | UnavailableCause.RootDamaged) | None =>
+        if where.nonEmpty then s"$where: $detail" else detail
 
   /** The total difficulty to write into the archive, and whether it is exact: the sum from genesis when the header
     * chain down to genesis is stored (exact); otherwise the stored weight where the node holds the chain-weight

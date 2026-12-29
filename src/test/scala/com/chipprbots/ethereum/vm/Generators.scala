@@ -80,7 +80,8 @@ object Generators extends ObjectGenerators:
       stackGen: Gen[Stack] = getStackGen(),
       memGen: Gen[Memory] = getMemoryGen(),
       storageGen: Gen[MockStorage] = getStorageGen(),
-      gasGen: Gen[BigInt] = getBigIntGen(min = UInt256.MaxValue.toBigInt, max = UInt256.MaxValue.toBigInt),
+      // The most a frame can hold: its gas is a signed 64-bit integer (spec 039 S2). It was 2^256 - 1 before.
+      gasGen: Gen[BigInt] = Gen.const(BigInt(Long.MaxValue)),
       codeGen: Gen[ByteString] = getByteStringGen(0, 0),
       inputDataGen: Gen[ByteString] = getByteStringGen(0, 0),
       valueGen: Gen[UInt256] = getUInt256Gen(),

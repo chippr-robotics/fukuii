@@ -75,6 +75,12 @@ object JsonRpcError extends JsonMethodsImplicits:
     * batch call that did not run, or did not finish, before the batch deadline (rpc/handler.go `handleBatch`).
     */
   val RequestTimeout: JsonRpcError = JsonRpcError(-32002, "request timed out", None)
+
+  /** A batch with more requests than the server takes, and what is left of a batch whose answers are already too large
+    * together (go-ethereum rpc/errors.go `errMsgBatchTooLarge` and `errcodeResponseTooLarge`).
+    */
+  val BatchTooLarge: JsonRpcError = JsonRpcError(-32600, "batch too large", None)
+  val ResponseTooLarge: JsonRpcError = JsonRpcError(-32003, "response too large", None)
   def LogicError(msg: String): JsonRpcError = JsonRpcError(-32000, msg, None)
   val AccountLocked: JsonRpcError = LogicError("account is locked or unknown")
 
@@ -126,6 +132,16 @@ object JsonRpcError extends JsonMethodsImplicits:
     */
   val StateNotHeld: JsonRpcError =
     JsonRpcError(-32000, "missing trie node: the state of that block is not held", None)
+
+  /** [[StateNotHeld]] on an archive, of a block below `first`, the lowest one whose state its history serves: it says
+    * so (B-1149). A trace of `first` itself is answered with it too, since a block is traced on its parent's state; so
+    * it says where traces begin.
+    */
+  def stateBeforeHistory(first: BigInt): JsonRpcError =
+    StateNotHeld.copy(message =
+      s"${StateNotHeld.message}; the state history of this node begins at block $first, and traces, which run on the " +
+        s"state of the parent block, at block ${first + 1}"
+    )
 
   /** The state is held and is not handed out right now: as many reads behind the head as may be are in flight. */
   val StateBusy: JsonRpcError =

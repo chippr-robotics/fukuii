@@ -32,7 +32,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
@@ -42,9 +41,7 @@ import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
@@ -76,7 +73,6 @@ private[snap] class StubHealingOrchestratorState(
     with SnapControllerEnv
     with CoordinatorHandles
     with PhaseFlags
-    with ResumeApi
     with PeerPoolApi
     with SnapServerPeersApi
     with ValidationApi
@@ -153,7 +149,6 @@ private[snap] class StubHealingOrchestratorState(
   def isPoSChain: Boolean = posChain
   var headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly
   def ec: ExecutionContext = ExecutionContext.parasitic
-  var trieNodesCachedInMemory: Boolean = false
 
   // SnapSharedState
   var pivotBlock: Option[BigInt] = None
@@ -167,10 +162,8 @@ private[snap] class StubHealingOrchestratorState(
   def syncConfig: SyncConfig = notUsed("syncConfig")
   def asyncLog: org.slf4j.Logger = notUsed("asyncLog")
   val appStateStorage: AppStateStorage = new AppStateStorage(dataSource)
-  val stateStorage: StateStorage = StateStorage.createTestStateStorage(dataSource)._1
   val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(dataSource)
   val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   // The healing anchors read the stored pivot header to pin its hash (PivotAnchor.pinFor); none is stored here.
   lazy val blockchainReader: BlockchainReader =
@@ -186,13 +179,11 @@ private[snap] class StubHealingOrchestratorState(
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: ForwardingStateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
     blockchainWriter,
-    validatorFactory,
     bfsQueueStore
   )
 
@@ -202,11 +193,6 @@ private[snap] class StubHealingOrchestratorState(
   protected def stopChild(child: ActorRef[Nothing]): Unit = notUsed("stopChild")
 
   // Callee Api traits
-  val mptStorage: MptStorage = stateStorage.getBackingStorage(BigInt(0))
-  val mptStorageRequests: mutable.ArrayBuffer[BigInt] = mutable.ArrayBuffer.empty
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorageRequests += pivotBlockNumber
-    mptStorage
   def peersToDownloadFrom: Map[PeerId, PeerListSupportNg.PeerWithInfo] = Map.empty
   def calibratePivotTD(pivot: BlockHeader): Option[BigInt] = notUsed("calibratePivotTD")
   def snapServingPeers(): List[Peer] = Nil
@@ -297,7 +283,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
 
     h.module.healRepegNoRootAttempts shouldBe 0
     h.module.trieNodeHealingCoordinator.isDefined shouldBe true
-    h.module.mptStorageRequests.toSeq shouldBe Seq(pivot)
     h.module.snapServerSchedulerStarts shouldBe 1
     val effects = h.effects()
     spawnedNames(effects) shouldBe Seq("trie-node-healing-coordinator-3")
@@ -306,7 +291,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
       case Seq(s: ChildSpawn.Healing) => s
       case other                      => fail(s"expected one healing spawn, got $other")
     spawn.stateRoot shouldBe root.value
-    (spawn.mptStorage should be).theSameInstanceAs(h.module.mptStorage)
     spawn.walkLocalOnly.exists(_ eq h.module.healingWalkLocalOnly) shouldBe true
     withClue("spec 022 D5, T038b: production works the excluded set, and a restart finds the current root: ") {
       spawn.excludedAccounts shouldBe true
@@ -347,39 +331,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.module.healingCleanWalkRoot.get() shouldBe root.value
     coordinator.hasMessages shouldBe false
     spawnedNames(h.effects()) shouldBe empty
-  }
-
-  // hunter 1: where validation could not vouch for the state, nothing before it stands, and the coordinator, having said so
-  // once, would not say so again.
-  it should "forget what is on record when healing is reopened, and have the coordinator decide again" taggedAs UnitTest in {
-    val h = new Harness()
-    val coordinator = TestInbox[TrieNodeHealingCoordinator.Command]()
-    h.module.trieNodeHealingCoordinator = Some(coordinator.ref)
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-    h.module.healingDecidedRoot.set(root.value)
-    h.module.healingCleanWalkRoot.set(root.value)
-
-    h.call(_.reopenHealing())
-
-    h.module.healingDecidedRoot.get() shouldBe null
-    h.module.healingCleanWalkRoot.get() shouldBe null
-    coordinator.receiveAll() shouldBe Seq(TrieNodeHealingCoordinator.HealingCheckCompletion)
-    spawnedNames(h.effects()) shouldBe empty
-  }
-
-  // forge: not only where a decision is on record. An undecided coordinator would otherwise wait for its watchdog, and one
-  // that has walked clean never hears from that.
-  it should "ask when healing is reopened with nothing on record too" taggedAs UnitTest in {
-    val h = new Harness()
-    val coordinator = TestInbox[TrieNodeHealingCoordinator.Command]()
-    h.module.trieNodeHealingCoordinator = Some(coordinator.ref)
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-
-    h.call(_.reopenHealing())
-
-    coordinator.receiveAll() shouldBe Seq(TrieNodeHealingCoordinator.HealingCheckCompletion)
   }
 
   it should "ask the coordinator there is to decide again, and spawn one if there is none, rather than sit silent" taggedAs UnitTest in {
@@ -640,77 +591,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.module.appStateStorage.getSnapSyncStateRoot() shouldBe Some(root.value)
   }
 
-  // spec 022 slice 6: validation's re-walk feeds the coordinator, not a controller walk, and completion keeps its one route.
-  it should "queue what validation's re-walk found for the coordinator and have it decide again, with no controller walk" taggedAs UnitTest in {
-    val h = new Harness()
-    val coordinator = TestInbox[TrieNodeHealingCoordinator.Command]()
-    h.module.trieNodeHealingCoordinator = Some(coordinator.ref)
-    h.module.currentPhase = SyncPhase.StateHealing
-    h.module.stateRoot = Some(root)
-    h.module.healingDecidedRoot.set(root.value)
-    val missing = Seq(Seq(ByteString(Array[Byte](0))) -> ByteString(Array.fill[Byte](32)(3)))
-
-    h.call(_.stateHealingArms(ValidationMissingNodes(missing)))
-
-    coordinator.receiveAll() shouldBe Seq(
-      TrieNodeHealingCoordinator.QueueMissingNodes(missing),
-      TrieNodeHealingCoordinator.HealingCheckCompletion
-    )
-    h.module.healingDecidedRoot.get() shouldBe null
-    h.module.currentPhase shouldBe SyncPhase.StateHealing
-    h.module.validations shouldBe 0
-    withClue("the peer tick the completion cancelled comes back, and no walk is scheduled: ") {
-      scheduledTimers(h.effects()) shouldBe Seq((RequestTrieNodeHealing, RequestTrieNodeHealing, 1.second))
-    }
-  }
-
-  // forge, spec 022 slice 6b: at the finding, not when the re-walk answers, so an empty or failed re-walk cannot complete on
-  // the coordinator's earlier clean pass either.
-  it should "have the coordinator forget its clean pass as soon as validation finds something missing" taggedAs UnitTest in {
-    val h = new Harness()
-    val coordinator = TestInbox[TrieNodeHealingCoordinator.Command]()
-    h.module.trieNodeHealingCoordinator = Some(coordinator.ref)
-    h.module.currentPhase = SyncPhase.StateValidation
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-
-    h.call(_.triggerHealingForMissingNodes(Seq(root.value)))
-
-    coordinator.receiveAll() shouldBe Seq(TrieNodeHealingCoordinator.QueueMissingNodes(Seq.empty))
-    h.module.currentPhase shouldBe SyncPhase.StateHealing
-  }
-
-  it should "have healing decide again when validation's re-walk finds nothing or fails" taggedAs UnitTest in {
-    Seq[Command](ValidationMissingNodes(Seq.empty), ValidationRewalkFailed("walk failed")).foreach { result =>
-      withClue(s"$result: ") {
-        val h = new Harness()
-        val coordinator = TestInbox[TrieNodeHealingCoordinator.Command]()
-        h.module.trieNodeHealingCoordinator = Some(coordinator.ref)
-        h.module.currentPhase = SyncPhase.StateHealing
-        h.module.stateRoot = Some(root)
-
-        h.call(_.stateHealingArms(result))
-
-        coordinator.receiveAll() shouldBe Seq(TrieNodeHealingCoordinator.HealingCheckCompletion)
-        h.module.validations shouldBe 0
-        scheduledTimers(h.effects()) shouldBe Seq((RequestTrieNodeHealing, RequestTrieNodeHealing, 1.second))
-      }
-    }
-  }
-
-  it should "start a coordinator when validation's re-walk reports and none is running" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.currentPhase = SyncPhase.StateHealing
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-
-    h.call(_.stateHealingArms(ValidationMissingNodes(Seq.empty)))
-
-    h.module.trieNodeHealingCoordinator shouldBe defined
-    h.module.currentPhase shouldBe SyncPhase.StateHealing
-    h.module.validations shouldBe 0
-  }
-
   // #1555 fix (a): "all healing peers stateless" is a report that the root is unservable, so the refresh must carry
   // pivotUnservable = true (the #1478 fallback) and count toward the heal budget.
   it should "refresh the pivot as KNOWN unservable when every healing peer is stateless" taggedAs UnitTest in {
@@ -724,9 +604,9 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.module.completions shouldBe 0
   }
 
-  // #1555 fix (b): under the Path scheme a lazy hand-off with the pivot root absent can only fail the Path publish, so
-  // HealingRootUnservable re-pegs (as unservable) instead. Hash scheme: the hand-off is unchanged.
-  it should "re-peg instead of handing off when the heal root is unservable and absent under the Path scheme" taggedAs UnitTest in {
+  // #1555 fix (b): a lazy hand-off with the pivot root absent can only fail the hand-off's sample, so HealingRootUnservable
+  // re-pegs (as unservable) instead.
+  it should "re-peg instead of handing off when the heal root is unservable and absent" taggedAs UnitTest in {
     val h = new Harness()
     h.module.pathNodeStorageOpt = Some(new PathNodeStorage(EphemDataSource()))
     h.module.pivotBlock = Some(pivot)
@@ -735,20 +615,8 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.call(_.stateHealingArms(HealingRootUnservable(root.value)))
 
     h.module.completions shouldBe 0
-    h.module.refreshes.toSeq shouldBe Seq(("heal root absent locally (Path scheme, lazy hand-off blocked)", true, true))
+    h.module.refreshes.toSeq shouldBe Seq(("heal root absent locally (lazy hand-off blocked)", true, true))
     h.module.appStateStorage.getSnapSyncPivotBlock() shouldBe None
-  }
-
-  it should "anchor and hand off to lazy healing when the heal root is unservable under the Hash scheme" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-
-    h.call(_.stateHealingArms(HealingRootUnservable(root.value)))
-
-    h.module.completions shouldBe 1
-    h.module.refreshes shouldBe empty
-    h.module.appStateStorage.getSnapSyncPivotBlock() shouldBe Some(pivot)
   }
 
   it should "anchor the in-memory pivot and hand off to lazy healing when healing is abandoned" taggedAs UnitTest in {

@@ -67,12 +67,7 @@ class GenesisHeaderExtractionSpec extends AnyFlatSpec with Matchers:
     GenesisDataLoader.parseGenesisData(text).get
 
   private def loader(env: Env): GenesisDataLoader =
-    new GenesisDataLoader(
-      env.blockchainReader,
-      env.blockchainWriter,
-      env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
-    )
+    GenesisDataLoader.over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
 
   /** The header the loader stores at block 0 for `data` under `config`. */
   private def stored(data: GenesisData)(using config: BlockchainConfig): BlockHeader =
@@ -232,24 +227,29 @@ class GenesisHeaderExtractionSpec extends AnyFlatSpec with Matchers:
     val data = withStorage(allocs.head._2)
     val injected = Array.fill[Byte](32)(0x42)
     var seen: Option[ByteString] = None
+    var made: Option[BlockHeader] = None
     val env = new Env
     val probing = new GenesisDataLoader(
       env.blockchainReader,
       env.blockchainWriter,
       env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
+      env.storagesInstance.storages.pathStateStorage.get,
+      () => env.storagesInstance.storages.appStateStorage.getStateLayout()
     ):
       override protected def prepareHeader(d: GenesisData, root: Array[Byte])(implicit
           blockchainConfig: BlockchainConfig
       ): BlockHeader =
         seen = Some(ByteString(root))
-        super.prepareHeader(d, injected)
-    probing.loadGenesisData(data).get
-    // the loader computed a root, passed it to the hook; the hook handed super another one, and that is what is stored
+        made = Some(super.prepareHeader(d, injected))
+        made.get
+    // the loader computed a root and passed it to the hook, which handed super another one: that is the header's, and
+    // the genesis commit refuses a header that does not name the state that was built
+    probing.loadGenesisData(data).failed.get.getMessage should include("is not the genesis state of block 0")
     seen.map(_.length) shouldBe Some(32)
     seen.get should not be ByteString(injected)
     seen.get shouldBe ByteString(GenesisDataLoader.pureStateRoot(data))
-    env.blockchainReader.getBlockHeaderByNumber(0).get.stateRoot.value shouldBe ByteString(injected)
+    made.get.stateRoot.value shouldBe ByteString(injected)
+    env.blockchainReader.getBlockHeaderByNumber(0) shouldBe None
   }
 
   it should "stay overridable: an override still takes effect in loadGenesisData (as EestBlockchainReplay does)" taggedAs (
@@ -263,7 +263,8 @@ class GenesisHeaderExtractionSpec extends AnyFlatSpec with Matchers:
       env.blockchainReader,
       env.blockchainWriter,
       env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
+      env.storagesInstance.storages.pathStateStorage.get,
+      () => env.storagesInstance.storages.appStateStorage.getStateLayout()
     ):
       override protected def prepareHeader(d: GenesisData, root: Array[Byte])(implicit
           blockchainConfig: BlockchainConfig

@@ -15,7 +15,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordi
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingEntry
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingRequestTimeout
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushBuffer
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequestBook
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealTaskQueue
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -26,12 +25,11 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetTrieNodes
   * (`healDispatchArms`, the stagnation pulse, the pivot re-peg), the response processing C-H5 will move, or rule (d)
   * keeps them in the core, so the Impl keeps them as fields. The dispatch writes `pivotRefreshRequested` and
   * `pivotRefreshRequestedAt` (the stagnation escalation in `handleTimeout`), `lastHealedAtMs` (its re-fire guard),
-  * `healRate` and `lastThrottleAdjustMs` (the throttle update), and mutates the task queue, the in-flight map, the
-  * per-peer cooldown and `responseBytes` maps and the attempt counters; it reads the rest. It does not touch the live
-  * heal requests (spec 022 D2): a request stays live while it is in flight, so dispatching or re-queueing it changes
-  * nothing there. `lastThrottleAdjustMs` is touched only by the dispatch, but its initializer is not a literal, so rule
-  * (d) keeps it in the core; `maxConcurrentRequests`, `rawFlushThreshold` and `healingStagnationTimeoutMs` are
-  * immutable vals rule (d) keeps in the core. `newSubtreesPaused` is the core's held-memory pause (spec 022 D1).
+  * `healRate` (the rate update), and mutates the task queue, the in-flight map, the per-peer cooldown and
+  * `responseBytes` maps and the attempt counters; it reads the rest. It does not touch the live heal requests (spec 022
+  * D2): a request stays live while it is in flight, so dispatching or re-queueing it changes nothing there.
+  * `maxConcurrentRequests` and `healingStagnationTimeoutMs` are immutable vals rule (d) keeps in the core.
+  * `newSubtreesPaused` is the core's held-memory pause (spec 022 D1).
   */
 private[actors] trait HealDispatchState:
   def stateRoot: ByteString
@@ -49,9 +47,6 @@ private[actors] trait HealDispatchState:
   def peerResponseBytesTarget: mutable.Map[String, BigInt]
   def healAttempts: HealAttemptMap
   var healRate: Double
-  var lastThrottleAdjustMs: Long
-  def rawNodeBuffer: FlushBuffer
-  def rawFlushThreshold: Int
   def newSubtreesPaused: Boolean
   var lastHealedAtMs: Long
   def healingStagnationTimeoutMs: Long
@@ -60,7 +55,7 @@ private[actors] trait HealDispatchState:
 /** What the response processing (C-H5) calls in `HealDispatch`: the spec 004 unservable-attempt surfacing of a task a
   * response left unsatisfied, the per-peer `responseBytes` budget (read for the log line, grown on a served response,
   * halved on an empty one), the cooldown of a peer that answered empty, the pipelined dispatch to the peer that just
-  * answered and the throttle update.
+  * answered and the rate update.
   */
 private[actors] trait HealDispatchApi:
   def noteUnservableAttempt(hash: ByteString): Unit
@@ -69,37 +64,19 @@ private[actors] trait HealDispatchApi:
   def adjustResponseBytesOnFailure(peer: Peer, reason: String): Unit
   def recordPeerCooldown(peer: Peer, reason: String): Unit
   def dispatchIfPossible(peer: Peer): Unit
-  def updateHealThrottle(delivered: Int, elapsedMs: Long): Unit
+  def updateHealRate(delivered: Int, elapsedMs: Long): Unit
 
-/** TrieNodeHealingCoordinator's heal dispatch (spec 016 C-H4, coordinator-characterization.md §3.4): the adaptive
-  * throttle (`updateHealThrottle`, `effectiveBatchSize`), the per-peer `responseBytes` budget, the per-peer cooldowns
-  * and in-flight count, building and sending `GetTrieNodes` (`requestNextBatch`, against the walk, serve or moving
-  * root), the pipelined dispatch to one peer (`dispatchIfPossible`) and to every eligible peer with the `[HEAL-FLOOR]`
-  * peer-scarce revive (`tryRedispatchPendingTasks`), the request timeout (`handleTimeout`: the cooldown, the halved
-  * budget, the re-queue and the stagnation escalation), the spec 004 unservable-attempt surfacing
-  * (`noteUnservableAttempt`) and the root gauge label (`shortRootLabel`). The coordinator core keeps the behaviour arms
-  * that call it (`healDispatchArms`).
+/** TrieNodeHealingCoordinator's heal dispatch (spec 016 C-H4, coordinator-characterization.md §3.4): the healing rate
+  * (`updateHealRate`), the per-peer `responseBytes` budget, the per-peer cooldowns and in-flight count, building and
+  * sending `GetTrieNodes` (`requestNextBatch`, against the walk, serve or moving root), the pipelined dispatch to one
+  * peer (`dispatchIfPossible`) and to every eligible peer with the `[HEAL-FLOOR]` peer-scarce revive
+  * (`tryRedispatchPendingTasks`), the request timeout (`handleTimeout`: the cooldown, the halved budget, the re-queue
+  * and the stagnation escalation), the spec 004 unservable-attempt surfacing (`noteUnservableAttempt`) and the root
+  * gauge label (`shortRootLabel`). The coordinator core keeps the behaviour arms that call it (`healDispatchArms`).
   */
 private[actors] trait HealDispatch extends HealDispatchApi:
   this: HealDispatchState & TrieNodeHealingEnv & FrontierGaugesApi =>
 
-  private var healThrottle: Double = 1.0 // divisor (1 = full speed, 4096 = one node at a time)
-  private var healPending: Long = 0 // nodes queued for DB write (rawNodeBuffer.size)
-
-  private lazy val ThrottleIncrease = 1.33
-  private lazy val ThrottleDecrease = 1.25
-  // MaxThrottle caps the divisor on `batchSize` (default 32). With MaxThrottle=4 the floor
-  // is 32/4 = 8 paths per GetTrieNodes request, well above the previous floor of 2 that
-  // throttled healing to ~6 nodes/sec on Mordor (issue #1159). The cap is high enough to
-  // brake hard if the disk-flush thread genuinely can't keep up, but doesn't permanently
-  // pin batches at a wire-inefficient size.
-  private lazy val MaxThrottle = 4.0
-  private lazy val MinThrottle = 1.0
-  // Throttle up only when the unflushed buffer is genuinely contended — at 80% of the
-  // flush threshold. The previous heuristic (`healPending > 2 * healRate`) compared an
-  // absolute buffer size (max ~1000) against a rate-derived target (~10 at 5 nodes/sec),
-  // which the buffer almost always exceeds, locking healThrottle at MaxThrottle forever.
-  private lazy val ThrottleUpFillRatio = 0.8
   private lazy val RateMeasurementImpact = 0.005 // geometric EMA weight per node
 
   /** spec 004 T019: encode the leading 6 bytes of a root hash as a numeric "short label" gauge value so an operator can
@@ -181,54 +158,25 @@ private[actors] trait HealDispatch extends HealDispatchApi:
           case Some(_) => inflight += 1
           case None    => blocked = true
 
-  /** Update healing rate EMA and adjust throttle (geth p2p/msgrate alignment).
-    *
-    * Called after each healing response. Uses geometric EMA (0.5% weight per node) and adjusts throttle every 1 second:
-    * increase if pending > 2×rate, decrease otherwise.
+  /** Update the healing rate EMA (geth p2p/msgrate alignment: 0.5% weight per node), after each healing response. The
+    * batch throttle that went with it only ever answered a full flush buffer, which the hash scheme had (spec 018 C8a).
     *
     * @param delivered
     *   number of nodes received in this response
     * @param elapsedMs
     *   time from request send to response receive
     */
-  def updateHealThrottle(delivered: Int, elapsedMs: Long): Unit =
-    // Update rate (geometric EMA — geth trienodeHealRateMeasurementImpact = 0.005)
+  def updateHealRate(delivered: Int, elapsedMs: Long): Unit =
+    // geth trienodeHealRateMeasurementImpact = 0.005
     val elapsedSec = elapsedMs.max(1).toDouble / 1000.0
     val measured = delivered.toDouble / elapsedSec
     healRate = math.pow(1 - RateMeasurementImpact, delivered) * (healRate - measured) + measured
     healRate = healRate.max(0.0)
-
-    // Only backpressure on unflushed buffer — pending queue being large is normal after trie walks
-    healPending = rawNodeBuffer.size
-
-    // Adjust throttle every 1 second
-    val now = System.currentTimeMillis()
-    if now - lastThrottleAdjustMs > 1000 then
-      val oldThrottle = healThrottle
-      // Throttle up only when the disk-flush thread is genuinely behind — i.e. the buffer
-      // is filling toward its flush threshold. Comparing buffer fill (an absolute count)
-      // against the rate-derived target was a category error: the buffer almost always
-      // exceeds 2*rate, which locked healThrottle at MaxThrottle and pinned the batch at
-      // batchSize/MaxThrottle paths per request. See issue #1159.
-      val flushBackpressure = healPending > rawFlushThreshold * ThrottleUpFillRatio
-      if flushBackpressure then healThrottle = (healThrottle * ThrottleIncrease).min(MaxThrottle)
-      else healThrottle = (healThrottle / ThrottleDecrease).max(MinThrottle)
-      if oldThrottle != healThrottle then
-        log.debug(
-          f"Healing throttle adjusted: $oldThrottle%.1f -> $healThrottle%.1f " +
-            f"(rate=$healRate%.1f nodes/s, bufferFill=$healPending/$rawFlushThreshold, batch=${effectiveBatchSize})"
-        )
-      lastThrottleAdjustMs = now
     emitHealingFrontierGauges()
-
-  /** Calculate effective batch size after applying throttle divisor. Returns at least 1 node per request.
-    */
-  private def effectiveBatchSize: Int =
-    (batchSize.toDouble / healThrottle).toInt.max(1)
 
   private def requestNextBatch(peer: Peer): Option[BigInt] =
     // spec 022 D1: deepest first (the queue's order); at the held-memory cap only fetches that let held nodes commit.
-    lazy val batch: Seq[HealingEntry] = pendingTasks.dequeue(effectiveBatchSize, paused = newSubtreesPaused)
+    lazy val batch: Seq[HealingEntry] = pendingTasks.dequeue(batchSize.max(1), paused = newSubtreesPaused)
     if pendingTasks.isEmpty then
       log.debug("No pending healing tasks")
       None

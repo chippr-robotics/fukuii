@@ -42,8 +42,8 @@ docker run -d --name wasp-miner --network host \
 ```
 
 - The last argument selects the network; the `-D` options before it are passed to the JVM. They load
-  `conf/wasp-devnet-0.conf`: discovery on, short peer blacklists, and a gas-limit target of 8,000,000 so that the
-  miner holds the genesis gas limit.
+  `conf/wasp-devnet-0.conf`: discovery on, short peer blacklists, and a gas-limit target of 30,000,000, the limit the
+  network's miners hold.
 - Mining is off unless `mining-enabled=true` is given; leave it out for a follower. Set `coinbase` to an address you
   hold: the block rewards go there.
 - The first mined block waits for the epoch-0 DAG (about 1 GB, generated once into `ethash-dir`). Keep `ethash-dir`

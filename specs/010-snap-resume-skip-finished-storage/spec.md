@@ -9,7 +9,8 @@
 
 **Closed** (2026-10-30):
 - Reason: shipped.
-- Lives on in: the storage done markers under `blockchain/sync/snap/`.
+- Lives on in: the storage done markers under `blockchain/sync/snap/`. Superseded in part (2026-12-27, B-1252): SNAP
+  no longer writes flat slots, so a marker follows its trie nodes, and nothing below about flat slots applies.
 
 A SNAP account-phase resume (AccountResumeCheckpoint, #1487) replays the carried storage-task file to the storage
 coordinator. Nothing records which of those tasks already finished, so every carried task is downloaded again. The

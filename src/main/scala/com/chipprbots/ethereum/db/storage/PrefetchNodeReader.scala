@@ -13,10 +13,9 @@ import com.chipprbots.ethereum.mpt.NibblePath
 /** A read-only view of the PARENT state's trie nodes for the BAL prefetch (`BalPrefetcher`), safe to use from many
   * threads while the block executes.
   *
-  * It never touches the block's staged storage (`BufferedNodeStorage` is an unsynchronised map that execution writes to
-  * after every transaction); it reads the committed nodes straight from the database. A node is content-addressed, so
-  * the committed bytes under a hash are the bytes the staged view would return for it, and what the prefetch decodes is
-  * what execution would decode.
+  * It never touches the block's staged storage (the layer execution writes to after every transaction); it reads the
+  * committed nodes straight from the database. A node is content-addressed, so the committed bytes under a hash are the
+  * bytes the staged view would return for it, and what the prefetch decodes is what execution would decode.
   *
   * Nodes it reads go into the same [[DecodedNodeCache]] execution reads through, so the execution's walk finds them.
   * The cache is a shared LRU: warming more than it can hold would evict the first nodes before the block reaches them,

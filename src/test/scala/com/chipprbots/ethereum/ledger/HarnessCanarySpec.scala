@@ -1,11 +1,15 @@
 package com.chipprbots.ethereum.ledger
 
+import org.apache.pekko.util.ByteString
+
 import org.json4s.*
 import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -16,7 +20,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * on the hash store (a guard that did not reach the storages, a genesis loaded the old way) would go on passing, and
   * say nothing. So a replay on positions ends by asking its datadir what wrote it
   * ([[EestBlockchainReplay.notOnPositions]]), and this spec holds that question to both answers: a run on the unified
-  * layout passes it, and the same fixture's genesis loaded on the hash store does not.
+  * layout passes it, and a datadir that holds nodes by their hash and no stamp does not.
   */
 class HarnessCanarySpec extends AnyFlatSpec with Matchers:
 
@@ -33,8 +37,8 @@ class HarnessCanarySpec extends AnyFlatSpec with Matchers:
 
   private val t = fixture("selfdestruct-stored-storage.json")
 
-  private def loaded(guard: Boolean): EestBlockchainReplay.EnvOver =
-    val env = new EestBlockchainReplay.EnvOver(EphemDataSource(), guard)
+  private def loaded(): EestBlockchainReplay.EnvOver =
+    val env = new EestBlockchainReplay.EnvOver(EphemDataSource())
     val chainId = (t \ "config" \ "chainid").toOption
       .map(v => BigInt(v.values.toString.stripPrefix("0x"), 16))
       .getOrElse(BigInt(1))
@@ -56,12 +60,14 @@ class HarnessCanarySpec extends AnyFlatSpec with Matchers:
 
   "The question a replay asks of its datadir" should "be answered by a genesis the unified layout committed" taggedAs
     UnitTest in {
-      EestBlockchainReplay.notOnPositions(loaded(guard = true)) shouldBe empty
+      EestBlockchainReplay.notOnPositions(loaded()) shouldBe empty
     }
 
-  it should "see a run on the hash store for what it is" taggedAs UnitTest in {
-    // the same fixture, the same loader, the guard off: the genesis block is the fixture's on this layout too
-    EestBlockchainReplay.notOnPositions(loaded(guard = false)) shouldBe Seq(
+  it should "see a datadir of nodes kept by their hash for what it is" taggedAs UnitTest in {
+    val env = new EestBlockchainReplay.EnvOver(EphemDataSource())
+    val node = Array[Byte](1, 2, 3)
+    new NodeStorage(env.storagesInstance.dataSource).put(ByteString(kec256(node)), node)
+    EestBlockchainReplay.notOnPositions(env) shouldBe Seq(
       "the hash store was written to",
       "the datadir has no layout stamp",
       "the datadir has no state anchor"

@@ -283,6 +283,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case (_, JobManager.JobIssued(job)) =>
             refreshThrottle()
             perform(session.onJob(job))
+          case (_, JobManager.Withdrawn)          => session.onWithdrawn()
           case (_, JobManager.Refused(_, reason)) => perform(session.onRefused(reason))
           case (_, _)                             => ()
         }

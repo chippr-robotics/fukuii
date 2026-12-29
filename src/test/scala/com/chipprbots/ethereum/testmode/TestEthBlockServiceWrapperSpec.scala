@@ -166,7 +166,7 @@ class TestEthBlockServiceWrapperSpec
       .storeBlock(block)
       .and(blockchainWriter.storeChainWeight(BlockHash(block.header.hash.value), weight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, blockNumber)
+    bestBlockIs(block.hash, blockNumber)
 
     lazy val testModeService =
       new TestEthBlockServiceWrapper(blockchain, blockchainReader, mining, blockQueue, ethConfig)

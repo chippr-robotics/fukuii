@@ -9,7 +9,6 @@ import org.apache.pekko.util.ByteString
 import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.Await
-import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 import org.json4s.JsonAST.*
@@ -534,11 +533,10 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
   "tools/call" should "answer a refused write as an error, and encode the annotations in tools/list" taggedAs
     UnitTest in {
       withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
-        val service = new McpService(null, null, null, null, new AtomicReference(null), null, on(m, writes = false))(
-          using
-          ExecutionContext.global,
-          null
-        )
+        val service =
+          new McpService(null, null, null, McpTestConfigs.etc, new AtomicReference(null), null, on(m, writes = false))(
+            using null
+          )
         val called = service
           .toolsCall(McpToolsCallRequest(McpStratumTools.Restart, Some(JObject("name" -> JString("rig1")))))
           .unsafeRunSync()

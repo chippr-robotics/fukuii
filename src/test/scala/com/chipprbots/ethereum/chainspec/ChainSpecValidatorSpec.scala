@@ -48,7 +48,7 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
     val sepolia = valid("sepolia", entry("sepolia"))
     sepolia.consensus shouldBe ConsensusType.EngineApi
     sepolia.genesis shouldBe GenesisRef.Inline
-    sepolia.defaultSnapSync shouldBe false
+    sepolia.defaultSnapSync shouldBe true
   }
 
   it should "accept dao = null (mordor) and an ETC fork scheduled by timestamp (spec 032)" taggedAs UnitTest in {

@@ -10,9 +10,13 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.*
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.positionsOf
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.trustOf
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.HealRequestFixtures.Op
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.AppStateStorage.Keys
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateResetPending
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.UnitTest
@@ -104,6 +108,48 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
       writes should be > 0
       d.target.clearForImport(force = false) shouldBe Right(())
       d.source.writes.size shouldBe writes
+    }
+
+    "take the heal marker away in the write that sets the key, however the import ends (spec 022 T041)" taggedAs UnitTest in {
+      // the archive cut off among its nodes, and whole
+      Seq(bytesA.take(bytesA.length - 40), bytesA).foreach { bytes =>
+        val d = fresh()
+        d.appState.stampSnapHealInvariant().commit()
+        d.source.writes.clear()
+        val _ = d.importBytes(bytes, trustA)
+        val key = d.source.writes.find(writing(put(Keys.CheckpointImportInProgress))).map(_._2).getOrElse(Nil)
+        withClue(s"the key's write: $key: ") {
+          key should contain(del(Keys.SnapAuditCleanAnchor))
+          // #1654: the archive's weight is trusted, not derived from the genesis
+          key should contain(del(Keys.ChainWeightInvariant))
+        }
+        d.appState.hasSnapHealInvariant() shouldBe false
+      }
+      withClue("kept when nothing was going to be written: ") {
+        val d = fresh()
+        d.appState.stampSnapHealInvariant().commit()
+        d.importBytes(Array[Byte](1, 2, 3), trustA).isLeft shouldBe true
+        d.importBytes(bytesA, trustA.copy(chainId = 62)).isLeft shouldBe true
+        d.appState.hasSnapHealInvariant() shouldBe true
+        d.appState.getCheckpointImportInProgress() shouldBe None
+      }
+    }
+
+    "refuse, under `basic`, an archive that has only its genesis, and clear nothing (B-1149)" taggedAs UnitTest in {
+      val source = new Faulty
+      val app = new AppStateStorage(source)
+      val archive =
+        new PathStateStorage(new PathNodeStorage(source), app, 8, PathStateStorage.CommitSettings(keepsHistory = true))
+      archive.commitGenesis(archive.genesisLayer(), BlockRef(genesisA.hash.value, 0, genesisA.stateRoot.value), None)
+      val begun = app.getArchiveStart()
+      begun should not be empty
+      // opened as a tool opens it: nothing settled the history
+      val d = new Datadir(source, genesisA)
+      val before = snapshot(source)
+      a[StateLayoutGuard.Refused] should be thrownBy d.target.clearForImport(force = false)
+      a[StateLayoutGuard.Refused] should be thrownBy d.importBytes(bytesA, trustA)
+      snapshot(source) shouldBe before
+      app.getArchiveStart() shouldBe begun
     }
 
     "refuse a datadir that holds the state of a block above the genesis, and clear nothing" taggedAs UnitTest in {
@@ -255,7 +301,7 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
           // the restart, as a node makes it
           val restarted = new Datadir(d.source, genesisA, 2)
           restarted.state.finishPendingClear(Some(genesisA.hash.value))
-          CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target))
+          CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target)
           consistent("after the restart", restarted)
           if restarted.appState.getStateAnchor().contains(tipRef) then restarted.appState.isSnapSyncDone() shouldBe true
           else

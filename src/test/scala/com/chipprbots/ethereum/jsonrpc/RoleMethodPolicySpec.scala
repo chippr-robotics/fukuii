@@ -112,7 +112,7 @@ class RoleMethodPolicySpec extends AnyFlatSpec with Matchers:
     ("fukuii_* store reads", List("fukuii_getAccountTransactions"), Followers),
     ("engine_*", List("engine_newPayloadV4", "engine_forkchoiceUpdatedV3"), Set(Ingest)),
     ("testing_*, test_*", List("testing_buildBlockV1", "test_mineBlocks"), Set(Ingest)),
-    ("mcp_*", List("mcp_initialize"), All)
+    ("MCP methods", List("initialize", "ping", "tools/call", "resources/read", "mcp_initialize"), All)
   )
 
   rows.foreach { case (row, methods, servedBy) =>

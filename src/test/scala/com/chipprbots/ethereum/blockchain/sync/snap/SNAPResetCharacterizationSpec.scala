@@ -11,7 +11,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 016 T022: what each of the three reset paths leaves behind today — `restartSnapSync` (via `DelayedRestart`),
@@ -104,14 +103,11 @@ class SNAPResetCharacterizationSpec
 
   // ── enterDormantMode (critical failure) ────────────────────────────────────────────────────────
 
-  "SNAPSyncController enterDormantMode via the validation critical-failure path" should
+  "SNAPSyncController enterDormantMode via a critical failure" should
     "stop the healing and bytecode children (not the ChainDownloader), keep the flags, enter dormantRetry, and wake on DormantWakeUp" taggedAs UnitTest in {
       val f = new SnapControllerFixture(testKit)
-      val missingRoot: MptStorage => StateValidator =
-        storage => new FakeStateValidator(storage, Left("Missing root node: s0d"), Right(Seq.empty))
       val snap = f.enterStateHealing(
-        SNAPSyncConfig(deferredMerkleization = false, maxSnapSyncFailures = 1, heapWatchdogEnabled = true),
-        validatorFactory = missingRoot
+        SNAPSyncConfig(deferredMerkleization = false, maxSnapSyncFailures = 1, heapWatchdogEnabled = true)
       )
       f.factories.chainSpawns.get() shouldBe 1
       f.heapWatchdogStarts.get() shouldBe 1
@@ -121,14 +117,8 @@ class SNAPResetCharacterizationSpec
         // Hold StateValidation: finalisation stops at the A5 root guard, so the controller stays in that phase.
         f.parkInStateValidation(snap)
 
-        // A validation pass that finds the root missing four times (MaxValidationRetries = 3) is a critical failure.
-        snap ! SNAPSyncController.ValidationRetry(0L)
-        (1 to 3).foreach { attempt =>
-          log.awaitLine(s"Root node is missing (retry attempt $attempt of 3)")
-          f.awaitProcessed(snap) // the retry timer is armed in the same handler
-          f.manualTime.timePasses(500.millis)
-        }
-        log.awaitLine("Too many critical SNAP failures")
+        // A store that faults under the sync is a critical failure, and one is the limit here (B-488).
+        snap ! SNAPSyncController.SnapStoreFaulted("s0d", "the disk is full")
         log.awaitLine("Entering dormant mode")
         f.awaitProcessed(snap)
 

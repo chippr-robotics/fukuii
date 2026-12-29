@@ -17,13 +17,19 @@ import com.chipprbots.ethereum.db.storage.MptStorage
   *
   * @param parent
   *   the block whose state the execution starts from
+  * @param nodeCache
+  *   the store's cache of verified nodes, which the execution's reads of the rows go through ([[PathNodeCache]])
   */
-final class PathStagedState private[pathstate] (val parent: BlockRef, view: StateView):
+final class PathStagedState private[pathstate] (
+    val parent: BlockRef,
+    view: StateView,
+    nodeCache: Option[PathNodeCache] = None
+):
 
   private[pathstate] val changes = new StagedChanges
 
   /** The storage the block's world reads and writes. */
-  val storage: MptStorage = PathMptStorage.staged(view, changes)
+  val storage: MptStorage = PathMptStorage.staged(view, changes, nodeCache)
 
   /** How many positions the block has touched so far. */
   def positionsTouched: Int = changes.size

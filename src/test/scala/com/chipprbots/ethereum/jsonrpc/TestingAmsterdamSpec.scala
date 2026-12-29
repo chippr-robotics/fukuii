@@ -128,7 +128,8 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using config, classicSystem.toTyped.scheduler)
 
     lazy val service = new TestingService(
@@ -137,13 +138,14 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
       blockTopic = None,
-      gasLimitTarget = ConfiguredTarget
+      gasLimitTarget = ConfiguredTarget,
+      importInPlace = Some(TestingService.importInPlace(blockchainReader, blockExecution)(using config))
     )(using config)
 
     val genesis: Block =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -183,10 +185,7 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
         )
       )
       Block(header, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
-    blockchainWriter.storeBlock(genesis).commit()
-    blockchainWriter.storeReceipts(genesis.header.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesis.header.hash, ChainWeight.zero).commit()
-    blockchainWriter.saveBestKnownBlocks(genesis.header.hash, 0)
+    holdState(genesis)
 
     /** The vectors' attributes: zero prevRandao, zero fee recipient, empty withdrawals, their beacon root. */
     def attrs(
@@ -307,6 +306,37 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(genesis.header.hash)
   }
 
+  // B-1210. go-ethereum's miner (miner/worker.go): withdrawals absent from Shanghai on are the empty list; a payload
+  // without a beacon root from Cancun on is built there and refused on insert ("header is missing beaconRoot"). This
+  // node's Cancun header cannot leave the field out, so both methods refuse.
+  "the testing_* payload attributes at a fork that has the field" should {
+
+    "take absent withdrawals as the empty list" taggedAs UnitTest in new Setup:
+      val listed: Either[JsonRpcError, BuildBlockResponse] =
+        service.buildBlock(BuildBlockRequest(genesis.hash.value, attrs(), Some(Nil), None)).unsafeRunSync()
+      val absent: Either[JsonRpcError, BuildBlockResponse] = service
+        .buildBlock(BuildBlockRequest(genesis.hash.value, attrs().copy(withdrawals = None), Some(Nil), None))
+        .unsafeRunSync()
+      val built = absent.toOption.get.block
+      built.body.withdrawals shouldBe Some(Nil)
+      built.header.hash shouldBe listed.toOption.get.block.header.hash
+      // and it is committed: import refuses a body without the list here
+      val committed: Either[JsonRpcError, CommitBlockResponse] =
+        service.commitBlock(CommitBlockRequest(attrs().copy(withdrawals = None), Some(Nil), None)).unsafeRunSync()
+      committed.map(_.blockHash) shouldBe Right(built.header.hash.value)
+      blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(built.header.hash)
+
+    "refuse an absent beacon root with -32000, on build and on commit" taggedAs UnitTest in new Setup:
+      val rootless: PayloadAttributes = attrs().copy(parentBeaconBlockRoot = None)
+      val built: Either[JsonRpcError, BuildBlockResponse] =
+        service.buildBlock(BuildBlockRequest(genesis.hash.value, rootless, Some(Nil), None)).unsafeRunSync()
+      built.left.map(e => (e.code, e.message)) shouldBe Left((-32000, "header is missing beaconRoot"))
+      val committed: Either[JsonRpcError, CommitBlockResponse] =
+        service.commitBlock(CommitBlockRequest(rootless, Some(Nil), None)).unsafeRunSync()
+      committed.left.map(e => (e.code, e.message)) shouldBe Left((-32000, "header is missing beaconRoot"))
+      blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(genesis.header.hash)
+  }
+
   "the testing_* payload attributes decoder" should {
     import TestingJsonMethodsImplicits.given
 
@@ -350,4 +380,44 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
           .swap
           .map(_.code) shouldBe Right(-32602)
       }
+
+    // B-1193. The attributes are read as engine_forkchoiceUpdated reads them (B-1206): a QUANTITY is a hex string
+    // without leading zeros and within its type. A JSON number, leading zeros and a timestamp from 2^63 on (which
+    // wrapped negative) were taken.
+    "refuse attributes that are not the structure with -32602" taggedAs UnitTest in {
+      def attrsOf(fields: (String, JValue)*): JArray = JArray(List(JObject(fields.toList), JArray(Nil)))
+      val good: Map[String, JValue] = Map(
+        "prevRandao" -> JString("0x" + "00" * 32),
+        "suggestedFeeRecipient" -> JString("0x" + "00" * 20),
+        "timestamp" -> JString("0x264")
+      )
+      val decoder = summon[JsonMethodDecoder[CommitBlockRequest]]
+      def codeWith(change: (String, JValue)): Either[Int, Unit] =
+        decoder.decodeJson(Some(attrsOf((good + change).toSeq*))).map(_ => ()).left.map(_.code)
+      decoder.decodeJson(Some(attrsOf(good.toSeq*))).isRight shouldBe true
+      val withdrawal: List[(String, JValue)] = List(
+        "index" -> JString("0x1"),
+        "validatorIndex" -> JString("0x2"),
+        "address" -> JString("0x" + "11" * 20),
+        "amount" -> JString("0x3")
+      )
+      codeWith("withdrawals" -> JArray(List(JObject(withdrawal)))) shouldBe Right(())
+      val refused: Seq[(String, (String, JValue))] = Seq(
+        "a timestamp from 2^63 on" -> ("timestamp" -> JString("0x8000000000000000")),
+        "a JSON number for the timestamp" -> ("timestamp" -> JInt(612)),
+        "leading zeros" -> ("timestamp" -> JString("0x0264")),
+        "a negative JSON number" -> ("timestamp" -> JInt(-1)),
+        "a prevRandao of 31 bytes" -> ("prevRandao" -> JString("0x" + "00" * 31)),
+        "a fee recipient of 21 bytes" -> ("suggestedFeeRecipient" -> JString("0x" + "00" * 21)),
+        "a beacon root of 31 bytes" -> ("parentBeaconBlockRoot" -> JString("0x" + "00" * 31)),
+        "a withdrawal that is not an object" -> ("withdrawals" -> JArray(List(JString("0x01")))),
+        "a withdrawal amount wider than 64 bits" ->
+          ("withdrawals" -> JArray(
+            List(JObject(withdrawal.filterNot(_._1 == "amount") :+ ("amount" -> JString("0x1" + "0" * 16))))
+          )),
+        "a withdrawal without its index" -> ("withdrawals" -> JArray(List(JObject(withdrawal.tail))))
+      )
+      for (what, change) <- refused do withClue(s"$what: ")(codeWith(change) shouldBe Left(-32602))
+      decoder.decodeJson(Some(JArray(List(JString("0x"), JArray(Nil))))).swap.map(_.code) shouldBe Right(-32602)
+    }
   }

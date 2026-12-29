@@ -13,8 +13,8 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 018 C5b, T213: the importer's two on-demand writes (the fetched node that arrives while it waits, and the one
-  * that arrives late) go through one site, `repairFetched`, which is `repairNodeAt` on the unified layout and
-  * `repairNode` on the hash layout, and nothing in the main sources calls `saveNode`, the blind upsert (#1692).
+  * that arrives late) go through one site, `repairFetched`, which is `repairNodeAt`, and nothing in the main sources
+  * calls `saveNode`, the blind upsert (#1692).
   */
 class BlockImporterRepairSitesSpec extends AnyFlatSpec with Matchers:
 
@@ -28,19 +28,17 @@ class BlockImporterRepairSitesSpec extends AnyFlatSpec with Matchers:
   private def mainSources: Seq[Path] =
     Using.resource(Files.walk(main))(_.iterator.asScala.filter(_.toString.endsWith(".scala")).toSeq)
 
-  "The importer" should "write a fetched state node only through repairFetched, which is repairNodeAt on the unified layout" taggedAs (
+  "The importer" should "write a fetched state node only through repairFetched, which is repairNodeAt" taggedAs (
     UnitTest,
     SyncTest
   ) in {
     val source = code(importer)
     "\\bsaveNode\\(".r.findAllIn(source).toList shouldBe empty
-    "\\bstateStorage\\.repairNode\\(".r
-      .findAllIn(source)
-      .toList should have size 1 // the hash layout's, in repairFetched
+    "\\.repairNode\\(".r.findAllIn(source).toList shouldBe empty // by its hash
     "\\.repairNodeAt\\(".r.findAllIn(source).toList should have size 1
     "\\brepairFetched\\(".r.findAllIn(source).toList should have size 3 // the definition and the two sites
     "\\.deleteBadNodeAt\\(".r.findAllIn(source).toList should have size 1
-    "\\bstateStorage\\.deleteBadNode\\(".r.findAllIn(source).toList should have size 1
+    "\\.deleteBadNode\\(".r.findAllIn(source).toList shouldBe empty
   }
 
   it should "leave no caller of saveNode in the main sources but the store's own definitions" taggedAs (
