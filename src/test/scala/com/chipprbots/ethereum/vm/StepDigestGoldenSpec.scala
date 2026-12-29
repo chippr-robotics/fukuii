@@ -84,17 +84,23 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     for
       (name, c) <- named
       p <- programs if p.runsOn(c)
-    yield
-      val tracer = new StepDigest.Tracer(StepLimit)
-      try
-        val (_, tracedFinal) = execute(c, p, Some(tracer))
-        val (state, finalDigest) = execute(c, p, None)
-        val row = Row(name, p.name, StepDigest.num(tracer.steps), tracer.digest, finalDigest)
-        Run(name, p, row, tracer.completed.toSet, Some(state), tracedFinal)
-      catch
-        case NonFatal(e) =>
-          val row = Row(name, p.name, s"${StepDigest.num(tracer.steps)}, then ${e.getClass.getSimpleName}", "-", "-")
-          Run(name, p, row, tracer.completed.toSet, None, "-")
+    yield run(name, c, p)
+
+  private def run(name: String, c: Chain, p: Case): Run =
+    val tracer = new StepDigest.Tracer(StepLimit)
+    def threw(e: Throwable): Run =
+      val row = Row(name, p.name, s"${StepDigest.num(tracer.steps)}, then ${e.getClass.getSimpleName}", "-", "-")
+      Run(name, p, row, tracer.completed.toSet, None, "-")
+    try
+      val (_, tracedFinal) = execute(c, p, Some(tracer))
+      val (state, finalDigest) = execute(c, p, None)
+      val row = Row(name, p.name, StepDigest.num(tracer.steps), tracer.digest, finalDigest)
+      Run(name, p, row, tracer.completed.toSet, Some(state), tracedFinal)
+    catch
+      case NonFatal(e) => threw(e)
+      // NonFatal leaves it out, and `Memory.grow` throws it for a size no array has: what a memory cost gone wrong
+      // comes to (B-1180)
+      case e: OutOfMemoryError => threw(e)
 
   private lazy val actual: Seq[Row] = runs.map(_.row)
 
@@ -156,6 +162,15 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     expected.map(_.key) shouldBe actual.map(_.key)
   }
 
+  it should "say which program ended in an error of the machine, and not stop at it" taggedAs (UnitTest, VMTest) in {
+    val (name, c) = named.last
+    val dies =
+      Case("a program that dies", asm(push(0)), _ => true, prepare = _ => throw new OutOfMemoryError)(_ => succeed)
+    val died = run(name, c, dies)
+    died.aborted shouldBe true
+    died.row.line should include("then OutOfMemoryError")
+  }
+
   "The corpus" should "do on every chain what each program's name says, traced or not" taggedAs (
     UnitTest,
     VMTest
@@ -172,7 +187,7 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
     programs.map(_.name).distinct should have size programs.size
     programs.filter(_.name.exists(_.isControl)) shouldBe empty
     // pinned, so that a row no longer run on a chain is a failure even in a regenerated table
-    programs should have size 711
+    programs should have size 727
     val rows = actual.groupMapReduce(_.chain)(_ => 1)(_ + _)
     named.map { case (name, _) => name -> rows(name) } shouldBe Seq(
       "etc-frontier" -> 265,
@@ -189,9 +204,9 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
       "eth-cancun" -> 487,
       "eth-osaka" -> 532,
       "eth-amsterdam" -> 664,
-      "eth-bogota" -> 711
+      "eth-bogota" -> 727
     )
-    actual should have size 6070
+    actual should have size 6086
   }
 
   it should "complete a step of every instruction that spec 039 updates in place, on every chain" taggedAs (

@@ -920,6 +920,91 @@ private[vm] object StepDigestEthPrograms:
       }
     }
 
+  // ── State gas that a frame charges and then loses (B-1180) ──────────────────────────────
+
+  /** The frame's own charge comes back in its result, whatever ended it: the block pays no state gas for it. */
+  private def givenBack(s: PS, had: BigInt): Assertion =
+    val result = s.toResult
+    (result.evmStateGasUsed, result.stateGasFromGasLeft, result.stateGasReservoir) shouldBe ((
+      BigInt(0),
+      BigInt(0),
+      had
+    ))
+
+  private val FrameReverts = asm(ops(PUSH1, 1, PUSH1, 0, REVERT))
+
+  /** The frame's own charge, and then its end: the state is as the last step left it, with the charge in it, and the
+    * result gives the charge back.
+    */
+  private val chargedThenLost: Seq[Case] =
+    Seq[(String, ByteString, BigInt)](
+      ("a new slot", asm(StoreSlot1), Slot),
+      ("CALL with value to an absent account", calling(CALL, Absent, value = 1), NewAccount),
+      ("CREATE of a contract", creating(CREATE, deploys), NewAccount + Slot + AmsterdamGas.Cpsb)
+    ).flatMap { (name, code, charge) =>
+      Seq(
+        Case(s"$name in a frame that then reverts", code ++ FrameReverts, bogota, prepare = framed(charge)) { s =>
+          s.error shouldBe Some(RevertOccurs)
+          s.toResult.gasRemaining should be > BigInt(0)
+          givenBack(s, had = charge)
+        },
+        Case(s"$name in a frame that then halts", code ++ asm(ops(Undefined)), bogota, prepare = framed(charge)) { s =>
+          s.error shouldBe Some(InvalidOpCode(Undefined.toByte))
+          s.toResult.gasRemaining shouldBe BigInt(0)
+          givenBack(s, had = charge)
+        }
+      )
+    }
+
+  /** A nested call draws on the frame's pool and is undone: the pool is whole again, and pays for the frame's own slot
+    * after it.
+    */
+  private val chargedByACallThatFails: Seq[Case] =
+    for
+      op <- Seq(CALL, DELEGATECALL)
+      (how, target) <- Seq("reverts" -> Reverter, "halts" -> Broken)
+      (after, code, used) <- Seq[(String, ByteString, BigInt)](
+        ("", ByteString.empty, 0),
+        (", and then a new slot of the frame's own", store(2, 7), Slot)
+      )
+    yield Case(
+      s"$op of a callee that sets a slot and $how, in a frame with one slot's state gas$after",
+      calling(op, target) ++ code,
+      bogota,
+      prepare = framed(Slot)
+    ) { s =>
+      childEnded(success = false)(s)
+      stateGas(s, used = used, fromGas = 0, left = Slot - used)
+      s.world.getStorage(Owner).data.keySet should contain noElementsOf Seq(BigInt(1))
+      s.frameJournal.sstoreOwners.keySet shouldBe (if used == 0 then Set.empty else Set((Owner, BigInt(2))))
+    }
+
+  /** The code of the frame's target, by DELEGATECALL, approves for it. Where the state gas is short the callee halts,
+    * and the frame goes on with its pool as it was and nobody to pay.
+    */
+  private val approvalsInADelegatecall: Seq[Case] =
+    Seq("with exactly its state gas" -> BigInt(0), "one unit of state gas short" -> BigInt(1)).map { (what, missing) =>
+      Case(
+        s"DELEGATECALL of a callee that approves payment for a sender with no account, $what",
+        calling(DELEGATECALL, Callee),
+        bogota,
+        prepare = callee(on(APPROVE, 0, 64, Frame.ApprovePayment)).andThen(
+          framed(
+            pool = NewAccount - missing,
+            mode = Frame.ModeVerify,
+            flags = Frame.ApprovePayment,
+            sender = Absent,
+            journal = FrameJournal.Empty.copy(senderApproved = true)
+          )
+        )
+      ) { s =>
+        childEnded(success = missing == 0)(s)
+        s.frameJournal.payer shouldBe Option.when(missing == 0)(Owner)
+        val used = if missing == 0 then NewAccount else BigInt(0)
+        stateGas(s, used = used, fromGas = 0, left = NewAccount - missing - used)
+      }
+    }
+
   // ── The pure context, on constant-cost instructions (spec 039 S3) ────────────────────────────────────────────────
 
   private val inPureContext: PC => PC = framed(mode = Frame.ModeProof)
@@ -992,5 +1077,7 @@ private[vm] object StepDigestEthPrograms:
     "state gas at the top of the gas range" -> stateGasAtTheTop,
     "failing calls and creations at the top of the gas range" -> outcomesAtTheTop,
     "approvals that halt for their state gas" -> approvalsThatHalt,
-    "constant-cost instructions in the pure context" -> pureContext
+    "constant-cost instructions in the pure context" -> pureContext,
+    "state gas that a frame charges and then loses" ->
+      (chargedThenLost ++ chargedByACallThatFails ++ approvalsInADelegatecall)
   )

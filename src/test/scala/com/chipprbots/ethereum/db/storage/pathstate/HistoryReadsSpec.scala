@@ -520,7 +520,7 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     val silent = new PastState.Watcher:
       override def sought(live: Boolean): Unit = ()
       override def fault(block: BlockRef, position: PositionKey, fault: PastState.Fault): Unit = ()
-    val past = new PastState(of, clock, rows, new StateHistory(source), silent)
+    val past = new PastState(of, clock, rows, new StateHistory(source), () => None, silent)
     past.hasTheRoot shouldBe true // the empty trie has no row
     val view = new StateView(of, 0L, clock, rows, past = Some(past))
     view.layered shouldBe true

@@ -25,7 +25,9 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
+import com.chipprbots.ethereum.mpt.PositionTestKit.Rows
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 018 data-model 15.2 and 15.9 (B-1149, the review of its second part): what a reader of an archive is told while
@@ -40,6 +42,10 @@ class HistoryReadsUnderMovesSpec extends AnyFlatSpec with Matchers with ArchiveC
     val holes, damaged, refused = new AtomicLong
     override def historyFault(hole: Boolean): Unit = (if hole then holes else damaged).incrementAndGet(): Unit
     override def readRefused(): Unit = refused.incrementAndGet(): Unit
+
+    /** Run once, when the next row of the history has been read and before anything is made of it. */
+    val onNextSought = new java.util.concurrent.atomic.AtomicReference[() => Unit](() => ())
+    override def historySought(live: Boolean): Unit = onNextSought.getAndSet(() => ())()
 
   private def root(storage: MptStorage, of: BlockRef): ByteString =
     ByteString(kec256(storage.forOwner(None).getAt(PositionKey.AccountRoot.path, of.stateRoot.toArray).encode))
@@ -203,6 +209,200 @@ class HistoryReadsUnderMovesSpec extends AnyFlatSpec with Matchers with ArchiveC
         // before the oracle, which also asks for nodes that are not there
         (told.holes.get, told.damaged.get) shouldBe ((0L, 0L))
         net.isReadAsTheCopies()
+      })
+    }
+
+  // ---- the beginning of the history is raised under a reader (spec 040, FR-012) ----
+
+  /** The beginning of the history raised to `to`, durably, as it is before any row is deleted (spec 040, plan D3). */
+  private def raiseTo(net: Net, to: BlockRef): Unit = net.appState.putArchiveStart(ArchiveStart.at(to)).commitSync()
+
+  /** Deletes of `namespaces` the rows no block from `to` on is read by: those of a height of `to`'s or below it. */
+  private def prune(net: Net, to: BlockRef, namespaces: IndexedSeq[Byte]*): Unit =
+    namespaces.foreach { namespace =>
+      val rows =
+        family(net.source, namespace).keys.toSeq.filter(key => BigInt(1, key.takeRight(8).toArray) <= to.number)
+      net.source.update(Seq(DataSourceUpdateOptimized(namespace, rows.map(_.toArray), Nil)))
+    }
+
+  private type Tries = Seq[(Option[ByteString], Rows)]
+
+  private def triesOf(net: Net, ref: BlockRef): Tries =
+    RawTrieWalk
+      .statePositions(ref.stateRoot.toArray, net.hashed.nodes.load)
+      .toSeq
+
+  /** Every node of `tries`, asked of `storage` by its place and hash: right, or why not. */
+  private def askedFor(storage: MptStorage, tries: Tries): Seq[Try[Unit]] =
+    for (owner, rows) <- tries; (hp, node) <- rows.toSeq yield Try {
+      val position = PositionKey(owner, hp)
+      ByteString(storage.forOwner(owner).getAt(position.path, kec256(node.toArray)).encode) shouldBe node
+      ()
+    }
+
+  private def isBefore(start: BlockRef)(read: Try[Any]): Boolean = read match
+    case Failure(refused: StateUnavailable) =>
+      !refused.askAgain && refused.cause.contains(UnavailableCause.BeforeHistory(start.number))
+    case _ => false
+
+  /** By what is where a row of block 2's state was, once the start is raised to block 3 and the row deleted: the
+    * transactions of block 3, and those of block 4.
+    */
+  private val overtaken: Seq[(String, Seq[Tx], Seq[Tx])] = Seq(
+    ("a later row", Seq(slots(alice, 1 -> 3)), Seq(slots(alice, 1 -> 4))),
+    ("the live row", Seq(slots(alice, 1 -> 3)), Seq(account(dave, 9, 9))),
+    // a slot cleared: a destroyed account would not do, whose rows stay on an archive and go on being read (15.5)
+    ("nothing", Seq(slots(alice, 777 -> 0)), Seq(account(dave, 9, 9)))
+  )
+
+  "A reader the beginning of the history overtakes" should "be told so, and nothing be told of damage" taggedAs
+    (UnitTest, ConsensusTest) in overtaken.foreach { (now, at, after) =>
+      withClue(s"where the row was there is $now: ") {
+        val told = new Told
+        val net = new Net(archive.copy(observer = told))
+        val read = net.commit(slots(alice, 1 -> 2, 777 -> 7), account(dave, 1, 1))
+        val start = net.commit(at*)
+        net.commit(after*)
+        val (accounts, storages) = triesOf(net, read).partition(_._1.isEmpty)
+        net.reading(read) { storage =>
+          all(askedFor(storage, accounts).map(_.isSuccess)) shouldBe true
+          raiseTo(net, start)
+          // the root's row is still there: the state looks whole, and a node of it is another than is named
+          prune(net, start, Namespaces.StorageTrieHistoryNamespace)
+          val reads = askedFor(storage, storages)
+          reads.count(isBefore(start)) should be > 0
+          // a node that is the one asked for is right whatever the start has become: bob's and carol's are as they were
+          reads.count(_.isSuccess) should be > 0
+          reads.filterNot(_.isSuccess).filterNot(isBefore(start)) shouldBe empty
+        }
+        (told.holes.get, told.damaged.get) shouldBe ((0L, 0L))
+        // whoever asks next is told at once, and the start itself is read
+        isBefore(start)(Try(net.reading(read)(_ => ()))) shouldBe true
+        reads(net, start)
+      }
+    }
+
+  it should "be told so where the root of its state is gone, and not that the block left the chain" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val told = new Told
+      val net = new Net(archive.copy(observer = told))
+      val read = net.commit(slots(alice, 1 -> 2))
+      val start = net.commit(slots(alice, 1 -> 3))
+      net.commit(slots(alice, 1 -> 4))
+      net.reading(read) { storage =>
+        raiseTo(net, start)
+        prune(net, start, Namespaces.AccountTrieHistoryNamespace, Namespaces.StorageTrieHistoryNamespace)
+        isBefore(start)(Try(root(storage, read))) shouldBe true
+      }
+      (told.holes.get, told.damaged.get) shouldBe ((0L, 0L))
+    }
+
+  it should "be told so where it is overtaken while its state is opened" taggedAs (UnitTest, ConsensusTest) in
+    Seq(true, false).foreach { canonical =>
+      withClue(s"canonical: $canonical: ") {
+        val told = new Told
+        val net = new Net(archive.copy(observer = told))
+        val read = net.commit(slots(alice, 1 -> 2))
+        val start = net.commit(slots(alice, 1 -> 3))
+        net.commit(slots(alice, 1 -> 4))
+        if canonical then new BlockNumberMappingStorage(net.source).put(read.number, read.hash).commit()
+        // What the reader sees when a pass runs between its look at the start and its look at the root: the start as it
+        // was, then a root that is not there. A pass raises the start first; here it is raised after the delete, and before what
+        // was read is judged, which the reader cannot tell apart.
+        prune(net, start, Namespaces.AccountTrieHistoryNamespace)
+        told.onNextSought.set(() => raiseTo(net, start))
+        isBefore(start)(Try(net.reading(read)(_ => ()))) shouldBe true
+        told.damaged.get shouldBe 0
+      }
+    }
+
+  it should "be refused where the history was given up meanwhile" taggedAs (UnitTest, ConsensusTest) in {
+    val told = new Told
+    val net = new Net(archive.copy(observer = told))
+    val read = net.commit(slots(alice, 1 -> 2))
+    val head = net.commit(slots(alice, 1 -> 3))
+    net.reading(read) { storage =>
+      net.appState.removeArchiveStart().commitSync()
+      prune(net, head, Namespaces.AccountTrieHistoryNamespace, Namespaces.StorageTrieHistoryNamespace)
+      val refused = the[StateUnavailable] thrownBy root(storage, read)
+      (refused.askAgain, refused.cause) shouldBe ((false, None))
+    }
+    told.damaged.get shouldBe 0
+  }
+
+  "A row that is gone from a block the history still serves" should "be told as damage" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val told = new Told
+      val net = new Net(archive.copy(observer = told))
+      val read = net.commit(slots(alice, 1 -> 2))
+      val later = net.commit(slots(alice, 1 -> 3))
+      net.commit(slots(alice, 1 -> 4))
+      val storages = triesOf(net, read).filter(_._1.isDefined)
+      net.reading(read) { storage =>
+        // the start is not raised: nobody said these rows were not needed
+        prune(net, later, Namespaces.StorageTrieHistoryNamespace)
+        val failed = askedFor(storage, storages).filterNot(_.isSuccess)
+        failed should not be empty
+        failed.filterNot(_.failed.get.isInstanceOf[MerklePatriciaTrie.MissingNodeException]) shouldBe empty
+      }
+      told.damaged.get should be > 0L
+    }
+
+  // The order the refusals above rest on (spec 040, plan D5): the start is durable before any row is deleted, so whoever
+  // finds a row gone finds the start raised when it looks.
+  "Readers of every height" should "be right or told the history begins later, while its beginning is raised" taggedAs
+    (UnitTest, ConsensusTest, DatabaseTest) in dataSources.tail.foreach { (named, on) =>
+      withClue(s"$named: ")(on { source =>
+        val told = new Told
+        val net = new Net(archive.copy(observer = told), source)
+        val chain = net.first +: replacing.flatMap(_._2).zipWithIndex.map { (txs, i) =>
+          net.commit(txs :+ account(dave, i + 1, i + 1)*)
+        }
+        val states = chain.map(ref => ref -> triesOf(net, ref)).toVector
+        val over = new AtomicBoolean(false)
+        val right, before = new AtomicLong
+        // so that the readers are at work while the start is raised, and one of them is overtaken before they stop
+        val reading, overtaken = new CountDownLatch(1)
+        def readOnce(n: Int): Unit =
+          val (ref, tries) = states(n)
+          Try(net.reading(ref)(askedFor(_, tries).foreach(_.get))) match
+            case Success(_) =>
+              right.incrementAndGet()
+              reading.countDown()
+            case Failure(refused: StateUnavailable) if refused.cause.exists {
+                  case UnavailableCause.BeforeHistory(first) => first > ref.number
+                  case _                                     => false
+                } =>
+              before.incrementAndGet()
+              overtaken.countDown()
+            case Failure(wrong) => throw new AssertionError(s"block ${ref.show}", wrong)
+        val readers = (0 to 2).map { i =>
+          RecordReads.onThread(s"reader $i") {
+            var n = i * 5
+            while !over.get do
+              readOnce(n % states.size)
+              n += 1
+          }
+        }
+        try
+          reading.await(60, TimeUnit.SECONDS) shouldBe true
+          chain.tail.init.foreach { start =>
+            raiseTo(net, start)
+            prune(net, start, Namespaces.AccountTrieHistoryNamespace, Namespaces.StorageTrieHistoryNamespace)
+          }
+          overtaken.await(60, TimeUnit.SECONDS) shouldBe true
+        finally over.set(true)
+        readers.foreach(_.ended.get)
+        info(s"$named: ${right.get} states read whole while the start was raised, ${before.get} refused")
+        (told.holes.get, told.damaged.get) shouldBe ((0L, 0L))
+        // at rest: the two blocks that are left are read whole, and every other is refused
+        val start = chain.init.last
+        states.foreach { (ref, tries) =>
+          withClue(s"block ${ref.show}: ") {
+            val read = Try(net.reading(ref)(askedFor(_, tries).foreach(_.get)))
+            if ref.number < start.number then isBefore(start)(read) shouldBe true else read.get
+          }
+        }
       })
     }
 

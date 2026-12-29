@@ -135,6 +135,33 @@ class CheckpointExporterSpec
       }
       exportWith(reads, "moved-after.checkpoint")._1.value shouldBe a[ExportResult]
 
+    // The beginning of an archive's history may be raised above the block an export reads (spec 040, FR-012).
+    "say the state is not held, and where the history begins, when the history is cut under an export" taggedAs UnitTest in new Setup:
+      import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.StaleAfter
+      import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+      import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
+      val reader: BlockchainReader = readerOnPositions(
+        chosenAtBlock100(),
+        new StaleAfter(
+          _,
+          healthy = 3,
+          fault = _ =>
+            new StateUnavailable(
+              "the state history begins at block 120",
+              cause = Some(UnavailableCause.BeforeHistory(120))
+            )
+        )
+      )
+      val refused: ExportError =
+        new CheckpointExporter(
+          sourceStorages.storages.evmCodeStorage,
+          reader,
+          chainId = 1L,
+          terminalTotalDifficulty = None
+        ).exportArchive(BigInt(100), tmpRoot.resolve("cut.checkpoint")).left.value
+      refused shouldBe a[CheckpointExporter.StateNotHeld]
+      refused.toString should include("begins at block 120")
+
     "round-trip a small state through export → import yielding identical trie nodes" taggedAs UnitTest in new Setup:
       // Bytecodes referenced by accounts
       val codeA: ByteString = ByteString("contract-A-bytecode")
