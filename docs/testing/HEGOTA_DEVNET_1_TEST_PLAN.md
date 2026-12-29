@@ -53,7 +53,7 @@ B2 on live transactions.
 
 ## Cases
 
-Results are from 2026-12-29, in the first 25 minutes after Bogotá, with the image `chipprbots/fukuii:hegota-devnet-1-d3e71bf` and Lighthouse. Status: **not run** means the case is written and has not run against the devnet. Section S needs no devnet.
+Results are from 2026-12-29, after Bogotá except E1 (before it), with the image `chipprbots/fukuii:hegota-devnet-1-d3e71bf` and Lighthouse. Status: **not run** means the case is written and has not run against the devnet. Section S needs no devnet.
 
 ### S. Self-check (`selfcheck`, offline)
 
@@ -70,7 +70,7 @@ Results are from 2026-12-29, in the first 25 minutes after Bogotá, with the ima
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| A1 | Execute every block from genesis, across Bogotá | no block refused | pass: from genesis to the head on 2 nodes, with the same block as the reference at Bogotá (block 640) |
+| A1 | Execute every block from genesis, across Bogotá | no block refused | pass: imported from genesis to the head. From near the head on, a separate watcher compared it with the reference, including block 640, the first Bogotá block |
 | A2 | Follow the head for 24 hours | at every check, block hash, state root and receipts root equal the reference's | running since the fork, 2026-12-29 17:09 UTC |
 | A3 | `eth_config` at the head | equal to the reference's | pass |
 | A4 | `eth_syncing` at the head | `false` | pass |
@@ -96,15 +96,15 @@ Results are from 2026-12-29, in the first 25 minutes after Bogotá, with the ima
 | C6 | Atomic batch, all frames succeed | both transfers applied | pass |
 | C7 | Atomic batch, the second frame fails | frames 1, 0, 2 (skipped); the first transfer is rolled back | pass |
 | C8 | `SELFDESTRUCT` in the transaction that made the contract, then in a frame transaction (EIP-4758) | the ETH goes out; the code stays | pass |
-| C9 | One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof | refused | pass |
+| C9 | One bit changed in a leanSPHINCS signature; a leanSPHINCS claim that names another key; one bit changed in a secp256k1 proof | refused, naming the proof frame at fault | pass |
 | C10 | A leanSPHINCS claim over the 32-byte signature hash (devnet-0's rule) | refused | pass |
 | C11 | A proof frame with the elided flag; a zero key; a 31-byte key; `max_fee` of 2^128 | refused | pass; the `max_fee` case met the node's fee cap before the field check, so it does not show that check |
 | C12 | Body changed after signing; no proof of the sender | refused | pass |
 | C13 | Used nonce, non-empty `nonce_keys`, another chain's id | refused | pass |
 | C14 | Deadline in the past; more than 100,000 verification gas | refused | pass |
-| C15 | Frame transaction that carries a blob, without its sidecar | refused | pass |
+| C15 | Frame transaction that carries a blob, without its sidecar | refused | pass: refused as a kind this pool does not take yet, so the sidecar rule itself was not reached |
 | C16 | The good transaction, after refused ones with the same hash and other proofs | mined | pass |
-| C17 | Sponsored: another account pays | the node's simulation names the sponsor as payer; the transaction is not relayed, see [Limits](#limits) | pass |
+| C17 | Sponsored: another account pays | the node's simulation names the sponsor as payer; the node keeps the transaction and does not relay it, see [Limits](#limits) | pass |
 
 ### D. Accounts and keys (`keys`)
 
@@ -164,7 +164,7 @@ which the canonical addresses come from, is not, so the contracts go to ordinary
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| G1 | Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly | runtime code equals the canonical deployments' | pass |
+| G1 | Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly | runtime code equals the pinned npm package's, and its hash equals that of Safe's canonical v1.4.1 deployments | pass |
 | G2 | Create a 2-of-3 Safe through the factory; it receives ETH | three owners; the balance arrives | pass |
 | G3 | Baseline, ECDSA owners: a transfer; `safeTxGas` with a refund to `tx.origin`; a MultiSendCallOnly batch | `ExecutionSuccess`; the amounts arrive; the refund is paid | pass |
 | G4 | Owners 1 and 2 move to leanSPHINCS, ECDSA revoked | as D12 | pass |
@@ -179,7 +179,7 @@ which the canonical addresses come from, is not, so the contracts go to ordinary
 `LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) verifies a 160-bit leanSPHINCS signature in EVM code. It signs
 the 32-byte hash and eight zero bytes. That padding is the contract's own rule. A Python mirror of the algorithm agrees
 with `py_lean_pq` on 324 cases. A trial of H1 and H2 on the fukuii node on 2026-12-29, before Bogotá, gave the expected
-answers, at 903,952 gas for one verification, calldata included.
+answers, at about 904,000 gas for one verification, calldata included.
 
 | # | Case | Expected | Status |
 |---|---|---|---|
@@ -210,7 +210,7 @@ genesis balance, gave the expected answers on both.
 | I5 | Validator registration | the 150-byte record in an anonymous log, a request in the block, an empty queue after it | pass |
 | I6 | Validator consolidation, which needs no proof | as I5, with a zero sweep threshold | pass |
 | I7 | Builder registration | as I5, with a 108-byte record | pass |
-| I8 | I5 for a validator of E1 (`pq --validator N`) | the consensus layer records the key; read it from the beacon state by hand | pass: block 761; the beacon state lists the key for validator 4400 |
+| I8 | I5 for a validator of E1 (`pq --validator N`) | the consensus layer records the key; read it from the beacon state by hand | pass: block 761; the key for validator 4400 was read from the beacon state by hand |
 
 I5 to I7 use throwaway BLS keys by default. The contracts do not check that a key belongs to a validator, and the
 consensus layer ignores such requests.

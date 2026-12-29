@@ -117,7 +117,7 @@ def status(r):
         print(f"  {i}: index {v['index']} {v['status']} balance {int(v['balance']) / 1e9:g} activation {x['activation_epoch']} exit {x['exit_epoch']} withdrawable {x['withdrawable_epoch']}")
     for q in ("pending_deposits", "pending_partial_withdrawals", "pending_consolidations"):
         print(f"  {q}: {len(beacon(r, '/eth/v1/beacon/states/head/' + q))} in the whole chain")
-    r.row("staking status read", True, f"{len(vs)} validators")
+    r.row("this wallet's validators", "INFO", "; ".join(f"{i}: {v['index']} {v['status']}" for i, v in sorted(vs.items())) or "none yet")
 
 
 def add_commands(sub):

@@ -64,15 +64,15 @@ Options go before the command. The defaults are devnet-1's:
 | `check.py safe` | 3 ETH held | 5 min |
 | `check.py safe-1271` | 3 ETH held | 4 min |
 | `check.py stake --count 3 --extra 2` | 102.1 ETH, of which 102 are deposited | 2 min, then about an hour to activation |
-| `check.py staking-status` | nothing | seconds |
+| `check.py staking-status` | the wallet file and a beacon node, no ETH | seconds |
 | `check.py unstake --partial 0 --eth 1` | active for 256 epochs | 27.3 h after activation; paid about 27.3 h later |
 | `check.py unstake --consolidate 1 2` | active for 256 epochs | the same |
 | `check.py unstake --exit 0` | active for 256 epochs | the same |
 
 "Held" is what the script asks to see before it starts; it spends less. The times are estimates from devnet-0.
 
-`frames`, `keys`, `pq` and `safe` stop before Bogota, and every command that sends stops while the node is more than 5
-blocks behind the reference. Each run writes `<command>-<run id>.json` to the output directory and exits 1 on a FAIL.
+`frames`, `keys`, `pq` and `safe` stop before Bogota, and they stop while the node is more than 5 blocks
+behind the reference; `preflight` does not check that. Each run except `selfcheck` writes `<command>-<run id>.json` to the output directory and exits 1 on a FAIL.
 
 `pq` registers throwaway BLS keys, which the consensus layer ignores. `pq --validator N` registers validator N of this
 wallet instead, once `stake` has deposited it.

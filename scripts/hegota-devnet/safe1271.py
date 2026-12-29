@@ -145,7 +145,7 @@ def deploy_and_use(r, init, runtime, art, lean, other):
         out = r.node("eth_call", {"to": S.hx(owner), "data": S.hx(S.call(form, types, [arg, lean.prove(signed)]))}, "latest")
         r.row(f"{form} answers 0x{magic} for the owner's signature", out[2:10] == magic, out[:10])
         out = r.node("eth_call", {"to": S.hx(owner), "data": S.hx(S.call(form, types, [arg, other.prove(signed)]))}, "latest")
-        r.row(f"{form} answers no magic value for another key", out[2:10] != magic, out[:10])
+        r.row(f"{form} answers no magic value for another key", len(out) == 66 and out[2:10] != magic, out)
 
     # Safes with the contract as an owner.
     k = S.contracts(r, S.artifacts())

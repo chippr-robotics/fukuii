@@ -303,6 +303,7 @@ def self_verify(flags=F.BOTH, gas=25000):
 def preflight(r: Run):
     a, b = norm(r.node("eth_config")), norm(r.ref("eth_config"))
     r.row("eth_config equals the reference's", a == b, "; ".join(diff(a, b))[:400])
+    r.row("eth_syncing is false", r.node("eth_syncing") is False)
     head = min(r.node.num("eth_blockNumber"), r.ref.num("eth_blockNumber")) - 2
     for h in (0, head // 2, head):
         x, y = (norm(c("eth_getBlockByNumber", hex(h), False)) for c in (r.node, r.ref))
@@ -353,6 +354,14 @@ class PaddedLean(F.Lean):
 
     def prove(self, msg):
         return super().prove(msg + bytes(8))
+
+
+class WrongKeyLean(F.Lean):
+    """A claim that names another key than the one that signs, so that only the leanSPHINCS check can refuse it."""
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.key = self.key[:-1] + bytes([self.key[-1] ^ 1])
 
 
 def sendall(r: Run, W):
@@ -420,9 +429,10 @@ def frames(r: Run):
         return replace(t, frames=t.frames[:i] + (replace(f, data=bytes(d)),) + t.frames[i + 1:])
 
     proof = ("proof", "claim", "signature", "verif")
-    r.refused("refused: one bit flipped in the leanSPHINCS signature", flip(good, 1, 82 + 2900).raw(), proof)
-    r.refused("refused: one bit flipped in the leanSPHINCS key", flip(good, 1, 2 + 25).raw(), proof)
-    r.refused("refused: one bit flipped in the secp256k1 proof", flip(good, 0, 66 + 14).raw(), proof)
+    # Each names the frame whose check must refuse it: a proof frame's position is the claim's position.
+    r.refused("refused: one bit flipped in the leanSPHINCS signature", flip(good, 1, 82 + 2900).raw(), ("proof frame 1",))
+    r.refused("refused: a leanSPHINCS claim that names another key", r.frame(a.address, [a, WrongKeyLean(r.secret("lean/a"))], body).raw(), ("proof frame 1",))
+    r.refused("refused: one bit flipped in the secp256k1 proof", flip(good, 0, 66 + 14).raw(), ("proof frame 0",))
     r.refused("refused: body changed after signing", replace(good, frames=good.frames[:-1] + (replace(good.frames[-1], value=2 * W),)).raw(), proof)
     r.refused("refused: a leanSPHINCS claim over the 32-byte signature hash", r.frame(a.address, [a, PaddedLean(r.secret("lean/a"))], body).raw(), proof)
     first = good.frames[0]
@@ -433,7 +443,7 @@ def frames(r: Run):
     r.refused("refused: no proof of the sender", r.frame(a.address, [lean], body).raw(), ("approv", "verify", "prefix", "claim", "revert"))
     n = r.nonce(a.address)
     r.refused("refused: nonce already used", r.frame(a.address, [a], body, nonce=n - 1).raw(), ("nonce",))
-    r.refused("refused: non-empty nonce_keys", r.frame(a.address, [a], body, nonce_keys=(b"\1",)).raw(), ("nonce", "key", "decode", "rlp", "invalid"))
+    r.refused("refused: non-empty nonce_keys", r.frame(a.address, [a], body, nonce_keys=(b"\1",)).raw(), ("nonce keys", "nonce_keys", "nonce key"))
     late = F.Frame(F.VERIFY, 0, F.EXPIRY, 30000, data=(int(time.time()) - 600).to_bytes(8, "big"))
     r.refused("refused: expiry deadline in the past", r.frame(a.address, [a], [late, *body]).raw(), ("expir", "deadline"))
     r.refused("refused: 100,000 verification gas exceeded", r.frame(a.address, [a], [self_verify(gas=98000), body[1]]).raw(), ("gas", "verify"))
@@ -463,13 +473,15 @@ def sponsored(r: Run, pays, sink):
     try:
         h = r.send(tx.raw())
     except Refused as e:
-        return r.row("sponsored: not in the public mempool", True, f"the node refused it: {e}")
+        return r.row("sponsored: refused by the node, which the EIP allows", "INFO", str(e))
     time.sleep(36)
     seen = r.ref("eth_getTransactionByHash", h)
     mined = r.node("eth_getTransactionReceipt", h)
     if mined:
         return r.row("sponsored: mined", "INFO", f"{h} payer {mined.get('payer')}: expected only if the node under test proposes blocks")
-    r.row("sponsored: kept by the node, not relayed in three slots", seen is None, f"{h}" + (" is known to the reference" if seen else ""))
+    held = r.node("eth_getTransactionByHash", h)
+    r.row("sponsored: kept by the node", bool(held), h)
+    r.row("sponsored: not relayed in three slots", seen is None, h + (" is known to the reference" if seen else ""))
 
 
 # --- accounts and keys -------------------------------------------------------------------------------------------------
@@ -539,7 +551,7 @@ def keys(r: Run):
     r.fund({u.address: 10**17, v.address: 10**17, keyed.address: 10**17, born: 10**17, sink: 1})
     ping = F.Frame(F.SENDER, 0, sink, 30000, 0, 10**12)
     digest = keccak(b"hegota key check")
-    not_approved = ("approv", "verify", "prefix", "revert", "valid")
+    not_approved = ("prefix fails", "does not approve")
 
     def recovers(who, name):
         addr = hx(who.address.rjust(32, b"\0"))
