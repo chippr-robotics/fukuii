@@ -447,6 +447,34 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "give a node a turn in the full table once it has answered for half an hour, also if another of its network is known" in {
+    val f = new Fixture(Vector(node(1)))
+    val others = (100 until 126).map(n => node(n)).toVector
+    val known = node(20, Some(OurChain))
+    // In the network of the known one, so it has no place among the nodes that lookups start from.
+    val second = contact(node(21).id, "81.0.20.2", chain = Some(OurChain))
+    var isThere = false
+    (node(1) +: others :+ known :+ second).foreach {
+      f.network.joinWith(_)(_ => if isThere then second +: others else others)
+    }
+    def hasPlace(lookups: Int)(service: DiscoveryService): IO[Boolean] =
+      (service.lookup >> IO.sleep(1.minute) >> service.nodes.map(ids(_)(second.id)))
+        .replicateA(lookups)
+        .map(_.contains(true))
+    f.use { service =>
+      for
+        _ <- service.offer(others, NodeTable.Source.Configured)
+        _ <- IO.sleep(2.hours)
+        _ <- service.offer(Vector(known), NodeTable.Source.Configured)
+        _ <- IO.sleep(1.minute)
+        _ <- IO { isThere = true }
+        _ <- service.offer(Vector(second), NodeTable.Source.Configured)
+        early <- hasPlace(lookups = 28)(service)
+        late <- hasPlace(lookups = 25)(service)
+      yield (early, late) shouldBe (false, true)
+    }
+  }
+
   it should "let a node of our chain prove that it answers for long also without a place among the known ones" in {
     import DiscoveryService.{MaxWaiting, Origin, ProvenAfter, WaitingTime}
     val places = Origin.Found.places
