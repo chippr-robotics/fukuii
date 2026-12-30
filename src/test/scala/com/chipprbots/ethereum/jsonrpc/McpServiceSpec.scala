@@ -19,6 +19,7 @@ import org.json4s.native.JsonMethods
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.jsonrpc.McpService.*
@@ -47,10 +48,12 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     null.asInstanceOf[TransactionMappingStorage]
   )
 
+  private object Empty extends EphemBlockchainTestSetup
+
   private def onEth: McpService = new McpService(
     peerManagerProbe.ref.toTyped[PeerManagerActor.Command],
     syncControllerProbe.ref,
-    null.asInstanceOf[BlockchainReader],
+    Empty.blockchainReader,
     McpTestConfigs.eth,
     new AtomicReference[NodeStatus](),
     null.asInstanceOf[TransactionMappingStorage]
@@ -100,7 +103,7 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         .get
         .content
         .head
-        .text should startWith("Not a mining chain")
+        .text should include("Not a mining chain")
       onEth.toolsCall(McpToolsCallRequest("get_etc_emission", None)).unsafeRunSync().left.map(_.code) shouldBe
         Left(-32602)
       onEth

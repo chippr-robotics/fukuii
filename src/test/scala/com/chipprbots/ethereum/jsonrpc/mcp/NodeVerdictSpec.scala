@@ -37,7 +37,8 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
         "more than 10 blocks",
         "fewer than 3 peers",
         "minimum (20)",
-        "less than 20.0 GiB"
+        "less than 20.0 GiB",
+        "a node that does not listen for peers"
       )
     do good.text should include(measure)
   }
@@ -69,13 +70,12 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
       lines = Some(LogLines(0, 2, None))
     )
     home.problems shouldBe empty
-    home.text should startWith(
-      "  Verdict: healthy\n  Notes:\n    - 3 peers are connected, fewer than the configured minimum of 20\n"
-    )
-    home.text should include(
+    home.text should startWith("  Verdict: healthy\n  Checked For: ")
+    home.notes.head shouldBe "3 peers are connected, fewer than the configured minimum of 20"
+    home.notes(1) should include(
       "the address 127.0.0.1:30303, which means this host alone: hosts on the internet cannot dial it"
     )
-    home.text should include("- 2 distinct WARN lines in the last hour")
+    home.notes(2) should include("2 distinct WARN lines in the last hour")
     home.text should include("differ only in their numbers count once")
     good.copy(listening = Some(Listening.No)).headline shouldBe "healthy"
   }

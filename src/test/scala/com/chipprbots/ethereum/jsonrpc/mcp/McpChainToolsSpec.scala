@@ -76,7 +76,10 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
     )
 
   private def callWithin(t: Timeout, deps: McpDependencies, tool: String, args: (String, JValue)*): String =
-    McpToolRegistry.executeTool(tool, Option.when(args.nonEmpty)(JObject(args.toList)), deps)(using t).unsafeRunSync()
+    McpToolRegistry
+      .executeTool(tool, Option.when(args.nonEmpty)(JObject(args.toList)), deps)(using t)
+      .map(_.text)
+      .unsafeRunSync()
 
   private def call(deps: McpDependencies, tool: String, args: (String, JValue)*): String =
     callWithin(askTimeout, deps, tool, args*)
@@ -106,7 +109,7 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
         withClue(asked)(call(deps, "get_block", "block" -> asked) shouldBe byNumber)
       call(deps, "get_block", "block" -> JString("latest")) should startWith("Block #20:")
       call(deps, "get_block", "block" -> JString("earliest")) should startWith("Block #0:")
-      call(deps, "get_block", "block" -> JString("99")) shouldBe "Block not found: 99"
+      call(deps, "get_block", "block" -> JString("99")) should startWith("Block not found: 99\n")
       refusal(deps, "get_block", "block" -> JString("newest")) should startWith("not a block: newest")
       refusal(deps, "get_block", "block" -> JBool(true)) shouldBe "block must be a string"
     }
@@ -119,7 +122,7 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
       val asked = "block" -> JString(McpNodeReads.hex(block.header.hash.value))
       val count = block.body.transactionList.size
       count should be > 0
-      call(c.deps(), "get_block", asked) should endWith(s"Transactions: $count")
+      call(c.deps(), "get_block", asked) should include(s"Transactions: $count\n")
       val listed = call(c.deps(), "get_block", asked, "transactions" -> JBool(true))
       block.body.transactionList.foreach(t => listed should include(McpNodeReads.hex(t.hash.value)))
     }

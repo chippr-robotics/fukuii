@@ -1,5 +1,8 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonDSL.*
+
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 
 /** Whether the node does well, and by which measures (B-1279). None: that part could not be read, which is said and is
@@ -87,17 +90,32 @@ final case class NodeVerdict(
     else if unknown.nonEmpty then "nothing wrong seen, but not everything could be checked"
     else "healthy"
 
-  def text: String =
-    val thresholds = s"  Checked For: a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
+  /** By which measures, and what is told of without being one. */
+  val checkedFor: String =
+    s"a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
       s"median of the heads its peers claim (neither while it syncs); fewer than $FewPeers peers; less than " +
       s"${Show.bytes(MinFreeDisk)} of free disk; ERROR lines in the last hour. Only noted, and still healthy: fewer " +
-      s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; an address for peers that hosts on the " +
-      s"internet cannot reach; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
+      s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; a node that does not listen for peers, or " +
+      s"tells them an address that hosts on the internet cannot dial; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
       "their numbers count once"
+
+  /** The verdict without the [[notes]]. */
+  def text: String =
     (s"  Verdict: $headline" :: problems.map(p => s"    - $p") :::
-      Option.when(notes.nonEmpty)("  Notes:").toList ::: notes.map(n => s"    - $n") :::
-      Option.when(unknown.nonEmpty)(s"  Not Checked: ${unknown.mkString("; ")}").toList ::: List(thresholds))
-      .mkString("\n")
+      Option.when(unknown.nonEmpty)(s"  Not Checked: ${unknown.mkString("; ")}").toList :::
+      List(s"  Checked For: $checkedFor")).mkString("\n")
+
+  /** What [[text]] says. */
+  def json: JObject =
+    val word =
+      if problems.nonEmpty then "needs_attention"
+      else if syncing then "syncing"
+      else if unknown.nonEmpty then "not_fully_checked"
+      else "healthy"
+    ("verdict" -> word) ~
+      ("problems" -> Some(problems).filter(_.nonEmpty)) ~
+      ("notChecked" -> Some(unknown).filter(_.nonEmpty)) ~
+      ("checkedFor" -> checkedFor)
 
 object NodeVerdict:
 

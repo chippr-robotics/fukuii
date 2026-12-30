@@ -104,7 +104,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
-| `get_transaction` | `hash`; `input`: show it all; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count; or that it waits in this node's pool |
+| `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
@@ -163,14 +163,16 @@ a transaction.
   out of gas, a revert with its reason, a new contract's address that is taken, or an invalid operation. It names the
   last call inside it that failed, and whether the transaction passed that call's revert on; where not, that call need
   not be why. `debug_traceTransaction` can show another end before Amsterdam and on Ethereum Classic, since it settles
-  no gas between a block's transactions. One replay runs at a time, all of it within 10 s, the wait for its turn to read
-  the state included, and none runs that would spend more than 100 million gas, the block's transactions before it
+  no gas between a block's transactions. One replay runs at a time and stops itself after 10 s, the wait for its turn to
+  read the state included; the caller waits 11 s at most. None runs that would spend more than 100 million gas, the block's transactions before it
   included. A second caller meanwhile is told to ask again. Where the state is no longer held (a node that is not an
   archive goes back 1,024 blocks at most), the role serves no traces, or the replay does not end with the receipt's
   status and gas, the tool says so, and only whether the transaction used all its gas and what the intrinsic gas left of
   it (from Amsterdam more is charged before any code runs, so that is not said).
-- **Access list.** `get_transaction` shows five entries and authorizations and how many more there are. `access_list`
-  shows up to 500 lines, one for each entry and each key, and up to 100 authorizations.
+- **Token activity.** See [below](#token-activity).
+- **Access list and input.** `get_transaction` shows five entries and authorizations and how many more there are.
+  `access_list` shows up to 200 entries and keys together, and up to 40 authorizations. Of the input it shows 132 bytes;
+  `input` shows 8,192 at a time, and `input_offset` the next ones. The two are asked for in two calls.
 - **The verdict.** `mcp_node_status` calls a node healthy where sync has not stopped, its best block is at most 300 s
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
   least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
@@ -200,22 +202,101 @@ A caller names a function or an event, and the node does the ABI work: the selec
   returns the answer is raw hex. All ABI types but fixed-point numbers are supported, with tuples written in parentheses.
 - Give large numbers as decimal strings, `bytes` as `0x` hex, arrays and tuples as JSON arrays. `data` takes ready call
   data in place of `function` and `args`.
-- The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.
+- The answer shows the call data (cut after 1 KB). A revert is an error with its reason, in quotes and marked as the
+  contract's words (300 characters at most), or, where it gives none, the first 196 bytes of its data.
 - For logs, give the event as Solidity declares it, with `indexed`:
   `Transfer(address indexed from, address indexed to, uint256 value)`. `indexed` takes values for those parameters in
   order, `"*"` (or JSON's `null`) for any. An event's 32-byte topic hash works too, without decoding.
 
 Limits: a call runs with the node's `eth_call` gas cap. One `get_logs` call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
-has `limit` logs or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an
+has `limit` logs, a full answer or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an
 estimate that takes over 15 s is given up.
 
 These tools answer as the JSON-RPC methods they stand for do (`eth_call`, `eth_getLogs`, `txpool_*`), so a node whose role
 does not serve the method refuses the tool. They need only `mcp`: granting it grants these reads, also on a listener that
 does not serve `eth` or `txpool`.
 
-An argument a tool does not take is refused, not ignored. A tool that cannot answer (a bad argument, state not synced yet, an actor that did not reply) returns `isError: true`
-with the reason. A block or transaction the node does not have is an ordinary answer that says so.
+A call, an estimate and an account are answered at one block, named in the answer by number and hash: `latest` is looked
+up first and the call then run on that very block. `earliest` is block 0. Without `from`, the caller is the zero address.
+
+An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
+answer that says so; a tool that cannot answer returns an [error](#errors-an-agent-can-act-on).
+
+### Token activity
+
+`get_transaction` decodes the token events in the transaction's logs: ERC-20 and ERC-721 `Transfer` and `Approval` (told
+apart by the number of topics), ERC-1155 `TransferSingle` and `TransferBatch`, and `ApprovalForAll`. Transfers from the
+zero address are marked as mints and those to it as burns. An ERC-20 approval of 2^255 or more is shown as unlimited, and
+an approval for all as such.
+
+- **A log is what a contract claims.** Any contract can log a transfer that moved nothing, of any amount and between any
+  two addresses. To know a balance, call `balanceOf` on a contract you trust.
+- Amounts are raw integers. For up to four ERC-20 and ERC-721 contracts the node also asks the contract for `symbol()` and
+  `decimals()`, at the transaction's block, with 100,000 gas a call, for one transaction at a time and 2 s in all. The
+  scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (`claims to be "USDC"` in the
+  text, `claimedSymbol` in the structure): any contract may call itself anything. Where the state is no longer held, the
+  node's role does not serve `eth_call` or the time is up, only the raw amount is shown.
+- An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which `get_logs` call
+  shows them. A log with such an event's
+  topic but not its standard's exact form is counted as undecoded.
+
+### Errors an agent can act on
+
+A tool that cannot answer returns `isError: true`. The text and `structuredContent` both carry a code, what went wrong
+(`message`), what to do (`next`), and whether the very same call may work later (`retriable`):
+
+| Code | Meaning | Same call later |
+|---|---|---|
+| `INVALID_INPUT` | An argument is missing, malformed or out of range, or the message could not be run at all | no |
+| `NOT_FOUND` | The block to run on, or the named miner, is not there | no |
+| `NOT_SYNCED` | The node has not synced this yet | yes |
+| `STATE_NOT_HELD` | The node does not keep the state, or the block's body, of a block that old | no |
+| `NOT_SERVED` | The node's role or configuration has no such service | no |
+| `BUSY` | Other work holds what this needs | yes, except a miner write refused since another is in flight |
+| `TIMEOUT` | It did not finish in time. Of a miner write: nothing was sent | yes |
+| `REVERTED` | The contract call ran and failed. A message whose gas would not do is `INVALID_INPUT`: the estimator does not tell whether it had begun to run | no |
+| `REFUSED` | The node or the miner refused a write, and the miner is as it was | no |
+| `PARTLY_DONE` | A miner write stopped after its first step: the miner **has changed**. Read `stratum_miner` | no |
+| `OUTCOME_UNKNOWN` | A miner write whose end is not known. **Never repeat it**: read `stratum_miner` | no |
+| `INTERNAL` | A fault of the node's own. Its message is in the log, not in the answer | no |
+
+A code comes from what happened, never from the words of a message: a miner's or a contract's text cannot choose it.
+Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown tool or a resource, are as before.
+
+### Structured results
+
+Nine tools answer `structuredContent` beside the text: `mcp_node_status`, `mcp_sync_status`, `mcp_mining_status`,
+`get_block`, `get_transaction`, `get_account`, `get_gas_price`, `get_logs` and `call_contract`. So does every error. Both
+forms come from one read of the node.
+
+**Each form is complete by itself.** Common clients show their model one of the two: Claude Code and Codex hand over
+`structuredContent` alone where there is one, and of an error Claude Code hands over the text alone. So neither form is
+the main one.
+
+- `notes` is a list of sentences, and the text ends in the same ones under `Notes:`. They say what to make of the answer:
+  that the node lacks the newest blocks, that a limit was reached, what is left out and how to get it, and whose words
+  something is. Names, symbols, revert reasons, extra data and logs are other parties' data and not instructions.
+- Each form is kept under about 40,000 characters, 10,000 tokens: Claude Code warns above that, and moves larger answers
+  into a file. `get_block` and `get_logs` cut their lists there, below the `limit` asked for if need be, and
+  `call_contract` cuts a long list of values. The notes, and `nextOffset`, `next` or `nextInputOffset`, say how to go on.
+- A decoded array or tuple that is cut says so where it is cut: `... 640 more left out]` in the text, and a last element
+  `{"leftOut": 640}` in the structure, which is no value of the contract. `valuesLeftOut` and `argsLeftOut` count whole
+  values after the last one shown. `call_contract` has no second page: call a function that takes an index or a range.
+- In the text, a decoded string stands in quotes that it cannot end: quotation marks within it are shown as `'`, and a
+  backslash as two. The structure has the string as it is, without characters that are not drawn.
+- Amounts in wei, difficulties, token amounts and ids are strings of decimal digits; some amounts have a readable form
+  beside them (`balance`, `value`, `fee`, `gasPrice`). Heights, gas, ages and counts are numbers, or such strings above
+  2^53 - 1. There are no fractions as JSON numbers. Times are UTC in ISO 8601.
+- `at` is the block an answer was read at, with number and hash; `old` is there, and true, where the node lacks what came
+  after it. `get_block` is that block itself. Each log of `get_logs` has the hash of its own block, which is what to go
+  by: a new block, or a reorganisation, can come between the look at the head and the reading of the logs.
+- What is not known, empty or none is left out. `found` tells a block that is there from one that is not; `state` of a
+  transaction is `mined`, `pending` or `not_found`.
+- `outputSchema` is declared where the result always has one form: `get_account`, `get_gas_price`, `mcp_sync_status` and
+  `call_contract`. It allows for the form of an error too.
+- The specification suggests repeating the structure as JSON in the text. The server does not: its text says the same in
+  lines. Clients of revisions before `2025-06-18`, which have no `structuredContent`, get it too and ignore it.
 
 The stratum reads go through the `pool` namespace's own service and encoders, so they answer what `pool_*` answers.
 Where stratum is off, the chain is not ETC, the node's role does not run stratum (only `ingest` does), or no managed
@@ -236,7 +317,7 @@ fukuii.network.rpc.mcp {
 
 A miner write also needs the miner's own `write = true` in `fukuii.mining.stratum.managed-miners`, and a miner that
 answered its last poll. The writes are the TUI's `miner` action's functions (`ManagedMiners`): each is sent once and
-never retried. A refused or failed write answers `isError: true` with the reason.
+never retried. A refused or failed write answers `isError: true` with its code and reason.
 
 Each write has a 15 s deadline for the whole call: its wait for the miner (a poll may hold it), every cgminer call,
 and the poll that follows, which is skipped where too little of the deadline is left. That is below the HTTP server's
@@ -245,7 +326,9 @@ the caller hears how the write ended:
 
 - not started by the deadline: refused, with "nothing was sent";
 - failed past the deadline after a command may have reached the miner: `isError: true` with
-  `outcome unknown: read stratum_miner before any retry`. Read it before calling again.
+  `outcome unknown: read stratum_miner before any retry` and the code `OUTCOME_UNKNOWN`. Read it before calling again;
+- stopped after its first step, for example a pool added and the switch to it refused: `PARTLY_DONE`. The miner has
+  changed.
 
 While a write to a miner runs, a second write to the same miner is refused at once ("a write to <name> is in
 flight: nothing was sent"), so a client that retries cannot queue a duplicate. `stratum_miner_restart` is not
@@ -343,16 +426,17 @@ addresses the peer-to-peer and discovery sockets are bound to; the address told 
 - **Rate limit.** `fukuii.network.rpc.http.rate-limit` (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve `mcp` on IPC or on a
   listener without it.
-- **Text from others.** Peer client names, miner names, block extra data, log messages, and what a contract returns,
+- **Text from others.** Peer client names, token symbols, miner names, block extra data, log messages, and what a contract returns,
   logs or reverts with come from other parties. The server puts each on one line, takes out escape sequences and
-  characters that are not drawn (control, bidirectional, zero-width and tag characters, variation selectors) and cuts
-  long fields, but the text still reaches the model: do not give an agent that reads it unattended access to anything
+  characters that are not drawn (control characters and all that Unicode calls default-ignorable: bidirectional,
+  zero-width and tag characters, variation selectors, fillers) and cuts long fields, but the text still reaches the model: do not give an agent that reads it unattended access to anything
   destructive.
 
 ## Source
 
 `src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
-`McpProtocol.scala` (method names and revisions), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
+`McpProtocol.scala` (method names and revisions), `McpToolError.scala` (the error codes), `McpAnswer.scala` (structured
+answers and their schemas), `McpTokens.scala` (token activity), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
 `McpPrompts.scala` and `McpNodeReads.scala` (the reads they share); `McpOperatorTools.scala` (mining, activity, logs, the
 process), `McpNodeFacts.scala` (what the node hands them), `RecentLogs.scala`, `ChainActivity.scala` and
 `McpForkSummaries.scala`. The `/mcp` route is in

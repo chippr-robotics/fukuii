@@ -212,7 +212,7 @@ final class ManagedMiners(
       write: MinerWrite,
       expected: Option[(String, String)] = None,
       until: Option[Long] = None
-  ): Either[String, String] =
+  ): Either[MinerWriteFailure, String] =
     writable(name).flatMap { m =>
       writing(m, until) {
         val c = client(m, until)
@@ -226,7 +226,11 @@ final class ManagedMiners(
                 MinerWrite.RemovePool(_),
                 None
               ) =>
-            Left("a pool's number is not enough: the pool confirmed (its URL and user) is needed; nothing was sent")
+            Left(
+              notSent(
+                "a pool's number is not enough: the pool confirmed (its URL and user) is needed; nothing was sent"
+              )
+            )
           case _ => Right(())
         val said = checked.flatMap { _ =>
           val result = write match
@@ -236,35 +240,43 @@ final class ManagedMiners(
             case MinerWrite.DisablePool(n)           => c.disablePool(n)
             case MinerWrite.RemovePool(n)            => c.removePool(n)
             case MinerWrite.Restart                  => c.restart()
-          result.left.map(f => outcome(write.word, f))
+          result.left.map(failed(write.word, _))
         }
         // the next poll shows what changed; a write whose reply was lost is never sent again
         pollAfter(m, until)
-        said.map(msg => s"${m.name}: ${write.word} done ($msg)").left.map(why => s"${m.name}: $why")
+        said.map(msg => s"${m.name}: ${write.word} done ($msg)").left.map(_.of(m.name))
       }
     }
 
   /** Pool `n` of the miner now is `expected` (URL and user), with the pools it was read with; Left, with nothing sent,
     * where it is not.
     */
-  private def samePool(c: CgminerClient, n: Int, expected: (String, String)): Either[String, (CgPool, Vector[CgPool])] =
-    c.pools()
-      .left
-      .map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
+  private def samePool(
+      c: CgminerClient,
+      n: Int,
+      expected: (String, String)
+  ): Either[MinerWriteFailure, (CgPool, Vector[CgPool])] =
+    poolsBefore(c)
       .flatMap(pools =>
         pools.find(_.index == n) match
           case Some(p) if p.url == expected._1 && p.user == expected._2 => Right((p, pools))
           case Some(p) =>
-            Left(s"pool $n is now ${p.url} as ${p.user}, not the pool confirmed: nothing was sent; look again")
-          case None => Left(s"it lists no pool $n now: nothing was sent; look again")
+            Left(notSent(s"pool $n is now ${p.url} as ${p.user}, not the pool confirmed: nothing was sent; look again"))
+          case None => Left(notSent(s"it lists no pool $n now: nothing was sent; look again"))
       )
 
+  /** The pools, read before anything is sent. */
+  private def poolsBefore(c: CgminerClient): Either[MinerWriteFailure, Vector[CgPool]] =
+    c.pools()
+      .left
+      .map(f => MinerWriteFailure.unread(f, s"its pools could not be read, so nothing was sent: ${f.message}"))
+
   /** Left, with nothing sent, where pool `n` became the one the miner works for since it was confirmed. */
-  private def notActive(n: Int, word: String)(found: (CgPool, Vector[CgPool])): Either[String, Unit] =
+  private def notActive(n: Int, word: String)(found: (CgPool, Vector[CgPool])): Either[MinerWriteFailure, Unit] =
     Either.cond(
       !CgPool.active(found._2).exists(_.index == found._1.index),
       (),
-      s"pool $n is the one it works for now: $word is not sent; switchpool to another first"
+      notSent(s"pool $n is the one it works for now: $word is not sent; switchpool to another first")
     )
 
   /** Adds `url` as `user` to `name`'s pools, unless it lists that pool (same scheme, `host:port` and user), and
@@ -279,35 +291,41 @@ final class ManagedMiners(
       user: String,
       before: (String, String),
       until: Option[Long] = None
-  ): Either[String, String] =
+  ): Either[MinerWriteFailure, String] =
     writable(name).flatMap { m =>
       writing(m, until) {
         val c = client(m, until)
         val result = for
           // what addpool cannot carry is refused before anything is read, recorded or sent: no record is left behind
-          _ <- CgminerClient.poolRefusal(url, user, PointPassword).map(why => s"$why: nothing was sent").toLeft(())
-          _ <- Option(records.get(m.name))
-            .map(r => s"point-here is recorded already (back to ${r.beforeUrl}): restore first")
+          _ <- CgminerClient
+            .poolRefusal(url, user, PointPassword)
+            .map(why => notSent(s"$why: nothing was sent"))
             .toLeft(())
-          pools <- c.pools().left.map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
+          _ <- Option(records.get(m.name))
+            .map(r => notSent(s"point-here is recorded already (back to ${r.beforeUrl}): restore first"))
+            .toLeft(())
+          pools <- poolsBefore(c)
           active <- CgPool
             .active(pools)
             .orElse(pools.sortBy(p => (p.priority, p.index)).headOption)
-            .toRight("it has no pool: there would be nothing for restore to switch back to")
+            .toRight(notSent("it has no pool: there would be nothing for restore to switch back to"))
           _ <- Either.cond(
             active.url == before._1 && active.user == before._2,
             (),
-            s"it works for ${active.url} as ${active.user} now, not the pool confirmed (${before._1}): nothing was " +
-              "sent; look again"
+            notSent(
+              s"it works for ${active.url} as ${active.user} now, not the pool confirmed (${before._1}): nothing was " +
+                "sent; look again"
+            )
           )
           _ <- Either.cond(
             !isOurs(m, active.url) && !StratumEndpoints.samePlace(active.url, url),
             (),
-            "its active pool is this node already"
+            notSent("its active pool is this node already")
           )
           existing = pools.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
           // recorded before anything is sent: a pool addpool may have added is never left without a record, whatever
-          // follows (restore removes ours where it is listed, and copes where it is gone; forget drops the record)
+          // follows (restore removes ours where it is listed, and copes where it is gone; forget drops the record). It
+          // is taken back only where this call ends with nothing sent: a retry would be refused for it
           _ = records.put(
             m.name,
             PointRecord(active.url, active.user, url, user, added = existing.isEmpty, clock.instant())
@@ -315,57 +333,89 @@ final class ManagedMiners(
           ours <- existing match
             case Some(p) => Right(p)
             case None =>
-              val sent = c.addPool(url, user, PointPassword)
-              // whatever addpool answered, the pools are read again: a lost reply is never followed by a second add
-              c.pools()
-                .left
-                .map(f =>
-                  s"addpool ${sent.fold(outcome("addpool", _), _ => "was sent")}; then its pools could not be read: " +
-                    f.message
-                )
-                .flatMap(
-                  _.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
-                    .toRight(
-                      s"${sent.fold(outcome("addpool", _), _ => "addpool answered")}: the pool is not in its list"
-                    )
-                )
-                .left
-                .map(why => s"$why; the point-here record is kept: restore removes ours if it is there")
-          _ <- c
-            .switchPool(ours.index)
-            .left
-            .map(f =>
-              s"pool ${ours.index} (this node) is ${if existing.isEmpty then "added" else "listed"}, but " +
-                s"${outcome("switchpool", f)}; restore switches back"
-            )
+              addedPool(m, c, url, user)
+          _ <- c.switchPool(ours.index).left.map { f =>
+            if existing.isDefined && !f.sent then unrecorded(m, "switchpool", f)
+            else
+              MinerWriteFailure(
+                MinerWriteFailure.kindOf(f, changed = existing.isEmpty),
+                s"pool ${ours.index} (this node) is ${if existing.isEmpty then "added" else "listed"}, but " +
+                  s"${outcome("switchpool", f)}; restore switches back"
+              )
+          }
         yield s"${m.name}: pointed at this node (pool ${ours.index}, $url as $user" +
           s"${if existing.isEmpty then ", added" else ", listed already"}); restore switches back to ${active.url}"
         pollAfter(m, until)
-        result.left.map(why => s"${m.name}: $why")
+        result.left.map(_.of(m.name))
       }
     }
+
+  /** Adds this node's pool, and finds it in the miner's list. */
+  private def addedPool(
+      m: ManagedMiner,
+      c: CgminerClient,
+      url: String,
+      user: String
+  ): Either[MinerWriteFailure, CgPool] =
+    c.addPool(url, user, PointPassword) match
+      case Left(f) if !f.sent => Left(unrecorded(m, "addpool", f))
+      case sent               =>
+        // whatever addpool answered, the pools are read again: a lost reply is never followed by a second add
+        // what is known of it where the pool is not seen in the list: only an add the miner took changed anything
+        val kind = sent.fold(MinerWriteFailure.kindOf(_, changed = false), _ => MinerWriteFailure.Kind.Partial)
+        c.pools()
+          .left
+          .map(f =>
+            s"addpool ${sent.fold(outcome("addpool", _), _ => "was sent")}; then its pools could not be read: " +
+              f.message
+          )
+          .flatMap(
+            _.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
+              .toRight(
+                s"${sent.fold(outcome("addpool", _), _ => "addpool answered")}: the pool is not in its list"
+              )
+          )
+          .left
+          .map(why =>
+            MinerWriteFailure(kind, s"$why; the point-here record is kept: restore removes ours if it is there")
+          )
+
+  /** The failure of a `point-here` that ended in `f` with nothing sent: its record is taken back. */
+  private def unrecorded(m: ManagedMiner, word: String, f: CgminerFailure): MinerWriteFailure =
+    records.remove(m.name): Unit
+    MinerWriteFailure(
+      MinerWriteFailure.kindOf(f, changed = false),
+      s"${outcome(word, f)}: nothing was sent, and no point-here record is kept"
+    )
 
   /** Switches `name` back to the pool `point-here` recorded, then removes ours where `point-here` added it and the
     * miner no longer works for it. The record is kept until both are done, so a restore that stopped half-way can be
     * run again; [[forget]] drops one that cannot be.
     */
-  def restore(name: String, until: Option[Long] = None): Either[String, String] =
+  def restore(name: String, until: Option[Long] = None): Either[MinerWriteFailure, String] =
     writable(name).flatMap { m =>
       writing(m, until) {
         val c = client(m, until)
         val result = for
-          r <- Option(records.get(m.name)).toRight("no point-here is recorded for it: there is nothing to restore")
-          pools <- c.pools().left.map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
+          r <- Option(records.get(m.name))
+            .toRight(notSent("no point-here is recorded for it: there is nothing to restore"))
+          pools <- poolsBefore(c)
           before <- pools
             .find(p => StratumEndpoints.samePool(p.url, r.beforeUrl) && p.user == r.beforeUser)
             .toRight(
-              s"the pool active before point-here (${r.beforeUrl}) is no longer in its list; switch by hand, then " +
-                s"miner ${m.name} restore forget"
+              notSent(
+                s"the pool active before point-here (${r.beforeUrl}) is no longer in its list; switch by hand, then " +
+                  s"miner ${m.name} restore forget"
+              )
             )
-          _ <-
-            if CgPool.active(pools).exists(_.index == before.index) then Right(())
-            else c.switchPool(before.index).left.map(f => outcome("switchpool", f))
-          now <- c.pools().left.map(f => s"switched back; then its pools could not be read: ${f.message}")
+          // whether this call changed the miner: not where it works for that pool already
+          switched = !CgPool.active(pools).exists(_.index == before.index)
+          _ <- if switched then c.switchPool(before.index).left.map(failed("switchpool", _)) else Right(())
+          now <- c.pools().left.map { f =>
+            val why = s"switched back; then its pools could not be read: ${f.message}"
+            if switched then MinerWriteFailure(MinerWriteFailure.Kind.Partial, why)
+            else MinerWriteFailure.unread(f, why)
+          }
           ours = now.find(p => StratumEndpoints.samePool(p.url, r.ourUrl) && p.user == r.ourUser)
           said <- ours match
             case None =>
@@ -373,8 +423,11 @@ final class ManagedMiners(
               Right(s"switched back to ${r.beforeUrl}; this node's pool was gone already")
             case Some(o) if CgPool.active(now).exists(_.index == o.index) =>
               Left(
-                s"it still works for this node's pool ${o.index} after the switch: it is not removed, and the record " +
-                  "is kept; restore again once it has moved"
+                MinerWriteFailure(
+                  if switched then MinerWriteFailure.Kind.Partial else MinerWriteFailure.Kind.NotSent,
+                  s"it still works for this node's pool ${o.index} after the switch: it is not removed, and the " +
+                    "record is kept; restore again once it has moved"
+                )
               )
             case Some(_) if !r.added =>
               records.remove(m.name)
@@ -382,39 +435,47 @@ final class ManagedMiners(
             case Some(o) =>
               c.removePool(o.index)
                 .left
-                .map(f => s"switched back to ${r.beforeUrl}, but ${outcome("removepool", f)}; restore again removes it")
+                .map(f =>
+                  MinerWriteFailure(
+                    MinerWriteFailure.kindOf(f, changed = switched),
+                    s"switched back to ${r.beforeUrl}, but ${outcome("removepool", f)}; restore again removes it"
+                  )
+                )
                 .map { _ =>
                   records.remove(m.name)
                   s"switched back to ${r.beforeUrl} and removed this node's pool"
                 }
         yield s"${m.name}: $said"
         pollAfter(m, until)
-        result.left.map(why => s"${m.name}: $why")
+        result.left.map(_.of(m.name))
       }
     }
 
   /** Drops what `point-here` recorded for `name`, sending nothing: for a record `restore` cannot finish (the pool to go
     * back to was removed by hand). The miner is left as it is.
     */
-  def forget(name: String): Either[String, String] =
-    find(name).toRight(s"no managed miner is named $name").flatMap { m =>
+  def forget(name: String): Either[MinerWriteFailure, String] =
+    find(name).toRight(notManaged(name)).flatMap { m =>
       lockOf(m) {
         Option(records.remove(m.name))
-          .toRight(s"${m.name}: no point-here is recorded for it")
+          .toRight(notSent(s"${m.name}: no point-here is recorded for it"))
           .map(r => s"${m.name}: the point-here record (back to ${r.beforeUrl}) is dropped; nothing was sent")
       }
     }
 
   /** A miner a write may be sent to: registered, `write = true`, and answering its last poll. */
-  private def writable(name: String): Either[String, ManagedMiner] =
+  private def writable(name: String): Either[MinerWriteFailure, ManagedMiner] =
     find(name) match
-      case None                => Left(s"no managed miner is named $name")
-      case Some(m) if !m.write => Left(ReadOnly(m.name))
+      case None                => Left(notManaged(name))
+      case Some(m) if !m.write => Left(notSent(ReadOnly(m.name)))
       case Some(m) =>
         Option(statuses.get(m.name)).getOrElse(MinerStatus(m)) match
           case s if s.reachable.contains(true) => Right(m)
-          case s if s.reachable.isEmpty        => Left(NotPolled(m.name))
-          case s => Left(s"${m.name} did not answer its last poll (${s.error.getOrElse("no answer")}): nothing is sent")
+          case s if s.reachable.isEmpty => Left(MinerWriteFailure(MinerWriteFailure.Kind.NotPolled, NotPolled(m.name)))
+          case s =>
+            Left(
+              notSent(s"${m.name} did not answer its last poll (${s.error.getOrElse("no answer")}): nothing is sent")
+            )
 
   private def lockOf[A](m: ManagedMiner)(body: => A): A =
     val lock = locks(m.name)
@@ -425,9 +486,11 @@ final class ManagedMiners(
   /** A write to `m`: refused where another is in flight; then under the miner's lock, waited for until `until` (a
     * `System.nanoTime` deadline) where one is given, and refused, with nothing sent, where it is not free by then.
     */
-  private def writing(m: ManagedMiner, until: Option[Long])(body: => Either[String, String]): Either[String, String] =
+  private def writing(m: ManagedMiner, until: Option[Long])(
+      body: => Either[MinerWriteFailure, String]
+  ): Either[MinerWriteFailure, String] =
     val flag = inFlight(m.name)
-    if !flag.compareAndSet(false, true) then Left(InFlight(m.name))
+    if !flag.compareAndSet(false, true) then Left(MinerWriteFailure(MinerWriteFailure.Kind.InFlight, InFlight(m.name)))
     else
       try
         val lock = locks(m.name)
@@ -435,7 +498,10 @@ final class ManagedMiners(
           until.fold { lock.lock(); true }(t => lock.tryLock((t - System.nanoTime()).max(0L), TimeUnit.NANOSECONDS))
         if !held then
           Left(
-            s"${m.name}: a poll held it past the write's deadline: nothing was sent; read its status, then try again"
+            MinerWriteFailure(
+              MinerWriteFailure.Kind.OutOfTime,
+              s"${m.name}: a poll held it past the write's deadline: nothing was sent; read its status, then try again"
+            )
           )
         else
           try body
@@ -481,9 +547,16 @@ object ManagedMiners:
 
   /** A write that failed: whether it may still have been carried out. */
   private[miners] def outcome(word: String, f: CgminerFailure): String =
-    if f.sent && !f.isInstanceOf[CgminerFailure.Refused] then
-      s"$word's $OutcomeUnknown (${f.message}); it is not sent again: check the pools"
+    if MinerWriteFailure.lost(f) then s"$word's $OutcomeUnknown (${f.message}); it is not sent again: check the pools"
     else s"$word failed (${f.message})"
+
+  private def failed(word: String, f: CgminerFailure): MinerWriteFailure =
+    MinerWriteFailure(MinerWriteFailure.kindOf(f, changed = false), outcome(word, f))
+
+  private def notSent(why: String): MinerWriteFailure = MinerWriteFailure(MinerWriteFailure.Kind.NotSent, why)
+
+  private def notManaged(name: String): MinerWriteFailure =
+    MinerWriteFailure(MinerWriteFailure.Kind.NotManaged, s"no managed miner is named $name")
 
   /** The login `point-here` gives by default (`contracts/stratum.md`: `<address>.<worker>`, the address the coinbase of
     * the blocks the session finds): the node's coinbase, and the miner's name as the worker.

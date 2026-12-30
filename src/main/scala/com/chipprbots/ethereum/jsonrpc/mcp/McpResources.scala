@@ -32,17 +32,18 @@ sealed abstract class McpResourceFamily(prefix: String, variable: String, val na
 
   def read(value: String, deps: McpDependencies): IO[JValue]
 
+/** The sync status, for the resources and the structured answers. */
 private object SyncJson:
   def apply(status: SyncProtocol.Status): JObject = status match
     case SyncProtocol.Status.Syncing(start, blocks, stateNodes) =>
       ("state" -> "syncing") ~
-        ("startingBlock" -> start) ~
-        ("currentBlock" -> blocks.current) ~
-        ("targetBlock" -> blocks.target) ~
-        ("remainingBlocks" -> (blocks.target - blocks.current).max(0)) ~
+        ("startingBlock" -> Exact.number(start)) ~
+        ("currentBlock" -> Exact.number(blocks.current)) ~
+        ("targetBlock" -> Exact.number(blocks.target)) ~
+        ("remainingBlocks" -> Exact.number((blocks.target - blocks.current).max(0))) ~
         ("stateNodes" -> stateNodes
           .filter(_.nonEmpty)
-          .map(s => ("current" -> s.current) ~ ("target" -> s.target)))
+          .map(s => ("current" -> Exact.number(s.current)) ~ ("target" -> Exact.number(s.target))))
     case SyncProtocol.Status.SyncDone        => JObject("state" -> JString("synced"))
     case SyncProtocol.Status.NotSyncing      => JObject("state" -> JString("not_syncing"))
     case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> McpStratumTools.clean(reason))
@@ -183,7 +184,8 @@ object LatestBlockResource
     extends McpFixedResource("fukuii://blockchain/latest", "Latest Block", "The node's best block"):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     HeaderJson(
-      deps.blockchainReader.getBestBlockHeader.getOrElse(throw new McpToolError("the node has no block yet")),
+      deps.blockchainReader.getBestBlockHeader
+        .getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the node has no block yet")),
       deps
     )
   }
@@ -194,8 +196,12 @@ object MiningStatusResource
       "Mining Status",
       "This node's mining now: miners, hash rate, coinbase, its share of recent blocks, and the epochs with their DAGs"
     ):
-  def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO.blocking {
-    val v = MiningStatusTool.view(deps)
+  def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
+    IO.blocking(MiningJson(MiningStatusTool.view(deps)))
+
+/** A node's mining, for the resource and the structured answer. */
+private object MiningJson:
+  def apply(v: MiningView): JObject =
     val f = v.facts
     def epoch(number: Long, bytes: Long): JObject =
       ("epoch" -> number) ~ ("dagBytes" -> bytes) ~ ("dag" -> v.dagState(number))
@@ -203,14 +209,19 @@ object MiningStatusResource
       ("by" -> v.by) ~
       ("enabledInConfiguration" -> f.enabled) ~
       ("builtInMinerRunning" -> f.builtInRunning) ~
-      ("reportedHashRate" -> f.hashRates.sum) ~
-      ("stratumHashRateEstimate" -> v.stratumHashRate) ~
+      ("reportedHashRate" -> Exact.number(f.hashRates.sum)) ~
+      ("stratumHashRateEstimate" -> v.stratumHashRate.map(Exact.number)) ~
       ("coinbase" -> f.coinbase.map(_.toString)) ~
       ("recentBlocks" -> v.share.map(s => ("toCoinbase" -> s.own) ~ ("of" -> s.counted))) ~
       ("solutionsFoundSinceStart" -> f.blocksFound) ~
       ("currentEpoch" -> epoch(v.epoch.epoch, v.epoch.dagBytes)) ~
-      ("nextEpoch" -> (epoch(v.epoch.nextEpoch, v.epoch.nextDagBytes) ~ ("startsAtBlock" -> v.epoch.nextStart)))
-  }
+      ("nextEpoch" -> nextEpoch(v))
+
+  def nextEpoch(v: MiningView): JObject =
+    ("epoch" -> v.epoch.nextEpoch) ~
+      ("dagBytes" -> v.epoch.nextDagBytes) ~
+      ("dag" -> v.dagState(v.epoch.nextEpoch)) ~
+      ("startsAtBlock" -> v.epoch.nextStart)
 
 // --- Resource templates ---
 
@@ -225,7 +236,7 @@ object BlockResource
     McpNodeReads
       .header(deps, value)
       .map(HeaderJson(_, deps))
-      .getOrElse(throw new McpNotFound(s"Block not found: $value"))
+      .getOrElse(throw new McpNotFound(s"Block not found: ${McpStratumTools.clean(value, 80)}"))
   }
 
 object TransactionByHashResource
@@ -258,7 +269,7 @@ object TransactionByHashResource
       ("feePaidWei" -> t.payment.fee.map(_.toString)) ~
       ("createdContract" -> t.created.filter(_ => !t.succeeded.contains(false)).map(_.toString)) ~
       ("inputBytes" -> t.inputBytes) ~
-      ("logCount" -> t.logs)
+      ("logCount" -> t.logs.map(_.size))
   }
 
 object AccountByAddressResource
@@ -272,7 +283,7 @@ object AccountByAddressResource
     val view = McpNodeReads.account(deps, value)
     val account = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
     ("address" -> view.address.toString) ~
-      ("block" -> view.block) ~
+      ("block" -> view.head.number) ~
       ("exists" -> view.account.isDefined) ~
       ("nonce" -> account.nonce.toBigInt) ~
       ("balanceWei" -> account.balance.toBigInt.toString) ~

@@ -34,7 +34,8 @@ private[mcp] object Show:
   def bytes(n: Long): String =
     if n >= GiB then decimal(n.toDouble / GiB, "GiB") else decimal(n.toDouble / (1L << 20), "MiB")
 
-  def decimal(n: Double, unit: String): String = String.format(java.util.Locale.ROOT, "%.1f %s", n, unit)
+  def decimal(n: Double, unit: String): String = s"${decimal(n)} $unit"
+  def decimal(n: Double): String = String.format(java.util.Locale.ROOT, "%.1f", n)
 
   /** A DAG's size: always in MiB, since those of two epochs differ by 8 of them, which GiB with one decimal hide. */
   def dag(bytes: Long): String = s"${math.round(bytes.toDouble / (1L << 20))} MiB"
@@ -78,6 +79,7 @@ final case class MiningView(
     epoch: EpochView,
     nextBlock: BigInt,
     share: Option[MinedShare],
+    head: HeadView,
     blockTime: Option[BlockTime] = None
 ):
   /** Who mines through this node now, in words; empty where nobody does. */
@@ -103,10 +105,11 @@ final case class MiningView(
       case None => "not made yet: the built-in miner makes an epoch's DAG when it starts on that epoch"
 
 object MiningStatusTool:
+  import org.json4s.JsonDSL.*
   val name = "mcp_mining_status"
 
   val MaxBlocks: Int = 1000
-  private val DefaultBlocks = 100
+  val DefaultBlocks: Int = 100
 
   val description: Some[String] = Some(
     "This node's mining now: whether and by whom it mines, hash rate, coinbase, blocks found and its share of recent " +
@@ -125,11 +128,13 @@ object MiningStatusTool:
   /** A worker counts where it sent a share within this time. */
   private val WorkerActive: FiniteDuration = 10.minutes
 
-  /** The node's mining; `blocks` recent headers are read for its share. */
-  def view(deps: McpDependencies, blocks: Int = DefaultBlocks): MiningView =
-    val facts = deps.facts.mining().getOrElse(throw new McpToolError("this node's miner cannot be read"))
-    val best = deps.blockchainReader.getBestBlockNumber
-    val next = (best + 1).toLong
+  /** The node's mining at `head`; `blocks` recent headers are read for its share. */
+  def view(deps: McpDependencies, blocks: Int = DefaultBlocks): MiningView = view(deps, HeadView(deps), blocks)
+
+  def view(deps: McpDependencies, head: HeadView, blocks: Int): MiningView =
+    val facts =
+      deps.facts.mining().getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node's miner cannot be read"))
+    val next = (head.number + 1).toLong
     val ecip1099 = deps.blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
     val epoch = EthashUtils.epoch(next, ecip1099)
     val boundary = EthashCacheAhead.nextEpochStart(next, ecip1099)
@@ -137,7 +142,7 @@ object MiningStatusTool:
     val pool = deps.stratum.pool.filter(_ => deps.stratum.refusal.isEmpty)
     val since = Instant.now().toEpochMilli - WorkerActive.toMillis
     val workers = pool.map(_.stats.snapshot.filter(_.lastShareAt.exists(_ >= since)))
-    val headers = RecentHeaders(deps, blocks)
+    val headers = RecentHeaders(deps, blocks, head.number)
     val share = facts.coinbase.map { coinbase =>
       MinedShare(own = headers.count(_.beneficiary == coinbase.bytes), counted = headers.size)
     }
@@ -148,53 +153,109 @@ object MiningStatusTool:
       epoch = EpochView(epoch, EthashUtils.dagSize(epoch), boundary, nextEpoch, EthashUtils.dagSize(nextEpoch)),
       nextBlock = next,
       share = share,
-      blockTime = BlockTime.of(headers)
+      blockTime = BlockTime.of(headers),
+      head = head
     )
 
-  /** The next epoch: its first block, how far off it is in blocks and, at the pace of recent blocks, in time. */
+  /** How far off the next epoch is in blocks and, at the pace of recent blocks, in time. */
+  def nextEpochIn(v: MiningView): (BigInt, Option[String]) =
+    val away = BigInt(v.epoch.nextStart) - v.nextBlock + 1
+    (
+      away,
+      v.blockTime.filter(_.seconds > 0).map { t =>
+        val left = Duration.ofSeconds((away.toDouble * t.seconds).toLong)
+        s"about ${Show.span(left)} from now at ${Show.decimal(t.seconds, "s")} a block, the average of the last " +
+          s"${t.blocks}"
+      }
+    )
+
+  /** The next epoch: its first block, and how far off that is. */
   def nextEpoch(v: MiningView): String =
     val e = v.epoch
-    val away = BigInt(e.nextStart) - v.nextBlock + 1
-    val when = v.blockTime.filter(_.seconds > 0).fold("") { t =>
-      val left = Duration.ofSeconds((away.toDouble * t.seconds).toLong)
-      s", about ${Show.span(left)} from now at ${Show.decimal(t.seconds, "s")} a block, the average of the last " +
-        s"${t.blocks}"
-    }
-    s"${e.nextEpoch}, from block ${e.nextStart}, in $away blocks$when (DAG ${Show.dag(e.nextDagBytes)}, " +
+    val (away, when) = nextEpochIn(v)
+    s"${e.nextEpoch}, from block ${e.nextStart}, in $away blocks${when.fold("")(w => s", $w")} (DAG ${Show.dag(e.nextDagBytes)}, " +
       s"${v.dagState(e.nextEpoch)})"
 
   val NotMining: String =
     "Not a mining chain: it is proof of stake. Validators propose its blocks through a consensus client, so this node " +
       "has no miner, hash rate, coinbase or DAG."
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO.blocking {
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO.blocking {
     val blocks = McpNodeReads.int(args, "blocks", DefaultBlocks, 1, MaxBlocks)
+    val head = HeadView(deps)
     deps.blockchainConfig.networkType match
-      case NetworkType.ETH => s"$NotMining\n${consensusClient(deps)}"
-      case NetworkType.ETC => text(view(deps, blocks), deps)
+      case NetworkType.ETH =>
+        // the last word of the consensus client, which is what moves a proof-of-stake node's head
+        val last = deps.facts.lastForkchoice()
+        val said = last.fold("")(call =>
+          s"\nConsensus client: last engine_forkchoiceUpdated ${Show.ago(Instant.ofEpochMilli(call.atMs))}, answered " +
+            call.status
+        )
+        val silent = Option.when(last.isEmpty)("There was no engine_forkchoiceUpdated since the node started")
+        val json = ("mining" -> false) ~
+          ("proofOfStake" -> true) ~
+          ("lastForkchoiceUpdated" -> last.map(call =>
+            ("at" -> Show.time(Instant.ofEpochMilli(call.atMs))) ~ ("status" -> call.status)
+          )) ~
+          ("at" -> head.json)
+        McpAnswer(
+          s"Mining Status:\n  Mining: no, proof of stake\n  At: ${head.place}$said",
+          json,
+          NotMining :: silent.toList ::: head.note.toList
+        )
+      case NetworkType.ETC =>
+        val v = view(deps, head, blocks)
+        McpAnswer(text(v), json(v) ~ ("at" -> head.json), notes(v))
   }
 
-  /** The last word of the consensus client, which is what moves a proof-of-stake node's head. */
-  def consensusClient(deps: McpDependencies): String =
-    deps.facts
-      .lastForkchoice()
-      .fold("Consensus client: no engine_forkchoiceUpdated since the node started")(call =>
-        s"Consensus client: last engine_forkchoiceUpdated ${Show.ago(Instant.ofEpochMilli(call.atMs))}, answered " +
-          call.status
-      )
+  /** Why nobody mines through this node, where nobody does. */
+  private def whyNot(v: MiningView): Option[String] =
+    if v.by.nonEmpty then None
+    else if v.facts.builtIn then Some("the built-in miner is stopped")
+    else if v.facts.enabled then Some("enabled in the configuration, but nothing mines now")
+    else Some("mining is off in the configuration, and no external miner is working here")
 
-  private def text(v: MiningView, deps: McpDependencies): String =
+  private def notes(v: MiningView): List[String] =
     val f = v.facts
-    val mining =
-      if v.by.nonEmpty then s"yes, by ${v.by.mkString(" and ")}"
-      else if f.builtIn then "no (the built-in miner is stopped)"
-      else if f.enabled then "no (enabled in the configuration, but nothing mines now)"
-      else "no (mining is off in the configuration, and no external miner is working here)"
+    List(
+      Option.when(v.stratumHashRate.isDefined)("The stratum hash rate is an estimate from the workers' shares"),
+      Option.when(f.coinbase.isEmpty)("No coinbase is set, so no work is given out"),
+      v.head.note
+    ).flatten
+
+  /** [[MiningJson]] is the resource's form, whose keys stay as they are. */
+  private def json(v: MiningView): JObject =
+    val f = v.facts
+    def epoch(number: Long, bytes: Long): JObject =
+      ("epoch" -> number) ~ ("dagBytes" -> bytes) ~ ("dag" -> v.dagState(number))
+    ("mining" -> v.by.nonEmpty) ~
+      ("by" -> Some(v.by).filter(_.nonEmpty)) ~
+      ("whyNot" -> whyNot(v)) ~
+      ("reportedHashRate" -> Option.when(f.hashRates.nonEmpty)(Show.hashRate(f.hashRates.sum))) ~
+      ("reportingMiners" -> f.hashRates.size) ~
+      ("reportsCountedForSeconds" -> f.activeFor.toSeconds) ~
+      ("stratumHashRate" -> v.stratumHashRate.map(Show.hashRate(_))) ~
+      ("stratumWorkers" -> v.stratumWorkers) ~
+      ("coinbase" -> f.coinbase.map(_.toString)) ~
+      ("recentBlocks" -> v.share.map(s => ("toCoinbase" -> s.own) ~ ("of" -> s.counted))) ~
+      ("solutionsFoundSinceStart" -> f.blocksFound) ~
+      ("staleSolutions" -> f.staleSolutions) ~
+      ("lastFoundAt" -> f.lastFoundAt.map(Show.time)) ~
+      ("currentEpoch" -> epoch(v.epoch.epoch, v.epoch.dagBytes)) ~
+      ("nextEpoch" -> nextEpochJson(v))
+
+  def nextEpochJson(v: MiningView): JObject =
+    val (away, when) = nextEpochIn(v)
+    MiningJson.nextEpoch(v) ~ ("inBlocks" -> Exact.number(away)) ~ ("when" -> when)
+
+  private def text(v: MiningView): String =
+    val f = v.facts
+    val mining = whyNot(v).fold(s"yes, by ${v.by.mkString(" and ")}")(why => s"no ($why)")
     val reported =
       if f.hashRates.isEmpty then s"none reported in the last ${f.activeFor.toSeconds} s"
       else s"${Show.hashRate(f.hashRates.sum)}, as ${f.hashRates.size} miner(s) report it"
     val stratum = v.stratumHashRate.fold("")(h =>
-      s"\n  Stratum Hash Rate: ${Show.hashRate(h)}, estimated from shares of ${v.stratumWorkers.getOrElse(0)} worker(s)"
+      s"\n  Stratum Hash Rate: ${Show.hashRate(h)}, as ${v.stratumWorkers.getOrElse(0)} worker(s) seem to do"
     )
     val share = v.share.fold("unknown without a coinbase")(s => s"${s.own} of the last ${s.counted} blocks")
     val found = f.lastFoundAt.fold("")(at => s", the last ${Show.ago(at)}")
@@ -202,17 +263,16 @@ object MiningStatusTool:
     s"""Mining Status:
       |  Mining: $mining
       |  Hash Rate: $reported$stratum
-      |  Coinbase: ${f.coinbase.fold("not set, so no work is given out")(_.toString)}
+      |  Coinbase: ${f.coinbase.fold("not set")(_.toString)}
       |  Chain Blocks to Coinbase: $share
       |  Solutions Found Since Start: ${f.blocksFound}$found (${f.staleSolutions} stale)
       |  Epoch of the Next Block: ${e.epoch} (DAG ${Show.dag(e.dagBytes)}, ${v.dagState(e.epoch)})
       |  Next Epoch: ${nextEpoch(v)}
-      |  At: ${RpcReads.head(deps)}""".stripMargin
+      |  At: ${v.head.place}""".stripMargin
 
-/** The newest `n` canonical headers this node has, newest first; it stops at the first it lacks. */
+/** The `n` canonical headers this node has up to `best`, newest first; it stops at the first it lacks. */
 private[mcp] object RecentHeaders:
-  def apply(deps: McpDependencies, n: Int): Vector[BlockHeader] =
-    val best = deps.blockchainReader.getBestBlockNumber
+  def apply(deps: McpDependencies, n: Int, best: BigInt): Vector[BlockHeader] =
     Iterator
       .iterate(best)(_ - 1)
       .take(n)
@@ -246,9 +306,10 @@ object ChainActivityTool:
 
   def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO.blocking {
     val blocks = McpNodeReads.int(args, "blocks", DefaultBlocks, 1, MaxBlocks)
-    val headers = RecentHeaders(deps, blocks)
+    val head = HeadView(deps)
+    val headers = RecentHeaders(deps, blocks, head.number)
     val sections = reorgs(deps) ++ imports(deps) ++ recent(headers, deps)
-    s"Chain Activity:\n${sections.map("  " + _).mkString("\n")}\n  At: ${RpcReads.head(deps)}"
+    s"Chain Activity:\n${sections.map("  " + _).mkString("\n")}\n  At: ${head.text}"
   }
 
   private def reorgs(deps: McpDependencies): List[String] =
@@ -352,7 +413,8 @@ object RecentLogsTool:
       case Some(_)             => throw new McpArgumentError("level must be warn or error")
     val logger = McpNodeReads.text(args, "logger").map(_.trim.toLowerCase).filter(_.nonEmpty)
     val limit = McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit)
-    val logs = deps.facts.logs.getOrElse(throw new McpToolError("this node keeps no recent log lines"))
+    val logs =
+      deps.facts.logs.getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node keeps no recent log lines"))
     val found =
       logs.lines.filter(l => (!errorsOnly || l.level == "ERROR") && logger.forall(l.logger.toLowerCase.contains))
     val lines = found.take(limit).map { l =>
