@@ -1,0 +1,89 @@
+package com.chipprbots.ethereum.network.discovery
+
+import java.net.InetAddress
+import java.net.InetSocketAddress
+
+import scala.concurrent.duration.*
+
+import com.chipprbots.scalanet.peergroup.InetAddressOps.*
+import scodec.bits.ByteVector
+
+/** Where other nodes see us, for a node that has no better way to know. Each PONG says from which address and port the
+  * PING came. Only answers to a PING of ours count.
+  *
+  * The nodes of one network, a /24 as in go-ethereum's rule, have one vote: the last thing one of them said. It counts
+  * for [[VoteLifetime]]. A vote is for address and port together, as only both reach us: behind a router the port can
+  * be another than ours. If the router shows each node another port, no endpoint wins, and we have no address to give.
+  *
+  * An endpoint wins with the votes of [[MinNetworks]] networks, if those are at least three quarters of all. To take
+  * the place of another one it must also stay ahead like that for [[ChangeAfter]]. The one that won stays when the
+  * votes run out. IPv4 and IPv6 are counted apart.
+  *
+  * Nodes of the local network have no vote, and nobody can vote for an address that is not public.
+  *
+  * Thread-safe. Times are in nanoseconds of any steady clock.
+  */
+final class AddressVotes(nanoTime: () => Long = () => System.nanoTime()):
+  import AddressVotes.*
+
+  private var v4 = Count()
+  private var v6 = Count()
+
+  /** The node at `voter` answered our PING and sees us at `endpoint`. */
+  def add(voter: InetAddress, endpoint: InetSocketAddress): Unit = synchronized {
+    // One cannot reach us from the internet at the address of the other kind.
+    val isUsable =
+      endpoint.getPort > 0 && LocalEndpoints.isPublic(voter) && LocalEndpoints.isPublic(endpoint.getAddress)
+    if isUsable && voter.isIPv4 == endpoint.getAddress.isIPv4 then
+      if voter.isIPv4 then v4 = v4.add(voter, endpoint, nanoTime()) else v6 = v6.add(voter, endpoint, nanoTime())
+  }
+
+  /** The endpoints that have won. To be called from time to time, as it also looks whether another one stays ahead. */
+  def winners(): LocalEndpoints = synchronized {
+    v4 = v4.counted(nanoTime())
+    v6 = v6.counted(nanoTime())
+    LocalEndpoints(v4.winner, v6.winner)
+  }
+
+object AddressVotes:
+
+  /** Networks that must agree. A small chain has a few dozen nodes, and several of them often share a network. */
+  val MinNetworks: Int = 5
+
+  /** discv5 asks its nodes again within minutes. discv4 asks each node when it meets it and then twice a day, so that
+    * its votes come in short bursts, and must count for longer than [[ChangeAfter]].
+    */
+  val VoteLifetime: FiniteDuration = 30.minutes
+
+  val ChangeAfter: FiniteDuration = 15.minutes
+
+  /** The most networks to remember. If there are more, the oldest vote goes. */
+  val MaxNetworks: Int = 256
+
+  final private case class Vote(endpoint: InetSocketAddress, at: Long)
+
+  /** @param challenger
+    *   another endpoint that is ahead, and since when
+    */
+  final private case class Count(
+      votes: Map[ByteVector, Vote] = Map.empty,
+      winner: Option[InetSocketAddress] = None,
+      challenger: Option[(InetSocketAddress, Long)] = None
+  ):
+    def add(voter: InetAddress, endpoint: InetSocketAddress, now: Long): Count =
+      val all = votes.updated(ByteVector(voter.getAddress.take(3)), Vote(endpoint, now))
+      val kept = if all.size <= MaxNetworks then all else all - all.minBy((_, vote) => vote.at - now)._1
+      copy(votes = kept).counted(now)
+
+    def counted(now: Long): Count =
+      val valid = votes.filter((_, vote) => now - vote.at < VoteLifetime.toNanos)
+      val ahead = valid.values.groupMapReduce(_.endpoint)(_ => 1)(_ + _).collectFirst {
+        case (endpoint, count) if count >= MinNetworks && count * 4 >= valid.size * 3 => endpoint
+      }
+      val next = ahead.filterNot(winner.contains).map { endpoint =>
+        challenger.filter(_._1 == endpoint).getOrElse((endpoint, now))
+      }
+      next match
+        case Some((endpoint, since)) if winner.isEmpty || now - since >= ChangeAfter.toNanos =>
+          Count(valid, Some(endpoint))
+        case _ => Count(valid, winner, next)

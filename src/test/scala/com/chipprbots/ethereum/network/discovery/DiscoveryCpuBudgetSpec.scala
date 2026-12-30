@@ -139,7 +139,13 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
         for
           group <- StaticUDPPeerGroup[Packet](StaticUDPPeerGroup.Config(address(port)))
           net <- Resource.eval(
-            DiscoveryNetwork[InetMultiAddress](group, key, nodeAddress(port), toNodeAddress, v4.DiscoveryConfig.default)
+            DiscoveryNetwork[InetMultiAddress](
+              group,
+              key,
+              () => nodeAddress(port),
+              toNodeAddress,
+              v4.DiscoveryConfig.default
+            )
           )
         yield net
 
@@ -215,7 +221,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
         network <- DiscoveryNetwork[InetMultiAddress](
           peerGroup,
           localKey,
-          local,
+          () => local,
           toNodeAddress,
           v4.DiscoveryConfig.default,
           inboundRequestLimits = limits
@@ -323,10 +329,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
     override def getRecord(nodeId: ENode.Id): IO[Option[EthereumNodeRecord]] = IO.none
     override def addNode(node: ENode): IO[Unit] = IO.unit
     override def removeNode(nodeId: ENode.Id): IO[Unit] = IO.unit
-    override def updateExternalAddress(ip: InetAddress): IO[Unit] = IO.unit
-    override def updateLocalAttrs(attrs: (scodec.bits.ByteVector, scodec.bits.ByteVector)*): IO[Boolean] =
-      IO.pure(false)
-    override def getLocalNode: IO[ENode] = IO.raiseError(new UnsupportedOperationException)
+    override def announce: IO[Unit] = IO.unit
     override def getClosestNodes(target: ENode.Id): IO[Seq[ENode]] = IO.pure(Nil)
     override def getRandomNodes: IO[Set[ENode]] = lookup
 

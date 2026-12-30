@@ -84,9 +84,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
       IO.pure(known.find(_.publicKey == nodeId).flatMap(_.record))
     override def addNode(node: ENode): IO[Unit] = IO(added.add(node)).void
     override def removeNode(nodeId: ENode.Id): IO[Unit] = IO.unit
-    override def updateExternalAddress(ip: InetAddress): IO[Unit] = IO.unit
-    override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] = IO.pure(false)
-    override def getLocalNode: IO[ENode] = IO.raiseError(new UnsupportedOperationException)
+    override def announce: IO[Unit] = IO.unit
     override def getClosestNodes(target: ENode.Id): IO[Seq[ENode]] = IO.pure(Nil)
     override def getRandomNodes: IO[Set[ENode]] = getNodes
 
@@ -94,6 +92,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
   private class StubV5(known: Contact*) extends v5.DiscoveryService:
     val offered: ListBuffer[(Contact, v5.NodeTable.Source)] = ListBuffer.empty
     val peers: ListBuffer[v5.NodeId] = ListBuffer.empty
+    override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     override def lookup: IO[Vector[v5.DiscoveryService.Found]] =
       nodes.map(_.map(v5.DiscoveryService.Found(_, hasAnswered = true)))
     override def nodes: IO[Vector[Contact]] = IO.pure(known.toVector)

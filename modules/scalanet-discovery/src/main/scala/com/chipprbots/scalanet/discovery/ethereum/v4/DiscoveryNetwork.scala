@@ -90,7 +90,7 @@ object DiscoveryNetwork:
       peerGroup: PeerGroup[A, Packet],
       privateKey: PrivateKey,
       // Sent in pings; some clients use the the TCP port in the `from` so it should be accurate.
-      localNodeAddress: Node.Address,
+      localNodeAddress: () => Node.Address,
       toNodeAddress: A => Node.Address,
       config: DiscoveryConfig,
       // When the optional sync fast-path responds to a Ping, it marks the Ping
@@ -99,7 +99,9 @@ object DiscoveryNetwork:
       // the responder, or a no-op `PingDedup` instance when the fast-path is
       // not in use (asynchronous pipeline becomes the sole Pong source).
       pingDedup: Discv4SyncResponder.PingDedup = new Discv4SyncResponder.PingDedup,
-      inboundRequestLimits: InboundRequestLimits = InboundRequestLimits.default
+      inboundRequestLimits: InboundRequestLimits = InboundRequestLimits.default,
+      // Told of each Pong that answers a Ping of ours: who sent it, and where it says we are.
+      onPong: (A, Node.Address) => Unit = (_: A, _: Node.Address) => ()
   )(implicit codec: Codec[Payload], sigalg: SigAlg, temporal: Temporal[IO]): IO[DiscoveryNetwork[A]] = IO {
     new DiscoveryNetwork[A] with LazyLogging:
 
@@ -351,7 +353,7 @@ object DiscoveryNetwork:
           peerGroup.client(peer.address).use { channel =>
             channel
               .send(
-                Ping(version = 4, from = localNodeAddress, to = toNodeAddress(peer.address), 0, localEnrSeq)
+                Ping(version = 4, from = localNodeAddress(), to = toNodeAddress(peer.address), 0, localEnrSeq)
               )
               .flatMap { packet =>
                 // Workaround for 1.10 Parity nodes that send back the hash of the Ping data
@@ -360,10 +362,13 @@ object DiscoveryNetwork:
                 // https://github.com/ethereumproject/go-ethereum/issues/312
                 val dataHash = Keccak256(packet.data)
 
-                channel.collectFirstResponse(peer.id) {
-                  case Pong(_, pingHash, _, maybeRemoteEnrSeq) if pingHash == packet.hash || pingHash == dataHash =>
-                    maybeRemoteEnrSeq
-                }
+                channel
+                  .collectFirstResponse(peer.id) {
+                    case Pong(to, pingHash, _, maybeRemoteEnrSeq) if pingHash == packet.hash || pingHash == dataHash =>
+                      (to, maybeRemoteEnrSeq)
+                  }
+                  .flatTap(_.traverse_((to, _) => IO(onPong(peer.address, to))))
+                  .map(_.map(_._2))
               }
           }
 

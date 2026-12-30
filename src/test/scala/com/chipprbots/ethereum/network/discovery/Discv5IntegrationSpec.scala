@@ -51,12 +51,12 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     val handler = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = enrRef.get
       def localEnrSeq: Long = enrRef.get.content.seq
+      def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     v5.Discv5SyncResponder(
       privateKey = privateKey,
       localNodeId = localNodeId,
       handler = handler,
-      sessions = new v5.SessionStore(),
-      bystanders = new v5.BystanderEnrTable(localNodeId)
+      sessions = new v5.SessionStore()
     )
 
   behavior.of("Discv5 end-to-end")
@@ -84,6 +84,7 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
     val handlerB = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = enrRefB.get
       def localEnrSeq: Long = enrRefB.get.content.seq
+      def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     val sessionsB = new v5.SessionStore()
     sessionsB.startSession(
       v5.Session.SessionId(nodeIdA, sender),
@@ -93,8 +94,7 @@ class Discv5IntegrationSpec extends AnyFlatSpec with Matchers:
       privateKey = privB,
       localNodeId = nodeIdB,
       handler = handlerB,
-      sessions = sessionsB,
-      bystanders = new v5.BystanderEnrTable(nodeIdB)
+      sessions = sessionsB
     )
 
     // A → B: encrypted Ping

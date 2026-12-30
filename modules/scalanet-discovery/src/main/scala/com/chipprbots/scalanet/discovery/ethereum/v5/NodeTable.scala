@@ -294,8 +294,7 @@ object NodeTable:
   val SettledInterval: FiniteDuration = 9.seconds
 
   /** How many nodes of one network a bucket takes, replacements included. A network is a /24, of IPv4 and of IPv6
-    * alike, as in go-ethereum. For IPv6 that is a provider's whole allocation, or several: this table steers our
-    * lookups, so it is stricter than [[BystanderEnrTable]].
+    * alike, as in go-ethereum. For IPv6 that is a provider's whole allocation, or several.
     */
   val MaxPerNetworkInBucket: Int = 2
 

@@ -159,11 +159,11 @@ object KBucketsWithSubnetLimits:
       )
 
   def apply[A: Addressable](
-      node: Node,
+      localId: Node.Id,
       limits: SubnetLimits
   ): KBucketsWithSubnetLimits[A] =
     KBucketsWithSubnetLimits[A](
-      new KBuckets[BitVector](node.kademliaId.value, clock = java.time.Clock.systemUTC()),
+      new KBuckets[BitVector](Node.kademliaId(localId).value, clock = java.time.Clock.systemUTC()),
       limits,
       tableLevelCounts = Map.empty[InetAddress, Int],
       bucketLevelCounts = Map.empty[Int, Map[InetAddress, Int]],

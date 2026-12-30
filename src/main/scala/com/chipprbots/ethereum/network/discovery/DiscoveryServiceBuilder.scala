@@ -22,7 +22,6 @@ import com.chipprbots.scalanet.discovery.ethereum.Node as ScNode
 import com.chipprbots.scalanet.discovery.ethereum.v4
 import com.chipprbots.scalanet.discovery.ethereum.v4.Packet
 import com.chipprbots.scalanet.discovery.ethereum.v5
-import com.chipprbots.scalanet.peergroup.ExternalAddressResolver
 import com.chipprbots.scalanet.peergroup.InetMultiAddress
 import com.chipprbots.scalanet.peergroup.udp.StaticUDPPeerGroup
 import scodec.Codec
@@ -39,6 +38,10 @@ import com.chipprbots.ethereum.utils.ServerStatus
 
 trait DiscoveryServiceBuilder extends Logger:
 
+  /** @param advertisedAddress
+    *   the operator's `advertised-address`, a name or an address. It is what our record says if `discovery.host` is not
+    *   set.
+    */
   def discoveryServiceResource(
       discoveryConfig: DiscoveryConfig,
       tcpPort: Int,
@@ -46,7 +49,8 @@ trait DiscoveryServiceBuilder extends Logger:
       knownNodesStorage: KnownNodesStorage,
       isBlocked: InetAddress => Boolean = _ => false,
       forkIdTag: Option[ForkIdTag] = None,
-      status: DiscoveryStatus = DiscoveryStatus()
+      status: DiscoveryStatus = DiscoveryStatus(),
+      advertisedAddress: Option[String] = None
   )(using scheduler: IORuntime): Resource[IO, NodeSource] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
@@ -86,17 +90,23 @@ trait DiscoveryServiceBuilder extends Logger:
     }
 
     val resource = for
-      host <- Resource.eval {
-        getExternalAddress(discoveryConfig)
-      }
-      localNode = ENode(
-        id = sigalg.toPublicKey(privateKey),
-        address = ENode.Address(
-          ip = host,
-          udpPort = discoveryConfig.port,
-          tcpPort = tcpPort
-        )
+      // Fails the start if the name cannot be resolved: the operator has to know.
+      configured <- Resource.eval(
+        discoveryConfig.host.orElse(advertisedAddress).traverse(host => IO.blocking(InetAddress.getByName(host)))
       )
+      ownInterface <- Resource.eval(IO.blocking(InetAddress.getByName(discoveryConfig.interface)))
+      votes = new AddressVotes
+      endpoints = IO {
+        val ofServer = nodeStatusHolder.get.serverStatus match
+          case ServerStatus.Listening(address) => Option(address.getAddress)
+          case ServerStatus.NotListening       => None
+        LocalEndpoints.choose(configured, ofServer.toList :+ ownInterface, discoveryConfig.port, votes.winners())
+      }
+      // The one record that both protocols give to others.
+      record <- Resource.eval(endpoints.flatMap { known =>
+        IO.blocking(new LocalRecord(privateKey, tcpPort, forkIdTag.flatMap(_.toAttr), known))
+      })
+      localId = sigalg.toPublicKey(privateKey)
       knownNodes <- Resource.eval {
         if discoveryConfig.reuseKnownNodes then IO.blocking(knownNodesStorage.getKnownNodes.map(Node.fromUri))
         else IO.pure(Set.empty[Node])
@@ -113,10 +123,6 @@ trait DiscoveryServiceBuilder extends Logger:
       // kademlia bookkeeping; the only side-effect of the fast-path is that
       // a duplicate Pong may also leave the async pipeline. Both are valid;
       // the simulator (and any well-behaved peer) ignores duplicates.
-      //
-      // localEnrSeqRef is the seq the fast-path Pong reports. The v4 service sets it at start and on every ENR
-      // rotation (B-701), monotonically.
-      localEnrSeqRef = new AtomicReference[Option[Long]](None)
       // Shared dedup state between the sync responder and the async pipeline.
       // The sync path marks every Ping it answers; the async pipeline checks
       // before sending its own Pong so we don't emit duplicates on the wire
@@ -126,7 +132,7 @@ trait DiscoveryServiceBuilder extends Logger:
         privateKey = privateKey,
         expirationSeconds = discoveryConfig.messageExpiration.toSeconds,
         maxClockDriftSeconds = discoveryConfig.maxClockDrift.toSeconds,
-        localEnrSeqRef = localEnrSeqRef,
+        localEnrSeq = () => record.seq,
         dedup = pingDedup
       )
       // Compose the v5 sync responder alongside v4. The chain order
@@ -134,57 +140,33 @@ trait DiscoveryServiceBuilder extends Logger:
       // (handles legacy discv4). Non-discv5/v4 bytes return Pass through both
       // and fall to the v4 codec's async decode (where they'll fail with a
       // DecodingError).
-      v5NodeId = v5.NodeId.fromPublicKey(localNode.id.value.bytes)
+      v5NodeId = v5.NodeId.fromPublicKey(localId.value.bytes)
       v5Sessions = new v5.SessionStore()
-      v5BystanderTable = new v5.BystanderEnrTable(v5NodeId)
-      // B-708: wall-clock seed, as the v4 ENR, so a restart is not ignored by peers holding the old seq.
-      v5Seq <- Resource.eval(v4.DiscoveryService.initialEnrSeq)
-      v5InitialEnr = EthereumNodeRecord
-        .fromNode(
-          ScNode(
-            id = localNode.id,
-            address = ScNode.Address(
-              ip = localNode.address.ip,
-              udpPort = localNode.address.udpPort,
-              tcpPort = localNode.address.tcpPort
-            )
-          ),
-          privateKey,
-          seq = v5Seq,
-          // The `eth` fork id entry, as on the v4 ENR (B-701); kept current by `refreshForkIdEntry`.
-          forkIdTag.flatMap(_.toAttr).toSeq*
-        )
-        .require
-      v5EnrRef = new AtomicReference[EthereumNodeRecord](v5InitialEnr)
-      // The sync responder needs a way to send unsolicited UDP packets back to
-      // a peer (after a handshake completes, fukuii pings the peer to confirm
-      // bonding — this is what hive's `FindnodeResults` waits for). We can't
-      // pass the peer group's `sendRaw` directly because the responder is
-      // constructed BEFORE the peer group. Instead, we hand the responder an
-      // AtomicReference that the wiring in [[makeDiscoveryNetwork]] populates
-      // once the peer group exists.
+      // The responder is constructed before the peer group, so the way to send the further packets of an answer is set
+      // once that exists.
       v5OutboundSenderRef =
         new AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]](None)
       // The two sides of discv5 share the sessions and the open calls: the responder reads the answers to our requests.
       v5Calls = new v5.ActiveCalls
-      // Likewise set once there is a service, and never if discv5 only answers.
+      // Likewise set once there is a service.
       v5ServiceRef = new AtomicReference[Option[v5.DiscoveryService]](None)
       v5Responder = v5.Discv5SyncResponder(
         privateKey = privateKey,
         localNodeId = v5NodeId,
         handler = new v5.Discv5SyncResponder.Handler:
-          def localEnr: EthereumNodeRecord = v5EnrRef.get
-          def localEnrSeq: Long = v5EnrRef.get.content.seq
+          def localEnr: EthereumNodeRecord = record.current
+          def localEnrSeq: Long = record.seq
+          def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
+            v5ServiceRef.get.fold(Nil)(_.recordsFor(distances, limit, asker))
         ,
         sessions = v5Sessions,
-        bystanders = v5BystanderTable,
         outboundSenderRef = v5OutboundSenderRef,
         counters = status.v5,
         calls = v5Calls,
-        onHandshake = (record, observed) =>
+        onHandshake = (checked, observed) =>
           for
             service <- v5ServiceRef.get
-            node <- v5.Contact.fromRecord(record)
+            node <- v5.Contact.fromRecord(checked)
           do
             // If too many wait already, this one is left out; it will shake hands again.
             val _ = service.arrived(node, observed)
@@ -199,44 +181,36 @@ trait DiscoveryServiceBuilder extends Logger:
         (sender, packet) =>
           if v4Answers.get then v4SyncResponder(sender, packet) else StaticUDPPeerGroup.SyncResult.Stop
       )
-      udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
+      udpConfig = makeUdpConfig(discoveryConfig, chainedResponder)
       peerGroup <- StaticUDPPeerGroup[v4.Packet](udpConfig)
       sendV5 = DiscoveryServiceBuilder.unlessBlocked(isBlocked, peerGroup.sendRaw)
       _ <- Resource.eval(IO(v5OutboundSenderRef.set(Some(outboundSender(sendV5)))))
       startV4 = Option.when(discoveryConfig.discv4Enabled)(v4Config).map { config =>
         Resource
-          .eval(makeDiscoveryNetwork(privateKey, localNode, config, peerGroup, pingDedup))
+          .eval(makeDiscoveryNetwork(privateKey, record, config, peerGroup, pingDedup, votes))
           .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-          .flatMap(makeDiscoveryService(privateKey, localNode, config, _, forkIdTag, localEnrSeqRef, status.v4))
+          .flatMap(makeDiscoveryService(record, localId, config, _, forkIdTag, status.v4))
       }
-      startV5 = Option.when(discoveryConfig.discv5Enabled)(discoveryConfig).map { config =>
-        val network = v5.DiscoveryNetwork(
+      startV5 =
+        v5.DiscoveryNetwork(
           localNodeId = v5NodeId,
-          localEnrSeq = () => v5EnrRef.get.content.seq,
+          localEnrSeq = () => record.seq,
           sessions = v5Sessions,
           calls = v5Calls,
           send = sendV5,
-          requestTimeout = config.discv5RequestTimeout
-        )
-        Resource
-          .eval(network)
-          .flatMap(
-            makeV5Service(config, v5NodeId, _, knownNodes, isBlocked, forkIdTag, v5BystanderTable, status.v5Nodes)
-          )
+          requestTimeout = discoveryConfig.discv5RequestTimeout
+        ).toResource
+          .flatMap(makeV5Service(discoveryConfig, v5NodeId, _, knownNodes, isBlocked, forkIdTag, votes, status.v5Nodes))
           .flatTap(source => Resource.make(IO(v5ServiceRef.set(Some(source.service))))(_ => IO(v5ServiceRef.set(None))))
-      }
-      services <- DiscoveryServiceBuilder.startEach(startV4, startV5)
+      services <- DiscoveryServiceBuilder.startEach(startV4, Option.when(discoveryConfig.discv5Enabled)(startV5))
+      // While discv5 is off, its service only checks the nodes that contact us, to have some to give to others. Nothing
+      // else in the node may see it, or it would look for nodes.
+      _ <- if discoveryConfig.discv5Enabled then Resource.unit[IO] else startV5.void
       (v4Service, v5Service) = services
       _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
-      // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
-      _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
-        DiscoveryServiceBuilder.forkIdRefreshLoop(
-          tag,
-          v4Service,
-          v5EnrRef,
-          privateKey,
-          DiscoveryServiceBuilder.ForkIdRefreshPeriod
-        )
+      _ <- DiscoveryServiceBuilder.keepCurrent(
+        DiscoveryServiceBuilder.refresher(record, forkIdTag, endpoints, v4Service.traverse_(_.announce)),
+        DiscoveryServiceBuilder.RecordRefreshPeriod
       )
       _ <- Resource.eval {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.Listening(udpConfig.bindAddress))
@@ -263,51 +237,14 @@ trait DiscoveryServiceBuilder extends Logger:
       knownPeers = (discoveryConfig.bootstrapNodes ++ knownNodes).map(NodeSource.toENode)
     )
 
-  private def getExternalAddress(discoveryConfig: DiscoveryConfig): IO[InetAddress] =
-    discoveryConfig.host match
-      case Some(host) =>
-        IO(InetAddress.getByName(host))
-
-      case None =>
-        ExternalAddressResolver.default.resolve.flatMap {
-          case Some(address) =>
-            IO.pure(address)
-          case None =>
-            // In some environments (Docker, CI, NAT without UPnP), external address resolution can fail.
-            // Discovery can still function for outbound lookups if we bind to a local interface address.
-            val fallbackHostOpt = Option(discoveryConfig.interface)
-              .map(_.trim)
-              .filter(h => h.nonEmpty && h != "0.0.0.0" && h != "::")
-
-            fallbackHostOpt match
-              case Some(host) =>
-                IO(InetAddress.getByName(host)).flatTap { addr =>
-                  IO(
-                    log.warn(
-                      s"Failed to resolve external discovery address; falling back to configured interface '$host' ($addr). " +
-                        "For best results set fukuii.network.discovery.host explicitly."
-                    )
-                  )
-                }
-              case None =>
-                IO(InetAddress.getLocalHost).flatTap { addr =>
-                  IO(
-                    log.warn(
-                      s"Failed to resolve external discovery address; falling back to InetAddress.getLocalHost ($addr). " +
-                        "For best results set fukuii.network.discovery.host explicitly (e.g. container DNS name or public IP)."
-                    )
-                  )
-                }
-        }
-
   private def makeUdpConfig(
       discoveryConfig: DiscoveryConfig,
-      host: InetAddress,
       syncResponder: StaticUDPPeerGroup.SyncResponder
   ): StaticUDPPeerGroup.Config =
+    val bindAddress = new InetSocketAddress(discoveryConfig.interface, discoveryConfig.port)
     StaticUDPPeerGroup.Config(
-      bindAddress = new InetSocketAddress(discoveryConfig.interface, discoveryConfig.port),
-      processAddress = InetMultiAddress(new InetSocketAddress(host, discoveryConfig.port)),
+      bindAddress = bindAddress,
+      processAddress = InetMultiAddress(bindAddress), // for log messages only
       channelCapacity = discoveryConfig.channelCapacity,
       receiveBufferSizeBytes = v4.Packet.MaxPacketBitsSize / 8 * 2,
       syncResponder = syncResponder,
@@ -319,15 +256,13 @@ trait DiscoveryServiceBuilder extends Logger:
     IO(nodeStatusHolder.updateAndGet(_.copy(discoveryStatus = status)))
 
   /** How the discv5 responder sends packets that are not the direct reply to one. It does not wait for them: it runs on
-    * the network thread. The delay is for its PING after a handshake, so that this does not race the synchronous PONG.
+    * the network thread.
     */
   private def outboundSender(send: (InetSocketAddress, ByteVector) => IO[Unit])(using
       runtime: IORuntime
   ): v5.Discv5SyncResponder.OutboundSender =
-    (address, bytes, delayMillis) =>
-      IO.sleep(delayMillis.millis)
-        .whenA(delayMillis > 0)
-        .>>(send(address, bytes))
+    (address, bytes) =>
+      send(address, bytes)
         .handleErrorWith(ex => IO(log.debug(s"discv5 packet to $address not sent: ${ex.getMessage}")))
         .unsafeRunAndForget()(using runtime)
 
@@ -338,31 +273,29 @@ trait DiscoveryServiceBuilder extends Logger:
       knownNodes: Set[Node],
       isBlocked: InetAddress => Boolean,
       forkIdTag: Option[ForkIdTag],
-      bystanders: v5.BystanderEnrTable,
+      votes: AddressVotes,
       stats: DiscoveryStats
   ): Resource[IO, NodeSource.Discv5] =
     val filter = forkIdTag.map(tag => new DialFilter(tag.rule))
     val environment = v5.DiscoveryService.Environment(
       ofOurChain = nodes => filter.fold(IO.pure(Vector.empty[v5.Contact]))(_.ofOurChain(nodes)),
       isBlocked = isBlocked,
-      onLive = node =>
-        node.record.foreach { record =>
-          val _ = bystanders.markLive(node.id, record, node.udpAddress)
-        }
+      onPong = votes.add
     )
     val start = v5.DiscoveryService.StartingPoints(
       bootstrap = config.discoveryStartNodes.toVector.map(NodeSource.toContact),
       known = knownNodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(NodeSource.toContact)
     )
-    v5.DiscoveryService(localNodeId, network, start, environment, stats)
+    v5.DiscoveryService(localNodeId, network, start, environment, stats, searches = config.discv5Enabled)
       .map(new NodeSource.Discv5(_, filter, stats, config.discv5LookupInterval))
 
   private def makeDiscoveryNetwork(
       privateKey: PrivateKey,
-      localNode: ENode,
+      record: LocalRecord,
       v4Config: v4.DiscoveryConfig,
       peerGroup: StaticUDPPeerGroup[v4.Packet],
-      pingDedup: v4.Discv4SyncResponder.PingDedup
+      pingDedup: v4.Discv4SyncResponder.PingDedup,
+      votes: AddressVotes
   )(implicit
       payloadCodec: Codec[v4.Payload],
       sigalg: SigAlg
@@ -370,7 +303,7 @@ trait DiscoveryServiceBuilder extends Logger:
     v4.DiscoveryNetwork[InetMultiAddress](
       peerGroup = peerGroup,
       privateKey = privateKey,
-      localNodeAddress = localNode.address,
+      localNodeAddress = () => record.pingAddress,
       toNodeAddress = (address: InetMultiAddress) =>
         ENode.Address(
           ip = address.inetSocketAddress.getAddress,
@@ -378,21 +311,21 @@ trait DiscoveryServiceBuilder extends Logger:
           tcpPort = 0
         ),
       config = v4Config,
-      pingDedup = pingDedup
+      pingDedup = pingDedup,
+      onPong = (peer, us) => votes.add(peer.inetSocketAddress.getAddress, new InetSocketAddress(us.ip, us.udpPort))
     )
 
   private def makeDiscoveryService(
-      privateKey: PrivateKey,
-      localNode: ENode,
+      record: LocalRecord,
+      localId: ENode.Id,
       v4Config: v4.DiscoveryConfig,
       network: v4.DiscoveryNetwork[InetMultiAddress],
       forkIdTag: Option[ForkIdTag],
-      localEnrSeqRef: AtomicReference[Option[Long]],
       stats: DiscoveryStats
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[EthereumNodeRecord.Content]): Resource[IO, v4.DiscoveryService] =
     v4.DiscoveryService[InetMultiAddress](
-      privateKey = privateKey,
-      node = localNode,
+      localId = localId,
+      localEnr = () => record.current,
       config = v4Config,
       network = network,
       toAddress = (address: ENode.Address) => InetMultiAddress(new InetSocketAddress(address.ip, address.udpPort)),
@@ -403,7 +336,6 @@ trait DiscoveryServiceBuilder extends Logger:
       // from that perspective it doesn't care whether enrollment is over or not.
       enrollInBackground = true,
       tags = forkIdTag.toList,
-      localEnrSeqRef = Some(localEnrSeqRef),
       stats = stats
     )
 
@@ -435,7 +367,7 @@ object DiscoveryServiceBuilder extends Logger:
       })
     yield (startedV4.flatMap(_.toOption), startedV5.flatMap(_.toOption))
 
-  /** How often the head is checked for a fork id change (B-701).
+  /** How often to look whether our record is still right: the fork id (B-701) and our address.
     *
     * go-ethereum subscribes to chain-head events; fukuii has no head event that reaches the discovery layer (the head
     * advances inside the regular-sync block importer, and the best block is read lazily from storage everywhere else,
@@ -443,92 +375,43 @@ object DiscoveryServiceBuilder extends Logger:
     * it also covers a reorg across a fork and the jump a SNAP or checkpoint sync makes. A fork id only changes when the
     * head crosses a fork block or timestamp, so the ENR is at most one period stale; the poll is a few CRC lookups.
     */
-  val ForkIdRefreshPeriod: FiniteDuration = 15.seconds
+  val RecordRefreshPeriod: FiniteDuration = 15.seconds
 
-  /** Recompute the local `eth` entry and push it to the v4 ENR and the v5 ENR, but only where it differs from what is
-    * advertised (so the ENR sequence is not bumped, and no peer is pinged, while the fork id is unchanged). Returns
-    * whether any ENR changed. Fails if the head cannot be read or an ENR cannot be rebuilt; the loop uses
-    * [[safeRefresh]], which contains that.
+  /** Brings the record up to date and tells others if it has changed. Returns whether it has. If the fork id cannot be
+    * read, the last one stays. The first failure of a row is logged as a warning.
     */
-  def refreshForkIdEntry(
-      tag: ForkIdTag,
-      v4Service: Option[v4.DiscoveryService],
-      v5EnrRef: AtomicReference[EthereumNodeRecord],
-      privateKey: PrivateKey
-  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
-    // The head read goes to RocksDB: off the compute pool.
-    IO.blocking(tag.toAttr).flatMap {
-      case None => IO.pure(false)
-      case Some(attr) =>
-        for
-          v4Changed <- v4Service.fold(IO.pure(false))(_.updateLocalAttrs(attr))
-          v5Changed <- IO(updateV5Enr(v5EnrRef, privateKey, attr))
-          _ <-
-            if v4Changed || v5Changed then
-              IO(log.info(s"ENR eth entry updated to ${attr._2.toHex} (v4=$v4Changed, v5=$v5Changed)"))
-            else IO.unit
-        yield v4Changed || v5Changed
-    }
-
-  /** One tick of the refresh loop: [[refreshForkIdEntry]] with every failure contained, so the loop survives. The first
-    * failure of a run is logged at WARN with the throwable, repeats at DEBUG; a success resets `failing`, so the next
-    * failure warns again.
-    */
-  def safeRefresh(
-      tag: ForkIdTag,
-      v4Service: Option[v4.DiscoveryService],
-      v5EnrRef: AtomicReference[EthereumNodeRecord],
-      privateKey: PrivateKey,
-      failing: AtomicBoolean
-  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
-    refreshForkIdEntry(tag, v4Service, v5EnrRef, privateKey)
-      .flatTap(_ => IO(failing.set(false)))
-      .handleErrorWith { e =>
-        IO {
-          if failing.getAndSet(true) then log.debug("ENR eth entry refresh still failing", e)
-          else log.warn("Cannot refresh the ENR eth entry; the advertised fork id may be stale", e)
-        }.as(false)
-      }
-
-  /** Set `attr` on the v5 local ENR: seq + 1, re-signed, every other attribute kept. No-op if it is already set. The
-    * sync responder reads `ref` on each request, so the next WHOAREYOU/PONG/NODES carries the new record.
-    */
-  def updateV5Enr(
-      ref: AtomicReference[EthereumNodeRecord],
-      privateKey: PrivateKey,
-      attr: (ByteVector, ByteVector)
-  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Boolean =
-    var changed = false
-    ref.updateAndGet { current =>
-      if current.content.attrs.get(attr._1).contains(attr._2) then
-        changed = false
-        current
-      else
-        changed = true
-        val attrs = current.content.attrs.toSeq.filterNot(_._1 == attr._1) :+ attr
-        EthereumNodeRecord(privateKey, current.content.seq + 1, attrs*).require
-    }
-    changed
-
-  /** Background fiber running [[refreshForkIdEntry]] every `period`, cancelled with the resource. */
-  def forkIdRefreshLoop(
-      tag: ForkIdTag,
-      v4Service: Option[v4.DiscoveryService],
-      v5EnrRef: AtomicReference[EthereumNodeRecord],
-      privateKey: PrivateKey,
-      period: FiniteDuration
-  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Resource[IO, Unit] =
+  private[discovery] def refresher(
+      record: LocalRecord,
+      forkIdTag: Option[ForkIdTag],
+      endpoints: IO[LocalEndpoints],
+      announce: IO[Unit]
+  ): IO[Boolean] =
     val failing = new AtomicBoolean(false)
-    Resource
-      .make(
-        fs2.Stream
-          .fixedDelay[IO](period)
-          .evalMap(_ => safeRefresh(tag, v4Service, v5EnrRef, privateKey, failing))
-          .compile
-          .drain
-          .start
-      )(_.cancel)
-      .map(_ => ())
+    val EthKey = EthereumNodeRecord.Keys.key("eth")
+    // The head read goes to RocksDB: off the compute pool.
+    val entry = IO.blocking(forkIdTag.flatMap(_.toAttr)).flatTap(_ => IO(failing.set(false))).handleErrorWith { e =>
+      IO {
+        if failing.getAndSet(true) then log.debug("The fork id for the node record still cannot be read", e)
+        else log.warn("Cannot read the fork id for the node record; the one in it may be out of date", e)
+        record.current.content.attrs.get(EthKey).map(EthKey -> _)
+      }
+    }
+    for
+      eth <- entry
+      known <- endpoints
+      changed <- IO(record.update(eth, known))
+      _ <- (IO(log.info(describe(eth, known))) >> announce).whenA(changed)
+    yield changed
+
+  private def describe(eth: Option[(ByteVector, ByteVector)], endpoints: LocalEndpoints): String =
+    val at = if endpoints.toList.isEmpty then "no known address" else endpoints.toList.mkString(" and ")
+    s"New node record: $at, eth entry ${eth.fold("none")(_._2.toHex)}"
+
+  /** Run `refresh` every `period` until the resource is released, whether or not it fails. */
+  private[discovery] def keepCurrent(refresh: IO[Boolean], period: FiniteDuration): Resource[IO, Unit] =
+    (IO.sleep(period) >> refresh.void.handleErrorWith(ex =>
+      IO(log.error("Cannot renew the node record", ex))
+    )).foreverM.background.void
 
   /** A first responder that claims every datagram from an address `isBlocked` names, with no reply and no async
     * handling, and passes every other one on (B-288).

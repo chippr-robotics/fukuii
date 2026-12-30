@@ -1,6 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.InetSocketAddress
+import java.net.{InetAddress, InetSocketAddress}
 import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.Try
@@ -40,13 +40,6 @@ import scodec.bits.ByteVector
   */
 object Discv5SyncResponder extends LazyLogging:
 
-  /** Delay applied to our PING to a peer so it doesn't race the synchronous response back to the same peer. Hive's
-    * `Ping` and `PingMultiIP` tests interrogate fukuii in tight ~300 ms reqresp cycles and treat any unsolicited Ping
-    * interleaved with the response as a protocol violation; `FindnodeResults` waits 60 seconds for the bond signal so a
-    * 1-second delay is well within the budget.
-    */
-  private val PingBackDelayMillis: Long = 1000L
-
   /** The most records in an answer to FINDNODE, as the specification recommends and go-ethereum does. */
   val MaxFindNodeRecords: Int = 16
 
@@ -62,9 +55,7 @@ object Discv5SyncResponder extends LazyLogging:
 
   // ---- Handler interface --------------------------------------------------
 
-  /** Side-effect-free handler the responder calls into to fetch local state. The implementations live in
-    * [[com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder]] which has the ENR. Synchronous so the netty
-    * thread doesn't go through cats-effect.
+  /** What the responder needs to know of the rest of the node. Called on the network thread, so nothing here may block.
     */
   trait Handler:
 
@@ -74,14 +65,17 @@ object Discv5SyncResponder extends LazyLogging:
     /** The current local ENR sequence number. */
     def localEnrSeq: Long
 
+    /** Up to `limit` records of nodes at these log-distances from us, for an answer to `asker`: only of nodes that we
+      * have checked and that `asker` may be told of. Distance 0, our own record, does not count.
+      */
+    def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord]
+
   // ---- The responder factory ----------------------------------------------
 
-  /** Side-channel sender for unsolicited outbound packets. Set by the wiring layer once the underlying UDP peer group
-    * exists. The `delayMillis` argument lets the responder request a fire-and-forget delay before the UDP write — used
-    * for our PING to a peer so it doesn't race the immediate response back to the same peer. Multi-packet replies (e.g.
-    * chunked NODES) pass `0` and go out as soon as netty can flush.
+  /** Sends the packets of an answer after the first one. Set by the wiring layer once the underlying UDP peer group
+    * exists. It must not block.
     */
-  type OutboundSender = (InetSocketAddress, ByteVector, Long) => Unit
+  type OutboundSender = (InetSocketAddress, ByteVector) => Unit
 
   /** Told of a node that shook hands with us: its record, checked, and the address it did so from. Runs on the network
     * thread, so it must not block.
@@ -93,7 +87,6 @@ object Discv5SyncResponder extends LazyLogging:
       localNodeId: NodeId,
       handler: Handler,
       sessions: SessionStore,
-      bystanders: BystanderEnrTable,
       outboundSenderRef: AtomicReference[Option[OutboundSender]] = new AtomicReference(None),
       limits: Discv5Limits = Discv5Limits.default(),
       counters: Discv5Counters = new Discv5Counters,
@@ -114,7 +107,6 @@ object Discv5SyncResponder extends LazyLogging:
         localNodeId,
         handler,
         sessions,
-        bystanders,
         outboundSenderRef,
         limits,
         counters,
@@ -145,7 +137,6 @@ object Discv5SyncResponder extends LazyLogging:
       localNodeId: NodeId,
       handler: Handler,
       sessions: SessionStore,
-      bystanders: BystanderEnrTable,
       outboundSenderRef: AtomicReference[Option[OutboundSender]],
       limits: Discv5Limits,
       counters: Discv5Counters,
@@ -204,25 +195,13 @@ object Discv5SyncResponder extends LazyLogging:
         case Some((session, plaintext)) =>
           decodePayload(plaintext).flatMap {
             case response: Payload.Response =>
-              handleResponse(peer, session, response)
+              Either.cond(calls.answered(peer, response), None, DropReason.UnexpectedAnswer)
             case request: Payload.Request => handleRequest(peer, session, request)
           }
 
-    /** Our requests are the [[ActiveCalls]] and the PINGs of [[checkLiveness]]. */
-    private def handleResponse(peer: Session.SessionId, session: ActiveSession, response: Payload.Response): Outcome =
-      if calls.answered(peer, response) then Right(None)
-      else
-        response match
-          case pong: Payload.Pong if sessions.pongArrived(session, pong.requestId) =>
-            session.record.foreach(bystanders.markLive(peer.nodeId, _, peer.addr))
-            Right(None)
-          case _: Payload.Pong | _: Payload.Nodes | _: Payload.TalkResponse => Left(DropReason.UnexpectedAnswer)
-
     private def handleRequest(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Outcome =
       if !limits.requests.tryAcquire(peer.addr.getAddress) then Left(DropReason.RequestLimit)
-      else
-        checkLiveness(peer, session, request)
-        Right(reply(peer, session, request))
+      else Right(reply(peer, session, request))
 
     /** Ask the sender of a packet we cannot read to shake hands. */
     private def challenge(peer: Session.SessionId, triggerNonce: ByteVector): Outcome =
@@ -236,7 +215,8 @@ object Discv5SyncResponder extends LazyLogging:
         Right(wire)
 
     private def newChallenge(peer: Session.SessionId, triggerNonce: ByteVector): Option[ByteVector] =
-      val held = bystanders.held(peer.nodeId)
+      // Of the session it lost, or whose keys it changed. Without one it sends us its record.
+      val held = sessions.session(peer).flatMap(_.record)
       val header = Packet.Header.Whoareyou(
         iv = Packet.randomIv,
         nonce = triggerNonce,
@@ -280,9 +260,7 @@ object Discv5SyncResponder extends LazyLogging:
       val idHash = Session.idNonceHash(challengeData, ephemeral, peerId)
       val record = handler.localEnr
       val peerHasOurRecord = java.lang.Long.compareUnsigned(challenge.recordSeq, record.content.seq) >= 0
-      // A node we contact first has no record here, so the responder does not PING it back while this session lasts.
-      // [[DiscoveryService]], which makes our calls, checks it in its own table and then passes it on.
-      val session = sessions.newSession(keys, bystanders.held(peerId))
+      val session = sessions.newSession(keys, call.peer.record)
       val header = Packet.Header.Handshake(
         iv = Packet.randomIv,
         // From the session: the messages that follow are encrypted with the same key.
@@ -318,7 +296,6 @@ object Discv5SyncResponder extends LazyLogging:
         keys <- deriveKeys(peer, hs.header, challenge).toRight(DropReason.Undecryptable)
         plaintext <- decrypt(keys, hs).toRight(DropReason.Undecryptable)
         session = sessions.startSession(peer, keys, Some(checked.record))
-        _ = bystanders.hold(peer.nodeId, checked.record)
         _ = counters.recordHandshake()
         _ = onHandshake(checked, peer.addr)
         payload <- decodePayload(plaintext)
@@ -362,21 +339,6 @@ object Discv5SyncResponder extends LazyLogging:
       )
     ).toOption.map(_.flip)
 
-    /** PING a peer whose record we could give to others, and which did not answer a PING lately; its PONG gets the
-      * record there. Hive's `FindnodeResults` also takes this PING as the sign that we took a bystander into our table.
-      * Only do this when the inbound was a Ping: for TalkRequest / Findnode the peer doesn't expect (and hive doesn't
-      * tolerate) an unsolicited Ping interleaved with the response.
-      */
-    private def checkLiveness(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Unit =
-      request match
-        case _: Payload.Ping =>
-          val worthIt = session.record.exists(bystanders.needsCheck(peer.nodeId, _, peer.addr))
-          if worthIt && !sessions.isAwaitingPong(session) then
-            val ping = Payload.Ping(requestId = Payload.randomRequestId(), enrSeq = handler.localEnrSeq)
-            sessions.awaitPong(session, ping.requestId)
-            sendLater(peer, encrypt(peer, session, ping), PingBackDelayMillis)
-        case _: Payload.FindNode | _: Payload.TalkRequest => ()
-
     // ---- Answers ----------------------------------------------------------
 
     /** Answer a request. The first packet is returned, to go out on this thread; further ones, of a NODES answer that
@@ -386,7 +348,7 @@ object Discv5SyncResponder extends LazyLogging:
       answers(peer.addr, request).flatMap(encrypt(peer, session, _)) match
         case Nil => None
         case first :: rest =>
-          rest.foreach(packet => sendLater(peer, Some(packet), delayMillis = 0L))
+          rest.foreach(sendLater(peer, _))
           Some(first)
 
     private def answers(sender: InetSocketAddress, request: Payload.Request): List[Payload] = request match
@@ -403,7 +365,7 @@ object Discv5SyncResponder extends LazyLogging:
       case fn: Payload.FindNode =>
         // Distance 0 is the local node, whose own record goes to anyone.
         val local = if fn.distances.contains(0) then List(handler.localEnr) else Nil
-        val others = bystanders.atDistances(fn.distances.toSet - 0, MaxFindNodeRecords - local.size, sender.getAddress)
+        val others = handler.nodesAt(fn.distances, MaxFindNodeRecords - local.size, sender.getAddress)
         // Each NODES message carries the same `total` so the peer knows how many to wait for.
         val packets = packRecords(local ++ others)
         packets.map(enrs => Payload.Nodes(requestId = fn.requestId, total = packets.size, enrs = enrs))
@@ -414,15 +376,13 @@ object Discv5SyncResponder extends LazyLogging:
         List(Payload.TalkResponse(requestId = tq.requestId, message = ByteVector.empty))
 
     /** Fire and forget. If the sender isn't set yet (peer group not initialised) the packet is dropped. */
-    private def sendLater(peer: Session.SessionId, packet: Option[ByteVector], delayMillis: Long): Unit =
-      for
-        send <- outboundSenderRef.get
-        bytes <- packet
-      do
-        try send(peer.addr, bytes, delayMillis)
+    private def sendLater(peer: Session.SessionId, packet: ByteVector): Unit =
+      outboundSenderRef.get.foreach { send =>
+        try send(peer.addr, packet)
         catch
           case NonFatal(ex) =>
             logger.debug(s"discv5 send failed: peer=${peer.addr} error=${ex.getClass.getSimpleName}")
+      }
 
     // ---- Message encryption -----------------------------------------------
 

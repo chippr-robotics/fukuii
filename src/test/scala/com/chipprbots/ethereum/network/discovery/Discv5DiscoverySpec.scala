@@ -52,7 +52,14 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       () => 0L
     )
 
-  final private class TestNode(discv4: Boolean, discv5: Boolean, bootstrap: Option[TestNode] = None, chain: Int = 1):
+  final private class TestNode(
+      discv4: Boolean,
+      discv5: Boolean,
+      bootstrap: Option[TestNode] = None,
+      chain: Int = 1,
+      host: Option[String] = Some("127.0.0.1"),
+      advertised: Option[String] = None
+  ):
     private val key = crypto.generateKeyPair(new SecureRandom)
     val status: DiscoveryStatus = DiscoveryStatus()
     val holder = new AtomicReference(NodeStatus(key, ServerStatus.NotListening, ServerStatus.NotListening))
@@ -63,7 +70,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     private val enodes = bootstrap.map(_.node).toSet
     private val config = DiscoveryConfig(Config.config, Set.empty, useBootstrapNodes = true).copy(
       discoveryEnabled = true,
-      host = Some("127.0.0.1"),
+      host = host,
       interface = "127.0.0.1",
       port = port,
       reuseKnownNodes = false,
@@ -83,7 +90,8 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         holder,
         null.asInstanceOf[KnownNodesStorage], // not used: reuseKnownNodes = false
         forkIdTag = Some(tag(chain)),
-        status = status
+        status = status,
+        advertisedAddress = advertised
       )
 
   /** What the feeder of this protocol does, until it has found all of these: to dial (true), or not. */
@@ -139,11 +147,13 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       .flatMap(_ => searcher.start)
       .use { source =>
         for
-          _ <- lookUpUntil(source, Protocol.Discv5)(bootnode.node -> true)
-          _ <- lookUpUntil(source, Protocol.Discv4)(bootnode.node -> true)
+          overV5 <- lookUpUntil(source, Protocol.Discv5)(bootnode.node -> true)
+          overV4 <- lookUpUntil(source, Protocol.Discv4)(bootnode.node -> true)
           nodes <- source.nodes
-        // discv4 knows itself too, which the manager leaves out.
-        yield (nodes - searcher.node) shouldBe Set(bootnode.node)
+        yield
+          nodes shouldBe Set(bootnode.node)
+          // The record is the same one.
+          (overV4 ++ overV5).filter(_.node == bootnode.node).flatMap(_.seq).distinct should have size 1
       }
       .unsafeRunSync()
   }
@@ -162,6 +172,31 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       }
       .unsafeRunSync()
     answering.status.v5Nodes.lookups shouldBe 0L
+  }
+
+  it should "name the nodes that contact it over discv5 to others while that is off, and not dial them" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val quiet = new TestNode(discv4 = true, discv5 = false)
+    val peer =
+      new TestNode(discv4 = false, discv5 = true, Some(quiet), host = None, advertised = Some("127.0.0.1"))
+    // It knows no address to put into its record, so nobody can be sent to it.
+    val withoutAddress = new TestNode(discv4 = false, discv5 = true, Some(quiet), host = None)
+    val searcher = new TestNode(discv4 = false, discv5 = true, Some(quiet))
+    val (found, dialled) = (quiet.start, peer.start, withoutAddress.start).tupled
+      .flatMap { case (source, _, _) => searcher.start.map((source, _)) }
+      .use { case (source, searching) =>
+        for
+          found <- lookUpUntil(searching, Protocol.Discv5)(peer.node -> true)
+          offered <- source.feeds.traverse(_.lookup)
+          known <- source.nodes
+        yield (found, offered.flatten.map(_.node) ++ known)
+      }
+      .unsafeRunSync()
+    found.map(_.node) should not contain withoutAddress.node
+    dialled shouldBe empty
+    quiet.status.v5Nodes.table.live should be >= 1
   }
 
   it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (

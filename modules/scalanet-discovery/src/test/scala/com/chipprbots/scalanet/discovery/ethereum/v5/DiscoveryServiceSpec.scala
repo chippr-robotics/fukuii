@@ -10,13 +10,13 @@ import cats.effect.IO
 import cats.effect.testkit.TestControl
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
-import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
+import com.chipprbots.scalanet.discovery.ethereum.{DiscoveryStats, EthereumNodeRecord}
 import org.scalatest.Assertion
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import ContactFixture.*
-import DiscoveryService.{Environment, Origin, StartingPoints}
+import DiscoveryService.{ArrivalPause, Environment, Origin, StartingPoints}
 import FakeDiscoveryNetwork.Reaction
 
 /** The service on virtual time, against nodes that answer without packets or keys. */
@@ -39,10 +39,14 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
   /** The same node as an `enode://` gives it. */
   private def bare(contact: Contact): Contact = contact.copy(record = None)
 
-  private class Fixture(bootstrap: Vector[Contact] = Vector.empty, known: Vector[Contact] = Vector.empty):
+  private class Fixture(
+      bootstrap: Vector[Contact] = Vector.empty,
+      known: Vector[Contact] = Vector.empty,
+      searches: Boolean = true
+  ):
     val network = new FakeDiscoveryNetwork
     val stats = new DiscoveryStats
-    val live: mutable.Set[NodeId] = mutable.Set.empty
+    val seenBy: mutable.Set[InetAddress] = mutable.Set.empty
     var blocked: Set[InetAddress] = Set.empty
     def ofOurChain(nodes: Vector[Contact]): Vector[Contact] = nodes.filter(chainOf(_).contains(OurChain))
 
@@ -54,7 +58,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
           IO.pure(ours)
         ,
         isBlocked = address => blocked(address),
-        onLive = contact => live += contact.id
+        onPong = (voter, us) => if us == FakeDiscoveryNetwork.Us then seenBy += voter
       )
       val program = DiscoveryService(
         LocalId,
@@ -62,9 +66,14 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         StartingPoints(bootstrap, known),
         environment,
         stats,
-        new Random(7)
+        new Random(7),
+        searches
       ).use(test)
       TestControl.executeEmbed(program, seed = Some(FixedSeed)).unsafeRunSync()
+
+  /** What it gives to a node on the internet, at any distance. */
+  private def served(service: DiscoveryService): List[EthereumNodeRecord] =
+    service.recordsFor((1 to 256).toList, 16, InetAddress.getByName("81.249.1.1"))
 
   private val FixedSeed = "MQ==" // the number 1 in Base64
 
@@ -158,7 +167,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
           // Its record does not name the address it comes from.
           service.arrived(elsewhere, new InetSocketAddress("81.9.9.9", 30303))
         }
-        _ <- IO.sleep(100.millis)
+        _ <- IO.sleep(ArrivalPause + 100.millis)
         after <- service.answered
       yield
         before.keySet shouldBe Set(node(1).id)
@@ -329,17 +338,18 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
           service.arrived(there, there.udpAddress) shouldBe true
           service.arrived(elsewhere, new InetSocketAddress("81.9.9.9", 30303)) shouldBe true
         }
-        _ <- IO.sleep(600.millis)
+        _ <- IO.sleep(600.millis + ArrivalPause)
         before <- service.nodes
         _ <- IO.sleep(200.millis)
         after <- service.nodes
-        liveBefore = f.live.toSet
+        servedBefore = served(service)
         _ <- IO.sleep(5.seconds)
       yield
         before shouldBe empty
         ids(after) shouldBe Set(there.id)
-        liveBefore shouldBe empty
-        f.live.toSet shouldBe Set(there.id)
+        // Only once it has answered a request of ours.
+        servedBefore shouldBe empty
+        served(service) shouldBe List(there.record.get)
     }
   }
 
@@ -357,7 +367,47 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         ids(nodes) shouldBe ids(Vector(node(1), node(2)))
         nodes.find(_.id == node(2).id).map(_.address.ip) shouldBe Some(node(2).address.ip)
         f.network.to(node(2).id).count(_.kind == "ping") should be > 1
-        f.live.toSet shouldBe Set(node(1).id)
+        served(service) shouldBe List(node(1).record.get)
+        f.seenBy.toSet shouldBe Set(node(1).address.ip, node(2).address.ip)
+    }
+  }
+
+  it should "only check the nodes that contact it if it is not to search" in {
+    val f = new Fixture(Vector(node(1)), Vector(node(2)), searches = false)
+    val visitor = node(3, Some(OurChain))
+    f.network.join(node(1), Vector(node(4)))
+    f.network.join(visitor, Vector(node(4)))
+    List(node(2), node(4)).foreach(f.network.join(_))
+    f.use { service =>
+      for
+        _ <- IO(service.arrived(visitor, visitor.udpAddress))
+        _ <- IO.sleep(ArrivalPause - 1.milli)
+        early = f.network.calls.size
+        _ <- IO.sleep(1.hour)
+      yield
+        // It gets the answer to its own request first.
+        early shouldBe 0
+        served(service) shouldBe List(visitor.record.get)
+        f.seenBy.toSet shouldBe Set(visitor.address.ip)
+        f.network.calls.map(_.to).toSet shouldBe Set(visitor.id)
+        f.network.calls.map(_.kind).toSet shouldBe Set("ping")
+    }
+  }
+
+  it should "stop giving a node to others when it no longer answers" in {
+    val f = new Fixture(searches = false)
+    val visitor = node(3)
+    f.network.join(visitor)
+    f.use { service =>
+      for
+        _ <- IO(service.arrived(visitor, visitor.udpAddress))
+        _ <- IO.sleep(1.minute)
+        before = served(service)
+        _ <- IO(f.network.peers.remove(visitor.id))
+        _ <- IO.sleep(10.minutes)
+      yield
+        before shouldBe List(visitor.record.get)
+        served(service) shouldBe empty
     }
   }
 
@@ -420,7 +470,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         gone <- service.nodes
       yield
         full shouldBe NodeTable.BucketSize
-        f.live should contain(ours.id)
+        f.seenBy should contain(ours.address.ip)
         ids(kept) should contain(ours.id)
         ids(gone) should not contain ours.id
     }
