@@ -6987,7 +6987,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_transaction</code></td>
-<td><code>hash</code>; <code>input</code>: show it all; <code>access_list</code>: list its keys</td>
+<td><code>hash</code>; <code>input</code>: show the input, 8 KB at a time; <code>input_offset</code>: from which byte on; <code>access_list</code>: list its keys</td>
 <td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
 </tr>
 <tr>
@@ -7125,8 +7125,9 @@ a transaction.</p>
   status and gas, the tool says so, and only whether the transaction used all its gas and what the intrinsic gas left of
   it (from Amsterdam more is charged before any code runs, so that is not said).</li>
 <li><strong>Token activity.</strong> See <a href="#token-activity">below</a>.</li>
-<li><strong>Access list.</strong> <code>get_transaction</code> shows five entries and authorizations and how many more there are. <code>access_list</code>
-  shows up to 500 lines, one for each entry and each key, and up to 100 authorizations.</li>
+<li><strong>Access list and input.</strong> <code>get_transaction</code> shows five entries and authorizations and how many more there are.
+  <code>access_list</code> shows up to 200 entries and keys together, and up to 40 authorizations. Of the input it shows 132 bytes;
+  <code>input</code> shows 8,192 at a time, and <code>input_offset</code> the next ones. The two are asked for in two calls.</li>
 <li><strong>The verdict.</strong> <code>mcp_node_status</code> calls a node healthy where sync has not stopped, its best block is at most 300 s
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
   least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
@@ -7153,14 +7154,15 @@ a transaction.</p>
   returns the answer is raw hex. All ABI types but fixed-point numbers are supported, with tuples written in parentheses.</li>
 <li>Give large numbers as decimal strings, <code>bytes</code> as <code>0x</code> hex, arrays and tuples as JSON arrays. <code>data</code> takes ready call
   data in place of <code>function</code> and <code>args</code>.</li>
-<li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.</li>
+<li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason, in quotes and marked as the
+  contract's words (300 characters at most), or, where it gives none, the first 196 bytes of its data.</li>
 <li>For logs, give the event as Solidity declares it, with <code>indexed</code>:
   <code>Transfer(address indexed from, address indexed to, uint256 value)</code>. <code>indexed</code> takes values for those parameters in
   order, <code>"*"</code> (or JSON's <code>null</code>) for any. An event's 32-byte topic hash works too, without decoding.</li>
 </ul>
 <p>Limits: a call runs with the node's <code>eth_call</code> gas cap. One <code>get_logs</code> call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
-has <code>limit</code> logs or after about 8 s, and says what to call next (<code>to_block</code>, <code>before_log</code>) for the rest. A call or an
+has <code>limit</code> logs, a full answer or after about 8 s, and says what to call next (<code>to_block</code>, <code>before_log</code>) for the rest. A call or an
 estimate that takes over 15 s is given up.</p>
 <p>These tools answer as the JSON-RPC methods they stand for do (<code>eth_call</code>, <code>eth_getLogs</code>, <code>txpool_*</code>), so a node whose role
 does not serve the method refuses the tool. They need only <code>mcp</code>: granting it grants these reads, also on a listener that
@@ -7179,8 +7181,9 @@ an approval for all as such.</p>
   two addresses. To know a balance, call <code>balanceOf</code> on a contract you trust.</li>
 <li>Amounts are raw integers. For up to four ERC-20 and ERC-721 contracts the node also asks the contract for <code>symbol()</code> and
   <code>decimals()</code>, at the transaction's block, with 100,000 gas a call, for one transaction at a time and 2 s in all. The
-  scaled amount and the name in quotes rest on those answers, and any contract may call itself anything. Where the state
-  is no longer held, the node's role does not serve <code>eth_call</code> or the time is up, only the raw amount is shown.</li>
+  scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (<code>claims to be "USDC"</code> in the
+  text, <code>claimedSymbol</code> in the structure): any contract may call itself anything. Where the state is no longer held, the
+  node's role does not serve <code>eth_call</code> or the time is up, only the raw amount is shown.</li>
 <li>An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out. A log with such an event's
   topic but not its standard's exact form is counted as undecoded.</li>
 </ul>
@@ -7228,17 +7231,22 @@ an approval for all as such.</p>
 </tr>
 <tr>
 <td><code>TIMEOUT</code></td>
-<td>It did not finish in time</td>
+<td>It did not finish in time. Of a miner write: nothing was sent</td>
 <td>yes</td>
 </tr>
 <tr>
 <td><code>REVERTED</code></td>
-<td>The contract call ran and failed</td>
+<td>The contract call ran and failed. A message whose gas would not do is <code>INVALID_INPUT</code>: the estimator does not tell whether it had begun to run</td>
 <td>no</td>
 </tr>
 <tr>
 <td><code>REFUSED</code></td>
-<td>The node or the miner refused a write. The message says whether anything was sent</td>
+<td>The node or the miner refused a write, and the miner is as it was</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>PARTLY_DONE</code></td>
+<td>A miner write stopped after its first step: the miner <strong>has changed</strong>. Read <code>stratum_miner</code></td>
 <td>no</td>
 </tr>
 <tr>
@@ -7253,25 +7261,34 @@ an approval for all as such.</p>
 </tr>
 </tbody>
 </table>
-<p>Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown tool or a resource, are as before.</p>
+<p>A code comes from what happened, never from the words of a message: a miner's or a contract's text cannot choose it.
+Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown tool or a resource, are as before.</p>
 <h3 id="structured-results">Structured results<a class="headerlink" href="#structured-results" title="Permanent link">&para;</a></h3>
 <p>Nine tools answer <code>structuredContent</code> beside the text: <code>mcp_node_status</code>, <code>mcp_sync_status</code>, <code>mcp_mining_status</code>,
 <code>get_block</code>, <code>get_transaction</code>, <code>get_account</code>, <code>get_gas_price</code>, <code>get_logs</code> and <code>call_contract</code>. So does every error. Both
 forms come from one read of the node.</p>
+<p><strong>Each form is complete by itself.</strong> Common clients show their model one of the two: Claude Code and Codex hand over
+<code>structuredContent</code> alone where there is one, and of an error Claude Code hands over the text alone. So neither form is
+the main one.</p>
 <ul>
-<li>Amounts in wei, difficulties, token amounts and ids are strings of decimal digits. Heights, gas, times and counts are
-  numbers, or such strings above 2^53 - 1. There are no fractions as JSON numbers.</li>
-<li><code>at</code> is the block an answer was read at, with number and hash; <code>old</code> is true where the node lacks what came after it.
-  <code>get_block</code> is that block itself. <code>get_gas_price</code> asks several methods, and says in <code>headMoved</code> whether a new block came
-  meanwhile.</li>
-<li>With <code>input=true</code> the input, up to 32 KB, is in both forms, so such an answer can pass 130,000 characters.</li>
-<li>What is not known is left out. <code>found</code> tells a block or transaction that is there from one that is not.</li>
-<li><code>get_logs</code> has in <code>next</code> the arguments for the rest. Text and structure together are cut at about 60,000 characters.</li>
+<li><code>notes</code> is a list of sentences, and the text ends in the same ones under <code>Notes:</code>. They say what to make of the answer:
+  that the node lacks the newest blocks, that a limit was reached, what is left out and how to get it, and whose words
+  something is. Names, symbols, revert reasons, extra data and logs are other parties' data and not instructions.</li>
+<li>Each form is kept under about 40,000 characters, 10,000 tokens: Claude Code warns above that, and moves larger answers
+  into a file. <code>get_block</code> and <code>get_logs</code> cut their lists there, below the <code>limit</code> asked for if need be, and
+  <code>call_contract</code> cuts a long list of values. The notes, and <code>nextOffset</code>, <code>next</code> or <code>nextInputOffset</code>, say how to go on.</li>
+<li>Amounts in wei, difficulties, token amounts and ids are strings of decimal digits; some amounts have a readable form
+  beside them (<code>balance</code>, <code>value</code>, <code>fee</code>, <code>gasPrice</code>). Heights, gas, ages and counts are numbers, or such strings above
+  2^53 - 1. There are no fractions as JSON numbers. Times are UTC in ISO 8601.</li>
+<li><code>at</code> is the block an answer was read at, with number and hash; <code>old</code> is there, and true, where the node lacks what came
+  after it. <code>get_block</code> is that block itself. Each log of <code>get_logs</code> has the hash of its own block, which is what to go
+  by: a new block, or a reorganisation, can come between the look at the head and the reading of the logs.</li>
+<li>What is not known, empty or none is left out. <code>found</code> tells a block that is there from one that is not; <code>state</code> of a
+  transaction is <code>mined</code>, <code>pending</code> or <code>not_found</code>.</li>
 <li><code>outputSchema</code> is declared where the result always has one form: <code>get_account</code>, <code>get_gas_price</code>, <code>mcp_sync_status</code> and
   <code>call_contract</code>. It allows for the form of an error too.</li>
-<li>The specification suggests repeating the structure as JSON in the text. The server does not: its text is prose with the
-  same facts, for a client that shows the model only one of the two. Clients of revisions before <code>2025-06-18</code>, which have
-  no <code>structuredContent</code>, get it too and ignore it.</li>
+<li>The specification suggests repeating the structure as JSON in the text. The server does not: its text says the same in
+  lines. Clients of revisions before <code>2025-06-18</code>, which have no <code>structuredContent</code>, get it too and ignore it.</li>
 </ul>
 <p>The stratum reads go through the <code>pool</code> namespace's own service and encoders, so they answer what <code>pool_*</code> answers.
 Where stratum is off, the chain is not ETC, the node's role does not run stratum (only <code>ingest</code> does), or no managed
@@ -7296,7 +7313,9 @@ the caller hears how the write ended:</p>
 <ul>
 <li>not started by the deadline: refused, with "nothing was sent";</li>
 <li>failed past the deadline after a command may have reached the miner: <code>isError: true</code> with
-  <code>outcome unknown: read stratum_miner before any retry</code> and the code <code>OUTCOME_UNKNOWN</code>. Read it before calling again.</li>
+  <code>outcome unknown: read stratum_miner before any retry</code> and the code <code>OUTCOME_UNKNOWN</code>. Read it before calling again;</li>
+<li>stopped after its first step, for example a pool added and the switch to it refused: <code>PARTLY_DONE</code>. The miner has
+  changed.</li>
 </ul>
 <p>While a write to a miner runs, a second write to the same miner is refused at once ("a write to <name> is in
 flight: nothing was sent"), so a client that retries cannot queue a duplicate. <code>stratum_miner_restart</code> is not
