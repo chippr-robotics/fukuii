@@ -211,6 +211,22 @@ class DiscoveryNetworkSpec extends AsyncFlatSpec with Matchers:
       yield nodes shouldBe Some(response.nodes)
   }
 
+  it should "keep a neighbor without a TCP port and drop one without a UDP port" in test {
+    new Fixture:
+      override lazy val config = defaultConfig.copy(kademliaTimeout = 3.seconds)
+
+      val discoveryOnly = Node(randomNode.id, randomNode.address.copy(tcpPort = None))
+      val unreachable = Node(randomNode.id, randomNode.address.copy(udpPort = 0))
+
+      override val test = for
+        finding <- network.findNode(remotePeer)(remotePublicKey).start
+        channel <- peerGroup.getOrCreateChannel(remoteAddress)
+        _ <- channel.nextMessageFromSUT()
+        _ <- channel.sendPayloadToSUT(Neighbors(List(discoveryOnly, unreachable), validExpiration), remotePrivateKey)
+        nodes <- finding.joinWithNever
+      yield nodes shouldBe Some(List(discoveryOnly))
+  }
+
   it should "collect responses up to the timeout" in test {
     new Fixture:
       override lazy val config = defaultConfig.copy(

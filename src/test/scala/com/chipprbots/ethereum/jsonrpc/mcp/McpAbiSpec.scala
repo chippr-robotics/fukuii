@@ -45,6 +45,11 @@ class McpAbiSpec extends AnyFlatSpec with Matchers:
       left("6f6e65") + words("3") + left("74776f") + words("5") + left("7468726565")
   }
 
+  it should "show no hidden character of a string" taggedAs (UnitTest, RPCTest) in {
+    val data = encoded("f(string)", JString(HiddenText.In("token"))).drop(8)
+    decoded("string", data).fold(fail(_), texts => HiddenText.noneIn(texts.mkString))
+  }
+
   it should "decode what it encodes, tuples and negative numbers included" taggedAs (UnitTest, RPCTest) in {
     val types = "(address,int8)[],string,uint256[2],bytes4"
     val address = "0x" + "ab" * 20

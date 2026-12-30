@@ -24,6 +24,9 @@ object HandshakeRecord:
   /** A record whose key gives the node id it was presented for, but whose signature is not checked yet. */
   final class Candidate private[HandshakeRecord] (record: EthereumNodeRecord, val publicKey: PublicKey):
 
+    /** The node the record says it is of. */
+    val nodeId: NodeId = NodeId.fromPublicKey(publicKey.value.bytes)
+
     /** Check the signature of the record, which costs an elliptic-curve operation. */
     def verified(implicit
         contentCodec: Codec[EthereumNodeRecord.Content],
@@ -44,23 +47,38 @@ object HandshakeRecord:
       case None => held.toRight("no record in the handshake and none held")
       case Some(bytes) =>
         decode(bytes).map(record => held.filter(h => !isNewer(record, h)).getOrElse(record))
-    chosen.flatMap(identify(_, nodeId))
+    for
+      record <- chosen
+      candidate <- identify(record)
+      _ <- Either.cond(candidate.nodeId == nodeId, (), "the record is of another node")
+    yield candidate
 
-  private def identify(record: EthereumNodeRecord, nodeId: NodeId): Either[String, Candidate] =
+  /** A record somebody else passed on, of whichever node its key says. */
+  def passedOn(record: EthereumNodeRecord)(using enrCodec: Codec[EthereumNodeRecord]): Either[String, Candidate] =
+    for
+      encoded <- Try(enrCodec.encode(record)).toOption.flatMap(_.toOption).toRight("the record cannot be encoded")
+      _ <- checkSize(encoded.bytes)
+      candidate <- identify(record)
+    yield candidate
+
+  private def identify(record: EthereumNodeRecord): Either[String, Candidate] =
     import EthereumNodeRecord.Keys
     val attrs = record.content.attrs
     for
       _ <- Either.cond(attrs.get(Keys.id).contains(IdentityScheme), (), "unknown identity scheme")
       compressed <- attrs.get(Keys.secp256k1).toRight("no public key")
       uncompressed <- Session.decompressPublicKey(compressed).toOption.toRight("invalid public key")
-      _ <- Either.cond(NodeId.fromPublicKey(uncompressed) == nodeId, (), "the record is of another node")
     yield new Candidate(record, PublicKey(uncompressed.bits))
 
   private def decode(bytes: ByteVector)(implicit
       enrCodec: Codec[EthereumNodeRecord]
   ): Either[String, EthereumNodeRecord] =
-    if bytes.size > MaxSize then Left(s"record of ${bytes.size} bytes, more than $MaxSize")
-    else Try(enrCodec.decodeValue(bytes.bits)).toOption.flatMap(_.toOption).toRight("the record does not parse")
+    checkSize(bytes).flatMap { _ =>
+      Try(enrCodec.decodeValue(bytes.bits)).toOption.flatMap(_.toOption).toRight("the record does not parse")
+    }
+
+  private def checkSize(encoded: ByteVector): Either[String, Unit] =
+    Either.cond(encoded.size <= MaxSize, (), s"record of ${encoded.size} bytes, more than $MaxSize")
 
   private def isNewer(a: EthereumNodeRecord, b: EthereumNodeRecord): Boolean =
     java.lang.Long.compareUnsigned(a.content.seq, b.content.seq) > 0

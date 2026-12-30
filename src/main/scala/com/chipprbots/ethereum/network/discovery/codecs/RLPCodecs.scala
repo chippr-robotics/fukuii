@@ -70,13 +70,12 @@ trait ContentCodecs:
     summon[RLPCodec[BitVector]].xmap(Signature(_), _.value)
 
   given nodeAddressRLPCodec: RLPCodec[Node.Address] = RLPCodec.instance[Node.Address](
-    { case Node.Address(ip, udpPort, tcpPort) =>
+    address =>
       RLPList(
-        RLPEncoder.encode(ip.getAddress),
-        RLPEncoder.encode(udpPort),
-        RLPEncoder.encode(tcpPort)
-      )
-    },
+        RLPEncoder.encode(address.ip.getAddress),
+        RLPEncoder.encode(address.udpPort),
+        RLPEncoder.encode(address.wireTcpPort)
+      ),
     { case RLPList(ipBytes, udpPort, tcpPort) =>
       Node.Address(
         InetAddress.getByAddress(ipBytes.decodeAs[Array[Byte]]("ip")),

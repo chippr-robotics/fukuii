@@ -26,6 +26,7 @@ import org.scalatest.wordspec.AnyWordSpecLike
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.MilestoneLog
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
 import com.chipprbots.ethereum.consensus.engine.EngineCall
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
@@ -123,8 +124,11 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       out should include("Chain Blocks to Coinbase: 3 of the last 10 blocks")
       out should include("Solutions Found Since Start: 4")
       // epochs of 30,000 blocks, before ECIP-1099
-      out should (include("Epoch of the Next Block: 1 (DAG 1.0 GiB, ready)"))
-      out should include("Next Epoch: 2, from block 60000, in 10 blocks")
+      out should (include("Epoch of the Next Block: 1 (DAG 1032 MiB, ready)"))
+      out should include("Next Epoch: 2, from block 60000, in 10 blocks, about 2m 10s from now at 13.0 s a block")
+      out should include("(DAG 1040 MiB, not made yet")
+      call(d, "mcp_node_status") should include("Next Mining Epoch: 2, from block 60000, in 10 blocks")
+      (call(deps(McpNodeFacts(mining = () => Some(idle))), "mcp_node_status") should not).include("Next Mining Epoch")
       out should include("not made yet: the built-in miner makes an epoch's DAG when it starts")
       call(d, "mcp_mining_status", "blocks" -> JInt(2)) should include("2 of the last 2 blocks")
 
@@ -178,6 +182,17 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       out should include(s"block ${Best - 2} includes ${Best - 1} ${McpNodeReads.hex(ommer.hash.value)}")
       out should include("Block Time: 13.0 s on average over 10 blocks")
       out should include("Head Advance: not measured yet")
+      RegularSyncMetrics.clearLastImport()
+      try
+        call(d, "mcp_chain_activity") should include("Import Speed: no block imported since the start")
+        RegularSyncMetrics.recordLastImport(blocks = 1, nanos = 100_000_000L, gas = Some(8_000_000))
+        RegularSyncMetrics.recordLastImport(blocks = 3, nanos = 100_000_000L, gas = Some(2_000_000))
+        val timed = call(d, "mcp_chain_activity")
+        timed should include("Last Import: 3 block(s) in 100.0 ms, 33.3 ms each, 20.0 million gas a second")
+        timed should include(
+          "4 blocks in the last 2 imports, 50.0 ms a block, 50.0 million gas a second (10000000 gas)"
+        )
+      finally RegularSyncMetrics.clearLastImport()
       call(deps(config = McpTestConfigs.eth), "mcp_chain_activity") should
         include("Ommers: a proof-of-stake chain has none")
     }
@@ -203,6 +218,12 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       call(d, "mcp_recent_logs", "limit" -> JInt(1)) should include("... 1 more")
       a[McpArgumentError] should be thrownBy call(d, "mcp_recent_logs", "level" -> JString("info"))
       a[McpToolError] should be thrownBy call(deps(), "mcp_recent_logs")
+      val since = Instant.ofEpochMilli(logs.since).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+      call(d, "mcp_recent_logs", "level" -> JString("error"), "logger" -> JString("network")) should
+        include(s"no ERROR line of such a logger since $since")
+      call(d, "mcp_node_status") should (include("1 distinct ERROR lines in the last hour").and(
+        include("1 distinct WARN lines in the last hour")
+      ))
     }
 
     "warn the reader that a message is data" taggedAs (UnitTest, RPCTest) in {
@@ -227,11 +248,18 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
         transports = () => Seq(http, http.copy(name = "WebSocket RPC", enabled = false)),
         crypto = () => Seq("secp256k1 recovery on a library", "the JVM (UnsatisfiedLinkError: /home/ann/lib/x.so)"),
         disk = IO.pure(DiskFacts(total = 10L << 30, free = 4L << 30)),
-        databaseBytes = IO.pure(Some(3L << 30))
+        databaseBytes = IO.pure(Some(3L << 30)),
+        dagFiles = IO.pure(Some(DagFiles(2, 2064L << 20))),
+        memory = IO.pure(MemoryFacts(Some(5L << 30), Some(16L << 30), None)),
+        network = Some("my-etc")
       )
       val out = call(deps(facts), "mcp_node_info")
       out should include("4.0 GiB free, 6.0 GiB used of 10.0 GiB")
       out should include("Database: 3.0 GiB")
+      out should include("DAG Files: 2, 2064 MiB")
+      out should include("Process Memory: 5.0 GiB resident")
+      out should include("Host Memory: 16.0 GiB, of which available: not told by this system")
+      out should include("Network: Ethereum Classic (my-etc)")
       out should include("Crypto: secp256k1 recovery on a library")
       out should include("Crypto: the JVM (UnsatisfiedLinkError: .../x.so)")
       out should include("HTTP RPC: 127.0.0.1:8546, listening, serves eth, mcp")
@@ -298,8 +326,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
 
     "not name the path where the file system cannot be read" taggedAs (UnitTest, RPCTest) in {
       val gone = java.nio.file.Path.of("/no/such/secret-directory")
-      call(deps(McpNodeFacts(disk = McpNodeFacts.diskOf(gone))), "mcp_node_info") should
-        (include("Disk: unavailable (the file system could not be read)").and(not).include("secret-directory"))
+      call(deps(McpNodeFacts(disk = McpNodeFacts.diskOf(gone))), "mcp_node_info") should (include(
+        "Disk: unavailable (the file system could not be read)"
+      ).and(not).include("secret-directory"))
     }
   }
 
@@ -332,6 +361,10 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       out should startWith("Connected Peers: 2 (1 outbound, 1 inbound)")
       out should include("Not Connected Yet (being dialled or in the handshake): 30")
       out should include("... 10 more")
+      // a peer without a handshake has no id but its address
+      out should include("\n  127.0.0.1:30010 (outbound, connecting)")
+      out should include("\n  p1: 127.0.0.1:30001 (outbound, handshaked)")
+      out should include("1 refused for another fork, 0 put on the blacklist")
       out should include("Limits: at least 20 and at most 50 outbound, at most 30 inbound")
       out should include("2 connected, 12 closed (timeout 7, too-many-peers 5), 1 refused for another fork")
       out should include("Failed Dials This Minute: 3 no TCP connection, 4 handshake refused, 5 handshake timed out")

@@ -1,6 +1,5 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.InetSocketAddress
 import java.security.SecureRandom
 import cats.effect.{Deferred, IO, Ref, Resource, Temporal}
 import cats.implicits.*
@@ -53,13 +52,13 @@ object DiscoveryService:
   )
 
   /** Build the service as a Resource so the periodic discovery fiber is cancelled on resource release. The supplied
-    * `network` should already be running its inbound consumer (caller invokes `network.startHandling(...)` separately).
+    * `network` needs a [[Discv5SyncResponder]] with the same [[ActiveCalls]] to read the answers.
     */
   def apply(
       privateKey: PrivateKey,
       publicKey: PublicKey,
       localNode: Node,
-      network: DiscoveryNetwork[InetSocketAddress],
+      network: DiscoveryNetwork,
       sessions: SessionStore,
       bystanders: BystanderEnrTable,
       bootstrapNodes: Set[Node],
@@ -84,7 +83,7 @@ object DiscoveryService:
   final private class ServiceImpl(
       stateRef: Ref[IO, State],
       localNodeId: NodeId,
-      network: DiscoveryNetwork[InetSocketAddress],
+      network: DiscoveryNetwork,
       @annotation.unused sessions: SessionStore,
       bystanders: BystanderEnrTable,
       bootstrapNodes: Set[Node],
@@ -133,10 +132,8 @@ object DiscoveryService:
       */
     private def enrollBootstrapNodes: IO[Unit] =
       bootstrapNodes.toList.traverse_ { node =>
-        val addr = new InetSocketAddress(node.address.ip, node.address.udpPort)
-        val peer = DiscoveryNetwork.Peer(NodeId.fromPublicKey(node.id.value.bytes), addr)
-        stateRef.get
-          .flatMap(s => network.ping(peer, s.enr.content.seq))
+        network
+          .ping(Contact.of(node))
           .void
           .handleErrorWith { ex =>
             IO(logger.debug(s"discv5 bootstrap ping failed for ${node.address.ip}: ${ex.getMessage}"))
@@ -174,11 +171,9 @@ object DiscoveryService:
         if sorted.isEmpty then IO.unit
         else
           sorted.traverse_ { case (node, _) =>
-            val addr = new InetSocketAddress(node.address.ip, node.address.udpPort)
-            val peer = DiscoveryNetwork.Peer(NodeId.fromPublicKey(node.id.value.bytes), addr)
-            network.findNode(peer, List(distance)).flatMap {
-              case Some(enrs) => enrs.traverse_(recordPeer)
-              case None       => IO.unit
+            network.findNode(Contact.of(node), List(distance)).flatMap {
+              case CallResult.Answered(found)               => found.nodes.traverse_(n => recordPeer(n.record))
+              case CallResult.NoAnswer | CallResult.NotSent => IO.unit
             }
           }
       }

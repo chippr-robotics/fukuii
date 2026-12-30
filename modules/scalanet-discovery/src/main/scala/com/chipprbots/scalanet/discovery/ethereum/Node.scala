@@ -23,33 +23,56 @@ object Node:
   protected[discovery] def kademliaId(id: PublicKey): Hash =
     Keccak256(id.value)
 
+  /** Where a node is reached.
+    *
+    * @param tcpPort
+    *   the port to dial, or none for a node that only takes part in discovery: a bootstrap node, for example. Such a
+    *   node is good for lookups and is never offered for dialling.
+    */
   case class Address(
       ip: InetAddress,
       udpPort: Int,
-      tcpPort: Int
+      tcpPort: Option[Int]
   ):
+    /** The TCP port as discv4 packets carry it: 0 for none. */
+    def wireTcpPort: Int = tcpPort.getOrElse(0)
+
     protected[discovery] def checkRelay[A: Addressable](sender: A): Boolean =
       Address.checkRelay(sender = Addressable[A].getAddress(sender).getAddress, address = ip)
   object Address:
+    /** From a TCP port as discv4 packets and `enode://` URIs carry it: 0 for none. */
+    def apply(ip: InetAddress, udpPort: Int, tcpPort: Int): Address =
+      Address(ip, udpPort, Option.when(tcpPort != 0)(tcpPort))
+
+    /** The address in a record: the IPv4 one if it is complete, else the IPv6 one. The two are never mixed, but an IPv6
+      * address without ports of its own uses the general ones, as EIP-778 has it. None if there is no address with a
+      * UDP port.
+      */
     def fromEnr(enr: EthereumNodeRecord): Option[Node.Address] =
       import EthereumNodeRecord.Keys
 
-      def tryParse[T](key: ByteVector)(f: ByteVector => T): Option[T] =
-        enr.content.attrs.get(key).flatMap { value =>
-          Try(f(value)).toOption
+      def ip(key: ByteVector, size: Long): Option[InetAddress] =
+        enr.content.attrs.get(key).filter(_.size == size).flatMap { bytes =>
+          Try(InetAddress.getByAddress(bytes.toArray)).toOption
         }
 
-      def tryParseIP(key: ByteVector): Option[InetAddress] =
-        tryParse[InetAddress](key)(bytes => InetAddress.getByAddress(bytes.toArray))
+      def port(key: ByteVector): Option[Int] =
+        enr.content.attrs
+          .get(key)
+          .flatMap(bytes => Try(bytes.toInt(signed = false)).toOption)
+          .filter(p => p > 0 && p <= 0xffff)
 
-      def tryParsePort(key: ByteVector): Option[Int] =
-        tryParse[Int](key)(bytes => bytes.toInt(signed = false))
+      val v4 = for
+        address <- ip(Keys.ip, 4)
+        udp <- port(Keys.udp)
+      yield Address(address, udp, port(Keys.tcp))
 
-      for
-        ip <- tryParseIP(Keys.ip6).orElse(tryParseIP(Keys.ip))
-        udp <- tryParsePort(Keys.udp6).orElse(tryParsePort(Keys.udp))
-        tcp <- tryParsePort(Keys.tcp6).orElse(tryParsePort(Keys.tcp))
-      yield Node.Address(ip, udpPort = udp, tcpPort = tcp)
+      def v6 = for
+        address <- ip(Keys.ip6, 16)
+        udp <- port(Keys.udp6).orElse(port(Keys.udp))
+      yield Address(address, udp, port(Keys.tcp6).orElse(port(Keys.tcp)))
+
+      v4.orElse(v6)
 
     /** Check that an address relayed by the sender is valid:
       *   - Special and unspecified addresses are invalid.
