@@ -27,12 +27,13 @@ import scodec.bits.ByteVector
 final class LocalRecord(
     privateKey: PrivateKey,
     tcpPort: Int,
-    entry: Option[(ByteVector, ByteVector)],
+    entry: LocalRecord.Entry,
     endpoints: LocalEndpoints,
     currentMillis: () => Long = () => System.currentTimeMillis()
 )(using SigAlg, Codec[Content]):
 
   private val record = new AtomicReference(sign(currentMillis(), entry, endpoints))
+  private var contents = (entry, endpoints)
 
   def current: EthereumNodeRecord = record.get
 
@@ -42,27 +43,23 @@ final class LocalRecord(
   def pingAddress: ENode.Address =
     ENode.Address.fromEnr(current).getOrElse(ENode.Address(LocalRecord.Unspecified, 0, Some(tcpPort)))
 
-  /** Sign a new record if anything in it is different. Returns whether there is one.
-    *
-    * @param entry
-    *   the `eth` entry, which names our chain and fork
-    */
-  def update(entry: Option[(ByteVector, ByteVector)], endpoints: LocalEndpoints): Boolean = synchronized {
-    val before = current
-    val next = sign(math.max(currentMillis(), before.content.seq + 1), entry, endpoints)
-    val isDifferent = next.content.attrs != before.content.attrs
-    if isDifferent then record.set(next)
+  /** Sign a new record if anything in it is different. Returns whether there is one. */
+  def update(entry: LocalRecord.Entry, endpoints: LocalEndpoints): Boolean = synchronized {
+    val isDifferent = (entry, endpoints) != contents
+    if isDifferent then
+      record.set(sign(math.max(currentMillis(), seq + 1), entry, endpoints))
+      contents = (entry, endpoints)
     isDifferent
   }
 
-  private def sign(
-      seq: Long,
-      entry: Option[(ByteVector, ByteVector)],
-      endpoints: LocalEndpoints
-  ): EthereumNodeRecord =
+  private def sign(seq: Long, entry: LocalRecord.Entry, endpoints: LocalEndpoints): EthereumNodeRecord =
     EthereumNodeRecord.withEndpoints(endpoints.toList, Some(tcpPort), privateKey, seq, entry.toList*).require
 
 object LocalRecord:
+
+  /** The `eth` entry, which names our chain and fork: key and value. */
+  type Entry = Option[(ByteVector, ByteVector)]
+
   private val Unspecified: InetAddress = InetAddress.getByAddress(new Array[Byte](4))
 
 /** Where others reach this node over UDP, for IPv4 and for IPv6, as far as that is known. */
