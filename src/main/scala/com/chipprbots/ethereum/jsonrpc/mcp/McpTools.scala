@@ -17,10 +17,12 @@ import org.json4s.JsonAST.*
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
+import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.McpService.*
+import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.ledger.BlockRewards
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.BuildInfo
@@ -673,7 +675,9 @@ object GetAccountTool:
   )
 
   def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO {
-    val view = McpNodeReads.account(deps, McpNodeReads.required(args, "address"))
+    val view =
+      try McpNodeReads.account(deps, McpNodeReads.required(args, "address"))
+      catch case fault: StateFault => throw McpToolError.of(StateRead.unavailable(fault), atHead = true)
     val held = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
     val json = ("address" -> view.address.toString) ~
       ("exists" -> view.account.isDefined) ~

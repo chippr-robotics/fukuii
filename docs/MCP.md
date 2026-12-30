@@ -216,7 +216,7 @@ does not serve the method refuses the tool. They need only `mcp`: granting it gr
 does not serve `eth` or `txpool`.
 
 A call, an estimate and an account are answered at one block, named in the answer by number and hash: `latest` is looked
-up first and the call then run on that very block. Without `from`, the caller is the zero address.
+up first and the call then run on that very block. `earliest` is block 0. Without `from`, the caller is the zero address.
 
 An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
 answer that says so; a tool that cannot answer returns an [error](#errors-an-agent-can-act-on).
@@ -269,6 +269,7 @@ forms come from one read of the node.
 - `at` is the block an answer was read at, with number and hash; `old` is true where the node lacks what came after it.
   `get_block` is that block itself. `get_gas_price` asks several methods, and says in `headMoved` whether a new block came
   meanwhile.
+- With `input=true` the input, up to 32 KB, is in both forms, so such an answer can pass 130,000 characters.
 - What is not known is left out. `found` tells a block or transaction that is there from one that is not.
 - `get_logs` has in `next` the arguments for the rest. Text and structure together are cut at about 60,000 characters.
 - `outputSchema` is declared where the result always has one form: `get_account`, `get_gas_price`, `mcp_sync_status` and

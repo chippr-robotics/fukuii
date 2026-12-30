@@ -462,21 +462,19 @@ object McpNodeReads:
     case _ =>
       throw new McpArgumentError(s"not an address: ${McpStratumTools.clean(text, 80)} (expected 20 bytes of hex)")
 
+  /** Reads it. A state that cannot be read now is thrown as its own fault: the resource leaves it to the controller,
+    * whose JSON-RPC code it is, and the tool makes an error of its own of it.
+    */
   def account(deps: McpDependencies, text: String): AccountView =
     val address = McpNodeReads.address(text)
     try
       // in a scope of reads (spec 018, B-238), and with the best block read again where the state moved under it
       StateRead
-        .attempting {
+        .attemptingOrThrow {
           val head = HeadView(deps)
           head.header.map(h => AccountView(address, head, deps.blockchainReader.accountAt(h, address)))
         }
-        .fold(
-          e => throw McpToolError.of(e, atHead = true),
-          _.getOrElse(
-            throw new McpToolError(McpErrorCode.NotSynced, "the header of the best block is not available")
-          )
-        )
+        .getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the header of the best block is not available"))
     catch
       case _: MissingNodeException =>
         throw new McpToolError(

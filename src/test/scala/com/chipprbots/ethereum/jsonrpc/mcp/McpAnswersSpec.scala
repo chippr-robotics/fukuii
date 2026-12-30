@@ -27,7 +27,9 @@ import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
+import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.ephemery.ManualClock
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.*
 import com.chipprbots.ethereum.jsonrpc.EthFilterService.Filter
 import com.chipprbots.ethereum.jsonrpc.EthInfoService.CallRequest
@@ -35,6 +37,7 @@ import com.chipprbots.ethereum.jsonrpc.FilterManager.TxLog
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpJsonMethodsImplicits
 import com.chipprbots.ethereum.jsonrpc.McpService
+import com.chipprbots.ethereum.jsonrpc.McpService.McpResourcesReadRequest
 import com.chipprbots.ethereum.jsonrpc.McpService.McpToolsCallRequest
 import com.chipprbots.ethereum.jsonrpc.McpService.McpToolsListRequest
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
@@ -44,6 +47,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
+import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** What `tools/call` answers, text and structure, over one stored block of 25 token transfers (B-1288). */
 class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with Matchers:
@@ -113,9 +117,9 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
-  private val synced: Behavior[SyncController.Command] = Behaviors.receiveMessage {
+  private def reporting(status: SyncProtocol.Status): Behavior[SyncController.Command] = Behaviors.receiveMessage {
     case SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)) =>
-      replyTo ! SyncProtocol.Status.SyncDone
+      replyTo ! status
       Behaviors.same
     case _ => Behaviors.same
   }
@@ -140,19 +144,27 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     dag = None
   )
 
-  private lazy val service = new McpService(
+  private def node(
+      status: SyncProtocol.Status = SyncProtocol.Status.SyncDone,
+      config: BlockchainConfig = McpTestConfigs.etc,
+      reader: BlockchainReader = Store.blockchainReader,
+      activity: Option[ChainActivity] = None
+  ): McpService = new McpService(
     testKit.spawn(noPeers),
-    testKit.spawn(synced),
-    Store.blockchainReader,
-    McpTestConfigs.etc,
+    testKit.spawn(reporting(status)),
+    reader,
+    config,
     new AtomicReference(),
     Store.storagesInstance.storages.transactionMappingStorage,
     rpc = Rpc,
-    facts = McpNodeFacts(mining = () => Some(notMining))
+    facts = McpNodeFacts(mining = () => Some(notMining), activity = activity)
   )(using system.scheduler)
+  private lazy val service = node()
 
-  private def call(tool: String, args: (String, JValue)*): JValue =
-    service
+  private def call(tool: String, args: (String, JValue)*): JValue = callOn(service)(tool, args*)
+
+  private def callOn(node: McpService)(tool: String, args: (String, JValue)*): JValue =
+    node
       .toolsCall(McpToolsCallRequest(tool, Some(JObject(args.toList))))
       // as a client reads it: a member that is not there is not written
       .map(_.map(a => parse(compact(render(McpJsonMethodsImplicits.mcpToolsCallCodec.encodeJson(a))))))
@@ -265,9 +277,48 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         schema \ "type" shouldBe JString("object")
         for answer <- structured(tool) +: refused.collect { case (`tool`, e) => e } do
           withClue(s"$tool: ")(faults(schema, answer \ "structuredContent") shouldBe empty)
-        // the checker does find faults
+        // the checker finds faults
         faults(schema, JObject("x" -> JInt(1))) should not be empty
       }
+    }
+
+    "match the schema in every state of the node" taggedAs (UnitTest, RPCTest) in {
+      import SyncProtocol.Status.*
+      val clock = new ManualClock(java.time.Instant.parse("2026-12-29T00:00:00Z"))
+      val activity = new ChainActivity(clock)
+      activity.sampled(100)
+      (1 to 12).foreach { n =>
+        clock.advance(java.time.Duration.ofSeconds(60))
+        activity.sampled(100 + n * 50)
+      }
+      val snap = Syncing(1, Progress(100, 25000000), Some(Progress(5, 787000000)))
+      val answers = Seq(
+        "mcp_sync_status" -> callOn(node(snap, activity = Some(activity)))("mcp_sync_status"),
+        "mcp_sync_status" -> callOn(node(Stopped(HiddenText.In("no peers"))))("mcp_sync_status"),
+        "mcp_sync_status" -> callOn(node(NotSyncing))("mcp_sync_status"),
+        "get_gas_price" -> callOn(node(config = McpTestConfigs.eth))("get_gas_price"),
+        "get_account" -> call("get_account", "address" -> JString("0x" + "44" * 20)),
+        "call_contract" -> call("call_contract", "to" -> JString(token.toString)),
+        "call_contract" -> call(
+          "call_contract",
+          "to" -> JString(token.toString),
+          "function" -> JString("f()(uint256,uint256)"),
+          "block" -> JInt(Head)
+        )
+      )
+      answers.foreach { (tool, answer) =>
+        withClue(s"$tool: ${compact(render(answer))}\n") {
+          answer \ "isError" shouldBe JNothing
+          faults(listed(tool) \ "outputSchema", answer \ "structuredContent") shouldBe empty
+        }
+      }
+      val syncing = answers.head._2 \ "structuredContent"
+      syncing \ "speed" \ "blocksPerMinute" shouldBe JString("50.0")
+      syncing \ "stateNodes" \ "target" shouldBe JInt(787000000)
+      HiddenText.noneIn((answers(1)._2 \ "structuredContent" \ "reason").values.toString)
+      answers(3)._2 \ "structuredContent" \ "blobBaseFeeWei" shouldBe JString("7")
+      answers(4)._2 \ "structuredContent" \ "exists" shouldBe JBool(false)
+      (answers(6)._2 \ "structuredContent" \ "undecoded").values.toString should include("ends too early")
     }
 
     "say what the text says" taggedAs (UnitTest, RPCTest) in {
@@ -311,6 +362,31 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         info(s"$what: ${size(json)} characters")
         withClue(what)(size(json) should be < most)
       }
+    }
+  }
+
+  /** The store with a state that another thread is moving. */
+  private object Moving
+      extends BlockchainReader(
+        Store.storagesInstance.storages.blockHeadersStorage,
+        Store.storagesInstance.storages.blockBodiesStorage,
+        Store.storagesInstance.storages.blockNumberMappingStorage,
+        Store.storagesInstance.storages.receiptStorage,
+        Store.storagesInstance.storages.appStateStorage,
+        Store.storagesInstance.storages.chainWeightStorage,
+        Store.storagesInstance.storages.blockAccessListStorage
+      ):
+    override def accountAt(header: BlockHeader, address: Address): Option[Account] =
+      throw new StateBusy("import", "the head moves")
+
+  "A state that cannot be read now" should {
+    "be BUSY of the tool, and keep its JSON-RPC code of the resource" taggedAs (UnitTest, RPCTest) in {
+      val busy = node(reader = Moving)
+      val holder = Store.holder.toString
+      callOn(busy)("get_account", "address" -> JString(holder)) \ "structuredContent" \ "code" shouldBe JString("BUSY")
+      // it goes through to the controller, which answers it as StateRead.unavailable says: not as an internal error
+      a[StateBusy] should be thrownBy
+        busy.resourcesRead(McpResourcesReadRequest(s"fukuii://account/$holder")).unsafeRunSync()
     }
   }
 
