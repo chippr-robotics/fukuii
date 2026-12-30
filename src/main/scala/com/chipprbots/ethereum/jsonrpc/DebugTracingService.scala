@@ -17,11 +17,14 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.Receipt
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxyStorage
 import com.chipprbots.ethereum.ledger.InvalidFrameTransaction
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.ledger.TxResult
@@ -192,6 +195,8 @@ class DebugTracingService(
     *   1. Look up block containing txHash via TransactionMappingStorage 2. Recover senders for all txs in block 3.
     *      Advance world state to txIndex via advanceWorldToTx (replay of prior txs) 4. Run the target tx with the
     *      chosen tracer 5. Return tracer.getResult
+    *
+    * Both the earlier transactions and the target run as block import ran them, on every fork (B-1271).
     */
   def traceTransaction(req: TraceTransactionRequest): ServiceResponse[TraceTransactionResponse] =
     replaying(req.txHash) { (block, txIndex, targetStx, world) =>
@@ -203,7 +208,7 @@ class DebugTracingService(
             .getReceiptsByHash(block.header.hash)
             .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
             .getOrElse(BigInt(0))
-      val tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
+      val tracer = minedTracer(req.config, targetStx, block.header, world, logsBefore)
       replayOrInvalid(targetStx, block.header, world, tracer).map(_ => TraceTransactionResponse(tracer.getResult))
     }
 
@@ -249,8 +254,7 @@ class DebugTracingService(
       }
 
   /** What a mined transaction failed of (B-1279), found by running it and the block's transactions before it again as
-    * import ran them (`StxLedger.replayTransaction`). `debug_traceTransaction` replays a block before Amsterdam on the
-    * bare VM, where a sender is not refunded and can be too poor for its next transaction.
+    * import ran them, as every trace does (`StxLedger.replayTransaction`).
     *
     * It is refused where it would spend more than [[TxFailure.MaxGas]], given up when `clock` says so, wherever in the
     * block it is by then, and not told where the replay did not end as the receipt says the transaction did.
@@ -415,46 +419,27 @@ class DebugTracingService(
 
   // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-  /** Replays all transactions in a block, returning one trace result per tx, each tagged with its tx hash.
-    *
-    * Threads the world state forward tx-by-tx instead of calling advanceWorldToTx per index: advanceWorldToTx replays
-    * every prior tx from the parent state root, so calling it once per index makes this method O(n^2) in the
-    * transaction count. replayTransaction already returns the post-tx world in TxResult.worldState, so we carry that
-    * into the next iteration and only build the genuine parent-state world once (matches core-geth's traceBlock, which
-    * steps one statedb forward); that first world already holds the block's preamble (DAO drain, EIP-4788, EIP-2935),
-    * as block import applies it. advanceWorldToTx itself is untouched — traceTransaction legitimately uses it for a
-    * single index.
+  /** Replays all transactions in a block, each once ([[BlockReplay]]), returning one trace result per tx, each tagged
+    * with its tx hash.
     */
   private def traceAllTxsInBlock(block: Block, config: TraceConfig): Either[JsonRpcError, Seq[TxTraceResult]] =
     blockchainReader
       .getBlockHeaderByHash(block.header.parentHash)
       .toRight(JsonRpcError.LogicError("Parent block header not found"))
-      .map { parentHeader =>
-        val stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-        if stxs.isEmpty then Seq.empty
-        else
-          var currentWorld = stxLedger.advanceWorldToTx(block.header, stxs, 0, parentHeader)
-          val resultsBuf = scala.collection.mutable.ArrayBuffer[TxTraceResult]()
-          var logsBefore = BigInt(0)
-          stxs.foreach { stx =>
-            val tracer = selectTracer(config, Some(currentWorld), TracedTx.of(stx, logsBefore))
-            try
-              val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, Some(tracer))
-              resultsBuf += TxTraceResult(stx.tx.hash.value, tracer.getResult)
-              currentWorld = txResult.worldState
-              if config.withLog then logsBefore += txResult.logs.size
-            catch
-              // a frame transaction with no receipt has no trace: its entry carries the error and the world stays as
-              // it was (execution-apis PR-909)
-              case e: InvalidFrameTransaction =>
-                log.error(
-                  s"Replay diverged from import: frame transaction ${e.txHash} of block ${block.header.number} (${block.header.hashAsHexString}) is " +
-                    s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
-                )
-                resultsBuf += TxTraceResult(stx.tx.hash.value, JNull, Some(e.getMessage))
-          }
-          resultsBuf.toSeq
-      }
+      .map(traceEachTx(block, _, config))
+
+  private def traceEachTx(block: Block, parentHeader: BlockHeader, config: TraceConfig): Seq[TxTraceResult] =
+    var logsBefore = BigInt(0)
+    BlockReplay(stxLedger, block, parentHeader) { (stx, _, world) =>
+      val tracer = minedTracer(config, stx, block.header, world, logsBefore)
+      replayOrInvalid(stx, block.header, world, tracer) match
+        case Right(txResult) =>
+          if config.withLog then logsBefore += txResult.logs.size
+          (TxTraceResult(stx.tx.hash.value, tracer.getResult), txResult.worldState)
+        // a frame transaction with no receipt has no trace: its entry carries the error and the world stays as it was
+        // (execution-apis PR-909)
+        case Left(error) => (TxTraceResult(stx.tx.hash.value, JNull, Some(error.message)), world)
+    }
 
   /** The replay of one transaction, with a frame transaction that is invalid on replay (it has no receipt, so no trace)
     * turned into an error (execution-apis PR-909).
@@ -464,10 +449,8 @@ class DebugTracingService(
       header: BlockHeader,
       world: InMemoryWorldStateProxy,
       tracer: ExecutionTracer
-  ): Either[JsonRpcError, Unit] =
-    try
-      stxLedger.replayTransaction(stx, header, world, Some(tracer))
-      Right(())
+  ): Either[JsonRpcError, TxResult] =
+    try Right(stxLedger.replayTransaction(stx, header, world, Some(tracer)))
     catch
       case e: InvalidFrameTransaction =>
         log.error(
@@ -475,6 +458,36 @@ class DebugTracingService(
             s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
         )
         Left(JsonRpcError.LogicError(e.getMessage))
+
+  /** [[selectTracer]] for a mined transaction. The prestateTracer is told of the accounts it touches outside its calls,
+    * as go-ethereum's `OnTxStart` looks them up (eth/tracers/native/prestate.go): the block's coinbase, the address a
+    * creation makes, the delegation target of the recipient, and the EIP-7702 authorities. An authorization that names
+    * another chain is left out, where go-ethereum lists its signer: execution never reads that account. A frame
+    * transaction's hooks name what it touches themselves.
+    */
+  private def minedTracer(
+      config: TraceConfig,
+      stx: SignedTransactionWithSender,
+      header: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      logsBefore: BigInt
+  ): ExecutionTracer =
+    val traced = TracedTx.of(stx, logsBefore)
+    if !config.tracer.contains("prestateTracer") then selectTracer(config, Some(world), traced)
+    else
+      val alsoTouched = stx.tx.tx match
+        case _: FrameTransaction => Nil
+        case tx =>
+          val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+          val delegate =
+            if evmConfig.eip7702Enabled then
+              tx.receivingAddress.flatMap(to => evmConfig.delegationTarget(world.getCode(to)))
+            else None
+          val authorities = tx match
+            case sct: SetCodeTransaction => sct.authorizationList.flatMap(stxLedger.recoverAuthority)
+            case _                       => Nil
+          Address(header.beneficiary) +: (traced.rootCreateAddress.toSeq ++ delegate ++ authorities)
+      new PrestateTracer[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage](world, alsoTouched = alsoTouched)
 
   /** Selects and constructs a tracer based on config.tracer.
     *
@@ -536,13 +549,13 @@ class DebugTracingService(
     *
     * Algorithm:
     *   1. Resolve block by hash (also check bad-block store — not implemented, skip) 2. Get parent block state root 3.
-    *      For each tx: replay it (StxLedger.replayTransaction) → capture worldState.stateRootHash (equivalent to
-    *      statedb.IntermediateRoot) 4. Return list of ByteString roots (one per tx)
+    *      Run each transaction again as block import ran it, on every fork ([[BlockReplay]]) 4. Return the state root
+    *      after each
     *
-    * For an Amsterdam block the replay is block execution's own (system-call preamble, then each transaction settled),
-    * so each root is the state root block execution reached after that transaction. Before Amsterdam it is the bare
-    * message call: no gas refund, no payment to the miner and no deletions, so the roots are not block execution's
-    * (B-1271).
+    * The first root has the block's preamble in it (EIP-4788, EIP-2935, the DAO drain), as go-ethereum's
+    * `PreExecution`. The last has nothing of what follows the transactions: neither go-ethereum nor core-geth pays the
+    * miner's and the ommers' reward, the withdrawals or the request system calls here, so where a block has any of
+    * these its last root is not its header's.
     */
   def intermediateRoots(req: IntermediateRootsRequest): ServiceResponse[IntermediateRootsResponse] =
     StateRead
@@ -559,22 +572,13 @@ class DebugTracingService(
           parentHeader <- blockchainReader
             .getBlockHeaderByHash(block.header.parentHash)
             .toRight(JsonRpcError.LogicError("Parent block header not found"))
-          stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-          roots =
-            if stxs.isEmpty then Seq.empty
-            else
-              // Chain world states tx-by-tx and capture state root after each finalization.
-              // On tx error: return partial result (same as core-geth — errors on canon blocks are rare).
-              var currentWorld = stxLedger.advanceWorldToTx(block.header, stxs, 0, parentHeader)
-              val rootBuf = scala.collection.mutable.ArrayBuffer[ByteString]()
-              stxs.foreach { stx =>
-                val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, tracer = None)
-                // The next transaction runs on the persisted world: a storage that stages its writes takes one line of
-                // worlds, never two from the same one.
-                currentWorld = InMemoryWorldStateProxy.persistState(txResult.worldState)
-                rootBuf += currentWorld.stateRootHash
-              }
-              rootBuf.toSeq
+          roots = BlockReplay(stxLedger, block, parentHeader) { (stx, _, world) =>
+            val txResult = stxLedger.replayTransaction(stx, block.header, world, tracer = None)
+            // The next transaction runs on the persisted world: a storage that stages its writes takes one line of
+            // worlds, never two from the same one.
+            val persisted = InMemoryWorldStateProxy.persistState(txResult.worldState)
+            (persisted.stateRootHash, persisted)
+          }
         yield IntermediateRootsResponse(roots)
       }
       .recover { case _: MissingNodeException =>
@@ -597,15 +601,8 @@ class DebugTracingService(
           block <- blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, blockNum)
           parentHeader <- blockchainReader.getBlockHeaderByHash(block.header.parentHash)
         yield
-          val stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-          var logsBefore = BigInt(0)
-          val traces = stxs.zipWithIndex.map { case (stx, txIndex) =>
-            val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-            val tracer = selectTracer(config, Some(world), TracedTx.of(stx, logsBefore))
-            val txResult = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
-            if config.withLog then logsBefore += txResult.logs.size
-            tracer.getResult
-          }
+          // a frame transaction that does not run again (no imported block has one) is a null here, and is logged
+          val traces = traceEachTx(block, parentHeader, config).map(_.result)
           TraceChainBlockResult(block.header.number.value, block.header.hash.value, traces)
       Right(found)
     }
