@@ -192,11 +192,12 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
     def checkSizes(state: DialCandidates.State, nodes: Int) =
       state.known should have size nodes.toLong
       // All that grows: compare what is there, not what a collection says of itself.
-      state.order.iterator.toList should contain theSameElementsAs state.known.keySet
+      state.order.iterator.size shouldBe nodes
+      state.order.iterator.toSet shouldBe state.known.keySet
       state.tally.counts.size should be <= 2 * nodes
     val few = (1 to 5).map(n => found(n)).toVector
     val millions = (1 to 3_000_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
-      // Half of them with a newer record at another address.
+      // Half of them with a newer record at another port.
       val node = few(n % few.size)
       state.learn(if n % 2 == 0 then node else found(1 + n % few.size, Some(n.toLong), port = 1 + n % 60000), 0L)._1
     }
