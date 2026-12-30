@@ -559,10 +559,13 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
     private val getNodesCount = new AtomicInteger(0)
     def nodesAsked(): Unit =
       val _ = getNodesCount.incrementAndGet()
+
+    /** Whether only the manager asks discv4 for its nodes, and only once it runs. */
+    def onlyManagerAsksV4: Boolean = true
     (() => discoveryService.getRandomNodes).expects().returning(IO.pure(Set.empty[ENode])).anyNumberOfTimes()
     (() => discoveryService.getNodes)
       .expects()
-      .returning(IO { getNodesCount.incrementAndGet(); Set.empty[ENode] })
+      .returning(IO { if onlyManagerAsksV4 then nodesAsked(); Set.empty[ENode] })
       .anyNumberOfTimes()
 
     def enrolled(): Unit = status.v4.publish(DiscoveryStats.Table.Empty.copy(bootnodes = 2, bootnodesAnswered = 1))
@@ -641,6 +644,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
   /** Both protocols, or discv5 alone. */
   trait V5Fixture extends TimerFixture:
     def v4Runs: Boolean = true
+    // Its search does too, to tell discv5 of them, and that begins before the manager runs.
+    override def onlyManagerAsksV4: Boolean = false
     val service: v5.DiscoveryService = new v5.DiscoveryService:
       override def lookup: IO[Vector[v5.Contact]] = IO.pure(Vector.empty)
       override def nodes: IO[Vector[v5.Contact]] = IO { nodesAsked(); Vector.empty }

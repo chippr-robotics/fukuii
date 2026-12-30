@@ -243,9 +243,10 @@ def search(cp: str, tmp: Path, host: str) -> bool:
             # Once all are found, go on until the sixth was found too, and then for some lookups more.
             while complete is None or time.monotonic() < complete + 20:
                 line = fukuii.read()
-                if line["candidate"] not in offered:
-                    offered[line["candidate"]] = time.monotonic() - begin
-                    print(f"      offered {wanted.get(line['candidate'], 'another node')}", flush=True)
+                candidate = line.get("candidate")
+                if candidate and candidate not in offered:
+                    offered[candidate] = time.monotonic() - begin
+                    print(f"      offered {wanted.get(candidate, 'another node')}", flush=True)
                 strangers_found = int(line["other-chain"])
                 if complete is None and wanted.keys() <= offered.keys() and strangers_found:
                     complete = time.monotonic()

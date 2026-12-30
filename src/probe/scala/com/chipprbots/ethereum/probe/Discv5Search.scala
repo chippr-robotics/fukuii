@@ -38,7 +38,8 @@ import com.chipprbots.ethereum.utils.ServerStatus
   * `scripts/discv5-interop/run.py`. It is a node of Ethereum mainnet at the genesis block.
   *
   * Arguments: address to bind, port, bootstrap node, an empty directory. Prints a line `@@ candidate=ID other-chain=N`
-  * for each node it would dial, where N counts the nodes of other chains it found so far. Ends with its input.
+  * for each node it would dial, where N counts the nodes of other chains it found so far, and one without a candidate
+  * when there is none for a while. Ends with its input.
   */
 object Discv5Search extends IOApp:
 
@@ -92,13 +93,15 @@ object Discv5Search extends IOApp:
   /** Ask for a node to dial, as the peer manager does, and print it. */
   private def candidates(system: ActorSystem[Command], status: DiscoveryStatus): IO[Unit] =
     given ActorSystem[Command] = system
-    given Timeout = 2.seconds
+    // As the peer manager has it: longer than the request waits for a node, which would be lost otherwise.
+    given Timeout = 15.seconds
+    def otherChain = s"other-chain=${status.v5Nodes.rejected(RejectReason.ForkId)}"
     IO.fromFuture(IO(system.ask[RandomNodeInfo](GetRandomNodeInfoReq(_)))).attempt.flatMap {
       case Right(info) =>
         val id = Hex.toHexString(info.node.id.toArray)
-        IO.println(s"@@ candidate=$id other-chain=${status.v5Nodes.rejected(RejectReason.ForkId)}")
+        IO.println(s"@@ candidate=$id $otherChain")
       // There is none yet.
-      case Left(_: TimeoutException) => IO.unit
+      case Left(_: TimeoutException) => IO.println(s"@@ $otherChain")
       case Left(other)               => IO.raiseError(other)
     }
 
