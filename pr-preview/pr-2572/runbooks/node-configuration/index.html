@@ -8091,7 +8091,8 @@ configured path. Use an absolute path when the secret must be shared or must not
 <p><strong>Modifiers</strong>: <code>public</code> turns discovery and the bootstrap nodes on; <code>enterprise</code> turns public discovery and UPnP off
 and uses only <code>static-nodes.json</code> unless your config sets <code>use-bootstrap-nodes</code> (see
 <a href="../enterprise-deployment/">Enterprise Deployment</a>).</p>
-<p><strong>Options</strong>: <code>--tui</code> starts the terminal dashboard; <code>--help</code> lists commands.</p>
+<p><strong>Options</strong>: <code>--tui</code> starts the terminal dashboard; <code>--help</code> lists commands; <code>--version</code> (or <code>-V</code>) prints
+the version and exits, without a datadir or a configuration.</p>
 <p><strong>Chain and role</strong> (spec 023): one process serves one chain in one role. <code>--chain &lt;network&gt;</code> (or <code>--chain=&lt;network&gt;</code>)
 is the positional network as a flag: <code>./bin/fukuii mordor</code> and <code>./bin/fukuii --chain mordor</code> are the same launch, and
 giving both with different chains is refused. <code>--role &lt;role&gt;</code> sets <code>fukuii.role</code>: <code>ingest</code> (the default: sync, import
