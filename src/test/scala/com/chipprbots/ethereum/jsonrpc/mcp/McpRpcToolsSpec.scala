@@ -67,6 +67,8 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
     def estimateGas(request: CallRequest): ServiceResponse[BigInt] = IO { called :+= request; Right(BigInt(50000)) }
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] =
       IO.pure(Left(JsonRpcError.LogicError("not asked here")))
+    def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
+      IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
   private object Store extends EphemBlockchainTestSetup
@@ -95,7 +97,10 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       scheduler = system.scheduler,
       rpc = rpc
     )
-    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps)(using Timeout(3.seconds)).map(_.text).unsafeRunSync()
+    McpToolRegistry
+      .executeTool(tool, Some(JObject(args.toList)), deps)(using Timeout(3.seconds))
+      .map(_.text)
+      .unsafeRunSync()
 
   private def refused(body: => String): String = the[McpToolError].thrownBy(body).getMessage
   private def str(kv: (String, String)): (String, JValue) = kv._1 -> JString(kv._2)

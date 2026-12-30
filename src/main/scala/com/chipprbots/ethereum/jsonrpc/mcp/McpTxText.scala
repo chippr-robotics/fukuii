@@ -91,7 +91,7 @@ private[mcp] object McpTxText:
       ("input" -> McpNodeReads.hex(t.input.take(if wholeInput then MaxInput else InputShown))) ~
       ("accessList" -> accessListJson(t, wholeLists)) ~
       ("authorizations" -> authorizationsJson(t, wholeLists, deps)) ~
-      ("logCount" -> t.logs)
+      ("logCount" -> t.logs.map(_.size))
 
   private def accessListJson(t: McpNodeReads.TxView, whole: Boolean): Option[JObject] =
     Option.when(t.accessList.nonEmpty) {

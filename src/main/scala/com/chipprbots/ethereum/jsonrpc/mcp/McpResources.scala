@@ -184,7 +184,8 @@ object LatestBlockResource
     extends McpFixedResource("fukuii://blockchain/latest", "Latest Block", "The node's best block"):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     HeaderJson(
-      deps.blockchainReader.getBestBlockHeader.getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the node has no block yet")),
+      deps.blockchainReader.getBestBlockHeader
+        .getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the node has no block yet")),
       deps
     )
   }
@@ -268,7 +269,7 @@ object TransactionByHashResource
       ("feePaidWei" -> t.payment.fee.map(_.toString)) ~
       ("createdContract" -> t.created.filter(_ => !t.succeeded.contains(false)).map(_.toString)) ~
       ("inputBytes" -> t.inputBytes) ~
-      ("logCount" -> t.logs)
+      ("logCount" -> t.logs.map(_.size))
   }
 
 object AccountByAddressResource

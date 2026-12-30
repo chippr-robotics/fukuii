@@ -41,6 +41,7 @@ import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.forkbanner.ForkBanner
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam
@@ -293,7 +294,11 @@ object McpNodeReads:
   private val DecimalNumber = "([0-9]{1,20})".r
   private val Address20 = "(?:0x)?([0-9a-fA-F]{40})".r
 
-  /** A transaction in a canonical block, with what its receipt says where the node holds it. */
+  /** A transaction in a canonical block, with what its receipt says where the node holds it.
+    *
+    * @param logsBefore
+    *   how many logs the block's earlier transactions made: the first of `logs` has that number in the block
+    */
   final case class TxView(
       hash: ByteString,
       header: BlockHeader,
@@ -307,7 +312,8 @@ object McpNodeReads:
       inputBytes: Int,
       gasUsed: Option[BigInt],
       succeeded: Option[Boolean],
-      logs: Option[Int],
+      logs: Option[Seq[TxLogEntry]],
+      logsBefore: Int,
       payment: TxPayment,
       created: Option[Address],
       input: ByteString,
@@ -431,7 +437,8 @@ object McpNodeReads:
           case HashOutcome(_) => None
         // before EIP-658 a receipt carries a state root, not a status
       ),
-      logs = receipt.map(_.logs.size),
+      logs = receipt.map(_.logs),
+      logsBefore = receipts.fold(0)(_.iterator.take(index).map(_.logs.size).sum),
       payment = payment(stx.tx, header, gasUsed, receipt),
       created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
       input = stx.tx.payload,

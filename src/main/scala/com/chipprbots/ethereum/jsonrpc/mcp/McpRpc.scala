@@ -57,6 +57,11 @@ trait McpRpc:
     */
   def failureOf(txHash: ByteString): ServiceResponse[TxFailure]
 
+  /** What token contracts say of themselves in the state of block `block`, where that is to be had quickly: a few of
+    * `tokens` at most, each beside whether its decimals are wanted. What is not known is left out; never fails.
+    */
+  def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]]
+
   /** Who signed an EIP-7702 authorization; None where the signature or the chain does not count. */
   def authority(authorization: SetCodeAuthorization): Option[Address]
 
@@ -77,6 +82,8 @@ object McpRpc:
     def call(request: CallRequest): ServiceResponse[ByteString] = refused
     def estimateGas(request: CallRequest): ServiceResponse[BigInt] = refused
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] = refused
+    def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
+      IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
   /** How long a lookup of a failure may take, from when it was asked for. */
@@ -127,6 +134,10 @@ object McpRpc:
       StateRead.request(info.call(request)).map(_.map(_.returnData))
     def estimateGas(request: CallRequest): ServiceResponse[BigInt] =
       StateRead.request(info.estimateGas(request)).map(_.map(_.gas))
+
+    private val tokens = new TokenReader(call)
+    def tokenFacts(asked: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
+      if refusal("eth_call").isDefined then IO.pure(Map.empty) else tokens.read(asked, block)
 
     private val replays = new OneAtATime(
       busy = "another transaction is being run again: ask once more in a few seconds",
