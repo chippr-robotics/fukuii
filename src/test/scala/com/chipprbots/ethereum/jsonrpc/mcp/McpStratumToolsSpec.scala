@@ -500,6 +500,29 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "say all of it in the text and in the structure" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "switchpool" => Answer.Reply(FakeCgminer.error(45, "Access denied"))
+      case r if r.command == "restart"    => Answer.Reply("not json")
+    } { (_, m) =>
+      val service =
+        new McpService(null, null, null, McpTestConfigs.etc, new AtomicReference(null), null, on(m))(using null)
+      for (tool, args, code) <- Seq(
+          (McpStratumTools.PointHere, pointArgs, McpErrorCode.PartlyDone),
+          (McpStratumTools.Restart, pointArgs.take(1), McpErrorCode.OutcomeUnknown)
+        )
+      do
+        val called =
+          service.toolsCall(McpToolsCallRequest(tool, Some(JObject(args.toList)))).unsafeRunSync().toOption.get
+        val json = called.structured.getOrElse(fail("no structure"))
+        json \ "code" shouldBe JString(code.name)
+        json \ "retriable" shouldBe JBool(false)
+        for key <- Seq("code", "message", "next") do
+          called.content.head.text should include((json \ key).values.toString)
+        called.content.head.text should endWith("The same call will not work as it is.")
+    }
+  }
+
   it should "take no code from what the miner says" taggedAs UnitTest in {
     withMiner(new Pools(Seq(Theirs -> TheirUser))) {
       case r if r.command == "restart" =>

@@ -79,8 +79,8 @@ final case class MiningView(
     epoch: EpochView,
     nextBlock: BigInt,
     share: Option[MinedShare],
-    blockTime: Option[BlockTime] = None,
-    head: HeadView = HeadView(0, None)
+    head: HeadView,
+    blockTime: Option[BlockTime] = None
 ):
   /** Who mines through this node now, in words; empty where nobody does. */
   def by: List[String] =
@@ -157,16 +157,23 @@ object MiningStatusTool:
       head = head
     )
 
-  /** The next epoch: its first block, how far off it is in blocks and, at the pace of recent blocks, in time. */
+  /** How far off the next epoch is in blocks and, at the pace of recent blocks, in time. */
+  def nextEpochIn(v: MiningView): (BigInt, Option[String]) =
+    val away = BigInt(v.epoch.nextStart) - v.nextBlock + 1
+    (
+      away,
+      v.blockTime.filter(_.seconds > 0).map { t =>
+        val left = Duration.ofSeconds((away.toDouble * t.seconds).toLong)
+        s"about ${Show.span(left)} from now at ${Show.decimal(t.seconds, "s")} a block, the average of the last " +
+          s"${t.blocks}"
+      }
+    )
+
+  /** The next epoch: its first block, and how far off that is. */
   def nextEpoch(v: MiningView): String =
     val e = v.epoch
-    val away = BigInt(e.nextStart) - v.nextBlock + 1
-    val when = v.blockTime.filter(_.seconds > 0).fold("") { t =>
-      val left = Duration.ofSeconds((away.toDouble * t.seconds).toLong)
-      s", about ${Show.span(left)} from now at ${Show.decimal(t.seconds, "s")} a block, the average of the last " +
-        s"${t.blocks}"
-    }
-    s"${e.nextEpoch}, from block ${e.nextStart}, in $away blocks$when (DAG ${Show.dag(e.nextDagBytes)}, " +
+    val (away, when) = nextEpochIn(v)
+    s"${e.nextEpoch}, from block ${e.nextStart}, in $away blocks${when.fold("")(w => s", $w")} (DAG ${Show.dag(e.nextDagBytes)}, " +
       s"${v.dagState(e.nextEpoch)})"
 
   val NotMining: String =
@@ -180,33 +187,75 @@ object MiningStatusTool:
       case NetworkType.ETH =>
         // the last word of the consensus client, which is what moves a proof-of-stake node's head
         val last = deps.facts.lastForkchoice()
-        val said = last.fold("no engine_forkchoiceUpdated since the node started")(call =>
-          s"last engine_forkchoiceUpdated ${Show.ago(Instant.ofEpochMilli(call.atMs))}, answered ${call.status}"
+        val said = last.fold("")(call =>
+          s"\nConsensus client: last engine_forkchoiceUpdated ${Show.ago(Instant.ofEpochMilli(call.atMs))}, answered " +
+            call.status
         )
+        val silent = Option.when(last.isEmpty)("There was no engine_forkchoiceUpdated since the node started")
         val json = ("mining" -> false) ~
           ("proofOfStake" -> true) ~
           ("lastForkchoiceUpdated" -> last.map(call =>
             ("at" -> Show.time(Instant.ofEpochMilli(call.atMs))) ~ ("status" -> call.status)
           )) ~
           ("at" -> head.json)
-        McpAnswer(s"$NotMining\nConsensus client: $said", Some(json))
+        McpAnswer(
+          s"Mining Status:\n  Mining: no, proof of stake\n  At: ${head.place}$said",
+          json,
+          NotMining :: silent.toList ::: head.note.toList
+        )
       case NetworkType.ETC =>
         val v = view(deps, head, blocks)
-        McpAnswer(text(v), Some(("proofOfStake" -> false) ~ MiningJson(v) ~ ("at" -> head.json)))
+        McpAnswer(text(v), json(v) ~ ("at" -> head.json), notes(v))
   }
+
+  /** Why nobody mines through this node, where nobody does. */
+  private def whyNot(v: MiningView): Option[String] =
+    if v.by.nonEmpty then None
+    else if v.facts.builtIn then Some("the built-in miner is stopped")
+    else if v.facts.enabled then Some("enabled in the configuration, but nothing mines now")
+    else Some("mining is off in the configuration, and no external miner is working here")
+
+  private def notes(v: MiningView): List[String] =
+    val f = v.facts
+    List(
+      Option.when(v.stratumHashRate.isDefined)("The stratum hash rate is an estimate from the workers' shares"),
+      Option.when(f.coinbase.isEmpty)("No coinbase is set, so no work is given out"),
+      v.head.note
+    ).flatten
+
+  /** [[MiningJson]] is the resource's form, whose keys stay as they are. */
+  private def json(v: MiningView): JObject =
+    val f = v.facts
+    def epoch(number: Long, bytes: Long): JObject =
+      ("epoch" -> number) ~ ("dagBytes" -> bytes) ~ ("dag" -> v.dagState(number))
+    ("mining" -> v.by.nonEmpty) ~
+      ("by" -> Some(v.by).filter(_.nonEmpty)) ~
+      ("whyNot" -> whyNot(v)) ~
+      ("reportedHashRate" -> Option.when(f.hashRates.nonEmpty)(Show.hashRate(f.hashRates.sum))) ~
+      ("reportingMiners" -> f.hashRates.size) ~
+      ("reportsCountedForSeconds" -> f.activeFor.toSeconds) ~
+      ("stratumHashRate" -> v.stratumHashRate.map(Show.hashRate(_))) ~
+      ("stratumWorkers" -> v.stratumWorkers) ~
+      ("coinbase" -> f.coinbase.map(_.toString)) ~
+      ("recentBlocks" -> v.share.map(s => ("toCoinbase" -> s.own) ~ ("of" -> s.counted))) ~
+      ("solutionsFoundSinceStart" -> f.blocksFound) ~
+      ("staleSolutions" -> f.staleSolutions) ~
+      ("lastFoundAt" -> f.lastFoundAt.map(Show.time)) ~
+      ("currentEpoch" -> epoch(v.epoch.epoch, v.epoch.dagBytes)) ~
+      ("nextEpoch" -> nextEpochJson(v))
+
+  def nextEpochJson(v: MiningView): JObject =
+    val (away, when) = nextEpochIn(v)
+    MiningJson.nextEpoch(v) ~ ("inBlocks" -> Exact.number(away)) ~ ("when" -> when)
 
   private def text(v: MiningView): String =
     val f = v.facts
-    val mining =
-      if v.by.nonEmpty then s"yes, by ${v.by.mkString(" and ")}"
-      else if f.builtIn then "no (the built-in miner is stopped)"
-      else if f.enabled then "no (enabled in the configuration, but nothing mines now)"
-      else "no (mining is off in the configuration, and no external miner is working here)"
+    val mining = whyNot(v).fold(s"yes, by ${v.by.mkString(" and ")}")(why => s"no ($why)")
     val reported =
       if f.hashRates.isEmpty then s"none reported in the last ${f.activeFor.toSeconds} s"
       else s"${Show.hashRate(f.hashRates.sum)}, as ${f.hashRates.size} miner(s) report it"
     val stratum = v.stratumHashRate.fold("")(h =>
-      s"\n  Stratum Hash Rate: ${Show.hashRate(h)}, estimated from shares of ${v.stratumWorkers.getOrElse(0)} worker(s)"
+      s"\n  Stratum Hash Rate: ${Show.hashRate(h)}, as ${v.stratumWorkers.getOrElse(0)} worker(s) seem to do"
     )
     val share = v.share.fold("unknown without a coinbase")(s => s"${s.own} of the last ${s.counted} blocks")
     val found = f.lastFoundAt.fold("")(at => s", the last ${Show.ago(at)}")
@@ -214,12 +263,12 @@ object MiningStatusTool:
     s"""Mining Status:
       |  Mining: $mining
       |  Hash Rate: $reported$stratum
-      |  Coinbase: ${f.coinbase.fold("not set, so no work is given out")(_.toString)}
+      |  Coinbase: ${f.coinbase.fold("not set")(_.toString)}
       |  Chain Blocks to Coinbase: $share
       |  Solutions Found Since Start: ${f.blocksFound}$found (${f.staleSolutions} stale)
       |  Epoch of the Next Block: ${e.epoch} (DAG ${Show.dag(e.dagBytes)}, ${v.dagState(e.epoch)})
       |  Next Epoch: ${nextEpoch(v)}
-      |  At: ${v.head.text}""".stripMargin
+      |  At: ${v.head.place}""".stripMargin
 
 /** The `n` canonical headers this node has up to `best`, newest first; it stops at the first it lacks. */
 private[mcp] object RecentHeaders:

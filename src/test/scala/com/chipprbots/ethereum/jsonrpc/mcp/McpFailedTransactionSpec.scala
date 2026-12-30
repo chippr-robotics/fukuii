@@ -301,7 +301,7 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     out should include("Failure: the contract reverted with the reason \"deep\"")
     out should include(s"It Passed On What This Call Reverted With: CALL to $Reverter, at depth 2 with 100000 gas")
     val failure = node.structured(0) \ "failure"
-    failure \ "revertReason" shouldBe JString("deep")
+    (failure \ "cause").values.toString should include("with the reason \"deep\" (the contract's words")
     failure \ "innerCall" \ "depth" shouldBe JInt(2)
     failure \ "innerCall" \ "isTheCause" shouldBe JBool(true)
   }
@@ -405,7 +405,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
   it should "show the whole input on request, and the authorizations" taggedAs (UnitTest, RPCTest) in {
     val input = ByteString(Array.fill[Byte](200)(0xab.toByte))
     val node = new Node(Seq(legacy(Invalid, input, 50000) -> 50000))
-    node.transaction(0) should include("Input: 200 bytes, 0x" + "ab" * 132 + "... (input=true shows it all)")
+    node.transaction(0) should include("Input: 200 bytes, 0x" + "ab" * 132 + "\n")
+    node.transaction(0) should include("input=true shows more")
     node.transaction(0, "input" -> JBool(true)) should include("0x" + "ab" * 200 + "\n")
     val code = SetCodeAuthorization(61, Reverter, 7, 0, 0, 0)
     val delegating =
@@ -414,8 +415,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val out = signedBy.transaction(0)
     out should include("Authorizations: 6\n")
     out should include(s"a signer that does not count runs the code of $Reverter (nonce 7, chain 61)")
-    out should include("... 1 more")
-    (signedBy.transaction(0, "access_list" -> JBool(true)) should not).include("... 1 more")
+    out should include("Left out: 1 more authorizations. access_list=true shows")
+    (signedBy.transaction(0, "access_list" -> JBool(true)) should not).include("Left out")
   }
 
   it should "say how many entries of the access list it leaves out" taggedAs (UnitTest, RPCTest) in {
@@ -423,8 +424,10 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     val gas = 21000 + 8 * (2400 + 1900)
     val tx = TransactionWithAccessList(61, 0, GasPrice(1), GasAmount(gas), Some(Ripemd), 0, ByteString.empty, list)
     val node = new Node(Seq(tx -> gas))
-    node.transaction(0) should include("... 3 more entries\n    (access_list=true lists entries and keys")
-    (node.transaction(0, "access_list" -> JBool(true)) should not).include("more entries")
+    node.transaction(0) should include(
+      "Left out: 3 more entries of the access list, the access list's keys. access_list=true shows"
+    )
+    (node.transaction(0, "access_list" -> JBool(true)) should not).include("Left out")
   }
 
   it should "show no hidden character of an error or a reason" taggedAs (UnitTest, RPCTest) in {
@@ -531,10 +534,10 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       s"Transactions: 3\n    0 ${node.hash(0)}: from ${node.sender} to $Invalid, type 0 (legacy), failed"
     )
     first should include("50001 gas, fee 0.000050001 ETC")
-    first should include("... 1 more: offset=2")
+    first should include("1 more transactions are not listed: call again with offset=2")
     (first should not).include(node.hash(2))
     val rest = node.listed("offset" -> JInt(2))
     rest should include(s"2 ${node.hash(2)}")
     (rest should not).include("more")
-    node.listed("offset" -> JInt(3)) should include("none from offset 3 on")
+    node.listed("offset" -> JInt(3)) should include("no transaction from offset 3 on")
   }

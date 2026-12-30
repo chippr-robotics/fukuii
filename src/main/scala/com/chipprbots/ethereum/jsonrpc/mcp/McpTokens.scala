@@ -164,34 +164,43 @@ object TokenActivity:
 
   // ---- as text and as JSON ----------------------------------------------------------------------------------------
 
-  val Claim: String = "what the contracts logged: their claim, not proof that a balance moved"
-
   /** The lines under a transaction's log count; nothing where it has no logs. */
   def text(a: TokenActivity, facts: Map[Address, TokenFacts]): String =
-    val lines = a.shown.flatMap(l => line(l, facts))
-    val decoded = a.shown.exists(_.event match
-      case _: Erc20Transfer | _: Erc20Approval => true
-      case _                                   => false
-    )
-    val raw = Option.when(decoded)(
-      if facts.values.exists(_.decimals.isDefined) then
-        "(amounts are raw units; the scaled amount and the name in quotes rest on the contract's own claim)"
-      else "(amounts are raw units; the tokens' decimals were not read)"
-    )
-    val more = Option.when(a.count > a.shown.size)(s"... ${a.count - a.shown.size} more events left out")
-    val odd = Option.when(a.undecoded > 0)(
-      s"undecoded: ${a.undecoded} log(s) with a token event's topic, but not the form of its standard"
-    )
-    val all = lines ++ more ++ raw ++ odd
-    if all.isEmpty then ""
-    else s"\n  Token Activity ($Claim): ${a.count} events${all.map(l => s"\n    $l").mkString}"
+    val odd = Option.when(a.undecoded > 0)(s"undecoded: ${a.undecoded} log(s)")
+    val all = a.shown.flatMap(l => line(l, facts)) ++ odd
+    if all.isEmpty then "" else s"\n  Token Activity: ${a.count} events${all.map(l => s"\n    $l").mkString}"
+
+  /** What to make of it. */
+  def notes(a: TokenActivity, facts: Map[Address, TokenFacts]): List[String] =
+    val amounts = a.shown
+      .filter(_.event match
+        case _: Erc20Transfer | _: Erc20Approval => true
+        case _                                   => false
+      )
+      .map(l => facts.get(l.token).flatMap(_.decimals))
+    val claims = a.shown.flatMap(l => facts.get(l.token))
+    List(
+      Option.when(a.count > 0)(
+        "Token events are what the contracts logged: their claim, not proof that a balance moved"
+      ),
+      Option.when(amounts.nonEmpty)("Token amounts are raw units"),
+      Option.when(amounts.exists(_.exists(_ > 0)))(
+        "An amount that is scaled rests on the decimals its contract claims"
+      ),
+      Option.when(amounts.exists(_.isEmpty))("Some tokens' decimals were not read: their amounts are not scaled"),
+      Option.when(claims.exists(_.symbol.isDefined))(
+        s"A token's symbol is what its contract calls itself, and any contract may take any name: ${OtherParties.Data}"
+      ),
+      Option.when(a.count > a.shown.size)(
+        s"${a.count - a.shown.size} more token events are left out: eth_getTransactionReceipt has every log"
+      ),
+      Option.when(a.undecoded > 0)("An undecoded log has a token event's topic, but not the form of its standard")
+    ).flatten
 
   private def line(l: TokenLog, facts: Map[Address, TokenFacts]): Vector[String] =
-    val token = s"token ${l.token}${facts.get(l.token).flatMap(_.symbol).fold("")(s => s" \"$s\"")}"
-    def scaled(n: BigInt): String =
-      facts.get(l.token).flatMap(_.decimals).filter(_ > 0).fold(n.toString) { d =>
-        s"$n (${McpNodeReads.plain(new java.math.BigDecimal(n.bigInteger, d))})"
-      }
+    val claimed = facts.get(l.token)
+    val token = s"token ${l.token}${claimed.flatMap(_.symbol).fold("")(s => s" (claims to be \"$s\")")}"
+    def scaled(n: BigInt): String = n.toString + claimed.flatMap(_.scaled(n)).fold("")(s => s" ($s)")
     def path(from: Address, to: Address): String = s"$token, from $from to $to${mark(from, to)}"
     val (what, entries) = l.event match
       case Erc20Transfer(from, to, amount) => (s"ERC-20 transfer of ${scaled(amount)}, ${path(from, to)}", Vector())
@@ -225,17 +234,15 @@ object TokenActivity:
 
   def json(a: TokenActivity, facts: Map[Address, TokenFacts]): JObject =
     val claimed = facts.toList.map { (token, f) =>
-      ("token" -> token.toString) ~ ("symbol" -> f.symbol) ~ ("decimals" -> f.decimals)
+      ("token" -> token.toString) ~ ("claimedSymbol" -> f.symbol) ~ ("claimedDecimals" -> f.decimals)
     }
-    ("note" -> Claim) ~
-      ("eventCount" -> a.count) ~
-      ("eventsLeftOut" -> (a.count - a.shown.size)) ~
-      ("undecodedLogs" -> a.undecoded) ~
-      ("otherLogs" -> a.other) ~
-      ("events" -> a.shown.map(l => event(l))) ~
+    ("eventCount" -> a.count) ~
+      ("undecodedLogs" -> Some(a.undecoded).filter(_ > 0)) ~
+      ("events" -> a.shown.map(l => event(l, facts.get(l.token)))) ~
       ("claimedByTokens" -> Some(claimed).filter(_.nonEmpty))
 
-  private def event(l: TokenLog): JObject =
+  private def event(l: TokenLog, claimed: Option[TokenFacts]): JObject =
+    def scaled(n: BigInt): JObject = ("amount" -> n.toString) ~ ("scaled" -> claimed.flatMap(_.scaled(n)))
     def of(standard: Option[String], name: String): JObject =
       ("logIndex" -> Exact.number(l.index)) ~ ("event" -> name) ~ ("standard" -> standard) ~
         ("token" -> l.token.toString)
@@ -243,11 +250,11 @@ object TokenActivity:
       ("from" -> from.toString) ~ ("to" -> to.toString) ~
         ("mint" -> Some(true).filter(_ => isZero(from))) ~ ("burn" -> Some(true).filter(_ => isZero(to)))
     l.event match
-      case Erc20Transfer(from, to, n)   => of(Some("ERC-20"), "Transfer") ~ path(from, to) ~ ("amount" -> n.toString)
+      case Erc20Transfer(from, to, n)   => of(Some("ERC-20"), "Transfer") ~ path(from, to) ~ scaled(n)
       case Erc721Transfer(from, to, id) => of(Some("ERC-721"), "Transfer") ~ path(from, to) ~ ("id" -> id.toString)
       case Erc20Approval(owner, spender, n) =>
         of(Some("ERC-20"), "Approval") ~ ("owner" -> owner.toString) ~ ("spender" -> spender.toString) ~
-          ("amount" -> n.toString) ~ ("unlimited" -> (n >= Unlimited))
+          (if n >= Unlimited then ("amount" -> n.toString) ~ ("unlimited" -> true) else scaled(n))
       case Erc721Approval(owner, approved, id) =>
         of(Some("ERC-721"), "Approval") ~ ("owner" -> owner.toString) ~ ("approved" -> approved.toString) ~
           ("id" -> id.toString)
@@ -258,10 +265,14 @@ object TokenActivity:
         of(Some("ERC-1155"), if batch then "TransferBatch" else "TransferSingle") ~ path(from, to) ~
           ("operator" -> by.toString) ~
           ("items" -> items.map((id, n) => ("id" -> id.toString) ~ ("amount" -> n.toString))) ~
-          ("itemsLeftOut" -> (count - items.size))
+          ("itemsLeftOut" -> Some(count - items.size).filter(_ > 0))
 
 /** What a token contract says of itself: any contract may call itself anything. */
-final case class TokenFacts(symbol: Option[String], decimals: Option[Int])
+final case class TokenFacts(symbol: Option[String], decimals: Option[Int]):
+
+  /** `amount` in whole tokens, where the decimals are known and not none. */
+  def scaled(amount: BigInt): Option[String] =
+    decimals.filter(_ > 0).map(d => McpNodeReads.plain(new java.math.BigDecimal(amount.bigInteger, d)))
 
 /** Reads tokens' symbols and decimals by running the contracts' own code, which may be written to waste the node's
   * time: a few tokens, little gas a call, one reader at a time, a short deadline for all of it, and what is not read by

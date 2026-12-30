@@ -109,17 +109,18 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
     (lines(7) should not).include("UNLIMITED")
     val events = (TokenActivity.json(a, Map.empty) \ "events").children
     events.map(_ \ "unlimited") shouldBe
-      List(JNothing, JNothing, JBool(true), JBool(true), JBool(false), JNothing, JNothing, JNothing)
+      List(JNothing, JNothing, JBool(true), JBool(true), JNothing, JNothing, JNothing, JNothing)
     events.head \ "mint" shouldBe JBool(true)
     events(5) \ "approved" shouldBe JBool(true)
-    TokenActivity.text(a, Map.empty) should include("their claim, not proof that a balance moved")
+    TokenActivity.text(a, Map.empty) should include("UNLIMITED")
+    TokenActivity.notes(a, Map.empty).head should include("their claim, not proof that a balance moved")
   }
 
   it should "keep an answer to its lines, and say how many are left out" taggedAs (UnitTest, RPCTest) in {
     val many = TokenActivity.of(Seq.fill(70)(log(words(5), Transfer, word(ann), word(bob))), 0)
     many.shown.size shouldBe TokenActivity.MaxLines
-    TokenActivity.text(many, Map.empty) should include("... 20 more events left out")
-    TokenActivity.json(many, Map.empty) \ "eventsLeftOut" shouldBe JInt(20)
+    TokenActivity.notes(many, Map.empty).mkString("\n") should include("20 more token events are left out")
+    TokenActivity.json(many, Map.empty) \ "eventCount" shouldBe JInt(70)
 
     val ids = (1 to 30).map(BigInt(_))
     val large = log(batch(ids, ids), Batch, word(token), word(ann), word(bob))
@@ -129,7 +130,7 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
     // 11 lines each: the fifth has room for 5 entries, the sixth for none of it
     val shown = text.linesIterator.map(_.trim).count(l => l.startsWith("log ") || l.startsWith("id "))
     shown shouldBe TokenActivity.MaxLines
-    text should include("... 1 more events left out")
+    TokenActivity.notes(batches, Map.empty).mkString("\n") should include("1 more token events are left out")
   }
 
   // ---- symbols and decimals ------------------------------------------------------------------------------------------
@@ -211,11 +212,36 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
     val a = TokenActivity.of(Seq(log(words(1500000), Transfer, word(ann), word(bob))), 0)
     val facts = Map(token -> TokenFacts(Some("USDC"), Some(6)))
     val text = TokenActivity.text(a, facts)
-    text should include("ERC-20 transfer of 1500000 (1.5), token " + token + " \"USDC\"")
-    text should include("rest on the contract's own claim")
-    TokenActivity.text(a, Map.empty) should include("the tokens' decimals were not read")
+    text should include(s"ERC-20 transfer of 1500000 (1.5), token $token (claims to be \"USDC\")")
+    TokenActivity.notes(a, facts).mkString("\n") should include("rests on the decimals its contract claims")
+    TokenActivity.notes(a, Map.empty).mkString("\n") should include("decimals were not read")
     val json = TokenActivity.json(a, facts)
     (json \ "events").children.head \ "amount" shouldBe JString("1500000")
-    (json \ "claimedByTokens").children.head \ "symbol" shouldBe JString("USDC")
+    (json \ "events").children.head \ "scaled" shouldBe JString("1.5")
+    (json \ "claimedByTokens").children.head \ "claimedSymbol" shouldBe JString("USDC")
     a.asked shouldBe Vector(token -> true)
+  }
+
+  "A symbol" should "be marked as a claim on every line, whatever the token's standard" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val ids = Seq(BigInt(1), BigInt(2))
+    val a = TokenActivity.of(
+      Seq(
+        log(words(5), Transfer, word(ann), word(bob)),
+        log(ByteString.empty, Transfer, word(ann), word(bob), word(9)),
+        log(ByteString.empty, Approval, word(ann), word(bob), word(9)),
+        log(words(1), ForAll, word(ann), word(bob)),
+        log(words(7, 8), Single, word(token), word(ann), word(bob)),
+        log(batch(ids, ids), Batch, word(token), word(ann), word(bob))
+      ),
+      0
+    )
+    val facts = Map(token -> TokenFacts(Some("USDC"), None)) // and no decimals
+    val lines = TokenActivity.text(a, facts).linesIterator.filter(_.trim.startsWith("log ")).toList
+    lines.size shouldBe 6
+    lines.foreach(_ should include("(claims to be \"USDC\")"))
+    TokenActivity.notes(a, facts).exists(_.contains("any contract may take any name")) shouldBe true
+    (TokenActivity.json(a, facts) \ "claimedByTokens").children.map(_ \ "claimedSymbol") shouldBe List(JString("USDC"))
   }

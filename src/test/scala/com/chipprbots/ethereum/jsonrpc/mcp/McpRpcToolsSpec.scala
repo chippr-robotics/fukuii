@@ -193,7 +193,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       run(rpc)("get_transaction", str("hash" -> hash)) should startWith("Transaction Pending")
       run(rpc)("get_transaction", str("hash" -> ("0x" + "00" * 32))) should startWith("Transaction not found")
       rpc.waiting = IO.raiseError(new McpToolError(McpErrorCode.Busy, "busy"))
-      run(rpc)("get_transaction", str("hash" -> hash)) should include("its pool could not be read (busy)")
+      run(rpc)("get_transaction", str("hash" -> hash)) should include("this node's pool could not be read (busy)")
     }
   }
 
@@ -333,7 +333,8 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       val answer =
         run(rpc)("get_logs", str("event" -> event), str("from_block" -> "10001"), "limit" -> JInt(3))
       answer should startWith("3 log(s) of Transfer(address,address,uint256) in blocks 19800 to 20000, newest first")
-      answer.indexOf("Block 20000") should be < answer.indexOf("Block 19900")
+      answer.indexOf("Block 20000 (0x") should be < answer.indexOf("Block 19900 (0x")
+      answer should include(s"Block 20000 (${McpNodeReads.hex(word("2"))}), log 0")
       answer should include("value = 7")
       answer should include("call again with to_block 19800 and before_log 0")
       rpc.asked.size shouldBe 2
@@ -359,7 +360,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       rpc.logsIn = (_, to) => Right((0 until 200).map(log(to, _).copy(data = large)))
       val answer =
         run(rpc)("get_logs", str("address" -> token), str("from_block" -> "20000"), "limit" -> JInt(200))
-      answer.length should be < GetLogsTool.MaxAnswer + 1000
+      answer.length should be < McpAnswer.MaxChars
       answer should include("More logs match")
     }
 

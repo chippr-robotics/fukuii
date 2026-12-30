@@ -103,7 +103,7 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         .get
         .content
         .head
-        .text should startWith("Not a mining chain")
+        .text should include("Not a mining chain")
       onEth.toolsCall(McpToolsCallRequest("get_etc_emission", None)).unsafeRunSync().left.map(_.code) shouldBe
         Left(-32602)
       onEth

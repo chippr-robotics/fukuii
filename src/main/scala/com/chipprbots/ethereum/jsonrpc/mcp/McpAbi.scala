@@ -8,6 +8,8 @@ import scala.util.Try
 
 import org.bouncycastle.util.encoders.Hex
 import org.json4s.JsonAST.*
+import org.json4s.native.JsonMethods.compact
+import org.json4s.native.JsonMethods.render
 
 import com.chipprbots.ethereum.crypto.kec256
 
@@ -339,6 +341,35 @@ object McpAbi:
       param.name.map(n => "name" -> JString(n)).toList ++
         List("type" -> JString(param.kind.canonical), "value" -> value.json)
     )
+
+  /** The most characters the decoded values of one answer, or of one log, take in JSON: many small numbers grow far
+    * longer as decimal digits than they were.
+    */
+  val MaxShown: Int = 30000
+
+  /** What fits [[MaxShown]] of `values`: the first ones, and of a list its first elements; and whether that is all. */
+  def fitting(values: List[Decoded]): (List[Decoded], Boolean) =
+    var left = MaxShown
+    var whole = true
+    def fit(value: Value): Option[Value] =
+      val fits = value match
+        case Value.Many(vs, open, close) =>
+          left -= 3
+          Option.when(left >= 0)(Value.Many(vs.iterator.map(fit).takeWhile(_.isDefined).flatten.toList, open, close))
+        case one =>
+          left -= compact(render(one.json)).length + 1
+          Option.when(left >= 0)(one)
+      if fits.isEmpty then whole = false
+      fits
+    val shown = values.iterator
+      .map { d =>
+        left -= 40 // its name and type
+        fit(d.value).map(v => d.copy(value = v))
+      }
+      .takeWhile(_.isDefined)
+      .flatten
+      .toList
+    (shown, whole)
 
   /** The values of `params` in `data`, or why `data` does not hold them. */
   def decode(params: List[Param], data: ByteString): Either[String, List[Decoded]] =
