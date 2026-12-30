@@ -857,6 +857,32 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.nodesFound should be > 0L
   }
 
+  it should "offer a node for dialling only if it answered at the address in its record" in test {
+    new Fixture:
+      override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30303)
+      private val elsewhere = Peer(remotePublicKey, new InetSocketAddress("82.2.2.2", 30303))
+
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => IO.pure(Some(remoteENR)),
+        findNode = _ => _ => IO.pure(Some(Nil))
+      )
+
+      override val test =
+        for
+          record <- service.fetchEnr(elsewhere)
+          nodes <- service.getNodes
+          closest <- service.getClosestNodes(remotePublicKey)
+          // The lookup has asked it at the address in its record too.
+          _ <- service.fetchEnr(remotePeer)
+          later <- service.getNodes
+        yield
+          record shouldBe Some(remoteENR)
+          nodes.map(_.id) should not contain remotePublicKey
+          closest.map(_.id) should not contain remotePublicKey
+          later.map(_.id) should contain(remotePublicKey)
+  }
+
   it should "count why records are rejected" in test {
     new Fixture:
       override lazy val tags = List(new KeyValueTag.StringEquals("eth", "ours"))

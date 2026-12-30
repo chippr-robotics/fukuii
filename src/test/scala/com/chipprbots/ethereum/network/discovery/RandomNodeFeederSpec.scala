@@ -99,6 +99,19 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
     pauses(n => if n.id.head % 2 == 0 then Offered.Taken else Offered.Refused) shouldBe List.fill(7)(2)
   }
 
+  it should "go on at full speed when a node it had only heard of can be dialled" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val offers = new AtomicInteger(0)
+    val (pauses, _) = recordPauses(
+      rounds = 6,
+      lookup = IO.pure(Set(node(1))),
+      offer = _ => IO(if offers.incrementAndGet() <= 3 then Offered.Stranger else Offered.Taken)
+    )
+    pauses.map(_.toSeconds) shouldBe List(4, 8, 16, 2, 4, 8)
+  }
+
   it should "treat a failed lookup as finding nothing and back off instead of failing" taggedAs (
     UnitTest,
     NetworkTest

@@ -50,21 +50,25 @@ object RandomNodeFeeder extends Logger:
   /** Bound on the remembered node IDs; the oldest are forgotten first. */
   val MaxSeen: Int = 4096
 
+  /** When a node last had this outcome. */
+  private type Seen = Map[(ByteString, Offered), Long]
+
   /** Drop entries older than `ttl` and keep at most `maxSize` of the most recent. */
-  private[discovery] def pruneSeen(
-      seen: Map[ByteString, Long],
+  private[discovery] def pruneSeen[K](
+      seen: Map[K, Long],
       nowMillis: Long,
       ttl: FiniteDuration = SeenTtl,
       maxSize: Int = MaxSeen
-  ): Map[ByteString, Long] =
+  ): Map[K, Long] =
     val live = seen.filter { case (_, at) => nowMillis - at < ttl.toMillis }
     if live.size <= maxSize then live
     else live.toSeq.sortBy { case (_, at) => -at }.take(maxSize).toMap
 
   /** Run lookups forever, offering every node found. How the pause between them changes is up to [[LookupPause]]: a
-    * node that was taken and not seen recently brings it back to `minDelay`; a refused one counts for nothing. `offer`
-    * should back-pressure (a bounded queue's `offer`) so that no lookup starts while nobody consumes. A failed lookup
-    * counts as finding nothing new. `sleep` is injectable so tests can observe the pauses without waiting for them.
+    * node that was taken and not seen recently brings it back to `minDelay`, also if it was a stranger before, which it
+    * is until it answers; a refused one counts for nothing. `offer` should back-pressure (a bounded queue's `offer`) so
+    * that no lookup starts while nobody consumes. A failed lookup counts as finding nothing new. `sleep` is injectable
+    * so tests can observe the pauses without waiting for them.
     */
   def run[A](
       lookup: IO[Iterable[A]],
@@ -76,7 +80,7 @@ object RandomNodeFeeder extends Logger:
   ): IO[Unit] =
     // One round: look up, offer, and work out the next pause and the updated seen-set. The recursion below sits in
     // tail position of a flatMap so the endless loop does not accumulate continuations.
-    def round(delay: FiniteDuration, seen: Map[ByteString, Long]): IO[(FiniteDuration, Map[ByteString, Long])] =
+    def round(delay: FiniteDuration, seen: Seen): IO[(FiniteDuration, Seen)] =
       for
         nodes <- lookup.handleErrorWith { ex =>
           IO(log.warn(s"Random-node lookup failed: ${ex.getMessage}")).as(List.empty[A])
@@ -85,7 +89,7 @@ object RandomNodeFeeder extends Logger:
         live = pruneSeen(seen, now)
         offered <- nodes.toList.traverse(n => offer(n).map((idOf(n), _)))
         counted = offered.filter(_._2 != Offered.Refused)
-        unseen = counted.filterNot { case (id, _) => live.contains(id) }
+        unseen = counted.filterNot(live.contains)
         brought =
           if unseen.exists(_._2 == Offered.Taken) then LookupPause.Yield.Candidate
           else if unseen.nonEmpty then LookupPause.Yield.Strangers
@@ -96,9 +100,9 @@ object RandomNodeFeeder extends Logger:
             s"Random-node lookup found ${nodes.size} nodes (${unseen.size} not seen recently); next lookup in $next"
           )
         )
-      yield (next, pruneSeen(live ++ counted.map(_._1 -> now), now))
+      yield (next, pruneSeen(live ++ counted.map(_ -> now), now))
 
-    def loop(delay: FiniteDuration, seen: Map[ByteString, Long]): IO[Unit] =
+    def loop(delay: FiniteDuration, seen: Seen): IO[Unit] =
       round(delay, seen).flatMap { case (next, nextSeen) => sleep(next) >> loop(next, nextSeen) }
 
     loop(minDelay, Map.empty)

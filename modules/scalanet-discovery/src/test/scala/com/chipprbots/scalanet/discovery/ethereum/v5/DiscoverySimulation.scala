@@ -37,8 +37,9 @@ import FakeDiscoveryNetwork.Reaction
   * 200 ms. The service is the real one; it looks up nodes as the dialler makes it do while it wants peers: a second
   * apart, and with longer pauses while a lookup brings nobody new to dial ([[LookupPause]]).
   *
-  * There can be a crowd too: nodes that say they are of our chain, all in a few networks, contact us, and name only
-  * each other.
+  * There can be a crowd too: many nodes of our chain in a few networks, half of them IPv4 /24s, each in another /16,
+  * and half IPv6 /32s. They contact us. Half of them know only each other, the others only nodes that do not answer, at
+  * the addresses of the other nodes of our chain and beside them.
   */
 object DiscoverySimulation:
 
@@ -64,13 +65,16 @@ object DiscoverySimulation:
     *   those of them that run fukuii; the bootstrap node is the first of them
     * @param crowdNetworks
     *   the networks of the crowd, with [[CrowdPerNetwork]] nodes each
+    * @param crowdFirst
+    *   whether everybody else is silent for the first [[HeadStart]], and the nodes that run fukuii met the crowd first
     */
   final case class Shape(
       nodes: Int,
       others: Int,
       withFukuii: Int,
       bootstrapIsOurs: Boolean,
-      crowdNetworks: Int = 0
+      crowdNetworks: Int = 0,
+      crowdFirst: Boolean = false
   )
 
   val ChainOf20: Shape = Shape(nodes = 900, others = 19, withFukuii = 1, bootstrapIsOurs = false)
@@ -79,6 +83,7 @@ object DiscoverySimulation:
   val ChainOf4: Shape = Shape(nodes = 900, others = 3, withFukuii = 3, bootstrapIsOurs = true)
 
   private val CrowdPerNetwork = 100
+  private val HeadStart = 10.minutes
 
   final private class Setting(shape: Shape, tables: Tables, seed: Int):
     val random = new Random(seed)
@@ -98,7 +103,8 @@ object DiscoverySimulation:
 
     private val crowds = (1 to shape.crowdNetworks).toVector.map { k =>
       (1 to CrowdPerNetwork).toVector.map { n =>
-        contact(idOf(BigInt(256, random)), s"90.1.$k.$n", chain = Some(OurChain))
+        val host = if k % 2 == 0 then f"2a01:$k%02x00:$n%x::1" else s"${90 + k}.${7 * k}.3.$n"
+        contact(idOf(BigInt(256, random)), host, chain = Some(OurChain))
       }
     }
     val crowd: Vector[Contact] = crowds.flatten
@@ -106,6 +112,14 @@ object DiscoverySimulation:
 
     /** What discv4 may come across: each node with the same chance. */
     val everybody: Vector[Contact] = alive ++ crowd
+
+    /** Where the other nodes of our chain are, but not those nodes. */
+    private val absent: Vector[Contact] = ours.flatMap { node =>
+      val host = node.address.ip.getHostAddress
+      val beside = host.take(host.lastIndexOf('.'))
+      Vector(host, host, s"$beside.200", s"$beside.201")
+        .map(contact(idOf(BigInt(256, random)), _, chain = Some(OurChain)))
+    }
 
     private val byRecord = everybody.map(c => c.record.get -> c).toMap
 
@@ -115,8 +129,9 @@ object DiscoverySimulation:
       if n < shape.withFukuii && tables != Tables.WithoutReserve then joinFukuii(node, others)
       else network.join(node, knownToGeth(node, others))
     }
-    crowd.foreach { node =>
-      lazy val byDistance = crowd.filter(_ != node).groupBy(c => NodeId.logDistance(node.id, c.id))
+    crowd.zipWithIndex.foreach { case (node, n) =>
+      lazy val byDistance =
+        (if n % 2 == 0 then crowd.filter(_ != node) else absent).groupBy(c => NodeId.logDistance(node.id, c.id))
       network.joinWith(node)(_.toVector.flatMap(byDistance.getOrElse(_, Vector.empty)))
     }
     contacts.filterNot(alive.contains).foreach(network.join(_).reaction = Reaction.Silent)
@@ -137,19 +152,44 @@ object DiscoverySimulation:
       val checks = if tables == Tables.New then 1 else NodeTable.LongAnswering + 2
       val full =
         others.foldLeft(NodeTable.empty(node.id))((t, c) => answers(t.add(c, source, 0L, random)._1, c, checks))
-      val table = others.filter(chainOf(_).contains(OurChain)).foldLeft(full) { (t, c) =>
+      val chain = others.filter(chainOf(_).contains(OurChain))
+      val inOrder = if shape.crowdFirst then chain.sortBy(c => !crowdIds(c.id)) else chain
+      val table = inOrder.foldLeft(full) { (t, c) =>
         answers(t.addOurs(c, source, 0L, random, proven = tables == Tables.Old)._1, c, 1)
       }
       val asker = InetAddress.getByName("81.1.1.1")
-      network.joinWith(node)(table.recordsFor(_, 16, asker, random).toVector.map(byRecord))
+      // The nodes of our chain that it knows beside its table, one of a network. After half an hour they are proven.
+      val met = chain.distinctBy(c => SourceNetwork.slash24(c.address.ip))
+      var current = table
+      var turnedAt = Duration.Zero: FiniteDuration
+      network.joinWith(node) { distances =>
+        val time = network.calls.last.at
+        while time - turnedAt >= NodeTable.TurnInterval do
+          turnedAt += NodeTable.TurnInterval
+          if turnedAt >= DiscoveryService.ProvenAfter then
+            random.shuffle(met.filterNot(c => current.contains(c.id))).foreach { c =>
+              val now = turnedAt.toNanos
+              current = answers(current.addOurs(c, source, now, random, proven = true)._1, c, 1)
+            }
+        current.recordsFor(distances, 16, asker, random).toVector.map(byRecord)
+      }
 
     private val environment = Environment(ofOurChain = nodes => IO.pure(nodes.filter(chainOf(_).contains(OurChain))))
+
+    /** Keep all but the crowd silent for the first [[HeadStart]]. */
+    val headStart: IO[Unit] =
+      def all(reaction: Reaction) = IO(alive.foreach(c => network.peers(c.id).reaction = reaction))
+      (all(Reaction.Silent) >> IO.sleep(HeadStart) >> all(Reaction.Answers)).whenA(shape.crowdFirst)
 
     def run[A](program: DiscoveryService => IO[A]): A =
       val start = StartingPoints(Vector(bootstrap.copy(record = None)))
       val service = DiscoveryService(LocalId, network, start, environment, random = new Random(seed))
       val controlSeed = Base64.getEncoder.encodeToString(seed.toString.getBytes)
       TestControl.executeEmbed(service.use(program), seed = Some(controlSeed)).unsafeRunSync()
+
+  /** Whether the node would dial this one. */
+  private def isCandidate(found: DiscoveryService.Found): Boolean =
+    found.hasAnswered && chainOf(found.contact).contains(OurChain)
 
   private def pauseAfter(pause: FiniteDuration, foundOurs: Boolean, foundAny: Boolean): FiniteDuration =
     LookupPause.next(
@@ -168,17 +208,17 @@ object DiscoverySimulation:
     val all = setting.ours.map(_.id).toSet - setting.bootstrap.id
     def loop(
         service: DiscoveryService,
-        seen: Set[NodeId],
+        seen: Set[(NodeId, Boolean)],
         pause: FiniteDuration,
         enough: Option[FiniteDuration]
     ): IO[Outcome] =
       for
         nodes <- service.lookup
         now <- IO.monotonic
-        fresh = nodes.filterNot(c => seen(c.id))
-        nowSeen = seen ++ fresh.map(_.id)
-        found = nowSeen.intersect(all)
-        nextPause = pauseAfter(pause, fresh.exists(chainOf(_).contains(OurChain)), fresh.nonEmpty)
+        fresh = nodes.map(f => (f.contact.id, isCandidate(f))).filterNot(seen)
+        nowSeen = seen ++ fresh
+        found = nowSeen.collect { case (id, true) if all(id) => id }
+        nextPause = pauseAfter(pause, fresh.exists(_._2), fresh.nonEmpty)
         reached = enough.orElse(Option.when(found.size >= wanted)(now))
         outcome <- reached match
           case Some(time) if found == all => IO.pure(Outcome(time, now))
@@ -206,7 +246,8 @@ object DiscoverySimulation:
   def withCrowd(shape: Shape, discv4: Boolean, seed: Int): Share =
     val setting = new Setting(shape, Tables.New, seed)
     import setting.{crowd, crowdIds, network, random}
-    val time = 30.minutes
+    val start = if shape.crowdFirst then HeadStart else Duration.Zero
+    val time = start + 30.minutes
     val dialled = mutable.LinkedHashSet.empty[NodeId]
     var tally = AddressLimits.Dialling.empty
     val seeds = mutable.ArrayBuffer.empty[(FiniteDuration, NodeId)]
@@ -237,8 +278,8 @@ object DiscoverySimulation:
             .take(Lookup.Parallelism)
             .map(c => (c.at, c.to))
         )
-        isNew <- dial(service, nodes)
-        fresh <- IO(nodes.filterNot(chainOf(_).contains(OurChain)).count(c => strangers.add(c.id)))
+        isNew <- dial(service, nodes.filter(isCandidate).map(_.contact))
+        fresh <- IO(nodes.filterNot(isCandidate).count(f => strangers.add(f.contact.id)))
         next = pauseAfter(pause, isNew, fresh > 0)
         _ <- IO.sleep(next) >> lookups(service, next)
       yield ()
@@ -251,7 +292,8 @@ object DiscoverySimulation:
 
     /** discv4 finds 16 nodes at random each time, and offers all it knows. */
     def lookupsV4(service: DiscoveryService, known: Vector[Contact], pause: FiniteDuration): IO[Unit] =
-      val found = Vector.fill(16)(setting.everybody(random.nextInt(setting.everybody.size)))
+      val met = Vector.fill(16)(setting.everybody(random.nextInt(setting.everybody.size)))
+      val found = met.filter(c => network.peers(c.id).reaction == Reaction.Answers)
       val all = (known ++ found.filter(chainOf(_).contains(OurChain))).distinctBy(_.id)
       for
         _ <- service.offer(all, NodeTable.Source.Configured)
@@ -262,6 +304,7 @@ object DiscoverySimulation:
 
     setting.run { service =>
       (
+        setting.headStart,
         lookups(service, 1.second),
         arrivals(service),
         lookupsV4(service, Vector.empty, 2.seconds).whenA(discv4)
@@ -269,7 +312,7 @@ object DiscoverySimulation:
         .timeoutTo(time, IO.unit)
     }
     def share(ids: Iterable[NodeId]) = if ids.isEmpty then 0.0 else ids.count(crowdIds).toDouble / ids.size
-    val late = seeds.filter(_._1 > 10.minutes)
+    val late = seeds.filter(_._1 > start + 10.minutes)
     Share(
       share(seeds.map(_._2)),
       share(late.map(_._2)),
@@ -289,14 +332,14 @@ object DiscoverySimulation:
       s"median ${median(outcomes.map(time)).toSeconds} s, at most ${outcomes.map(time).max.toSeconds} s"
     println(s"$name, $tables: $wanted found: ${show(_.time)}; all found: ${show(_.timeForAll)}")
 
-  private def compareCrowds(others: Int): Unit =
-    for networks <- List(0, 4, 8, 16); discv4 <- List(true, false) do
-      val shape = ChainOf20.copy(others = others, crowdNetworks = networks)
+  private def compareCrowds(others: Int, crowdFirst: Boolean = false): Unit =
+    for networks <- List(0, 4, 8, 16) if networks > 0 || !crowdFirst; discv4 <- List(true, false) do
+      val shape = ChainOf20.copy(others = others, crowdNetworks = networks, crowdFirst = crowdFirst)
       val shares = (1 to 5).map(withCrowd(shape, discv4, _))
       def show(share: Share => Double) =
         f"${100 * median(shares.map(share))}%.0f %% (at most ${100 * shares.map(share).max}%.0f %%)"
       println(
-        s"$others other nodes, crowd of $networks networks, discv4 ${if discv4 then "on" else "off"}: " +
+        s"$others other nodes, crowd of $networks networks${if crowdFirst then " that came first" else ""}, discv4 ${if discv4 then "on" else "off"}: " +
           s"seeds ${show(_.ofSeeds)}, after 10 minutes ${show(_.ofLateSeeds)}, dialled ${show(_.ofDialled)}, other nodes found ${show(_.othersFound)}"
       )
 
@@ -304,4 +347,9 @@ object DiscoverySimulation:
     if args.isEmpty || args.contains("times") then
       Tables.values.foreach(compareTimes("chain of 20", ChainOf20, 10, _))
       Tables.values.foreach(compareTimes("chain of 4", ChainOf4, 2, _))
-    if args.isEmpty || args.contains("crowds") then List(19, 200).foreach(compareCrowds)
+    if args.isEmpty || args.contains("crowds") then List(19, 200).foreach(compareCrowds(_))
+    if args.isEmpty || args.contains("first") then
+      List(19, 200).foreach(compareCrowds(_, crowdFirst = true))
+      for networks <- List(0, 4, 8, 16); tables <- List(Tables.New, Tables.Old) do
+        val shape = ChainOf4.copy(crowdNetworks = networks, crowdFirst = networks > 0)
+        compareTimes(s"chain of 4 with a crowd of $networks networks", shape, 2, tables)

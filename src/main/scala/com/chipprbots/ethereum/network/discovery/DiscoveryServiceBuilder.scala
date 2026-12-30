@@ -47,7 +47,7 @@ trait DiscoveryServiceBuilder extends Logger:
       isBlocked: InetAddress => Boolean = _ => false,
       forkIdTag: Option[ForkIdTag] = None,
       status: DiscoveryStatus = DiscoveryStatus()
-  )(implicit scheduler: IORuntime): Resource[IO, NodeSource] =
+  )(using scheduler: IORuntime): Resource[IO, NodeSource] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
     val keyPair = nodeStatusHolder.get.key
@@ -241,12 +241,7 @@ trait DiscoveryServiceBuilder extends Logger:
       _ <- Resource.eval {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.Listening(udpConfig.bindAddress))
       }
-    yield NodeSource(
-      v4Service,
-      v5Service,
-      configured = discoveryConfig.bootstrapNodes.map(_.id) ++
-        discoveryConfig.discoveryStartNodes.map(b => NodeSource.toNode(b.node).id)
-    )
+    yield NodeSource(v4Service, v5Service)
 
     resource
       .onFinalize {
@@ -326,7 +321,7 @@ trait DiscoveryServiceBuilder extends Logger:
   /** How the discv5 responder sends packets that are not the direct reply to one. It does not wait for them: it runs on
     * the network thread. The delay is for its PING after a handshake, so that this does not race the synchronous PONG.
     */
-  private def outboundSender(send: (InetSocketAddress, ByteVector) => IO[Unit])(implicit
+  private def outboundSender(send: (InetSocketAddress, ByteVector) => IO[Unit])(using
       runtime: IORuntime
   ): v5.Discv5SyncResponder.OutboundSender =
     (address, bytes, delayMillis) =>

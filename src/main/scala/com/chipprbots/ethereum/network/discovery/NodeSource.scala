@@ -9,7 +9,6 @@ import scala.collection.immutable.VectorMap
 import scala.concurrent.duration.FiniteDuration
 
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
-import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v4
@@ -22,38 +21,19 @@ import com.chipprbots.ethereum.utils.Logger
 
 /** The nodes that discovery finds, whichever of the two protocols finds them. Everything here is one node per node id:
   * if both know a node, the record with the higher sequence number counts.
-  *
-  * @param configured
-  *   the ids of the nodes in our own settings
   */
 final class NodeSource private (
     v4Service: Option[v4.DiscoveryService],
-    v5Service: Option[NodeSource.Discv5],
-    configured: Set[ByteString]
+    v5Service: Option[NodeSource.Discv5]
 ) extends Logger:
   import NodeSource.*
 
-  /** Whether this node is in our own settings. There are no limits for those. */
-  def isConfigured(id: ByteString): Boolean = configured(id)
-
-  /** The known nodes that may be dialled, at most two of one address and four of one network
-    * ([[AddressLimits.Dialling]]).
-    *
-    * @param isExempt
-    *   nodes without these limits, by id
-    */
-  def nodes(isExempt: ByteString => Boolean = isConfigured): IO[Set[Node]] =
+  /** The known nodes that may be dialled. */
+  def nodes: IO[Set[Node]] =
     for
       fromV4 <- v4Service.toVector.flatTraverse(service => service.getNodes.flatMap(withRecords(service, _)))
-      fromV5 <- v5Service.toVector.flatTraverse(source => source.service.nodes.flatMap(source.judge(_)))
-    yield withinLimits(merged((fromV4 ++ fromV5).filter(_.mayBeDialled)), isExempt)
-
-  private def withinLimits(nodes: Vector[Node], isExempt: ByteString => Boolean): Set[Node] =
-    val (own, others) = nodes.partition(node => isExempt(node.id))
-    val (_, chosen) = others.foldLeft((AddressLimits.Dialling.empty, own.toSet)) { case ((tally, all), node) =>
-      if tally.hasRoom(node.addr) then (tally.add(node.addr), all + node) else (tally, all)
-    }
-    chosen
+      fromV5 <- v5Service.toVector.flatTraverse(source => source.service.nodes.flatMap(source.judge))
+    yield merged((fromV4 ++ fromV5).filter(_.mayBeDialled)).toSet
 
   /** One for each protocol that runs. */
   def feeds: List[Feed] =
@@ -92,7 +72,7 @@ final class NodeSource private (
     offered.handleErrorWith(ex => IO(log.warn("Cannot offer the nodes of discv4 to discv5", ex)))
 
   private def lookupV5(source: Discv5): IO[Vector[Found]] =
-    source.service.lookup.flatMap(source.judge(_, count = true))
+    source.service.lookup.flatMap(source.judgeFound)
 
   private def withRecords(service: v4.DiscoveryService, nodes: Set[ENode]): IO[Vector[Found]] =
     nodes.toVector.traverse { node =>
@@ -106,9 +86,8 @@ object NodeSource:
 
   def apply(
       v4Service: Option[v4.DiscoveryService],
-      v5Service: Option[Discv5],
-      configured: Set[ByteString] = Set.empty
-  ): NodeSource = new NodeSource(v4Service, v5Service, configured)
+      v5Service: Option[Discv5]
+  ): NodeSource = new NodeSource(v4Service, v5Service)
 
   def discv4(service: v4.DiscoveryService): NodeSource = apply(Some(service), None)
 
@@ -125,14 +104,24 @@ object NodeSource:
       stats: DiscoveryStats,
       val lookupInterval: FiniteDuration
   ):
-    private[NodeSource] def judge(contacts: Vector[v5.Contact], count: Boolean = false): IO[Vector[Found]] =
-      filter.fold(IO.pure(contacts.map(found(_, mayBeDialled = false)))) { dialFilter =>
+    /** Nodes that have answered. */
+    private[NodeSource] def judge(contacts: Vector[v5.Contact]): IO[Vector[Found]] =
+      check(contacts).map(_.map { case (contact, isRight) => found(contact, isRight) })
+
+    /** What a lookup returned: counts the nodes it turns down. One that has not answered is not dialled. */
+    private[NodeSource] def judgeFound(nodes: Vector[v5.DiscoveryService.Found]): IO[Vector[Found]] =
+      val answered = nodes.filter(_.hasAnswered).map(_.contact.id).toSet
+      check(nodes.map(_.contact), count = true).map(_.map { case (contact, isRight) =>
+        found(contact, isRight && answered(contact.id))
+      })
+
+    /** Each with whether it is of our chain and has a TCP port. */
+    private def check(contacts: Vector[v5.Contact], count: Boolean = false): IO[Vector[(v5.Contact, Boolean)]] =
+      filter.fold(IO.pure(contacts.map((_, false)))) { dialFilter =>
         dialFilter
           .checkAll(Protocol.Discv5, contacts)
           .flatTap(all => IO(all.foreach(countRejection)).whenA(count))
-          .map {
-            _.map { case (contact, verdict) => found(contact, verdict.isRight) }
-          }
+          .map(_.map { case (contact, verdict) => (contact, verdict.isRight) }.toVector)
       }
 
     private def countRejection(verdict: DialFilter.Verdict): Unit = verdict._2.left.foreach(stats.recordRejection)

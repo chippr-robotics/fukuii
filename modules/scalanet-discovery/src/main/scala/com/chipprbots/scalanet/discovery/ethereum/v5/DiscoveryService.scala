@@ -23,12 +23,14 @@ trait DiscoveryService:
 
   /** Look up a random target. Returns the nodes this turned up, those it started from, and those that came to us in
     * other ways since the last time. So a node we know is returned again and again, or it could not be dialled again.
-    * Their records are checked, but nobody may be there. Waits for enrolment to finish; enrols again if no node is left
-    * to ask. Nodes that the limits of the [[NodeTable]] refuse are left out.
+    * Their records are checked. Waits for enrolment to finish; enrols again if no node is left to ask. Nodes that the
+    * limits of the [[NodeTable]] refuse are left out.
     */
-  def lookup: IO[Vector[Contact]]
+  def lookup: IO[Vector[DiscoveryService.Found]]
 
-  /** The nodes we know. */
+  /** The nodes we know that have answered us at the address given: those of our chain with any answer, the others with
+    * a PONG.
+    */
   def nodes: IO[Vector[Contact]]
 
   /** Nodes found elsewhere, which may or may not speak discv5. They are asked one after the other, at a fixed rate, and
@@ -46,6 +48,14 @@ trait DiscoveryService:
   def connected(node: NodeId): IO[Unit]
 
 object DiscoveryService extends LazyLogging:
+
+  /** A node that a lookup returned.
+    *
+    * @param hasAnswered
+    *   whether it has answered us at this address. Only then may it be dialled. We only heard of the others: they show
+    *   that the search gets on. Those of our chain are asked soon, and returned again if they answer.
+    */
+  final case class Found(contact: Contact, hasAnswered: Boolean)
 
   /** @param bootstrap
     *   the nodes to enrol with
@@ -72,6 +82,9 @@ object DiscoveryService extends LazyLogging:
   /** How often to enrol again and look ourselves up, as in go-ethereum. */
   val RefreshInterval: FiniteDuration = 30.minutes
 
+  /** How often to enrol again while no bootstrap node has answered. */
+  val EnrolRetryInterval: FiniteDuration = 1.minute
+
   /** How often to ask a node that was found elsewhere. */
   val OfferInterval: FiniteDuration = 500.millis
 
@@ -79,7 +92,7 @@ object DiscoveryService extends LazyLogging:
   val OfferMemory: FiniteDuration = 1.hour
 
   /** How we came to know a node of our own chain. Each origin has its own places among the nodes that lookups start
-    * from, and each lookup starts from nodes of all of them, so none decides alone where we search.
+    * from ([[State.takeSeeds]]).
     */
   enum Origin(val places: Int):
     /** A peer we connected to, or a bootstrap node. */
@@ -95,10 +108,10 @@ object DiscoveryService extends LazyLogging:
   val MaxOurs: Int = Origin.values.map(_.places).sum
 
   /** The most of them at one address and in one network, bootstrap nodes not counted. */
-  val OursLimits: AddressLimits = AddressLimits(perAddress = 1, perNetwork = 1)
+  val OursLimits: AddressLimits = AddressLimits(perAddress = 1, perNetwork = 1, perProvider = 1)
 
-  /** The most offers waiting from one address and one network, public lists exempt. */
-  val OfferLimits: AddressLimits = AddressLimits(perAddress = 2, perNetwork = 4)
+  /** How many of the nodes that a lookup starts from are peers we connected to, if there are any. */
+  val SeedsFromPeers: Int = Lookup.MaxSeeds / 2
 
   /** How long a node of our own chain must have answered to count as proven ([[NodeTable.addOurs]]). */
   val ProvenAfter: FiniteDuration = 30.minutes
@@ -211,25 +224,36 @@ object DiscoveryService extends LazyLogging:
     /** We connected to this node. */
     def withConnected(id: NodeId, now: Long): State =
       val remembered = copy(connected = (connected.filterNot(_ == id) :+ id).takeRight(MaxConnected))
-      val known =
-        ours.find(_.contact.id == id).map(_.contact).orElse(table.entries.find(_.contact.id == id).map(_.contact))
+      val known = answered.find(_.id == id)
       known.fold(remembered)(remembered.withOurs(_, Origin.Found, now))
 
     /** Whether the node is in the table or among ours. */
     def knows(id: NodeId): Boolean = table.contains(id) || ours.exists(_.contact.id == id)
 
-    /** The nodes to start a lookup with: the next one of each origin and one of our chain from the table, then more of
-      * the first until there are enough. They go to the end of the queue.
+    /** The nodes that have answered us at the address we have for them. For a node that is not of our chain only a PONG
+      * counts.
+      */
+    def answered: Vector[Contact] = (ours.map(_.contact) ++ table.live).distinctBy(_.id)
+
+    /** Whether this node has answered us at this address. */
+    def hasAnswered(contact: Contact): Boolean =
+      table.isLive(contact) || ours.exists(o => o.contact.id == contact.id && o.contact.hasSameEndpoint(contact))
+
+    /** The nodes to start a lookup with, all of our chain: [[SeedsFromPeers]] peers, if there are any; then the next
+      * one of each origin and one from the table, in any order; then more of the first until there are enough. They go
+      * to the end of the queue.
       */
     def takeSeeds(isUsable: Contact => Boolean, random: Random): (State, Vector[Contact]) =
       val usable = ours.filter(o => isUsable(o.contact))
+      val peers = usable.map(_.contact).filter(c => connected.contains(c.id)).take(SeedsFromPeers)
       val firsts = Origin.values.toVector.flatMap(origin => usable.find(_.origin == origin)).map(_.contact)
       // Each network with the same chance, however many nodes it has there, and whether or not they are among ours.
       val inTable = random
         .shuffle(table.ours.filter(isUsable))
         .distinctBy(c => SourceNetwork.slash24(c.address.ip))
       val fromTable = inTable.lift(random.nextInt(inTable.size.max(1)))
-      val seeds = (firsts ++ fromTable ++ usable.map(_.contact)).distinctBy(_.id).take(Lookup.MaxSeeds)
+      val seeds =
+        (peers ++ random.shuffle(firsts ++ fromTable) ++ usable.map(_.contact)).distinctBy(_.id).take(Lookup.MaxSeeds)
       val chosen = seeds.map(_.id).toSet
       val (used, waiting) = ours.partition(o => chosen(o.contact.id))
       (copy(ours = waiting ++ used), seeds)
@@ -245,16 +269,19 @@ object DiscoveryService extends LazyLogging:
     def report(contacts: Vector[Contact]): State =
       copy(unreported = (unreported ++ contacts).takeRight(MaxUnreported))
 
+    /** All of these offers have the same origin. */
     def withOffers(preferredOffers: Vector[Offer], otherOffers: Vector[Offer], now: Long): State =
       val waiting = (preferred ++ others).map(_.contact.id).toSet
       def fresh(offers: Vector[Offer]) = offers.distinctBy(_.contact.id).filter { o =>
         val id = o.contact.id
         !waiting(id) && !offered.get(id).exists(now - _ < OfferMemory.toNanos)
       }
-      // Those of a public list are what it says they are; the others are few of one network.
+      // Those of a public list are what it says they are; the others are few of one network, for each origin.
       def queued(before: Vector[Offer], more: Vector[Offer]): Vector[Offer] =
         def isCounted(offer: Offer) = offer.source != NodeTable.Source.Published
-        val counted = before.filter(isCounted).foldLeft(OfferLimits.empty)((t, o) => t.add(o.contact.address.ip))
+        val counted = before
+          .filter(o => isCounted(o) && more.headOption.exists(_.origin == o.origin))
+          .foldLeft(AddressLimits.Dialling.empty)((t, o) => t.add(o.contact.address.ip))
         more
           .foldLeft((counted, before)) { case ((tally, queue), offer) =>
             val ip = offer.contact.address.ip
@@ -295,17 +322,17 @@ object DiscoveryService extends LazyLogging:
 
     private val now: IO[Long] = IO.monotonic.map(_.toNanos)
 
-    override def lookup: IO[Vector[Contact]] =
+    override def lookup: IO[Vector[Found]] =
       for
         _ <- enrolled.get
         _ <- state.get.map(s => s.table.size == 0 && s.ours.isEmpty).ifM(enrol, IO.unit)
         target <- IO(NodeId(ByteVector.view(random.nextBytes(NodeId.Size))))
         found <- lookUp(target)
         others <- state.modify(s => (s.copy(unreported = Vector.empty), s.unreported))
-      yield newestOfEach(others ++ found).filterNot(isBlocked)
+      yield newestOfEach(others.map(Found(_, hasAnswered = true)) ++ found).filterNot(f => isBlocked(f.contact))
 
     override def nodes: IO[Vector[Contact]] =
-      state.get.map(s => (s.table.entries.map(_.contact) ++ s.ours.map(_.contact)).distinctBy(_.id))
+      state.get.map(_.answered)
 
     override def offer(nodes: Vector[Contact], source: NodeTable.Source): IO[Unit] =
       offer(nodes, source, Origin.Given)
@@ -340,11 +367,13 @@ object DiscoveryService extends LazyLogging:
           .map(Option(_))
           .handleErrorWith(ex => IO(logger.error("Cannot tell which nodes are of our chain", ex)).as(None))
 
-    /** Each node once, with its newest record. */
-    private def newestOfEach(contacts: Vector[Contact]): Vector[Contact] =
-      contacts
-        .foldLeft(VectorMap.empty[NodeId, Contact]) { (all, c) =>
-          if all.get(c.id).exists(known => !c.isNewerThan(known)) then all else all.updated(c.id, c)
+    /** Each node once, where it has answered if it has, and with its newest record. */
+    private def newestOfEach(found: Vector[Found]): Vector[Found] =
+      def isBetter(f: Found, known: Found) =
+        if f.hasAnswered == known.hasAnswered then f.contact.isNewerThan(known.contact) else f.hasAnswered
+      found
+        .foldLeft(VectorMap.empty[NodeId, Found]) { (all, f) =>
+          if all.get(f.contact.id).exists(!isBetter(f, _)) then all else all.updated(f.contact.id, f)
         }
         .values
         .toVector
@@ -367,7 +396,12 @@ object DiscoveryService extends LazyLogging:
         offer(start.known, NodeTable.Source.Configured)
           .whenA(s.bootstrapAnswered.nonEmpty)
           .handleErrorWith(ex => IO(logger.error("discv5 cannot use the nodes of the last run", ex)))
-      ) >> forever("refresh")(IO.sleep(RefreshInterval) >> enrol)
+      ) >> forever("refresh") {
+        state.get.flatMap { s =>
+          val isMissing = start.bootstrap.nonEmpty && s.bootstrapAnswered.isEmpty
+          IO.sleep(if isMissing then EnrolRetryInterval else RefreshInterval)
+        } >> enrol
+      }
 
     def keepChecking: IO[Unit] = forever("node check") {
       for
@@ -393,7 +427,7 @@ object DiscoveryService extends LazyLogging:
       yield ()
     }
 
-    /** Those that come before enrolment is done wait for it, or they could fill the table before we find any others. */
+    /** Those that come before enrolment is done wait for it. */
     def takeArrivals: IO[Unit] = enrolled.get >> forever("arrival") {
       arrivals.take.flatMap { case (node, observed) => arrive(node, observed).unlessA(isBlocked(node)) }
     }
@@ -401,13 +435,13 @@ object DiscoveryService extends LazyLogging:
     private def arrive(node: Contact, observed: InetSocketAddress): IO[Unit] =
       val source = NodeTable.Source.Inbound(observed)
       for
-        known <- state.get.map(_.knows(node.id))
+        known <- state.get.map(_.hasAnswered(node))
         added <- add(node, source)
-        // It is there, at that address: worth a request even if the table has no room for it.
+        // It answered our challenge at that address, so it is there, whether or not the table has room for it.
         isThere = added != Added.Refused(RejectReason.Address)
         ours <- if isThere then whichAreOurs(Vector(node)) else IO.pure(Vector.empty)
         _ <- ours.traverse_(addOurs(_, source, Origin.Found))
-        _ <- reportIfAccepted(node, added).unlessA(known)
+        _ <- reportIfAccepted(node, added).whenA(isThere && !known)
       yield ()
 
     private def logFailure(ex: Throwable): IO[Unit] = IO(logger.error("discv5 request failed", ex))
@@ -415,16 +449,19 @@ object DiscoveryService extends LazyLogging:
     // ---- Enrolment ----------------------------------------------------------
 
     private def enrol: IO[Unit] =
-      def askAll(nodes: Vector[Contact]): IO[Boolean] =
+      /** Those that answered. */
+      def askAll(nodes: Vector[Contact]): IO[Vector[Contact]] =
         nodes
           .filterNot(c => c.id == localNodeId || isBlocked(c))
-          .parTraverseN(EnrolParallelism)(c => ask(c, NodeTable.Source.Configured, Origin.Given))
-          .map(_.exists(identity))
+          .parTraverseN(EnrolParallelism)(c => ask(c, NodeTable.Source.Configured, Origin.Given).map(Option.when(_)(c)))
+          .map(_.flatten)
       for
-        answered <- askAll(start.bootstrap)
-        _ <- if answered then IO.unit else askAll(start.known)
-        found <- lookUp(localNodeId)
-        _ <- state.update(_.report(found))
+        bootstrap <- askAll(start.bootstrap)
+        answered <- if bootstrap.nonEmpty then IO.pure(bootstrap) else askAll(start.known)
+        shuffled <- IO(random.shuffle(answered))
+        // Also if the table has no room for them, as when it filled up before one of them answered.
+        found <- lookUp(localNodeId, first = shuffled)
+        _ <- state.update(_.report(found.filter(_.hasAnswered).map(_.contact)))
       yield ()
 
     /** Ask a node for its record, and use it if it answers. It stays at the address where it answered, whatever the
@@ -494,13 +531,20 @@ object DiscoveryService extends LazyLogging:
             case CallResult.NotSent  => updateTable(_.notChecked(contact, _, random))
             case CallResult.NoAnswer => report(answered = false) >> state.update(_.withOursAnswer(contact.id, false))
             case CallResult.Answered(pong) =>
-              report(answered = true) >> IO(onLive(contact))
-                .whenA(contact.isAtItsRecordsAddress) >> answeredPing(contact, pong)
+              for
+                known <- state.get.map(_.hasAnswered(contact))
+                _ <- report(answered = true)
+                _ <- IO(onLive(contact)).whenA(contact.isAtItsRecordsAddress)
+                _ <- answeredPing(contact, pong, isFirst = !known)
+              yield ()
           }
       (ping.handleErrorWith(ex => logFailure(ex) >> updateTable(_.notChecked(contact, _, random))) >> publishTable)
         .handleErrorWith(logFailure)
 
-    private def answeredPing(contact: Contact, pong: DiscoveryNetwork.PingResult): IO[Unit] =
+    /** @param isFirst
+      *   it had not answered at this address before
+      */
+    private def answeredPing(contact: Contact, pong: DiscoveryNetwork.PingResult, isFirst: Boolean): IO[Unit] =
       val isNewer = contact.record.forall(r => java.lang.Long.compareUnsigned(pong.enrSeq, r.content.seq) > 0)
       for
         fetched <- if isNewer then network.requestEnr(contact).map(_.toOption.flatten) else IO.none
@@ -508,6 +552,7 @@ object DiscoveryService extends LazyLogging:
         _ <- add(node, NodeTable.Source.Configured).whenA(node != contact)
         ours <- whichAreOurs(Vector(node))
         _ <- ours.traverse_(addOurs(_, NodeTable.Source.Configured, Origin.Found))
+        _ <- state.update(_.report(ours)).whenA(isFirst)
       yield ()
 
     private def updateTable(change: (NodeTable, Long) => NodeTable): IO[Unit] =
@@ -515,10 +560,15 @@ object DiscoveryService extends LazyLogging:
 
     // ---- Lookups ------------------------------------------------------------
 
-    /** The nodes this lookup started from, as in go-ethereum, and all it turned up. */
-    private def lookUp(target: NodeId): IO[Vector[Contact]] =
+    /** The nodes this lookup started from, as in go-ethereum, and all it turned up.
+      *
+      * @param first
+      *   nodes to start with before all others
+      */
+    private def lookUp(target: NodeId, first: Vector[Contact] = Vector.empty): IO[Vector[Found]] =
       for
-        seeds <- nextSeeds
+        next <- nextSeeds
+        seeds = (first ++ next).distinctBy(_.id).take(Lookup.MaxSeeds)
         begin <- state.get.map(_.table.closest(target, Lookup.ResultSize).filterNot(isBlocked))
         lookup = Lookup(localNodeId, target, begin, seeds)
         found <- Supervisor[IO](await = false).use { queries =>
@@ -534,7 +584,9 @@ object DiscoveryService extends LazyLogging:
           stats.recordFound(found.size)
         }
         _ <- publishTable
-      yield seeds ++ begin ++ found.collect { case (node, true) => node }
+        turnedUp = seeds ++ begin ++ found.collect { case (node, true) => node }
+        end <- state.get
+      yield turnedUp.map(node => Found(node, end.hasAnswered(node)))
 
     /** All nodes that turned up, each with whether the table took it. */
     private def run(

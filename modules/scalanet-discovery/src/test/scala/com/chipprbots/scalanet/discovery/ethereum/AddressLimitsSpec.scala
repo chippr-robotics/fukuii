@@ -7,7 +7,7 @@ import org.scalatest.matchers.should.Matchers
 
 class AddressLimitsSpec extends AnyFlatSpec with Matchers:
 
-  private val limits = AddressLimits(perAddress = 2, perNetwork = 4)
+  private val limits = AddressLimits(perAddress = 2, perNetwork = 4, perProvider = 16)
 
   /** How many of these have room, each counted if it has. */
   private def taken(hosts: Seq[String]): Int =
@@ -30,6 +30,15 @@ class AddressLimitsSpec extends AnyFlatSpec with Matchers:
     taken((1 to 9).map(n => s"2a01:4f8:1:1::$n")) shouldBe 2
     taken((1 to 9).map(n => s"2a01:4f8:1:$n::1")) shouldBe 4
     taken((1 to 9).map(n => s"2a01:4f8:$n::1")) shouldBe 9
+  }
+
+  it should "count an IPv6 /32 as a provider" in {
+    taken((1 to 99).map(n => s"2a01:4f8:$n::1")) shouldBe 16
+    taken((1 to 99).map(n => s"2a01:$n::1")) shouldBe 99
+    // The same leading bytes as an IPv4 address.
+    val wide = (1 to 16).map(n => InetAddress.getByName(s"102:304:$n::1")).foldLeft(limits.empty)(_.add(_))
+    wide.hasRoom(InetAddress.getByName("102:304:99::1")) shouldBe false
+    wide.hasRoom(InetAddress.getByName("1.2.3.4")) shouldBe true
   }
 
   it should "not limit the local network" in {

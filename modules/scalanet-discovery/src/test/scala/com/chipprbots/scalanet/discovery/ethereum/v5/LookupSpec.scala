@@ -158,7 +158,7 @@ class LookupSpec extends AnyFlatSpec with Matchers:
     lookup.closest.size shouldBe 16
   }
 
-  it should "stay bounded when peers make up ever closer nodes" in {
+  it should "stay bounded when peers name ever closer nodes" in {
     val random = new Random(1)
     // Each answer has 1,000 nodes, at a distance we ask for, closer to the target, 0, than the node that gives it.
     val start = BigInt(2).pow(255)

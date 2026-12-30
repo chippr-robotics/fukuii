@@ -113,7 +113,7 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
               table = next
               due.foreach(check(_, answered = random.nextBoolean()))
             case 1 => add(someone, inbound(someone))
-            case 2 => addOurs(someone)
+            case 2 => addOurs(someone, proven = random.nextBoolean())
             case _ => add(someone)
           if step % 20 == 0 then withClue(s"seed $seed, step $step: ")(checkCaps(table))
         }
@@ -121,7 +121,7 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "not let a flood from one network push out live nodes, or take more than its part" in {
+  it should "not let one network push out live nodes, or take more than its part" in {
     // Networks as the flood may choose them; the last one has a whole provider's IPv6 block.
     val floods = List[Random => String](
       r => s"6.6.6.${1 + r.nextInt(254)}",
@@ -191,6 +191,42 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     strangers.count(c => table.contains(c.id)) shouldBe strangers.size - 1
     addOurs(another, proven = true) shouldBe Added.Entry
     strangers.count(c => table.contains(c.id)) shouldBe strangers.size - 2
+
+  it should "let the last of its reserved places go round among the nodes that have answered for long" in new Fixture:
+    fillBucket(256)
+    val holders = (1 to 8).map(n => contact(idAt(256, 100 + n), s"8.$n.1.1"))
+    holders.foreach(addOurs(_) shouldBe Added.Entry)
+    def isIn(c: Contact): Boolean = table.ours.exists(_.id == c.id)
+    val others = (1 to 4).map(n => contact(idAt(256, 200 + n), s"9.$n.1.1"))
+    addOurs(others(0)) shouldBe Added.Replacement
+    addOurs(others(0), proven = true) shouldBe Added.Entry
+    // Not before its time is over.
+    addOurs(others(1), proven = true) shouldBe Added.Replacement
+    now += NodeTable.TurnInterval.toNanos
+    addOurs(others(1)) shouldBe Added.Unchanged
+    addOurs(others(1), proven = true) shouldBe Added.Entry
+    isIn(others(1)) shouldBe true
+    (holders ++ others).filter(isIn) shouldBe holders.init :+ others(1)
+    // A network has one reserved place, which goes round too.
+    val near = contact(idAt(256, 300), "8.1.1.2")
+    now += NodeTable.TurnInterval.toNanos
+    addOurs(near, proven = true) shouldBe Added.Entry
+    (holders ++ others :+ near).filter(isIn) shouldBe holders.tail.init :+ others(1) :+ near
+    checkCaps(table)
+
+  it should "reserve a place only where a node of our own chain has answered" in new Fixture:
+    fillBucket(256)
+    val (before, after) = (contact(idAt(256, 20), "7.1.1.1"), contact(idAt(256, 20), "7.2.2.2", seq = 2L))
+    addOurs(before) shouldBe Added.Entry
+    table.ours shouldBe Vector(before)
+    // Its newer record comes from others: it has not answered there.
+    add(after) shouldBe Added.Updated
+    table.ours shouldBe empty
+    table.isLive(after) shouldBe false
+    addOurs(before)
+    table.ours shouldBe empty
+    addOurs(after)
+    table.ours shouldBe Vector(after)
 
   it should "let one IPv6 provider push out two waiting nodes of a bucket at most" in new Fixture:
     fillBucket(256)

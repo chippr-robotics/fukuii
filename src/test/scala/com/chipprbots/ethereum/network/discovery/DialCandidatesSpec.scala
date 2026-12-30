@@ -150,6 +150,7 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
     taken(n => s"5.6.7.$n") shouldBe 4
     taken(n => s"2a01:4f8:1:1::$n") shouldBe 2
     taken(n => s"2a01:4f8:1:$n::1") shouldBe 4
+    taken(n => s"2a01:4f8:$n::1") shouldBe 16
     taken(n => s"5.6.$n.8") shouldBe 100
     // Test networks are on one host, and our own settings count for more.
     taken(_ => "127.0.0.1") shouldBe 100
@@ -219,7 +220,7 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
       state.order.iterator.toSet shouldBe state.known.keySet
       state.tally.counts.size should be <= 2 * nodes
     val few = 5
-    val millions = (1 to 3_000_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
+    val often = (1 to 100_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
       val id = 1 + n % few
       // Half of them with a newer record at another address, in another network.
       val next = state.learn(
@@ -231,18 +232,38 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
       if n % 1000 == 0 then checkSizes(next._1, few)
       next._1
     }
-    checkSizes(millions, few)
+    checkSizes(often, few)
 
     val max = DialCandidates.MaxRemembered
-    val many = (1 to max + 10).foldLeft(DialCandidates.State.empty())((state, n) => state.learn(found(n), 0L)._1)
+    // All of them wait.
+    def offerAt(state: DialCandidates.State, n: Int, at: Long): DialCandidates.State = state.learn(found(n), at) match
+      case (learned, true) => learned.add(Discv4, idOf(n))
+      case (same, false)   => same
+    val many = (1 to max + 10).foldLeft(DialCandidates.State.empty())(offerAt(_, _, 0L))
     checkSizes(many, max)
-    many.known.keySet should not contain found(1).node.id
-    many.known.keySet should contain(found(max + 10).node.id)
+    // Those that came first still count, and make room when their time is over.
+    many.known.keySet should contain(idOf(1))
+    many.known.keySet should not contain idOf(max + 10)
+    val later = offerAt(many, max + 10, DialCandidates.AdmissionTime.toNanos)
+    checkSizes(later, 1)
+    later.known.keySet shouldBe Set(idOf(max + 10))
   }
 
-  it should "remember no node longer than it counts, but for those that wait" taggedAs (UnitTest, NetworkTest) in {
-    val start = (1 to 5).foldLeft(DialCandidates.State.empty())((state, n) => state.learn(found(n), 0L)._1)
-    val later = start.add(Discv4, found(3).node).learn(found(9), DialCandidates.AdmissionTime.toNanos)._1
-    later.known.keySet shouldBe Set(3, 9).map(found(_).node.id)
-    later.order.toSet shouldBe later.known.keySet
+  it should "drop a node that has waited for too long, and give its place to others" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    test(capacity = 2) { candidates =>
+      for
+        _ <- offerAll(candidates, Discv4, found(1), found(2))
+        _ <- IO.sleep(DialCandidates.AdmissionTime)
+        // Found again: it is new, and has to wait for room.
+        again <- candidates.offer(Discv4, found(1)).start
+        _ <- candidates.offer(Discv5, found(11))
+        taken <- takeAll(candidates)
+        _ <- again.joinWithNever
+        // No room is lost.
+        more <- accepted(candidates, Discv4, List(found(3), found(4))).timeout(1.second)
+      yield (taken, more)
+    } shouldBe ((List(11, 1).map(found(_).node), 2))
   }

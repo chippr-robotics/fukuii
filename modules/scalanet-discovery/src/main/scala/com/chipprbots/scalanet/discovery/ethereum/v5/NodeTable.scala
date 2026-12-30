@@ -20,7 +20,8 @@ import scodec.bits.ByteVector
   * ([[addOurs]]), and they come first in an answer. All chains share the discv5 network. In a table full of strangers,
   * the few nodes of a small chain would not find each other for a long time (measured with `DiscoverySimulation`). One
   * network gets one of these places in a bucket, and a node that has answered for long gives way only to one that has
-  * done so too.
+  * done so too. If all these places are taken, one of them goes round: every [[NodeTable.TurnInterval]] another node of
+  * our chain that has answered for long can have it.
   *
   * Pure: every change gives a new table. Times are in nanoseconds of any steady clock, always the same one.
   *
@@ -43,7 +44,7 @@ final case class NodeTable private (
   /** Add a node, or update the one we have, if `source` can vouch for its address.
     *
     * The caller has checked the signature of the record. It also keeps nodes that contact us out of the table until
-    * enrolment is done, or they could fill it before we find any others.
+    * enrolment is done.
     */
   def add(contact: Contact, source: Source, now: Long, random: Random): (NodeTable, Added) =
     val index = bucketIndex(contact.id)
@@ -66,11 +67,11 @@ final case class NodeTable private (
           (withBucket(index, changed, now, random), place)
 
   /** [[add]] for a node of our own chain that has answered a request at this address. If its bucket is full, it takes
-    * the place of a stranger, until half of the places are taken like that. The caller must have had an answer: anyone
-    * can make up a record that says it is of our chain.
+    * the place of a stranger, until half of the places are taken like that.
     *
     * @param proven
-    *   it has answered for long, so it may also take the place of a node with [[LongAnswering]] checks or more
+    *   it has answered for long, so it may also take the place of a node with [[LongAnswering]] checks or more, and the
+    *   reserved place that goes round
     */
   def addOurs(
       contact: Contact,
@@ -82,7 +83,8 @@ final case class NodeTable private (
     val (table, added) = add(contact, source, now, random)
     val index = bucketIndex(contact.id)
     val bucket = table.buckets(index)
-    bucket.find(contact.id) match
+    // The table may have it at another address, where it did not answer.
+    bucket.find(contact.id).filter(_.contact.hasSameEndpoint(contact)) match
       case None => (table, added)
       case Some(slot) =>
         val marked = bucket.replace(slot.copy(ours = true))
@@ -94,6 +96,11 @@ final case class NodeTable private (
         stranger match
           case Some(out) if !hasPlace && table.reserveHasRoom(index, contact) =>
             (table.withBucket(index, marked.swapped(contact.id, out), now, random), Added.Entry)
+          case _ if !hasPlace && proven =>
+            table.turnFor(index, contact, now).fold((table.withBucket(index, marked, now, random), added)) { out =>
+              val turned = marked.swapped(contact.id, out).copy(turnedAt = Some(now))
+              (table.withBucket(index, turned, now, random), Added.Entry)
+            }
           case _ => (table.withBucket(index, marked, now, random), added)
 
   /** These nodes are not of our chain any more, as after a fork. They keep their places. */
@@ -186,7 +193,13 @@ final case class NodeTable private (
   /** The nodes with a place that [[addOurs]] marked. */
   def ours: Vector[Contact] = entries.filter(_.ours).map(_.contact)
 
+  /** The nodes with a place that have answered a PING at their present address. */
+  def live: Vector[Contact] = entries.filter(_.live).map(_.contact)
+
   def liveCount: Int = entries.count(_.live)
+
+  /** Whether this node has a place and has answered a PING at this address. */
+  def isLive(contact: Contact): Boolean = buckets(bucketIndex(contact.id)).entryAt(contact).exists(_.live)
 
   private[v5] def entries: Vector[Slot] = buckets.flatMap(_.entries)
 
@@ -198,8 +211,8 @@ final case class NodeTable private (
     else if buckets(index).entries.size < BucketSize then Added.Entry
     else Added.Replacement
 
-  /** The order of the nodes at one distance in an answer: those of our own chain first, else random, so that nobody can
-    * predict or choose which we give.
+  /** The order of the nodes at one distance in an answer: those of our own chain first, else random, so that nobody
+    * knows beforehand which we give.
     */
   private def servingOrder(slots: Vector[Slot], random: Random): Vector[Slot] =
     val (ours, strangers) = random.shuffle(slots).partition(_.ours)
@@ -214,16 +227,30 @@ final case class NodeTable private (
     SourceNetwork.withoutScope(contact.address.ip).isLAN ||
     neighbours(buckets(index)) < MaxPerNetworkInBucket && buckets.map(neighbours).sum < MaxPerNetwork
 
-  /** Whether one more node of our own chain may take the place of a stranger in this bucket. */
-  private def reserveHasRoom(index: Int, contact: Contact): Boolean =
+  /** The node of our own chain whose place in this bucket another one can have now: the one of the same network, or
+    * else the last that came. So the others keep their places.
+    */
+  private def turnFor(index: Int, contact: Contact, now: Long): Option[Slot] =
+    val bucket = buckets(index)
+    val ours = bucket.entries.filter(_.ours)
+    ours
+      .find(slot => networkOf(slot.contact) == networkOf(contact))
+      .orElse(ours.lastOption)
+      .filter(out =>
+        !bucket.turnedAt.exists(now - _ < TurnInterval.toNanos) && reserveHasRoom(index, contact, Some(out))
+      )
+
+  /** Whether one more node of our own chain may have a reserved place in this bucket, without the node that leaves. */
+  private def reserveHasRoom(index: Int, contact: Contact, leaving: Option[Slot] = None): Boolean =
     val mine = networkOf(contact)
-    val inBucket = buckets(index).entries.filter(_.ours)
+    def ours(slots: Vector[Slot]) = slots.filter(slot => slot.ours && !leaving.contains(slot))
+    val inBucket = ours(buckets(index).entries)
     def neighbours(slots: Vector[Slot]): Int = slots.count(slot => networkOf(slot.contact) == mine)
 
     inBucket.size < MaxReservedInBucket &&
     (SourceNetwork.withoutScope(contact.address.ip).isLAN ||
       neighbours(inBucket) < MaxReservedPerNetworkInBucket &&
-      neighbours(entries.filter(_.ours)) < MaxReservedPerNetwork)
+      neighbours(ours(entries)) < MaxReservedPerNetwork)
 
   private def withBucket(index: Int, bucket: Bucket, now: Long, random: Random): NodeTable =
     copy(buckets = buckets.updated(index, bucket)).scheduled(now, random)
@@ -256,6 +283,9 @@ object NodeTable:
     * each node about three times an hour.
     */
   val LongAnswering: Int = 3
+
+  /** How long the reserved place that goes round is kept at least. */
+  val TurnInterval: FiniteDuration = 10.minutes
 
   /** The longest time between two checks of nodes that are new, have moved or failed their last check. */
   val UnsettledInterval: FiniteDuration = 3.seconds
@@ -331,7 +361,7 @@ object NodeTable:
     * @param findNodeFailures
     *   FINDNODE requests in a row without a useful answer
     * @param ours
-    *   it is of our own chain
+    *   it is of our own chain, and has answered at this address
     */
   final private[v5] case class Slot(
       contact: Contact,
@@ -343,10 +373,18 @@ object NodeTable:
   ):
     def updated(newer: Contact): Slot =
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
-      else copy(contact = newer, live = false, settled = false, findNodeFailures = 0)
+      else copy(contact = newer, live = false, settled = false, findNodeFailures = 0, ours = false)
 
-  /** Replacements are in the order of their arrival. */
-  final private[v5] case class Bucket(entries: Vector[Slot], replacements: Vector[Slot]):
+  /** Replacements are in the order of their arrival.
+    *
+    * @param turnedAt
+    *   when the reserved place that goes round last did
+    */
+  final private[v5] case class Bucket(
+      entries: Vector[Slot],
+      replacements: Vector[Slot],
+      turnedAt: Option[Long] = None
+  ):
     def all: Vector[Slot] = entries ++ replacements
 
     def find(id: NodeId): Option[Slot] = all.find(_.contact.id == id)
@@ -355,7 +393,8 @@ object NodeTable:
     def entryAt(contact: Contact): Option[Slot] =
       entries.find(s => s.contact.id == contact.id && s.contact.hasSameEndpoint(contact))
 
-    def map(change: Slot => Slot): Bucket = Bucket(entries.map(change), replacements.map(change))
+    def map(change: Slot => Slot): Bucket =
+      copy(entries = entries.map(change), replacements = replacements.map(change))
 
     def replace(slot: Slot): Bucket = map(s => if s.contact.id == slot.contact.id then slot else s)
 
@@ -363,7 +402,7 @@ object NodeTable:
       */
     def swapped(replacement: NodeId, entry: Slot): Bucket =
       val (in, waiting) = replacements.partition(_.contact.id == replacement)
-      Bucket(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting).withReplacement(Slot(entry.contact))
+      copy(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting).withReplacement(Slot(entry.contact))
 
     /** The oldest replacement makes room for a new one. */
     def withReplacement(slot: Slot): Bucket =
@@ -372,7 +411,7 @@ object NodeTable:
     /** Without this entry; a replacement takes its place. */
     def withoutEntry(slot: Slot, random: Random): Bucket =
       val next = pick(replacements, random)
-      Bucket(
+      copy(
         entries.filterNot(_.contact.id == slot.contact.id) ++ next,
         replacements.filterNot(next.contains)
       )

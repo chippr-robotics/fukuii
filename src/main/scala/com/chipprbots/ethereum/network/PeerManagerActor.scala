@@ -358,6 +358,21 @@ object PeerManagerActor:
       */
     private val consecutiveTcpFailures: mutable.Map[String, Int] = mutable.Map.empty
 
+    /** The outgoing connections of our own choice, pending ones too, by where they go. Not those that the operator
+      * asked for or that go to configured nodes or remembered snap peers.
+      */
+    private val ownDials: mutable.Map[typed.ActorRef[PeerActor.Command], InetAddress] = mutable.Map.empty
+
+    /** The addresses in [[ownDials]], to have only a few in one network. */
+    private var ownDialTally: AddressTally = AddressLimits.Dialling.empty
+
+    private def recordOwnDial(ref: typed.ActorRef[PeerActor.Command], address: InetAddress): Unit =
+      ownDials(ref) = address
+      ownDialTally = ownDialTally.add(address)
+
+    private def forgetOwnDial(ref: typed.ActorRef[PeerActor.Command]): Unit =
+      ownDials.remove(ref).foreach(address => ownDialTally = ownDialTally.remove(address))
+
     /** Hosts (remote IP strings) of peers that have completed an ETH handshake advertising snap/1 capability. On
       * peer-scarce networks (ETC mainnet: 1-3 snap servers) snap peers are the only source of state, yet they get
       * timed-blacklisted for soft, peer-initiated reasons (`TooManyPeers`, `UselessPeer`, `TcpSubsystemError`) exactly
@@ -401,27 +416,16 @@ object PeerManagerActor:
         // A node with no TCP port (an enode written `...:0?discport=N`, a discovery-only record) cannot be dialled: it
         // takes no connection slot (B-237; DnsDiscovery and StaticNodesLoader already skip it).
         node.tcpPort > 0 && !alreadyConnected && !blacklist.isBlacklisted(PeerAddress(socketAddress.getHostString)) &&
-        !isExcludedWrongNetwork(node.id) && allowlist.permits(node.id) && connectedPeers.hasRoomFor(node.id, node.addr)
+        !isExcludedWrongNetwork(node.id) && allowlist
+          .permits(node.id) && (isConfigured(node.id) || ownDialTally.hasRoom(node.addr))
 
-      /** The addresses we are connected or connecting to of our own accord, peers of our own settings not counted. */
-      private def outgoingAddresses: AddressTally =
-        connectedPeers.peers.values
-          .filter { p =>
-            !p.incomingConnection && !pendingMaintainedConnections.contains(p.ref) && !p.nodeId.exists(isConfigured)
-          }
-          .flatMap(p => Option(p.remoteAddress.getAddress))
-          .foldLeft(AddressLimits.Dialling.empty)(_.add(_))
-
-      /** Whether we may have one more outgoing connection to this address and its network. */
-      private def hasRoomFor(nodeId: ByteString, address: InetAddress): Boolean =
-        isConfigured(nodeId) || connectedPeers.outgoingAddresses.hasRoom(address)
-
-    /** A bootstrap, static or trusted peer. */
+    /** A bootstrap, static or trusted peer, or a member of the allowlist: a node that the operator named. Discovery has
+      * the same nodes ([[tellOperatorPeers]]), but for the allowlist, with which it does not run.
+      */
     private def isConfigured(nodeId: ByteString): Boolean =
       val hex = Hex.toHexString(nodeId.toArray)
-      bootstrapNodeIds(nodeId) || maintainedPeersByNodeId.contains(hex) || trustedPeersByNodeId.contains(hex)
-
-    private val bootstrapNodeIds: Set[ByteString] = discoveryConfig.bootstrapNodes.map(_.id)
+      discoveryConfig.bootstrapIds(nodeId) || maintainedPeersByNodeId.contains(hex) ||
+      trustedPeersByNodeId.contains(hex) || allowlist.enabled && allowlist.permits(nodeId)
 
     // -----------------------------------------------------------------------
     // State 1: waitingForStart (stash everything until StartConnecting)
@@ -590,7 +594,6 @@ object PeerManagerActor:
             triedNodes.size,
             connectedPeers.pendingPeersCount
           )
-          triedNodes.add(node.id)
           context.self ! ConnectToPeerCmd(node.toUri)
         else
           log.debug(
@@ -607,15 +610,17 @@ object PeerManagerActor:
         )
 
     private def maybeConnectToDiscoveredNodes(connectedPeers: ConnectedPeers, nodes: Set[Node]): Behavior[Command] =
-      val discoveredNodes = nodes
-        .filter(connectedPeers.canConnectTo)
-
-      val nodesToConnect = discoveredNodes
-        .filterNot(n => triedNodes.contains(n.id)) match
-        case seq if seq.size >= connectedPeers.outgoingConnectionDemand =>
-          seq.take(connectedPeers.outgoingConnectionDemand)
-        case _ => discoveredNodes.take(connectedPeers.outgoingConnectionDemand)
-      // `connectWith` holds the nodes of one choice to the limits of their address and network.
+      val (tried, untried) =
+        nodes.toVector.filter(connectedPeers.canConnectTo).partition(n => triedNodes.contains(n.id))
+      // Only as many of one address and network as will be dialled, or they would take the places of others.
+      val nodesToConnect = (untried ++ tried)
+        .foldLeft((ownDialTally, Vector.empty[Node])) { case ((tally, chosen), node) =>
+          if isConfigured(node.id) then (tally, chosen :+ node)
+          else if tally.hasRoom(node.addr) then (tally.add(node.addr), chosen :+ node)
+          else (tally, chosen)
+        }
+        ._2
+        .take(connectedPeers.outgoingConnectionDemand)
 
       NetworkMetrics.DiscoveredPeersSize.set(nodes.size)
       NetworkMetrics.BlacklistedPeersSize.set(blacklist.keys.size)
@@ -632,10 +637,7 @@ object PeerManagerActor:
 
       if nodesToConnect.nonEmpty then
         log.debug("Trying to connect to {} nodes", nodesToConnect.size)
-        nodesToConnect.foreach { n =>
-          triedNodes.add(n.id)
-          context.self ! ConnectToPeerCmd(n.toUri)
-        }
+        nodesToConnect.foreach(n => context.self ! ConnectToPeerCmd(n.toUri))
       else log.debug("The nodes list is empty, no new nodes to connect to")
 
       // Make sure the background lookups keep going and we don't get stuck with 0
@@ -862,6 +864,9 @@ object PeerManagerActor:
       // An operator's explicit request (admin_addPeer via maintained/trusted, net_connectToPeer, snap-server-peers)
       // overrides the exclusion; internal dial paths do not.
       val operatorRequested = isMaintainedOrTrusted || explicit
+      // Where this goes if it is our own choice, which has limits for each address and network.
+      val ownChoice =
+        Option.unless(explicit || isRememberedGood || isConfigured(nodeId))(remoteAddress.getAddress).flatMap(Option(_))
       // An address the operator blocked (admin_blockIP) is never dialled, by any path, maintained and trusted peers and
       // explicit requests included: the block is the operator's call. Only OperatorBlock is asked, not PeerAddress:
       // an address that is merely auto-blacklisted still dials here (a maintained peer must reconnect).
@@ -891,10 +896,8 @@ object PeerManagerActor:
           log.debug("Not dialling {}: node is excluded as wrong-network", uri)
           Behaviors.same
 
-        case Right(address)
-            if !operatorRequested && !isRememberedGood && Option(address.getAddress)
-              .exists(ip => !connectedPeers.hasRoomFor(nodeId, ip)) =>
-          // The last check of all dials that nobody asked for: this counts those just begun too.
+        case Right(_) if ownChoice.exists(!ownDialTally.hasRoom(_)) =>
+          // The last check of these dials: this counts those just begun too.
           log.debug("Not dialling {}: enough outgoing connections to its address or network", uri)
           Behaviors.same
 
@@ -906,6 +909,8 @@ object PeerManagerActor:
               nodeIdHex.take(16)
             )
           val (peer, newConnectedPeers) = createPeer(address, incomingConnection = false, connectedPeers)
+          triedNodes.add(nodeId)
+          ownChoice.foreach(recordOwnDial(peer.ref, _))
           peer.ref.toClassic.tell(PeerActor.ConnectTo(uri), peerEventAdapter.toClassic)
           if maintainedPeersByNodeId.values.exists(_ == uri) then pendingMaintainedConnections(peer.ref) = uri
           listening(newConnectedPeers)
@@ -1061,6 +1066,7 @@ object PeerManagerActor:
         ref: typed.ActorRef[PeerActor.Command],
         connectedPeers: ConnectedPeers
     ): Behavior[Command] =
+      forgetOwnDial(ref)
       // Pre-handshake path: if a maintained peer's TCP actor dies before the ETH handshake
       // completes, no PeerId was assigned — the post-handshake reconnect path won't fire.
       pendingMaintainedConnections.remove(ref).foreach { uri =>

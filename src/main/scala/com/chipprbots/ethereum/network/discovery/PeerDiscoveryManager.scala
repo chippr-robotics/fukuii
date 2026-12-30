@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.network.discovery
 
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -22,6 +23,7 @@ import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.RejectReason
 import org.bouncycastle.util.encoders.Hex
 
@@ -44,7 +46,7 @@ object PeerDiscoveryManager:
   /** We connected to this node, and it is a peer. */
   final case class PeerConnected(nodeId: ByteString) extends Command
 
-  /** The static and trusted peers, all of them, by id. Like the nodes of our settings, they have no limits. */
+  /** The static and trusted peers, all of them, by id. Like bootstrap nodes, they have no limits. */
   final case class OperatorPeers(nodeIds: Set[ByteString]) extends Command
 
   /** Timers of the running service. */
@@ -108,12 +110,12 @@ object PeerDiscoveryManager:
 
       // Set on the actor thread, read by the search.
       val operatorPeers = new AtomicReference(Set.empty[ByteString])
-      def isExempt(source: NodeSource)(id: ByteString): Boolean =
-        source.isConfigured(id) || operatorPeers.get.contains(id)
+      def isConfigured(id: ByteString): Boolean =
+        discoveryConfig.bootstrapIds(id) || operatorPeers.get.contains(id)
 
       val discoveryResources: Resource[IO, Discovery] = for
         source <- discoveryServiceResource
-        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize), isExempt(source)))
+        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize), isConfigured))
         // ONE feeder per protocol of the running service, cancelled with it (task #52). It used to be a stream compiled afresh by every
         // GetRandomNodeInfoReq, i.e. one full Kademlia lookup per request with no bound on how many ran at once.
         // IO.defer: a fresh lookup per round, not one captured IO reused forever (PR #1090).
@@ -140,6 +142,14 @@ object PeerDiscoveryManager:
       var dnsNodes: Set[Node] = Set.empty
       var cancelDnsWalk: Option[() => Future[Unit]] = None
 
+      /** A public list has no business with addresses of the local network, unless we are on one ourselves. If our own
+        * address is not in the settings, we take it for a public one.
+        */
+      def withoutLocal(nodes: Set[Node]): IO[Set[Node]] =
+        IO.blocking(discoveryConfig.host.exists(host => AddressLimits.isExempt(InetAddress.getByName(host))))
+          .handleErrorWith(ex => IO(log.warn("Cannot resolve network.discovery.host: {}", ex.getMessage)).as(false))
+          .map(isLocal => if isLocal then nodes else nodes.filterNot(node => AddressLimits.isExempt(node.addr)))
+
       /** Walk the configured DNS trees off the actor and off `main`, on the discovery runtime's blocking pool. Config
         * load no longer waits for DNS (H9): the static and bootstrap nodes are served from the first request, and these
         * join them as the walk finds them. The trees are walked again every `dnsWalk.recheckInterval` until Stop
@@ -155,7 +165,7 @@ object PeerDiscoveryManager:
               dnsLookup,
               discoveryConfig.dnsWalk,
               dnsForkIdFilter,
-              nodes => IO(self ! DnsNodesFound(nodes))
+              nodes => withoutLocal(nodes).flatMap(found => IO(self ! DnsNodesFound(found)))
             )
             .unsafeToFutureCancelable()
           cancelDnsWalk = Some(cancel)
@@ -230,7 +240,7 @@ object PeerDiscoveryManager:
         // they are served exactly when the bootstrap nodes are.
         val dnsCandidates: Set[Node] = if discoveryConfig.reuseKnownNodes then dnsNodes else Set.empty
         val task: IO[DiscoveredNodesInfo] =
-          val base: IO[Set[Node]] = maybeSource.fold(IO.pure(Set.empty[Node]))(s => s.nodes(isExempt(s)))
+          val base: IO[Set[Node]] = maybeSource.fold(IO.pure(Set.empty[Node]))(_.nodes)
           base
             .map(_ ++ alreadyDiscoveredNodes ++ dnsCandidates)
             // A node without a TCP port takes part in discovery only. The configured nodes can have some too.

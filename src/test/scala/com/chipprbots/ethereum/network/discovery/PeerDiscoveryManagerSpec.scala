@@ -351,9 +351,6 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         peerDiscoveryManager ! PeerDiscoveryManager.Start
         eventually(getPeers(Guard).nodes shouldBe neighbours)
         (1 to neighbours.size).map(_ => getRandomPeer(Guard).node).toSet shouldBe neighbours
-        // Those that are not in our settings any more count as all others.
-        peerDiscoveryManager ! PeerDiscoveryManager.OperatorPeers(Set.empty)
-        getPeers(Guard).nodes should have size 2
   }
 
   it should "not send any random node if discovery isn't started" taggedAs (UnitTest, NetworkTest) in test {
@@ -400,6 +397,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
           discoveryEnabled = true,
           reuseKnownNodes = true,
           bootstrapNodes = sampleNodes,
+          host = Some("127.0.0.1"),
           dnsTrees = Seq(dnsTree.url)
         )
 
@@ -438,7 +436,12 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         Resource.eval(IO.blocking(serviceGate.await(30, TimeUnit.SECONDS)).as(NodeSource.discv4(discoveryService)))
 
       override lazy val discoveryConfig: DiscoveryConfig =
-        defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = true, dnsTrees = Seq(dnsTree.url))
+        defaultConfig.copy(
+          discoveryEnabled = true,
+          reuseKnownNodes = true,
+          host = Some("127.0.0.1"),
+          dnsTrees = Seq(dnsTree.url)
+        )
 
       (() => knownNodesStorage.getKnownNodes).expects().returning(Set.empty[URI]).anyNumberOfTimes()
       (() => discoveryService.getRandomNodes).expects().returning(IO.pure(Set.empty[ENode])).anyNumberOfTimes()
@@ -458,6 +461,31 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         eventually {
           added.size shouldBe dnsTreeNodes.size
         }
+  }
+
+  it should "leave out local addresses in a DNS list, unless it is on the local network itself" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    import DnsTreeFixture.FirstPublic
+    val tree = new DnsTreeFixture.Tree(dnsDomain, branches = 1, leavesPerBranch = 3, firstNode = FirstPublic - 1)
+    def takes(ownHost: Option[String], nodes: Range): Unit = test {
+      new Fixture:
+        override lazy val dnsLookup: DnsDiscovery.TxtLookup = new DnsTreeFixture.Stub(tree.records)
+        override lazy val discoveryConfig: DiscoveryConfig = defaultConfig.copy(
+          discoveryEnabled = false,
+          reuseKnownNodes = true,
+          host = ownHost,
+          dnsTrees = Seq(tree.url)
+        )
+        override def test(): Unit =
+          peerDiscoveryManager ! PeerDiscoveryManager.Start
+          eventually(getPeers().nodes shouldBe nodes.map(i => Node.fromUri(new URI(DnsTreeFixture.enode(i)))).toSet)
+    }
+    takes(Some("192.168.1.1"), FirstPublic - 1 to FirstPublic + 1)
+    takes(Some("81.9.9.9"), FirstPublic to FirstPublic + 1)
+    // It may be a public one.
+    takes(None, FirstPublic to FirstPublic + 1)
   }
 
   it should "walk DNS even with discovery disabled, and cancel the walk when stopped" taggedAs (
@@ -482,7 +510,12 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       )
 
       override lazy val discoveryConfig: DiscoveryConfig =
-        defaultConfig.copy(discoveryEnabled = false, reuseKnownNodes = true, dnsTrees = Seq(dnsTree.url))
+        defaultConfig.copy(
+          discoveryEnabled = false,
+          reuseKnownNodes = true,
+          host = Some("127.0.0.1"),
+          dnsTrees = Seq(dnsTree.url)
+        )
 
       override def test(): Unit =
         peerDiscoveryManager ! PeerDiscoveryManager.Start
@@ -647,7 +680,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
     // Its search does too, to tell discv5 of them, and that begins before the manager runs.
     override def onlyManagerAsksV4: Boolean = false
     val service: v5.DiscoveryService = new v5.DiscoveryService:
-      override def lookup: IO[Vector[v5.Contact]] = IO.pure(Vector.empty)
+      override def lookup: IO[Vector[v5.DiscoveryService.Found]] = IO.pure(Vector.empty)
       override def nodes: IO[Vector[v5.Contact]] = IO { nodesAsked(); Vector.empty }
       override def offer(nodes: Vector[v5.Contact], source: v5.NodeTable.Source): IO[Unit] = IO.unit
       override def arrived(node: v5.Contact, observed: InetSocketAddress): Boolean = true

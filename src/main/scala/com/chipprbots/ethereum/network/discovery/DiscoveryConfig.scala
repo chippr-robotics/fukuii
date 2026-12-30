@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.network.discovery
 
+import org.apache.pekko.util.ByteString
+
 import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.utils.ConfigUtils
@@ -41,7 +43,12 @@ case class DiscoveryConfig(
     discv5RequestTimeout: FiniteDuration,
     // The pause between two discv5 lookups while they bring new nodes and peers are wanted.
     discv5LookupInterval: FiniteDuration
-)
+):
+  require(discv5LookupInterval > Duration.Zero, "network.discovery.discv5.lookup-interval must be longer than 0")
+
+  /** The ids of the bootstrap nodes, static nodes included. */
+  val bootstrapIds: Set[ByteString] =
+    bootstrapNodes.map(_.id) ++ discoveryStartNodes.map(b => NodeSource.toNode(b.node).id)
 
 object DiscoveryConfig extends Logger:
   val DefaultComputeThreads: Int = 1

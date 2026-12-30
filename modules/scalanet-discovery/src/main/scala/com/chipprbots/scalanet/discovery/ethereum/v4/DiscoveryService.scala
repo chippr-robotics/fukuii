@@ -230,7 +230,9 @@ object DiscoveryService extends LazyLogging:
       // Deferred ENR fetches so we only do one at a time to a given peer.
       fetchEnrMap: Map[Peer[A], FetchEnrResult],
       // Indicate whether enrollment hash finished.
-      hasEnrolled: Boolean
+      hasEnrolled: Boolean,
+      // Nodes that answered us at another IP address than the one in their record.
+      elsewhere: Set[Node.Id] = Set.empty
   ):
     def isSelf(peer: Peer[A]): Boolean =
       peer.id == node.id
@@ -246,8 +248,10 @@ object DiscoveryService extends LazyLogging:
         enr: EthereumNodeRecord,
         address: Node.Address,
         addToBucket: Boolean = true
-    ): State[A] =
+    )(using addressable: Addressable[A]): State[A] =
+      val isThere = addressable.getAddress(peer.address).getAddress == address.ip
       copy(
+        elsewhere = if isThere then elsewhere - peer.id else elsewhere + peer.id,
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
         kBuckets =
@@ -286,6 +290,7 @@ object DiscoveryService extends LazyLogging:
           copy(
             nodeMap = nodeMap - peer.id,
             enrMap = enrMap - peer.id,
+            elsewhere = elsewhere - peer.id,
             kBuckets = kBuckets.remove(peer),
             kademliaIdToNodeId = kademliaIdToNodeId - peer.kademliaId
           )
@@ -307,6 +312,7 @@ object DiscoveryService extends LazyLogging:
       copy(
         nodeMap = nodeMap - peerId,
         enrMap = enrMap - peerId,
+        elsewhere = elsewhere - peerId,
         lastPongTimestampMap = lastPongTimestampMap -- peers,
         bondingResultsMap = bondingResultsMap -- peers,
         kBuckets = peers.foldLeft(kBuckets)(_ `remove` _),
@@ -367,9 +373,10 @@ object DiscoveryService extends LazyLogging:
       stateRef.get.map(_.enrMap.get(nodeId))
 
     override def getNodes: IO[Set[Node]] =
-      stateRef.get.map(_.nodeMap.values.filter(canBeDialled).toSet)
+      stateRef.get.map(s => s.nodeMap.values.filter(canBeDialled(s, _)).toSet)
 
-    private def canBeDialled(node: Node): Boolean = node.address.tcpPort.isDefined
+    private def canBeDialled(state: State[A], node: Node): Boolean =
+      node.address.tcpPort.isDefined && !state.elsewhere(node.id)
 
     override def getNode(nodeId: Node.Id): IO[Option[Node]] =
       stateRef.get.flatMap { state =>
@@ -397,7 +404,7 @@ object DiscoveryService extends LazyLogging:
         _ <- closest.toList.parTraverse(n => maybeFetchEnr(toPeer(n), None))
         state <- stateRef.get
         // Get the resolved records from state.
-        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).filter(canBeDialled)
+        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).filter(canBeDialled(state, _))
       yield resolved
 
     override def getRandomNodes: IO[Set[Node]] =
@@ -1005,7 +1012,7 @@ object DiscoveryService extends LazyLogging:
                 state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
               ),
               withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
-              withoutTcp = nodes.count(node => !canBeDialled(node))
+              withoutTcp = nodes.count(_.address.tcpPort.isEmpty)
             )
           )
         }

@@ -141,6 +141,67 @@ class PeerManagerSpec
     peerManager ! PeerManagerActor.AddMaintainedPeerCmd(uri(18, "5.6.7.18"), discardReplyRef)
     hosts.drop(11) shouldBe Seq("5.6.7.17", "5.6.7.18")
 
+  /** Nodes of one network, and what the manager made of them. */
+  trait OneNetworkSetup extends TestSetup:
+    def uri(n: Int): URI = new URI(s"enode://${f"$n%02x" * 64}@5.6.7.$n:30303")
+    def hosts: Seq[Int] = createdPeers.map(_.peer.remoteAddress.getAddress.getAddress.last.toInt)
+    def allowPeers(n: Int): Unit = peerManager ! PeerManagerActor.SetMaxPeersCmd(n, testKit.createTestProbe().ref)
+    def dial(nodes: Int*): Unit = nodes.foreach(n => peerManager ! PeerManagerActor.ConnectToPeerCmd(uri(n)))
+
+    /** Discovery knows these nodes, and the manager asks it once. */
+    def discover(nodes: Int*): Unit =
+      testScheduler.timePasses(peerConfiguration.updateNodesInterval)
+      val request =
+        peerDiscoveryManager.fishForSpecificMessage(3.seconds) { case r: GetDiscoveredNodesInfoReq => r }
+      request.replyTo ! PeerDiscoveryManager.DiscoveredNodesInfo(nodes.map(n => Node.fromUri(uri(n))).toSet)
+
+  it should "not count the dials that the operator asked for, also before the handshake" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new OneNetworkSetup:
+    override val discoveryConfig: DiscoveryConfig =
+      DiscoveryConfig(Config.config, Config.blockchains.blockchainConfig.bootstrapNodes)
+        .copy(bootstrapNodes = Set(Node.fromUri(uri(1))))
+    start()
+    allowPeers(30)
+    dial(1)
+    peerManager ! PeerManagerActor.AddTrustedPeerCmd(
+      uri(2),
+      testKit.createTestProbe[PeerManagerActor.AddTrustedPeerResponse]().ref
+    )
+    peerManager ! PeerManagerActor.AddMaintainedPeerCmd(uri(3), discardReplyRef)
+    peerManager ! PeerManagerActor.ConnectToPeerCmd(uri(4), explicit = true)
+    hosts shouldBe (1 to 4)
+    // None of them has shaken hands. The network has all its places for nodes of our own choice.
+    dial(11 to 16*)
+    hosts.drop(4) shouldBe (11 to 14)
+
+  it should "connect to all members of the allowlist, also if they are in one network" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new OneNetworkSetup:
+    override lazy val allowlist: NodeAllowlist = allowlistOf((1 to 9).map(uri(_).toString)*)
+    allowPeers(30)
+    start()
+    eventually(hosts.toSet shouldBe (1 to 9).toSet)
+
+  it should "try the other nodes of a network when the first ones do not answer, or are blocked" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new OneNetworkSetup:
+    start()
+    allowPeers(30)
+    (1 to 4).foreach(n => blacklist.add(PeerAddress(s"5.6.7.$n"), 1.hour, Blacklist.BlacklistReason.TcpSubsystemError))
+    discover(1 to 12*)
+    eventually(hosts should have size 4)
+    private val first = hosts.toSet
+    first.intersect((1 to 4).toSet) shouldBe empty
+    createdPeers.foreach(_.probe.ref ! PoisonPill)
+    eventually {
+      discover(1 to 12*)
+      hosts.toSet shouldBe (5 to 12).toSet
+    }
+
   it should "tell discovery of the peers it connected to, not of those that connected to us" taggedAs (
     UnitTest,
     NetworkTest
@@ -1808,6 +1869,7 @@ class PeerManagerSpec
 
   trait SnapGoodSetup extends TestSetup:
     lazy val goodHex: String = "ee" * 64
+    def goodHost: String = "10.1.1.1"
     lazy val goodNodeId: ByteString = ByteString(Hex.decode(goodHex))
     lazy val goodFile: java.nio.file.Path =
       tempDirs.create("pma-snap-good").resolve("snap-good-peers.v1")
@@ -1815,7 +1877,7 @@ class PeerManagerSpec
       val seed = new SnapGoodPeers(
         SnapGoodPeersConfig(true, 16, 12.hours, 10, 7.days, 5.minutes, goodFile)
       )
-      seed.recordServed(goodHex, "10.1.1.1", 30303, 10.0, System.currentTimeMillis())
+      seed.recordServed(goodHex, goodHost, 30303, 10.0, System.currentTimeMillis())
       seed.save()
       Some(new SnapGoodPeers(seed.config))
 
@@ -1852,6 +1914,16 @@ class PeerManagerSpec
     val tp: TestPeer = createdPeerQueue.poll(3, java.util.concurrent.TimeUnit.SECONDS)
     tp should not be null
     tp.probe.expectMsgType[ConnectTo](3.seconds).uri.getUserInfo shouldBe goodHex
+
+  it should "not count a remembered snap peer for the limits of its network" taggedAs (UnitTest, NetworkTest) in
+    new SnapGoodSetup with OneNetworkSetup:
+      override lazy val goodHex: String = uri(1).getUserInfo
+      override def goodHost: String = "5.6.7.1"
+      allowPeers(30)
+      start()
+      eventually(hosts shouldBe Seq(1))
+      dial(11 to 16*)
+      hosts.drop(1) shouldBe (11 to 14)
 
   it should "not take a failed-dial strike while the outgoing table is full" taggedAs (UnitTest, NetworkTest) in
     new SnapGoodSetup:

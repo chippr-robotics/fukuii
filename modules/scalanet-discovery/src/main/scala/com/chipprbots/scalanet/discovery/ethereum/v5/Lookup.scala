@@ -87,21 +87,17 @@ object Lookup:
   /** How many of the closest nodes to look for, and to take from one answer. */
   val ResultSize: Int = 16
 
-  /** How many of them may be at one address and in one network, so that one network cannot take the place of all
-    * others.
-    */
-  val ResultLimits: AddressLimits = AddressLimits(perAddress = 1, perNetwork = 2)
+  /** How many of them may be at one address and in one network. */
+  val ResultLimits: AddressLimits = AddressLimits(perAddress = 1, perNetwork = 2, perProvider = 2)
 
   /** Distances asked for in one query. */
   val DistancesPerQuery: Int = 3
 
-  /** Queries in one lookup at most. go-ethereum has no such limit; without it, someone who makes up ever closer nodes
-    * keeps a lookup busy for as long as they like.
-    */
+  /** Queries in one lookup at most, so that every lookup ends. go-ethereum has no such limit. */
   val MaxQueries: Int = 64
 
   /** Queries in one lookup to one address and to one network at most, however many nodes others name there. */
-  val QueryLimits: AddressLimits = AddressLimits(perAddress = 2, perNetwork = 8)
+  val QueryLimits: AddressLimits = AddressLimits(perAddress = 2, perNetwork = 8, perProvider = 8)
 
   /** Seeds in one lookup at most. */
   val MaxSeeds: Int = 4
