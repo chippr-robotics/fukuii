@@ -13,6 +13,7 @@ import cats.effect.std.{Queue, Supervisor}
 import cats.effect.std.unsafe.BoundedQueue
 import cats.effect.syntax.all.concurrentParTraverseOps
 import cats.syntax.all.*
+import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.{AddressLimits, DiscoveryStats, EthereumNodeRecord, RejectReason}
 import com.typesafe.scalalogging.LazyLogging
 import scodec.bits.ByteVector
@@ -42,6 +43,9 @@ trait DiscoveryService:
   /** A node shook hands with us from this address. For the network thread: never blocks. False if there are too many.
     */
   def arrived(node: Contact, observed: InetSocketAddress): Boolean
+
+  /** Whether we know this node because it contacted us before we asked it anything. For any thread: never blocks. */
+  def isCaller(node: NodeId): Boolean
 
   /** We connected to this node, and it is a peer: it is of our chain. A few of these always have a place among the
     * nodes that lookups start from.
@@ -79,11 +83,14 @@ object DiscoveryService extends LazyLogging:
     * @param onPong
     *   told of each answer to a PING of ours: the address that answered, where it sees us, and whether we asked that
     *   node first, not it us
+    * @param hasCalled
+    *   whether the node with this key contacted us before we asked it anything, over another protocol
     */
   final case class Environment(
       ofOurChain: Vector[Contact] => IO[Vector[Contact]] = _ => IO.pure(Vector.empty),
       isBlocked: InetAddress => Boolean = _ => false,
-      onPong: (InetAddress, InetSocketAddress, Boolean) => Unit = (_, _, _) => ()
+      onPong: (InetAddress, InetSocketAddress, Boolean) => Unit = (_, _, _) => (),
+      hasCalled: PublicKey => Boolean = _ => false
   )
 
   /** How often to enrol again and look ourselves up, as in go-ethereum. */
@@ -422,6 +429,8 @@ object DiscoveryService extends LazyLogging:
     override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
       shared.get.unsafeRunSync().table.recordsFor(distances, limit, asker, random)
 
+    override def isCaller(node: NodeId): Boolean = shared.get.unsafeRunSync().table.isCaller(node)
+
     override def lookup: IO[Vector[Found]] =
       for
         _ <- enrolled.get
@@ -630,11 +639,15 @@ object DiscoveryService extends LazyLogging:
             case CallResult.NoAnswer => report(answered = false) >> state.update(_.withOursAnswer(contact.id, false))
             case CallResult.Answered(pong) =>
               for
+                // Remembered in the table, as the other protocol may forget the node first.
+                calledElsewhere <- IO(hasCalled(contact.publicKey))
+                _ <- updateTable((table, _) => table.markCaller(contact.id)).whenA(calledElsewhere)
                 before <- state.get
                 known = before.hasAnswered(contact)
+                isChosen = !calledElsewhere && !before.table.isCaller(contact.id)
                 _ <- report(answered = true)
                 _ <- pong.observed
-                  .traverse_(us => IO(onPong(contact.address.ip, us, !before.table.isCaller(contact.id))))
+                  .traverse_(us => IO(onPong(contact.address.ip, us, isChosen)))
                 _ <- answeredPing(contact, pong, isFirst = !known)
               yield ()
           }

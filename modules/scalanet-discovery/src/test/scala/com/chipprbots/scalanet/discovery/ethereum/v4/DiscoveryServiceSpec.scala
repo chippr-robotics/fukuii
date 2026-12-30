@@ -1180,6 +1180,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         _ <- service.ping(caller)(None)
         _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap.contains(caller))
         known = List(remotePeer, earlier, caller).map(callers.contains)
+        _ = callers.contains(caller.id) shouldBe true
         _ <- service.removePeer(caller)
         after = callers.contains(caller)
       yield

@@ -685,6 +685,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       override def nodes: IO[Vector[v5.Contact]] = IO { nodesAsked(); Vector.empty }
       override def offer(nodes: Vector[v5.Contact], source: v5.NodeTable.Source): IO[Unit] = IO.unit
       override def arrived(node: v5.Contact, observed: InetSocketAddress): Boolean = true
+      override def isCaller(node: v5.NodeId): Boolean = false
       override def connected(node: v5.NodeId): IO[Unit] = IO.unit
       override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     override lazy val discoveryServiceResource: Resource[IO, NodeSource] = Resource.pure(

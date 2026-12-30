@@ -66,7 +66,9 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       chain: Int = 1,
       host: Option[String] = Some("127.0.0.1"),
       advertised: Option[String] = None,
-      val votes: AddressVotes = new AddressVotes
+      val votes: AddressVotes = new AddressVotes,
+      // Whether discv4 knows the bootstrap node too.
+      overV4: Boolean = true
   ):
     private val key = crypto.generateKeyPair(new SecureRandom)
     val status: DiscoveryStatus = DiscoveryStatus()
@@ -82,7 +84,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       interface = "127.0.0.1",
       port = port,
       reuseKnownNodes = false,
-      bootstrapNodes = enodes,
+      bootstrapNodes = if overV4 then enodes else Set.empty,
       discoveryStartNodes = enodes.flatMap(BootstrapNode.fromNode(_).toOption),
       discv4Enabled = discv4,
       discv5Enabled = discv5,
@@ -298,6 +300,33 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       // It has asked the other one too, but only after that one had contacted it.
       asked.votes.winners() shouldBe LocalEndpoints()
       asked.votes.onLan() shouldBe empty
+  }
+
+  it should "take no vote from a node that contacted it first over the other protocol" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    for protocol <- Protocol.values do
+      // The nodes are on the loopback interface, and one vote is enough.
+      def votes = new AddressVotes(isPublic = _ => true, needed = 1)
+      val isV5 = protocol == Protocol.Discv5
+      val asked = new TestNode(discv4 = true, discv5 = true, votes = votes)
+      // It answers over both protocols, and calls over the one that is not `protocol`.
+      val calling = new TestNode(discv4 = true, discv5 = !isV5, Some(asked), votes = votes, overV4 = isV5)
+      asked.start
+        .flatMap(source => calling.start.map((source, _)))
+        .use { (source, _) =>
+          for
+            _ <- (IO.sleep(20.millis) >> IO(calling.votes.winners())).iterateUntil(_.v4.isDefined).timeout(60.seconds)
+            // It has a place once it has answered.
+            _ <- (IO.sleep(20.millis) >> IO(asked.status.v5Nodes.table.live)).iterateUntil(_ > 0).unlessA(isV5)
+            _ <- source.addPublished(Set(calling.node))
+            _ <- lookUpUntil(source, protocol)(calling.node -> true)
+            _ <- (IO.sleep(20.millis) >> IO(asked.status.v5Nodes.table.live)).iterateUntil(_ > 0).timeout(60.seconds)
+          yield ()
+        }
+        .unsafeRunSync()
+      withClue(protocol)(asked.votes.winners() shouldBe LocalEndpoints())
   }
 
   it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (

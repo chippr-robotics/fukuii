@@ -99,6 +99,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     override def offer(nodes: Vector[Contact], source: v5.NodeTable.Source): IO[Unit] =
       IO(offered ++= nodes.map((_, source))).void
     override def arrived(node: Contact, observed: InetSocketAddress): Boolean = true
+    override def isCaller(node: v5.NodeId): Boolean = false
     override def connected(node: v5.NodeId): IO[Unit] = IO(peers += node).void
 
   private def discv5(

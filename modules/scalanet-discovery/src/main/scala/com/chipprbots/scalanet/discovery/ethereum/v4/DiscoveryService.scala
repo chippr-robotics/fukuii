@@ -76,7 +76,9 @@ object DiscoveryService extends LazyLogging:
   final class Callers[A]:
     private val peers = ConcurrentHashMap.newKeySet[Peer[A]]()
     def contains(peer: Peer[A]): Boolean = peers.contains(peer)
-    private[DiscoveryService] def add(peer: Peer[A]): Unit =
+    def size: Int = peers.size
+    def contains(id: Node.Id): Boolean = peers.stream.anyMatch(_.id == id)
+    def add(peer: Peer[A]): Unit =
       val _ = peers.add(peer)
     private[DiscoveryService] def remove(isGone: Peer[A] => Boolean): Unit =
       val _ = peers.removeIf(isGone(_))

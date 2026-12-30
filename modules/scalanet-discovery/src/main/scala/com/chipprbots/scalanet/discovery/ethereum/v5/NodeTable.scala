@@ -188,7 +188,14 @@ final case class NodeTable private (
 
   def contains(id: NodeId): Boolean = buckets(bucketIndex(id)).entries.exists(_.contact.id == id)
 
-  /** Whether we have this node because it contacted us. */
+  /** This node contacted us, over another protocol, before we asked it anything. */
+  def markCaller(id: NodeId): NodeTable =
+    val index = bucketIndex(id)
+    copy(buckets =
+      buckets.updated(index, buckets(index).map(s => if s.contact.id == id then s.copy(isCaller = true) else s))
+    )
+
+  /** Whether this node contacted us before we asked it anything. */
   def isCaller(id: NodeId): Boolean = buckets(bucketIndex(id)).find(id).exists(_.isCaller)
 
   /** Nodes that have a place, replacements not counted. */

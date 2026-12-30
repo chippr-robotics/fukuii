@@ -10,10 +10,12 @@ import cats.effect.IO
 import cats.effect.testkit.TestControl
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
+import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.{DiscoveryStats, EthereumNodeRecord}
 import org.scalatest.Assertion
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import scodec.bits.BitVector
 
 import ContactFixture.*
 import DiscoveryService.{ArrivalPause, Environment, Origin, StartingPoints}
@@ -50,6 +52,8 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     val seenBy: mutable.Set[InetAddress] = mutable.Set.empty
     val seenByCallers: mutable.Set[InetAddress] = mutable.Set.empty
     var blocked: Set[InetAddress] = Set.empty
+    // Those that contacted us over another protocol.
+    var calledElsewhere: Set[PublicKey] = Set.empty
     def ofOurChain(nodes: Vector[Contact]): Vector[Contact] = nodes.filter(chainOf(_).contains(OurChain))
 
     def use(test: DiscoveryService => IO[Assertion]): Assertion =
@@ -61,7 +65,8 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         ,
         isBlocked = address => blocked(address),
         onPong = (voter, us, isChosen) =>
-          if us == FakeDiscoveryNetwork.Us then (if isChosen then seenBy else seenByCallers) += voter
+          if us == FakeDiscoveryNetwork.Us then (if isChosen then seenBy else seenByCallers) += voter,
+        hasCalled = key => calledElsewhere(key)
       )
       val program = DiscoveryService(
         LocalId,
@@ -395,6 +400,29 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         f.seenBy shouldBe empty
         f.network.calls.map(_.to).toSet shouldBe Set(visitor.id)
         f.network.calls.map(_.kind).toSet shouldBe Set("ping")
+    }
+  }
+
+  it should "remember that a node contacted us over another protocol, also when that has forgotten it" in {
+    val f = new Fixture
+    val caller = node(1).copy(publicKey = PublicKey(BitVector.high(512)))
+    val other = node(2)
+    List(caller, other).foreach(f.network.join(_))
+    f.calledElsewhere = Set(caller.publicKey)
+    f.use { service =>
+      for
+        _ <- service.offer(Vector(caller, other), NodeTable.Source.Configured)
+        _ <- IO.sleep(1.minute)
+        _ <- IO { f.calledElsewhere = Set.empty }
+        before = f.network.to(caller.id).count(_.kind == "ping")
+        _ <- IO.sleep(1.hour)
+      yield
+        before should be > 0
+        f.network.to(caller.id).count(_.kind == "ping") should be > before
+        f.seenByCallers.toSet shouldBe Set(caller.address.ip)
+        f.seenBy.toSet shouldBe Set(other.address.ip)
+        service.isCaller(caller.id) shouldBe true
+        service.isCaller(other.id) shouldBe false
     }
   }
 
