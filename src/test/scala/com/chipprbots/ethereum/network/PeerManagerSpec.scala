@@ -141,9 +141,9 @@ class PeerManagerSpec
     peerManager ! PeerManagerActor.AddMaintainedPeerCmd(uri(18, "5.6.7.18"), discardReplyRef)
     hosts.drop(11) shouldBe Seq("5.6.7.17", "5.6.7.18")
 
-  /** Nodes of one network, or of another from 201 on, and what the manager made of them. */
+  /** Nodes of one network, or of another from 101 on, and what the manager made of them. */
   trait OneNetworkSetup extends TestSetup:
-    def uri(n: Int): URI = new URI(s"enode://${f"$n%02x" * 64}@5.6.${if n <= 200 then 7 else 8}.$n:30303")
+    def uri(n: Int): URI = new URI(s"enode://${f"$n%02x" * 64}@5.6.${if n <= 100 then 7 else 8}.$n:30303")
     def hosts: Seq[Int] = createdPeers.map(_.peer.remoteAddress.getAddress.getAddress.last.toInt)
     def allowPeers(n: Int): Unit = peerManager ! PeerManagerActor.SetMaxPeersCmd(n, testKit.createTestProbe().ref)
     def dial(nodes: Int*): Unit = nodes.foreach(n => peerManager ! PeerManagerActor.ConnectToPeerCmd(uri(n)))
@@ -212,9 +212,9 @@ class PeerManagerSpec
   ) in new OneNetworkSetup:
     start()
     allowPeers(5)
-    discover(((1 to 100) :+ 201)*)
+    discover(((1 to 100) :+ 101)*)
     eventually(hosts should have size 5)
-    hosts should contain(201)
+    hosts should contain(101)
 
   it should "tell discovery of the peers it connected to, not of those that connected to us" taggedAs (
     UnitTest,

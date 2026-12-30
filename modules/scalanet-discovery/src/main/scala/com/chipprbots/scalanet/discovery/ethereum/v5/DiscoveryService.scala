@@ -367,13 +367,12 @@ object DiscoveryService extends LazyLogging:
           .map(Option(_))
           .handleErrorWith(ex => IO(logger.error("Cannot tell which nodes are of our chain", ex)).as(None))
 
-    /** Each node once, where it has answered if it has, and with its newest record. */
+    /** Each node once, with its newest record. */
     private def newestOfEach(found: Vector[Found]): Vector[Found] =
-      def isBetter(f: Found, known: Found) =
-        if f.hasAnswered == known.hasAnswered then f.contact.isNewerThan(known.contact) else f.hasAnswered
       found
         .foldLeft(VectorMap.empty[NodeId, Found]) { (all, f) =>
-          if all.get(f.contact.id).exists(!isBetter(f, _)) then all else all.updated(f.contact.id, f)
+          if all.get(f.contact.id).exists(known => !f.contact.isNewerThan(known.contact)) then all
+          else all.updated(f.contact.id, f)
         }
         .values
         .toVector
