@@ -43,7 +43,7 @@ warning; discv4 hive 16 of 16; a Mordor node with S1 alone has no fewer peers af
 - [x] T014 [US1] The responder answers a challenge to our call on the netty thread and publishes matched answers as typed events (FR-001) in SD/v5/Discv5SyncResponder.scala; `V5DemuxResponder` removed, its spec's cases moved
 - [x] T015 [US1] `DiscoveryNetwork` rewritten: `ping`, `findNode` (up to 5 packets, checked records), `requestEnr`; 700 ms, restarted per packet in SD/v5/DiscoveryNetwork.scala. Spec: two fukuii endpoints on an in-memory network with real keys, both starting at once; one restarts; packets lost and reordered from a fixed seed
 - [x] T016 [P] [US1] `scripts/discv5-interop/`: go-ethereum `v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2`, discv5 only, on a private Docker network; the crawler from `alltools-v1.17.12@sha256:9f526045fda8d0623ccdb7da454312d5740673aece19c990d6d7dd1c80240fc1`. A small driver sends PING and FINDNODE from fukuii's jar, once with an address in its record and once without (plan D7); it reports the time to answer a challenge
-- [ ] T017 [US1] Wire both behind the responder in ROOT/DiscoveryServiceBuilder.scala, no lookups yet; changelog; PR; `flow` and `prism` review
+- [x] T017 [US1] Wire both behind the responder in ROOT/DiscoveryServiceBuilder.scala, no lookups yet; changelog; PR; `flow` and `prism` review
 
 **Acceptance**: T016 against real go-ethereum: PING, FINDNODE and record request succeed; after go-ethereum restarts,
 and after fukuii restarts, the next request succeeds. go-ethereum's `devp2p discv5` tests and hive stay green.
@@ -54,11 +54,11 @@ and after fukuii restarts, the next request succeeds. go-ethereum's `devp2p disc
 - [x] T019 [P] [US1] `Lookup`: pure state, 3 parallel, 16 closest, 3 distances counted from the queried node, ends when nothing closer comes in SD/v5/Lookup.scala
 - [x] T020 [P] [US1] `NodeParser` reads `enr:` and `enode://` into a bootstrap type with an optional TCP port (FR-004) in ROOT/Node.scala, DiscoveryConfig.scala; a bad entry is named in the log; static nodes stay `enode://`
 - [x] T021 [P] [US4] `DialFilter`: v5 needs a TCP port and a compatible `eth` entry, v4 as today (FR-003). Spec: ETC and Mordor block-number forks before and after a fork, ETH timestamp forks, a consensus client with a TCP port and no `eth` in ROOT/DialFilter.scala
-- [ ] T022 [US1] `DiscoveryService` rewritten: enrol with every kind of starting point, refresh, revalidate, back-to-back lookups while peers are wanted (FR-002, FR-013) in SD/v5/DiscoveryService.scala. Spec on virtual time (`TestControl`)
-- [ ] T023 [US4] A simulation on virtual time with a fixed seed: 900 nodes, first 19 of our chain (SC-001's shape), then 3 (Mordor's), one bootnode. Reports lookups until 10, and until all, are found; decides Q2
-- [ ] T024 [US1] `NodeSource`: both protocols merged by node id, higher sequence number wins, taken in turn (plan D6) in ROOT/NodeSource.scala; `PeerDiscoveryManager` and `RandomNodeFeeder` use it; the feeder judges "nothing new" before the filter. Spec: one node from both protocols with different addresses gives one dial
-- [ ] T025 [US4] v4 finds and DNS nodes offered to v5 at a fixed rate, compatible first (FR-013). Spec: only `enode://` bootnodes known, the v5 table fills
-- [ ] T026 [US1] The two switches in ROOT/DiscoveryConfig.scala and conf/base/network.conf; v5 metrics and log lines on T005's names; changelog; PR; `loom` and `prism` review
+- [x] T022 [US1] `DiscoveryService` rewritten: enrol with every kind of starting point, refresh, revalidate, back-to-back lookups while peers are wanted (FR-002, FR-013) in SD/v5/DiscoveryService.scala. Spec on virtual time (`TestControl`)
+- [x] T023 [US4] A simulation on virtual time with a fixed seed: 900 nodes, first 19 of our chain (SC-001's shape), then 3 (Mordor's), one bootnode. Reports lookups until 10, and until all, are found; decides Q2
+- [x] T024 [US1] `NodeSource`: both protocols merged by node id, higher sequence number wins, taken in turn (plan D6) in ROOT/NodeSource.scala; `PeerDiscoveryManager` and `RandomNodeFeeder` use it; the feeder judges "nothing new" before the filter. Spec: one node from both protocols with different addresses gives one dial
+- [x] T025 [US4] v4 finds and DNS nodes offered to v5 at a fixed rate, compatible first (FR-013). Spec: only `enode://` bootnodes known, the v5 table fills
+- [x] T026 [US1] The two switches in ROOT/DiscoveryConfig.scala and conf/base/network.conf; v5 metrics and log lines on T005's names; changelog; PR; `loom` and `prism` review
 - [ ] T026a [US1] The acceptance runs below, recorded with date and build: interop, then hegota-devnet-1 (SC-001, SC-002)
 
 **Acceptance**: interop: fukuii with one discv5-only bootnode finds and dials five go-ethereum nodes; given a sixth on

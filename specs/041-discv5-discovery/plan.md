@@ -296,8 +296,8 @@ One `LocalRecord` for both protocols: one sequence number, one signature per cha
 | `discv5.request-timeout` | `700.milliseconds` | new; `request-timeout` stays discv4's |
 | `discv5.lookup-interval` | `1.second` | new |
 
-Both protocols off equals `discovery-enabled = false`: no UDP port. With one off, its packets are dropped, not
-answered. The node allowlist (spec 030) turns discovery off before any of this is read: no port, no record. The two
+Both protocols off equals `discovery-enabled = false`: no UDP port. With discv5
+off, the node still answers others over it, but does not search. The node allowlist (spec 030) turns discovery off before any of this is read: no port, no record. The two
 switches exist from slice 3, for tests; slice 5 documents them and checks the defaults on every network.
 
 ### D9. Log and metrics
