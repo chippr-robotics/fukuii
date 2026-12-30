@@ -33,6 +33,14 @@ object KzgCellProofs:
     val proofs = flatProofs.grouped(BYTES_PER_PROOF).toArray
     (cells, proofs)
 
+  /** The [[CELLS_PER_EXT_BLOB]] cells of one blob, end to end, without their proofs: what [[verifyCellProofs]] needs,
+    * at a small part of the cost of [[computeCellsAndKzgProofs]].
+    *
+    * @throws ethereum.ckzg4844.CKZGException
+    *   if the trusted setup is not loaded or the blob is malformed.
+    */
+  def computeCells(blob: Array[Byte]): Array[Byte] = CKZG4844JNI.computeCells(blob)
+
   /** go-ethereum `kzg4844.VerifyBlobProof`: one EIP-4844 blob proof (sidecar version 0) against its blob and
     * commitment.
     *
@@ -49,9 +57,8 @@ object KzgCellProofs:
     *   if the trusted setup is not loaded or an input is malformed.
     */
   def verifyCellProofs(blobs: Seq[Array[Byte]], commitments: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): Boolean =
-    val cells = blobs.map(b => computeCellsAndKzgProofs(b)._1)
     val flatCommitments = blobs.indices.flatMap(i => Seq.fill(CELLS_PER_EXT_BLOB)(commitments(i))).toArray.flatten
     val indices = blobs.indices.flatMap(_ => (0 until CELLS_PER_EXT_BLOB).map(_.toLong)).toArray
-    val flatCells = cells.flatMap(_.toSeq).toArray.flatten
+    val flatCells = blobs.map(computeCells).toArray.flatten
     val flatProofs = proofs.toArray.flatten
     CKZG4844JNI.verifyCellKzgProofBatch(flatCommitments, indices, flatCells, flatProofs)
