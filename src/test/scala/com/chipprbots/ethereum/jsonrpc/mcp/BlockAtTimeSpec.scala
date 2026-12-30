@@ -172,6 +172,16 @@ class BlockAtTimeSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
             notes(answer).exists(_.contains("mcp_sync_status")) shouldBe true
             complete(answer)
         }
+      // the very time of the block under a hole is that block's
+      val exact = at(holding(headers, n => n > 300 && n < 900), Start + 13L * 300)
+      json(exact) \ "found" shouldBe JBool(true)
+      json(exact) \ "number" shouldBe JInt(300)
+      json(exact) \ "moment" \ "secondsAfterBlock" shouldBe JInt(0)
+      json(exact) \ "moment" \ "nextBlock" shouldBe JNothing
+      exact.text should include("Next Block: its header is not here")
+      notes(exact).exists(_.contains("header of the next block")) shouldBe true
+      notes(exact).exists(_.contains("newest block")) shouldBe false
+      complete(exact)
       // more holes: a block between two of them is found, or the answer is true all the same
       def island(n: Int) = (n > 99 && n < 291) || (n > 300 && n < 501)
       for n <- 0 until 1000 do
@@ -229,27 +239,30 @@ class BlockAtTimeSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       val fork = (41 to 101).foldLeft(old.take(41)) { (made, n) =>
         made :+ header(n, Start + 13L * n + 6, made.last.hash, "fork")
       }
-      for change <- 1 to 12; n <- Seq(39, 40, 41, 60, 98) do
-        val looks = new AtomicInteger(0)
-        def now = if looks.get >= change then fork else old
-        val reader = new Headers(
-          now.lastOption,
-          i =>
-            looks.incrementAndGet()
-            now.lift(i.toInt)
-        )
+      for n <- Seq(39, 40, 41, 60, 98) do
         val time = Start + 13L * n + 8
-        val found = json(at(reader, time))
-        withClue(s"$change, $n: ${compact(render(found))} ") {
-          val whole = Seq(old, fork).map { c =>
-            val held = c.lastIndexWhere(_.unixTimestamp.toLong <= time)
-            (c(held).hash, c(held + 1).hash)
-          }
-          def hash(v: JValue) = v.values.toString
-          whole.map((a, b) => (McpNodeReads.hex(a.value), McpNodeReads.hex(b.value))) should contain(
-            (hash(found \ "hash"), hash(found \ "moment" \ "nextBlock" \ "hash"))
+        val quiet = holding(old)
+        at(quiet, time)
+        val held = fork.lastIndexWhere(_.unixTimestamp.toLong <= time)
+        // at every read a search makes, its last one included
+        for change <- 1 to quiet.reads.get do
+          val looks = new AtomicInteger(0)
+          val after = new AtomicInteger(0)
+          def now = if looks.get >= change then fork else old
+          val reader = new Headers(
+            now.lastOption,
+            i =>
+              if looks.incrementAndGet() >= change then after.incrementAndGet(): Unit
+              now.lift(i.toInt)
           )
-        }
+          val found = json(at(reader, time))
+          withClue(s"$change, $n: ${compact(render(found))} ") {
+            // it took its best block from the old chain, as change is 1 at least, and then read the new one
+            after.get should be >= 1
+            // the last look is at the new chain, so its blocks are the answer
+            found \ "hash" shouldBe JString(McpNodeReads.hex(fork(held).hash.value))
+            found \ "moment" \ "nextBlock" \ "hash" shouldBe JString(McpNodeReads.hex(fork(held + 1).hash.value))
+          }
       // one whose blocks are never linked: the caller hears that it may ask again
       val broken = old.updated(51, old(51).copy(parentHash = noParent))
       val refused = failure(holding(broken), "time" -> JInt(Start + 13L * 50 + 5))

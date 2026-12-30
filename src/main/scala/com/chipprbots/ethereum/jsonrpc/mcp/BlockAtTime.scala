@@ -19,6 +19,9 @@ private[mcp] enum BlockAtTime:
   /** `held` was made at or before the moment and `next` after it. Without `next` it is the best block. */
   case Held(moment: Moment, held: BlockHeader, next: Option[BlockHeader])
 
+  /** `held` was made at the very moment, so it is the one, though the header after it is not here. */
+  case AtOnce(moment: Moment, held: BlockHeader)
+
   /** The chain had not begun. */
   case BeforeGenesis(moment: Moment, genesis: BlockHeader)
 
@@ -31,6 +34,7 @@ private[mcp] enum BlockAtTime:
 
   def block: Option[BlockHeader] = this match
     case Held(_, held, _) => Some(held)
+    case AtOnce(_, held)  => Some(held)
     case _                => None
 
   /** The facts beside the block's own. */
@@ -41,6 +45,8 @@ private[mcp] enum BlockAtTime:
       case Held(_, held, next) =>
         val follower = next.fold("none here yet")(n => s"${named(n)}, ${moment.until(n)} s after that moment")
         s"  Asked For: ${moment.shown}, ${moment.since(held)} s after this block\n  Next Block: $follower"
+      case AtOnce(_, held) =>
+        s"  Asked For: ${moment.shown}, ${moment.since(held)} s after this block\n  Next Block: its header is not here"
       case BeforeGenesis(_, genesis) =>
         s"No block at ${moment.shown}: the chain had not begun\n  Genesis: ${named(genesis)}"
       case NotHere(_, before, after) =>
@@ -54,6 +60,8 @@ private[mcp] enum BlockAtTime:
         "moment" -> (("time" -> moment.iso) ~
           ("secondsAfterBlock" -> Exact.number(moment.since(held))) ~
           ("nextBlock" -> next.map(n => named(n) ~ ("secondsAfterMoment" -> Exact.number(moment.until(n))))))
+      case AtOnce(_, held) =>
+        "moment" -> (("time" -> moment.iso) ~ ("secondsAfterBlock" -> Exact.number(moment.since(held))))
       case BeforeGenesis(_, genesis) =>
         ("found" -> false) ~ ("moment" -> ("time" -> moment.iso)) ~ ("genesis" -> named(genesis))
       case NotHere(_, before, after) =>
@@ -73,6 +81,7 @@ private[mcp] enum BlockAtTime:
     val place = this match
       case Held(_, held, _) if held.number.value == 0 && held.unixTimestamp.toLong == 0 =>
         List("The genesis block carries the time 0, which is not when it was made: the chain began with block 1")
+      case _: AtOnce        => List("The header of the next block is not here: see mcp_sync_status")
       case _: BeforeGenesis => List("The chain has no block that old")
       case _: NotHere =>
         List(
@@ -201,7 +210,11 @@ private[mcp] object BlockAtTime:
             val over = edge(high, middle)
             if !moment.reached(under) then between(low, under)
             else if moment.reached(over) then between(over, high)
-            else Option.when(isCanonical(over))(BlockAtTime.NotHere(moment, under, over))
+            else
+              Option.when(isCanonical(under) && isCanonical(over)) {
+                if moment.since(under) == 0 then BlockAtTime.AtOnce(moment, under)
+                else BlockAtTime.NotHere(moment, under, over)
+              }
 
     /** From `held` towards the missing `hole`, a header whose neighbour on that side is missing: with more than one
       * hole not always the last such.

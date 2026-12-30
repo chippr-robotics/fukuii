@@ -259,7 +259,7 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
                 .head
             )
           )
-          val named = "\\b(?:mcp|stratum|get|check|convert)_[a-z_]+".r.findAllIn(text).toSet
+          val named = "\\b(?:mcp|stratum|get|check|convert|call|estimate)_[a-z_]+".r.findAllIn(text).toSet
           withClue(p.name)(named should not be empty)
           withClue(p.name)(named.diff(tools) shouldBe empty)
           withClue(p.name)(named.subsetOf(every) shouldBe true)

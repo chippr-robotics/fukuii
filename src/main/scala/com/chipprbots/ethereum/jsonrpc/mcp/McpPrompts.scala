@@ -193,9 +193,12 @@ final class DiagnoseTransactionPrompt private (chain: String)
         |4. The state around it, where the cause or the effect is not clear yet: call_contract with block set to the block
         |   before the transaction's, for example balanceOf or allowance of the token. To run the failed call itself,
         |   take its data from get_transaction with input=true, and the same from, to and value; this does not work for
-        |   a contract's creation. That state lacks the transactions that came before it in its own block, so the result
-        |   can differ. On STATE_NOT_HELD the node no longer keeps a state that old: say so, and do not take the latest
-        |   state for the one of then.
+        |   a contract's creation. An input over ${McpTxText.MaxInput} bytes comes in pages: call again with input_offset set
+        |   to nextInputOffset until there is none, and join them. call_contract takes no gas limit, so a transaction that
+        |   ran out of gas can succeed there: that is no contradiction. estimate_gas with the same values and block says
+        |   what it needs. The state of the block before lacks the transactions that came earlier in the same block, so
+        |   the result can differ. On STATE_NOT_HELD the node no longer keeps a state that old: say so, and do not take
+        |   the latest state for the one of then.
         |5. Fees. Pending: compare what it offers with get_gas_price; get_account of the sender for the balance and the
         |   nonce. A nonce below the transaction's means that earlier ones must come first (get_txpool with the sender's
         |   address); one above it means that another transaction took its place. Mined: the price it paid against the

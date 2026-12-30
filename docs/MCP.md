@@ -237,9 +237,9 @@ moment, how many seconds before, and the next block with its number and time. Wi
 - **Before the genesis:** `found` is false, with the genesis block's time. The genesis of Ethereum Classic and of
   Ethereum carries the time 0, so a moment before their first block of July 2015 is answered with block 0 and a note.
 - **Headers that are not here:** `found` is false, with a block held before the moment and one after it, each beside
-  missing headers. Where there are several holes, some blocks between the two may be here. After a SNAP sync or a
-  checkpoint start, a node lacks headers above the genesis until it has fetched them, if it does. A history cutoff takes
-  bodies and receipts away, not headers.
+  missing headers. A moment that is exactly a held block's time is answered with that block. Where there are several
+  holes, some blocks between the two may be here. After a SNAP sync or a checkpoint start, a node lacks headers above
+  the genesis until it has fetched them, if it does. A history cutoff takes bodies and receipts away, not headers.
 - **A reorganisation during the search:** the answer is checked at its end (the next block names the found one as its
   parent, and is still canonical) and the search made anew, three times at most; then the tool says `BUSY`.
 - The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.
