@@ -16,6 +16,11 @@ trait SigAlg:
     */
   def sign(privateKey: PrivateKey, data: BitVector): Signature
 
+  /** Like [[sign]], over a hash the caller has computed. Discv5 signs a `sha256(...)` hash, so the keccak step that
+    * [[sign]] applies to its `data` argument must be left out.
+    */
+  def signHash(privateKey: PrivateKey, messageHash: BitVector): Signature
+
   /** In the context of Secp256k1, remove the `v` recovery ID. */
   def removeRecoveryId(signature: Signature): Signature
 

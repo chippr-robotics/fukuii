@@ -12,6 +12,7 @@ import org.json4s.native.JsonMethods.render
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.console.MinerRow
+import com.chipprbots.ethereum.console.Sanitize
 import com.chipprbots.ethereum.console.StratumReader
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
@@ -376,7 +377,7 @@ object McpStratumTools:
       case Left(why) => IO.pure(why)
       case Right(pool) =>
         s.service.status(PoolStatusRequest()).flatMap {
-          case Left(e) => IO.raiseError(new McpToolError(e.message))
+          case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
           case Right(r) =>
             IO.blocking {
               val workers = pool.stats.snapshot
@@ -405,10 +406,15 @@ object McpStratumTools:
           case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
           case Right(req) =>
             call(req).flatMap {
-              case Right(res) => IO.pure(json(codec.encodeJson(res)))
+              case Right(res) =>
+                IO.pure(json(codec.encodeJson(res).map {
+                  case JString(text) =>
+                    JString(clean(text, AnswerChars)) // a login or a worker's name is its owner's text
+                  case other => other
+                }))
               // -32052: stratum, or its events, are off, starting or stopping: an answer, not a failure
               case Left(e) if e.code == StratumDisabled.code => IO.pure(s"Not available: ${e.message}.")
-              case Left(e)                                   => IO.raiseError(new McpToolError(e.message))
+              case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
             }
 
   /** A pool URL as the tools show it: any `user:password@` written into it is never shown. The userinfo is everything
@@ -435,17 +441,26 @@ object McpStratumTools:
   /** The most characters of a write's answer, and of its log line. */
   val AnswerChars: Int = StratumConnection.LoggedLineChars
 
-  /** `text` cut to `max` characters, then each control character `?` (`StratumConnection.sanitize`): text from the
-    * caller cannot forge a log line or drive a terminal, here or in the client that shows it. Miner text is sanitised
-    * where `CgminerClient` reads it (B-897); a write's answer mixes both, so it is cleaned whole.
+  /** `text` as one line of at most `max` characters, without escape sequences, control characters and characters that
+    * are not drawn (`Sanitize.joined`): text from the caller, a peer, a miner or a contract cannot forge a line, drive
+    * a terminal, or hide words from who reads it.
     */
-  def clean(text: String, max: Int = FieldChars): String =
-    StratumConnection.sanitize(if text.length > max then text.take(max) + "..." else text)
+  def clean(text: String, max: Int = FieldChars): String = Sanitize.joined(text, max, mark = "...")
+
+  /** Why `e` was thrown, [[clean]]ed. */
+  def reason(e: Throwable): String = clean(Option(e.getMessage).getOrElse(e.getClass.getSimpleName), AnswerChars)
+
+  /** A write's answer: stripped before the pool URLs are looked for, so that no character splits one, then cut. */
+  private def answered(text: String): String = clean(scrubbed(clean(text, 8 * AnswerChars)), AnswerChars)
+
+  /** A pool's URL as the tools show it. `CgminerClient` keeps what the miner said, which a write compares. */
+  private def poolUrl(url: String): String = clean(shown(url)).trim
+  private def poolUser(user: String): String = clean(user).trim
 
   private def state(m: MinerRow): String = m.reachable match
     case None        => "not polled yet"
     case Some(true)  => "up"
-    case Some(false) => s"down (${scrubbed(m.error.getOrElse("no answer"))})"
+    case Some(false) => s"down (${answered(m.error.getOrElse("no answer"))})"
 
   private def rate(h: Option[Long]): String = h.fold("not reported")(v => s"$v H/s")
 
@@ -457,9 +472,9 @@ object McpStratumTools:
           val rows = StratumReader.minerRows(managed)
           val lines = rows.map { m =>
             val pool = m.activePool.fold("none active")(p =>
-              s"pool ${p.index} ${shown(p.url)} as ${p.user}${if p.ours then " (this node)" else ""}"
+              s"pool ${p.index} ${poolUrl(p.url)} as ${poolUser(p.user)}${if p.ours then " (this node)" else ""}"
             )
-            val point = m.point.fold("")(r => s"; point-here recorded, restore goes back to ${shown(r.beforeUrl)}")
+            val point = m.point.fold("")(r => s"; point-here recorded, restore goes back to ${poolUrl(r.beforeUrl)}")
             s"  ${m.name} (${m.address}, ${if m.write then "writes allowed" else "read-only"}): ${state(m)}; " +
               s"hashrate 5m ${rate(m.hashrate)}; accepted ${m.accepted}, rejected ${m.rejected}, " +
               s"hardware errors ${m.hardwareErrors}; active $pool$point"
@@ -484,17 +499,17 @@ object McpStratumTools:
                 if m.pools.isEmpty then Vector("    none read")
                 else
                   m.pools.map(p =>
-                    s"    ${p.index}: ${shown(p.url)} as ${p.user}, ${p.status}, priority ${p.priority}" +
+                    s"    ${p.index}: ${poolUrl(p.url)} as ${poolUser(p.user)}, ${clean(p.status)}, priority ${p.priority}" +
                       s"${if p.active then ", ACTIVE" else ""}${if p.ours then ", this node" else ""}" +
                       s", accepted ${p.accepted}, rejected ${p.rejected}"
                   )
               val devices = m.devices.map(d =>
-                s"    ${d.index}: ${d.name}, ${d.status}, " +
+                s"    ${d.index}: ${clean(d.name)}, ${clean(d.status)}, " +
                   s"${d.temperature.fold("temperature not reported")(t => s"$t C")}" +
                   s", hashrate 5m ${rate(d.hashrate)}"
               )
               val point = m.point.fold("none")(r =>
-                s"back to ${shown(r.beforeUrl)} as ${r.beforeUser}; this node's pool ${shown(r.ourUrl)} as " +
+                s"back to ${poolUrl(r.beforeUrl)} as ${poolUser(r.beforeUser)}; this node's pool ${shown(r.ourUrl)} as " +
                   s"${r.ourUser}" +
                   s"${if r.added then " (added by point-here)" else " (listed before point-here)"}"
               )
@@ -504,7 +519,7 @@ object McpStratumTools:
                 s"  Writes: ${if m.write then "allowed (write = true)" else "read-only (write = false)"}",
                 s"  State: ${state(m)}",
                 s"  Polled at: ${m.polledAt.fold("never")(_.toString)}",
-                s"  Version: ${m.version.getOrElse("not known")}",
+                s"  Version: ${m.version.fold("not known")(clean(_))}",
                 s"  Hashrate 5m: ${rate(m.hashrate)}",
                 s"  Shares: accepted ${m.accepted}, rejected ${m.rejected}, stale ${m.stale}, " +
                   s"hardware errors ${m.hardwareErrors}",
@@ -544,9 +559,11 @@ object McpStratumTools:
     val url = string(args, "expect_url")
     val user = string(args, "expect_user")
     val listed = managed.status(name).toVector.flatMap(_.pools)
-    // the forms stratum_miner may have shown: raw, or without userinfo
+    // the forms stratum_miner may have shown: raw, without userinfo, or cleaned
     listed
-      .find(p => (p.url == url || shown(p.url) == url) && p.user == user)
+      .find(p =>
+        (p.url == url || shown(p.url) == url || poolUrl(p.url) == url) && (p.user == user || poolUser(p.user) == user)
+      )
       .fold((url, user))(p => (p.url, p.user))
 
   /** Point-here to this node's own listener as `<coinbase>.<name>`, always: MCP takes no URL or user (B-896 S1). */
@@ -607,7 +624,7 @@ object McpStratumTools:
             case _          => "(none)"
           // both sides are scrubbed: a refusal names the pools as cgminer reports them, and so does a success
           // ("restore switches back to <url>"); each then is cleaned for the log and the caller
-          val answer = result.left.map(w => clean(scrubbed(w), AnswerChars)).map(w => clean(scrubbed(w), AnswerChars))
+          val answer = result.left.map(answered).map(answered)
           answer match
             case Right(said) =>
               log.info("MCP miner write: tool={} miner={} outcome=done: {}", tool, miner, said)

@@ -45,7 +45,7 @@ private object SyncJson:
           .map(s => ("current" -> s.current) ~ ("target" -> s.target)))
     case SyncProtocol.Status.SyncDone        => JObject("state" -> JString("synced"))
     case SyncProtocol.Status.NotSyncing      => JObject("state" -> JString("not_syncing"))
-    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> reason)
+    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> McpStratumTools.clean(reason))
 
 private object HeadJson:
   def apply(deps: McpDependencies): JObject =
@@ -80,14 +80,14 @@ object NodeStatusResource
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
     // a part that could not be read is null with its reason beside it, never a value that reads as a fact
     IO.both(McpNodeReads.syncStatus(deps).attempt, McpNodeReads.peers(deps).attempt).map { (sync, peers) =>
-      ("network" -> McpNodeReads.networkName(deps.blockchainConfig)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
         ("chainId" -> deps.blockchainConfig.chainId.value) ~
         ("networkId" -> deps.blockchainConfig.networkId) ~
         ("sync" -> sync.fold[JValue](_ => JNull, SyncJson(_))) ~
-        ("syncError" -> sync.left.toOption.map(_.getMessage)) ~
+        ("syncError" -> sync.left.toOption.map(McpStratumTools.reason)) ~
         ("connectedPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.handshaked.size))) ~
         ("pendingPeers" -> peers.fold[JValue](_ => JNull, p => JInt(McpNodeReads.pendingCount(p)))) ~
-        ("peersError" -> peers.left.toOption.map(_.getMessage)) ~
+        ("peersError" -> peers.left.toOption.map(McpStratumTools.reason)) ~
         HeadJson(deps)
     }
 
@@ -105,7 +105,7 @@ object NodeConfigResource
         ("firstEraBlockReward" -> cfg.monetaryPolicyConfig.firstEraBlockReward.toString)
     )
     ("version" -> BuildInfo.version) ~
-      ("network" -> McpNodeReads.networkName(cfg)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
       ("consensus" -> McpNodeReads.consensus(cfg)) ~
       ("chainId" -> cfg.chainId.value) ~
       ("networkId" -> cfg.networkId) ~
@@ -151,8 +151,9 @@ object ConnectedPeersResource
       ("connectedCount" -> view.connected.size) ~
         ("pendingCount" -> view.pending.size) ~
         ("limits" -> limits) ~
-        ("listening" -> network.listening.flatMap(PeerNetwork.where)) ~
-        ("discovery" -> network.discovery.flatMap(PeerNetwork.where)) ~
+        ("listening" -> network.bound) ~
+        ("toldToPeers" -> network.listening.flatMap(PeerNetwork.where)) ~
+        ("discovery" -> network.discoveryBound) ~
         ("connected" -> view.connected.map(json)) ~
         ("pending" -> view.pending.map(json))
     }

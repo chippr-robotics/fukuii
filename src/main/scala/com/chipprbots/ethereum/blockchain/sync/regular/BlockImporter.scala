@@ -2328,21 +2328,25 @@ final private class BlockImporterLogic(
         blockTopic ! Topic.Publish(NewBlockImported(b, removed = if i == 0 && side.isEmpty then off else Nil))
       }
 
-  /** The consensus call of an import, timed: when it put blocks on the chain, how many and how long it took go to
-    * `RegularSyncMetrics` (spec 027 C-7, the TUI's last-import duration). Timed here, around the call, so no consensus
-    * file changes; the result and any failure pass through unchanged.
+  /** The consensus call of an import, timed: when it put blocks on the chain, how many, their gas and how long it took
+    * go to `RegularSyncMetrics` (spec 027 C-7, the TUI's last-import duration). Timed here, around the call, so no
+    * consensus file changes; the result and any failure pass through unchanged.
     */
   private def timedImport(evaluate: IO[BlockImportResult]): IO[BlockImportResult] =
     evaluate.timed.flatMap { (took, result) =>
-      def moved(move: BlockImportedToTop | ChainReorganised): Int = move match
-        case BlockImportedToTop(imported)         => imported.size
-        case ChainReorganised(_, newBranch, _, _) => newBranch.size
+      def moved(move: BlockImportedToTop | ChainReorganised): List[Block] = move match
+        case BlockImportedToTop(imported)         => imported.map(_.block)
+        case ChainReorganised(_, newBranch, _, _) => newBranch
       val blocks = result match
         case move: BlockImportedToTop          => moved(move)
         case move: ChainReorganised            => moved(move)
         case ImportedPartially(headMove, _, _) => moved(headMove)
-        case _                                 => 0
-      IO(if blocks > 0 then RegularSyncMetrics.recordLastImport(blocks, took.toNanos)).as(result)
+        case _                                 => Nil
+      IO(
+        if blocks.nonEmpty then
+          val gas = blocks.map(_.header.gasUsed.value).sum
+          RegularSyncMetrics.recordLastImport(blocks.size, took.toNanos, Some(gas))
+      ).as(result)
     }
 
   private def importBlock(

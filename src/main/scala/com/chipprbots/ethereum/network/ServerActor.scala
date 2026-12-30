@@ -243,6 +243,18 @@ object ServerActor:
       advertisedAddress.getPort
     )
 
+  /** The warning for a node that knows no address to give its peers: what was tried in `mode`, and what to set. */
+  private[network] def noPublicAddress(mode: DetectionMode): String =
+    val tried = mode match
+      case DetectionMode.None => "Detection of this node's public IP address is off"
+      case DetectionMode.Upnp =>
+        s"No public IP address found within $IpDetectionTimeout by UPnP and on the local interfaces"
+      case DetectionMode.Full =>
+        s"No public IP address found within $IpDetectionTimeout by UPnP, STUN, HTTPS and on the local interfaces"
+    val more = if mode == DetectionMode.Upnp then ", or external-ip-detection = full to ask outside services" else ""
+    s"$tried (external-ip-detection = ${mode.key}). Peers are told loopback, so other hosts cannot dial this node. " +
+      s"Set fukuii.network.server-address.advertised-address to its public address$more"
+
   /** Runs `detect(detectionMode)` off the dispatcher thread, bounded by [[IpDetectionTimeout]], and pipes the result
     * back as `DetectedIP`. Fire-and-forget from the caller's perspective — `serverStatus` is already `Listening` before
     * this is called; this only ever refines the advertised host.
@@ -302,14 +314,7 @@ object ServerActor:
           Behaviors.same
 
         case DetectedIP(None) =>
-          ctx.log.warn(
-            "External IP detection failed or timed out (UPnP/STUN/HTTP/interface all unavailable, detection mode is " +
-              "'none', or exceeded {}); advertising loopback — inbound peers on other hosts may not reach this node. " +
-              "Set fukuii.network.server-address.advertised-address to advertise a specific reachable address, or " +
-              "adjust fukuii.network.server-address.external-ip-detection (none|upnp|full) to change the detection " +
-              "strategy.",
-            IpDetectionTimeout
-          )
+          ctx.log.warn(noPublicAddress(detectionMode))
           refineAdvertisedAddress(ctx, nodeStatusHolder, localAddress, InetAddress.getLoopbackAddress)
           Behaviors.same
 
