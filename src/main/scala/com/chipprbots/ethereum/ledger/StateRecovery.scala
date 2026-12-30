@@ -434,7 +434,7 @@ class StateRecovery(
 
     def run(): Unit =
       val outcome =
-        try recover(ticket.head, sink, why, authority, walksLeft = 1)
+        try countedWhenFailedClosed(recover(ticket.head, sink, why, authority, walksLeft = 1))
         catch
           case NonFatal(failure) =>
             log.error(s"[STATE-RECOVERY] The recovery of head ${hex(ticket.head)} failed", failure)
@@ -453,6 +453,16 @@ class StateRecovery(
       running.remove((ticket.head, authority), ticket)
       ticket.finish(outcome)
 
+  /** What a recovery came to, where it waits for blocks that are to come: no block mends a state that has failed
+    * closed, which holds the state of none (B-1299). It is then said for the fault it is, which the escalation counts
+    * whatever the import or the peers do.
+    */
+  private def countedWhenFailedClosed(outcome: Outcome): Outcome = outcome match
+    case Outcome.TooLong(detail, Some(_)) if state.hasFailedClosed => Outcome.TooLong(detail)
+    case Outcome.MissingHeader(_, _) | Outcome.MissingBody(_) if state.hasFailedClosed =>
+      Outcome.LocalFault("the state has failed closed, and blocks of the head's chain are not stored")
+    case other => other
+
   /** After a head's chain was walked down, before anything is made of it: a test stands there. */
   protected def walkedDown(): Unit = ()
 
@@ -463,6 +473,7 @@ class StateRecovery(
     // a fork choice's walk also ends where the head's chain meets the chain whose state is held, however far behind
     // what a view reaches: the head is moved there by the records (B-316)
     val byRecords = authority == Authority.ForkChoice
+    val anchorBefore = state.anchor
     val wasBehind = isBehindTheAnchor(head)
     val walked = walk(head, reach, byRecords)
     walkedDown()
@@ -470,7 +481,7 @@ class StateRecovery(
     (onTheRecords, walked) match
       case (Some(gap), _) => alongTheRecords(head, gap, sink, why)
       case (_, Left(refused)) =>
-        val outcome = orSuperseded(refused, head, wasBehind)
+        val outcome = orSuperseded(refused, head, anchorBefore, wasBehind)
         logEnd(head, why, outcome)
         outcome
       case (_, Right(Walked(_, Nil, _))) => Outcome.AlreadyHeld
@@ -487,6 +498,7 @@ class StateRecovery(
                   s"$maxAdoptedBlocks a branch is adopted over, and they are no extension of this node's head"
               ),
               head,
+              anchorBefore,
               wasBehind
             )
         logEnd(head, why, outcome)
@@ -531,10 +543,18 @@ class StateRecovery(
     * (B-1299): a walk down that chain meets it, so it was moved there since, by the import of regular sync, which goes
     * on beside the recovery. What the walk found is then of a head that is gone, and says nothing against the state:
     * Superseded, asked for again. Not for a `head` that `wasBehind` the head of the state before the walk already: it
-    * was never on the way down (B-480).
+    * was never on the way down (B-480). Nor when the head of the state is where it was (`anchorBefore`), or the state
+    * has failed closed: the walk then went past it because its state is not given out, and asking again ends the same.
     */
-  private def orSuperseded(refused: Outcome, head: ByteString, wasBehind: Boolean): Outcome = refused match
-    case Outcome.TooLong(_, None) if !wasBehind && (isBehindTheAnchor(head) || leadsToTheAnchor(head)) =>
+  private def orSuperseded(
+      refused: Outcome,
+      head: ByteString,
+      anchorBefore: Option[BlockRef],
+      wasBehind: Boolean
+  ): Outcome = refused match
+    case Outcome.TooLong(_, None)
+        if !wasBehind && !state.hasFailedClosed && state.anchor != anchorBefore &&
+          (isBehindTheAnchor(head) || leadsToTheAnchor(head)) =>
       Outcome.Superseded
     case other => other
 
