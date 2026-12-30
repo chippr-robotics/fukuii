@@ -15,6 +15,7 @@ import scala.util.control.NonFatal
 
 import org.slf4j.LoggerFactory
 
+import com.chipprbots.ethereum.console.Sanitize
 import com.chipprbots.ethereum.stratum.StratumMetrics
 
 /** What `point-here` recorded: the pool that was active before it, and the pool it switched to, each by URL and user.
@@ -196,7 +197,7 @@ final class ManagedMiners(
             "Managed miner {} is not reachable at {}: {}",
             m.name,
             where(m),
-            com.chipprbots.ethereum.stratum.StratumConnection.sanitize(kept.error.getOrElse("?"))
+            Sanitize.joined(kept.error.getOrElse("?"))
           )
     catch case NonFatal(e) => log.warn("Managed miner {}: the poll failed", m.name, e)
 
