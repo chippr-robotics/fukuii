@@ -1184,6 +1184,8 @@
       
         
       
+        
+      
     
     
     
@@ -1507,6 +1509,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -3113,6 +3143,17 @@
     <span class="md-ellipsis">
       
         Reading contracts and logs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-block-at-a-moment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The block at a moment
       
     </span>
   </a>
@@ -6652,6 +6693,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-block-at-a-moment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The block at a moment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#token-activity" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6887,11 +6939,12 @@ answer from the node's own state: they do not need <code>personal</code>, <code>
 </span></code></pre></div>
 <p>A 404 from <code>/mcp</code> means that the listener does not serve <code>mcp</code>.</p>
 <h2 id="connect-a-client">Connect a client<a class="headerlink" href="#connect-a-client" title="Permanent link">&para;</a></h2>
+<p><a href="../for-node-operators/connect-an-agent/">Connect an AI agent to your node</a> has the steps for Claude Code, Claude
+Desktop, Codex, Cursor and VS Code, a node on another host, and what to do when it does not work. In short:</p>
 <p><strong>Claude Code</strong></p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>claude<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--transport<span class="w"> </span>http<span class="w"> </span>fukuii<span class="w"> </span>http://localhost:8546/mcp
 </span></code></pre></div>
-<p><strong>A client configured with a JSON file and that speaks HTTP</strong> (the key names differ a little between clients; VS Code's
-<code>.vscode/mcp.json</code> calls the outer key <code>servers</code>):</p>
+<p><strong>A client configured with a JSON file and that speaks HTTP</strong> (the key names differ a little between clients):</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">{</span>
 </span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">"fukuii"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http"</span><span class="p">,</span><span class="w"> </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://localhost:8546/mcp"</span><span class="w"> </span><span class="p">}</span>
@@ -6982,7 +7035,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_block</code></td>
-<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
+<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; or <code>time</code>, a <a href="#the-block-at-a-moment">moment</a>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
 <td>The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee</td>
 </tr>
 <tr>
@@ -7171,6 +7224,24 @@ does not serve <code>eth</code> or <code>txpool</code>.</p>
 up first and the call then run on that very block. <code>earliest</code> is block 0. Without <code>from</code>, the caller is the zero address.</p>
 <p>An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
 answer that says so; a tool that cannot answer returns an <a href="#errors-an-agent-can-act-on">error</a>.</p>
+<h3 id="the-block-at-a-moment">The block at a moment<a class="headerlink" href="#the-block-at-a-moment" title="Permanent link">&para;</a></h3>
+<p><code>get_block</code> with <code>time</code> in place of <code>block</code> answers "what happened around 14:00?": the last block made at or before that
+moment, how many seconds before, and the next block with its number and time. With the numbers, <code>get_logs</code> reads a span.</p>
+<ul>
+<li><code>time</code> is Unix seconds, or ISO 8601 with a zone: <code>2026-12-29T14:00:00Z</code>, <code>2026-12-29T15:00+01:00</code>. A time without a
+  zone is refused, and so is one in milliseconds.</li>
+<li><strong>After the best block, or still to come:</strong> the best block, and a note. On a node that is behind, the block of that
+  moment is a later one.</li>
+<li><strong>Before the genesis:</strong> <code>found</code> is false, with the genesis block's time. The genesis of Ethereum Classic and of
+  Ethereum carries the time 0, so a moment before their first block of July 2015 is answered with block 0 and a note.</li>
+<li><strong>Headers that are not here:</strong> <code>found</code> is false, with a block held before the moment and one after it, each beside
+  missing headers. A moment that is exactly a held block's time is answered with that block. Where there are several
+  holes, some blocks between the two may be here. After a SNAP sync or a checkpoint start, a node lacks headers above
+  the genesis until it has fetched them, if it does. A history cutoff takes bodies and receipts away, not headers.</li>
+<li><strong>A reorganisation during the search:</strong> the answer is checked at its end (the next block names the found one as its
+  parent, and is still canonical) and the search made anew, three times at most; then the tool says <code>BUSY</code>.</li>
+<li>The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.</li>
+</ul>
 <h3 id="token-activity">Token activity<a class="headerlink" href="#token-activity" title="Permanent link">&para;</a></h3>
 <p><code>get_transaction</code> decodes the token events in the transaction's logs: ERC-20 and ERC-721 <code>Transfer</code> and <code>Approval</code> (told
 apart by the number of topics), ERC-1155 <code>TransferSingle</code> and <code>TransferBatch</code>, and <code>ApprovalForAll</code>. Transfers from the
@@ -7415,6 +7486,10 @@ long fields are cut. A miner write takes a pool's URL and user as <code>stratum_
 <td>A review of the peers and the node's connectivity</td>
 </tr>
 <tr>
+<td><code>mcp_diagnose_transaction</code></td>
+<td>What happened to the transaction <code>hash</code> (required): mined, waiting or unknown, why it failed, what it did and cost</td>
+</tr>
+<tr>
 <td><code>mcp_mining_operations</code></td>
 <td>Whether the node mines or is ready to (ETC and Mordor only)</td>
 </tr>
@@ -7428,7 +7503,8 @@ long fields are cut. A miner write takes a pool's URL and user as <code>stratum_
 </tr>
 </tbody>
 </table>
-<p>The prompts take no arguments. Each names the tools to call and says what the tools cannot see.</p>
+<p>Each names the tools to call and says what the tools cannot see. Only <code>mcp_diagnose_transaction</code> takes an argument. It
+has to be a transaction's hash, else the answer is <code>-32602</code>: nothing else a caller writes gets into a prompt's text.</p>
 <h2 id="protocol-details">Protocol details<a class="headerlink" href="#protocol-details" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Two forms, one endpoint.</strong> Each request says which it is of. One that names <code>2026-07-28</code> in <code>params._meta</code> is held to
@@ -7486,7 +7562,7 @@ addresses the peer-to-peer and discovery sockets are bound to; the address told 
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
 <code>McpProtocol.scala</code> (method names and revisions), <code>McpToolError.scala</code> (the error codes), <code>McpAnswer.scala</code> (structured
-answers and their schemas), <code>McpTokens.scala</code> (token activity), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
+answers and their schemas), <code>BlockAtTime.scala</code> (the block at a moment), <code>McpTokens.scala</code> (token activity), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
 <code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share); <code>McpOperatorTools.scala</code> (mining, activity, logs, the
 process), <code>McpNodeFacts.scala</code> (what the node hands them), <code>RecentLogs.scala</code>, <code>ChainActivity.scala</code> and
 <code>McpForkSummaries.scala</code>. The <code>/mcp</code> route is in
