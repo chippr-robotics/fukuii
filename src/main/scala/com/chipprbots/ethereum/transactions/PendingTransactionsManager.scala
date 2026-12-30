@@ -1327,9 +1327,9 @@ object PendingTransactionsManager:
     /** Handle an inbound NewPooledTransactionHashes announcement (ETH67+ 3-field, or ETH72's 4-field form): record each
       * announcement's (type, size) for later validation against this peer's PooledTransactions reply, and request the
       * hashes we neither hold nor are already fetching from another peer (see [[PendingAnnouncements]]: one requester
-      * per hash, the other announcers are alternates). Shared by both wire shapes — ETH72's custody Mask is not
-      * consulted here (fukuii has no PeerDAS cell storage to fetch selectively against; see
-      * NewPooledTransactionHashes72's doc comment) — so fetching unknown hashes is identical either way.
+      * per hash, the other announcers are alternates). Shared by both wire shapes. ETH72's cell mask was applied by the
+      * caller: the blob txs of an announcer that does not hold every cell are left out before this is called, and what
+      * is fetched of the others is every data cell ([[requestCells]]).
       *
       * At most [[MaxTxAnnounces]] hashes are tracked for `peerId` at once: the excess of the hashes not in the pool is
       * dropped before it is recorded, as go-ethereum's tx fetcher drops it.
@@ -3831,12 +3831,14 @@ object PendingTransactionsManager:
       fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
 
     /** A peer's answer to a GetCells of ours (EIP-8070). Checked as go-ethereum's handler checks it: the hashes are
-      * ones asked about, each at most once, with exactly the cells asked for (a responder may leave a tx out, never cut
-      * one short). The blobs rebuilt from the cells make the full network form, which then goes through the checks of a
-      * tx delivered whole before it is admitted: there the KZG proofs are verified against the commitments (the cell
-      * proofs of a version-1 sidecar, the blob proof of a version-0 one), which a wrong cell fails, so the peer that
-      * sent it is dropped. A failure drops the peer and ends the processing of its reply; what was not delivered is
-      * asked of another provider.
+      * ones asked about, each at most once, with exactly the cells of the reply's own mask. That mask may leave out
+      * cells that were asked for (devp2p `Cells`: a responder clears the bits of what it does not have) but never add
+      * one. A reply without every data cell cannot be rebuilt: it is no fault of the peer's, which stays connected, and
+      * the txs it answered for are asked of another provider. The blobs rebuilt from the cells make the full network
+      * form, which then goes through the checks of a tx delivered whole before it is admitted: there the KZG proofs are
+      * verified against the commitments (the cell proofs of a version-1 sidecar, the blob proof of a version-0 one),
+      * which a wrong cell fails, so the peer that sent it is dropped. A failure drops the peer and ends the processing
+      * of its reply; what was not delivered is asked of another provider.
       */
     def onCells(msg: ETHPackets.Cells, peerId: PeerId): Unit =
       cellFetches.get((peerId, msg.requestId)) match
@@ -3847,10 +3849,11 @@ object PendingTransactionsManager:
           cellFetches -= ((peerId, msg.requestId))
           cellsInFlight --= fetch.txs.map(_.stx.tx.hash.value)
           val asked = fetch.txs.map(t => t.stx.tx.hash.value -> t).toMap
-          val cellsPerBlob = BlobCells.indices(fetch.mask).size
+          // lazy: the mask is the peer's, of any length, and is read only once `subset` has found it well-formed
+          lazy val cellsPerBlob = BlobCells.indices(msg.mask).size
           def expectedCells(t: BloblessTx): Int = t.sidecar.commitments.size * cellsPerBlob
           val framing: Option[String] =
-            if msg.mask != fetch.mask then Some("the cell mask is not the one asked for")
+            if !BlobCells.subset(msg.mask, of = fetch.mask) then Some("the cell mask has cells not asked for")
             else if msg.hashes.size != msg.cells.size then Some("hashes and cells differ in number")
             else if msg.hashes.distinct.size != msg.hashes.size then Some("a hash is repeated")
             else
@@ -3868,6 +3871,11 @@ object PendingTransactionsManager:
             case Some(reason) =>
               dropPeerOverCells(peerId, reason)
               retryFromOtherProviders(allHashes, peerId, "cells refused")
+            case None if msg.hashes.nonEmpty && msg.mask != fetch.mask =>
+              context.log.debug("Peer {} has only {} of the cells asked for of each blob", peerId, cellsPerBlob)
+              retryFromOtherProviders(msg.hashes, peerId, "too few cells")
+              // the mask speaks for the txs answered: one left out, as when a reply is cut at its size, is asked again
+              requestCells(fetch.txs.filterNot(t => msg.hashes.contains(t.stx.tx.hash.value)), peerId)
             case None =>
               val forms = Map.newBuilder[ByteString, ByteString]
               val delivered = Vector.newBuilder[SignedTransactionWithSender]
