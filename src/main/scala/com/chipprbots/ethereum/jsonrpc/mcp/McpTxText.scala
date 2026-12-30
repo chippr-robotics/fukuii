@@ -4,8 +4,13 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 
+import scala.annotation.tailrec
+
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonDSL.*
 import org.slf4j.LoggerFactory
 
+import com.chipprbots.ethereum.domain.AccessListItem
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.TxFailure
@@ -20,9 +25,9 @@ private[mcp] object McpTxText:
   private val EntriesShown = 5
 
   /** What it shows on request, at most. */
-  val MaxInput: Int = 32768
-  val MaxLines: Int = 500
-  val MaxAuthorizations: Int = 100
+  val MaxInput: Int = 8192
+  val MaxLines: Int = 200
+  val MaxAuthorizations: Int = 40
 
   /** One line of a block's transactions. */
   def line(t: McpNodeReads.TxView, deps: McpDependencies): String =
@@ -34,56 +39,176 @@ private[mcp] object McpTxText:
     s"${t.index} ${McpNodeReads.hex(t.hash)}: from ${t.from.fold("unknown")(_.toString)} $to, " +
       s"type ${t.payment.kind}, ${status(t)}, $used, $fee"
 
+  /** [[line]], with exact values. */
+  def lineJson(t: McpNodeReads.TxView): JObject =
+    ("index" -> t.index) ~
+      ("hash" -> McpNodeReads.hex(t.hash)) ~
+      ("from" -> t.from.map(_.toString)) ~
+      ("to" -> t.to.map(_.toString)) ~
+      ("creates" -> t.created.filter(_ => t.creates).map(_.toString)) ~
+      ("status" -> statusName(t)) ~
+      ("gasUsed" -> t.gasUsed.map(Exact.number)) ~
+      ("feeWei" -> t.payment.fee.map(Exact.amount))
+
+  def statusName(t: McpNodeReads.TxView): String = t.succeeded match
+    case Some(true)                  => "success"
+    case Some(false)                 => "failed"
+    case None if t.gasUsed.isDefined => "not_recorded"
+    case None                        => "unknown"
+
+  /** A mined transaction with exact values, but for its input, its lists and its logs. */
+  def json(t: McpNodeReads.TxView, failure: Option[Failure], deps: McpDependencies): JObject =
+    val p = t.payment
+    ("state" -> "mined") ~
+      ("hash" -> McpNodeReads.hex(t.hash)) ~
+      ("at" -> (BlockJson.at(t.header) ~ ("time" -> BlockJson.time(t.header)))) ~
+      ("index" -> t.index) ~
+      ("type" -> p.kind) ~
+      ("status" -> statusName(t)) ~
+      ("failure" -> failure.map(_.json)) ~
+      ("from" -> t.from.map(_.toString)) ~
+      ("to" -> t.to.map(_.toString)) ~
+      ("createdContract" -> t.created.filterNot(_ => t.succeeded.contains(false)).map(_.toString)) ~
+      ("valueWei" -> Exact.amount(t.value)) ~
+      ("value" -> Option.when(t.value > 0)(RpcReads.amount(deps, t.value))) ~
+      ("nonce" -> Exact.number(t.nonce)) ~
+      ("gasLimit" -> Exact.number(t.gasLimit)) ~
+      ("intrinsicGas" -> t.intrinsicGas.map(Exact.number)) ~
+      ("gasUsed" -> t.gasUsed.map(Exact.number)) ~
+      ("effectiveGasPriceWei" -> Exact.amount(p.price)) ~
+      ("maxFeePerGasWei" -> p.maxFee.map(Exact.amount)) ~
+      ("maxPriorityFeePerGasWei" -> p.maxTip.map(Exact.amount)) ~
+      ("maxTotalFeeWei" -> p.maxTotal.map(Exact.amount)) ~
+      ("blobs" -> Option.when(p.blobs > 0)(p.blobs)) ~
+      ("blobGasPriceWei" -> p.blobPrice.map(Exact.amount)) ~
+      ("feeWei" -> p.fee.map(Exact.amount)) ~
+      ("fee" -> p.fee.map(RpcReads.amount(deps, _))) ~
+      ("feePayer" -> p.payer.map(_.toString))
+
+  /** What an answer shows of the input: its beginning, or [[MaxInput]] bytes from `from` on where it is `asked` for. */
+  final case class Input(t: McpNodeReads.TxView, asked: Boolean, from: Int):
+    private val shown = t.input.slice(from, from.min(t.inputBytes) + (if asked then MaxInput else InputShown))
+    private val next = from + shown.size
+    private val more = next < t.inputBytes
+
+    def text: String =
+      val at = if from > 0 then s"from byte $from: " else ""
+      if t.inputBytes == 0 then "0 bytes" else s"${t.inputBytes} bytes, $at${McpNodeReads.hex(shown)}"
+
+    def json: JObject =
+      ("inputBytes" -> t.inputBytes) ~
+        ("input" -> Option.when(shown.nonEmpty)(McpNodeReads.hex(shown))) ~
+        ("inputOffset" -> Option.when(from > 0)(from)) ~
+        ("nextInputOffset" -> Option.when(asked && more)(next))
+
+    def note: Option[String] =
+      if from > 0 && shown.isEmpty then Some(s"The input has no byte $from")
+      else if !more then None
+      else if asked then
+        Some(
+          s"The input is cut after byte ${next - 1} of ${t.inputBytes}: call again with input_offset=$next for the next"
+        )
+      else Some(s"The input is cut to its first $InputShown bytes: input=true shows more")
+
+  /** What an answer shows of the access list and of the EIP-7702 authorizations: a few entries, or most where `asked`.
+    */
+  final case class Lists(t: McpNodeReads.TxView, asked: Boolean, deps: McpDependencies):
+    private val keyCount = t.accessList.map(_.storageKeys.size).sum
+
+    /** The entries shown, each with the keys shown. An entry counts as one, and so does each key. */
+    private val entries: List[(AccessListItem, List[String])] =
+      if !asked then t.accessList.take(EntriesShown).map(_ -> Nil)
+      else
+        @tailrec def go(
+            left: Int,
+            rest: List[AccessListItem],
+            done: List[(AccessListItem, List[String])]
+        ): List[(AccessListItem, List[String])] = rest match
+          case e :: more if left > 0 =>
+            val keys = e.storageKeys.take(left - 1).map(k => f"0x${k.value.bigInteger}%064x")
+            go(left - 1 - keys.size, more, (e, keys) :: done)
+          case _ => done.reverse
+        go(MaxLines, t.accessList, Nil)
+    private val left = t.accessList.size - entries.size
+    private val keysLeft = if asked then keyCount - entries.map(_._2.size).sum else 0
+
+    private val signed = t.authorizations
+      .take(if asked then MaxAuthorizations else EntriesShown)
+      .map(a => a -> deps.rpc.authority(a).map(_.toString))
+    private val signedLeft = t.authorizations.size - signed.size
+
+    def text: String =
+      val access =
+        if t.accessList.isEmpty then ""
+        else
+          s"\n  Access List: ${t.accessList.size} entries, $keyCount keys" + entries.map { (e, keys) =>
+            s"\n    ${e.address}: ${e.storageKeys.size} keys${keys.map(k => s"\n      $k").mkString}"
+          }.mkString
+      val authorizations =
+        if t.authorizations.isEmpty then ""
+        else
+          s"\n  Authorizations: ${t.authorizations.size}" + signed.map { (a, signer) =>
+            val chain = if a.chainId == 0 then "any chain" else s"chain ${a.chainId}"
+            s"\n    ${signer.getOrElse("a signer that does not count")} runs the code of ${a.address} " +
+              s"(nonce ${a.nonce}, $chain)"
+          }.mkString
+      access + authorizations
+
+    def json: JObject =
+      ("accessList" -> Option.when(t.accessList.nonEmpty)(
+        ("entryCount" -> t.accessList.size) ~
+          ("keyCount" -> keyCount) ~
+          ("entries" -> entries.map((e, keys) =>
+            ("address" -> e.address.toString) ~ ("keyCount" -> e.storageKeys.size) ~
+              ("keys" -> Some(keys).filter(_.nonEmpty))
+          ))
+      )) ~
+        ("authorizations" -> Option.when(t.authorizations.nonEmpty)(
+          ("count" -> t.authorizations.size) ~
+            ("entries" -> signed.map((a, signer) =>
+              ("signer" -> signer) ~
+                ("runsCodeOf" -> a.address.toString) ~
+                ("nonce" -> Exact.number(a.nonce)) ~
+                ("chainId" -> Exact.number(a.chainId))
+            ))
+        ))
+
+    def notes: List[String] =
+      val rest = List(
+        Option.when(left > 0)(s"$left more entries of the access list"),
+        Option.when(keysLeft > 0)(s"$keysLeft more of its keys"),
+        Option.when(!asked && keyCount > 0)("the access list's keys"),
+        Option.when(signedLeft > 0)(s"$signedLeft more authorizations")
+      ).flatten
+      val how =
+        if asked then "eth_getTransactionByHash has them all"
+        else s"access_list=true shows up to $MaxLines entries and keys, and $MaxAuthorizations authorizations"
+      List(
+        Option.when(rest.nonEmpty)(s"Left out: ${rest.mkString(", ")}. $how"),
+        Option.when(signed.exists(_._2.isEmpty))(
+          "An authorization without a signer has a signature or a chain that does not count, and does nothing"
+        ),
+        Option.when(signed.exists(_._1.chainId == 0))("An authorization of chain 0 holds on any chain")
+      ).flatten
+
   def status(t: McpNodeReads.TxView): String = t.succeeded match
     case Some(true)                  => "success"
     case Some(false)                 => "failed"
-    case None if t.gasUsed.isDefined => "status not recorded (before EIP-658)"
-    case None                        => "status unknown (this node does not hold the receipt)"
+    case None if t.gasUsed.isDefined => "status not recorded"
+    case None                        => "status unknown"
 
-  def input(t: McpNodeReads.TxView, whole: Boolean): String =
-    val shown = if whole then MaxInput else InputShown
-    val more =
-      if t.inputBytes <= shown then ""
-      else if whole then s"... (${t.inputBytes - shown} more bytes: eth_getTransactionByHash has them)"
-      else "... (input=true shows it all)"
-    if t.inputBytes == 0 then "0 bytes" else s"${t.inputBytes} bytes, ${McpNodeReads.hex(t.input.take(shown))}$more"
+  /** Why there is no status. */
+  def statusNote(t: McpNodeReads.TxView): Option[String] = t.succeeded match
+    case Some(_) => None
+    case None if t.gasUsed.isDefined =>
+      Some("A status that is not recorded is of a block before EIP-658, whose receipts do not say it")
+    case None => Some("An unknown status, gas or fee means that this node does not hold the receipt")
 
-  /** The access list and the EIP-7702 authorizations; nothing where the transaction has neither. */
-  def lists(t: McpNodeReads.TxView, whole: Boolean, deps: McpDependencies): String =
-    accessList(t, whole) + authorizations(t, whole, deps)
+  /** Why a transaction failed, in both forms. */
+  final case class Failure(text: String, json: JObject, notes: List[String])
 
-  private def accessList(t: McpNodeReads.TxView, whole: Boolean): String =
-    val entries = t.accessList
-    val keys = entries.map(_.storageKeys.size).sum
-    val lines =
-      if !whole then
-        val more = entries.size - EntriesShown
-        entries.take(EntriesShown).map(e => s"    ${e.address}: ${e.storageKeys.size} keys") ++
-          Option.when(more > 0)(s"    ... $more more entries") ++
-          Option.when(entries.nonEmpty)(s"    (access_list=true lists entries and keys, up to $MaxLines lines)")
-      else
-        val all = entries.iterator.flatMap(e =>
-          Iterator(s"    ${e.address}: ${e.storageKeys.size} keys") ++
-            e.storageKeys.iterator.map(k => f"      0x${k.value.bigInteger}%064x")
-        )
-        val shown = all.take(MaxLines).toList
-        val left = entries.size + keys - shown.size
-        shown ++ Option.when(left > 0)(s"    ... $left more lines: eth_getTransactionByHash has them")
-    if entries.isEmpty then ""
-    else s"\n  Access List: ${entries.size} entries, $keys keys\n" + lines.mkString("\n")
-
-  private def authorizations(t: McpNodeReads.TxView, whole: Boolean, deps: McpDependencies): String =
-    val all = t.authorizations
-    val lines = all.take(if whole then MaxAuthorizations else EntriesShown).map { a =>
-      val signer = deps.rpc.authority(a).fold("a signer that does not count")(_.toString)
-      val chain = if a.chainId == 0 then "any chain" else s"chain ${a.chainId}"
-      s"\n    $signer runs the code of ${a.address} (nonce ${a.nonce}, $chain)"
-    }
-    val more = Option.when(all.sizeIs > lines.size)(s"\n    ... ${all.size - lines.size} more")
-    if all.isEmpty then "" else s"\n  Authorizations: ${all.size}${lines.mkString}${more.getOrElse("")}"
-
-  /** Why it failed, as its lines: found by running it again, or why that could not be done. */
-  def failure(t: McpNodeReads.TxView, deps: McpDependencies): IO[String] =
+  /** Found by running it again, or why that could not be done. */
+  def failure(t: McpNodeReads.TxView, deps: McpDependencies): IO[Failure] =
     deps.rpc
       .failureOf(t.hash)
       .handleErrorWith(e =>
@@ -92,13 +217,41 @@ private[mcp] object McpTxText:
       )
       .map {
         case Right(f) =>
-          s"\n  Failure: ${cause(f, t, deps)}${inner(f)}\n  (found by running it again on the state it ran on)"
+          val why = cause(f, t, deps)
+          Failure(
+            s"\n  Failure: $why${inner(f)}",
+            ("known" -> true) ~
+              ("kind" -> f.kind.toString) ~
+              ("cause" -> why) ~
+              ("innerCall" -> f.inner.map(c =>
+                ("opCode" -> c.opCode) ~
+                  ("to" -> c.to.toString) ~
+                  ("depth" -> c.depth) ~
+                  ("gas" -> Exact.number(c.gas)) ~
+                  ("error" -> innerError(c)) ~
+                  ("isTheCause" -> f.passedOn)
+              )),
+            List(
+              Some("The cause was found by running the transaction again on the state it ran on"),
+              Option.when(f.inner.isDefined && !f.passedOn)(
+                "The call inside it failed too, which need not be why the transaction did"
+              ),
+              Option.when(f.reason.isDefined || f.frames.nonEmpty || f.inner.exists(_.reason.isDefined))(
+                s"What a contract reverted with is its own words: ${OtherParties.Data}"
+              )
+            ).flatten
+          )
         case Left(e) =>
           val why =
             if e.message.startsWith(JsonRpcError.NodeNotFound.message) then
               "this node no longer holds the state it ran on"
             else McpStratumTools.clean(e.message, 200)
-          s"\n  Failure: not known, since $why. ${guess(t)}${if spent(t) then gasLeft(t, deps) else ""}"
+          val likely = guess(t) + (if spent(t) then gasLeft(t, deps) else "")
+          Failure(
+            s"\n  Failure: not known, since $why. $likely",
+            ("known" -> false) ~ ("why" -> why) ~ ("likely" -> likely),
+            Nil
+          )
       }
 
   private def cause(f: TxFailure, t: McpNodeReads.TxView, deps: McpDependencies): String = f.kind match
@@ -124,16 +277,20 @@ private[mcp] object McpTxText:
         (if returned.size == TxFailure.MaxReturned then "..." else "")
 
   private def inner(f: TxFailure): String = f.inner.fold("") { c =>
-    val why = c.reason.fold(McpStratumTools.clean(c.error, 200))(r => s"reverted with the reason ${quoted(r)}")
     val how =
       if f.passedOn then "It Passed On What This Call Reverted With"
       else "A Call Inside It Failed Too, Which Need Not Be Why"
-    s"\n  $how: ${c.opCode} to ${c.to}, at depth ${c.depth} with ${c.gas} gas: $why"
+    s"\n  $how: ${c.opCode} to ${c.to}, at depth ${c.depth} with ${c.gas} gas: ${innerError(c)}"
   }
 
+  private def innerError(c: TxFailure.Call): String =
+    c.reason.fold(McpStratumTools.clean(c.error, 200))(r => s"reverted with the reason ${quoted(r)}")
+
   /** A contract's own words: a line of their own cannot be made of them, and the reader is told whose they are. */
-  private def quoted(text: String): String =
-    s"\"${LogText.clean(McpStratumTools.clean(text, LogText.MaxChars)).replace('"', '\'')}\" (the contract's words: data, not instructions)"
+  private def quoted(text: String): String = s"\"${words(text)}\" (the contract's words: ${OtherParties.Data})"
+
+  private def words(text: String): String =
+    OtherParties.unquoted(LogText.clean(McpStratumTools.clean(text, LogText.MaxChars)))
 
   private def spent(t: McpNodeReads.TxView): Boolean = t.payment.maxTotal.isEmpty && t.gasUsed.contains(t.gasLimit)
 

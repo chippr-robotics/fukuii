@@ -103,7 +103,7 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
   private given Timeout = Timeout(3.seconds)
 
   private def call(deps: McpDependencies, tool: String, args: (String, JValue)*): String =
-    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps).unsafeRunSync()
+    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps).map(_.text).unsafeRunSync()
 
   "mcp_mining_status" should {
     "say who mines, how fast, to whom, and what is ready for this epoch and the next" taggedAs (UnitTest, RPCTest) in {
@@ -143,7 +143,7 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       mining(idle.copy(enabled = true, builtIn = true)) should include("Mining: no (the built-in miner is stopped)")
       val off = mining(idle)
       off should include("Mining: no (mining is off in the configuration")
-      off should include("Coinbase: not set, so no work is given out")
+      off should include("No coinbase is set, so no work is given out")
       off should include("external miners make their own")
       mining(idle.copy(externalAt = Some(Instant.now()), activeFor = 1.hour)) should
         include("Mining: yes, by an external miner over eth_getWork")
@@ -153,13 +153,14 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
     }
 
     "not speak for a DAG the stratum service makes" taggedAs (UnitTest, RPCTest) in {
-      val view = MiningView(idle, Some(0), Some(0), EpochView(1, 1, 2, 2, 1), 1, None)
+      val view = MiningView(idle, Some(0), Some(0), EpochView(1, 1, 2, 2, 1), 1, None, HeadView(0, None))
       view.dagState(1) should include("the stratum service's own DAG is not tracked here")
     }
 
     "say plainly on a proof-of-stake chain that there is no mining" taggedAs (UnitTest, RPCTest) in {
       val out = call(deps(config = McpTestConfigs.eth), "mcp_mining_status")
-      out should startWith("Not a mining chain: it is proof of stake.")
+      out should startWith("Mining Status:\n  Mining: no, proof of stake\n")
+      out should include("Not a mining chain: it is proof of stake.")
       out should include("no engine_forkchoiceUpdated since the node started")
       val told = McpNodeFacts(lastForkchoice = () => Some(EngineCall(System.currentTimeMillis(), "VALID")))
       call(deps(told, McpTestConfigs.eth), "mcp_mining_status") should include("s ago, answered VALID")
@@ -287,7 +288,9 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
     }
 
     "say so where the size of the database could not be read" taggedAs (UnitTest, RPCTest) in {
-      val facts = McpNodeFacts(databaseBytes = IO.raiseError(new McpToolError("the database did not answer")))
+      val facts = McpNodeFacts(databaseBytes =
+        IO.raiseError(new McpToolError(McpErrorCode.Timeout, "the database did not answer"))
+      )
       call(deps(facts), "mcp_node_info") should include("Database: unavailable (the database did not answer)")
     }
 

@@ -252,7 +252,7 @@ object ServerActor:
       case DetectionMode.Full =>
         s"No public IP address found within $IpDetectionTimeout by UPnP, STUN, HTTPS and on the local interfaces"
     val more = if mode == DetectionMode.Upnp then ", or external-ip-detection = full to ask outside services" else ""
-    s"$tried (external-ip-detection = ${mode.key}). Peers are told loopback, so other hosts cannot dial this node. " +
+    s"$tried (external-ip-detection = ${mode.key}). The node's enode names loopback, so other hosts cannot use it. " +
       s"Set fukuii.network.server-address.advertised-address to its public address$more"
 
   /** Runs `detect(detectionMode)` off the dispatcher thread, bounded by [[IpDetectionTimeout]], and pipes the result

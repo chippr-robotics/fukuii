@@ -14,6 +14,7 @@ import scala.concurrent.duration.*
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.jsonrpc.DebugTracingService
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.*
@@ -34,6 +35,38 @@ import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.Role
+import com.chipprbots.ethereum.vm.CodeStoreOutOfGas
+import com.chipprbots.ethereum.vm.RevertOccurs
+
+/** Why a message call has no result. The methods answer the last two with one JSON-RPC code; here they are apart, so
+  * that no text decides what an agent is told to do.
+  */
+enum CallFailure:
+  /** It ran, and the contract refused it with this. */
+  case Reverted(data: ByteString)
+
+  /** It ran and failed otherwise, in the node's own words. */
+  case Failed(why: String)
+
+  /** It was not run: the message or its block would not do, or the node could not. */
+  case NotRun(error: JsonRpcError)
+
+object CallFailure:
+  def of(outcome: StxLedger.CallOutcome): Either[CallFailure, ByteString] =
+    val result = outcome.txResult
+    result.vmError match
+      case Some(RevertOccurs)                   => Left(Reverted(result.vmReturnData))
+      case Some(error)                          => Left(Failed(CallErrors.vmErrorMessage(error)))
+      case None if outcome.codeDepositShortfall => Left(Failed(CallErrors.vmErrorMessage(CodeStoreOutOfGas)))
+      case None                                 => Right(result.vmReturnData)
+
+  /** A limit on gas that would not do counts as a message not run, be it for too little to start with or at the end:
+    * the estimator has one answer for both.
+    */
+  def of(failure: StxLedger.CallEstimateFailure): CallFailure = failure match
+    case StxLedger.CallEstimateFailure.Reverted(data) => Reverted(data)
+    case StxLedger.CallEstimateFailure.Failed(error)  => Failed(CallErrors.vmErrorMessage(error))
+    case StxLedger.CallEstimateFailure.PreCheck(why)  => NotRun(JsonRpcError.LogicError(why))
 
 /** The JSON-RPC methods the MCP tools answer from (B-1260): the pool, fees, logs and message calls. */
 trait McpRpc:
@@ -50,12 +83,17 @@ trait McpRpc:
   def blobBaseFee: ServiceResponse[BigInt]
   def feeHistory(request: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse]
   def logs(filter: Filter): ServiceResponse[Seq[TxLog]]
-  def call(request: CallRequest): ServiceResponse[ByteString]
-  def estimateGas(request: CallRequest): ServiceResponse[BigInt]
+  def call(request: CallRequest): IO[Either[CallFailure, ByteString]]
+  def estimateGas(request: CallRequest): IO[Either[CallFailure, BigInt]]
 
   /** What a mined transaction that failed failed of, found by running it again: one at a time, and for a bounded time.
     */
   def failureOf(txHash: ByteString): ServiceResponse[TxFailure]
+
+  /** What token contracts say of themselves in the state of block `block`, where that is to be had quickly: a few of
+    * `tokens` at most, each beside whether its decimals are wanted. What is not known is left out; never fails.
+    */
+  def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]]
 
   /** Who signed an EIP-7702 authorization; None where the signature or the chain does not count. */
   def authority(authorization: SetCodeAuthorization): Option[Address]
@@ -67,16 +105,18 @@ object McpRpc:
     private val error = JsonRpcError.LogicError("this node does not serve it")
     private val refused = IO.pure(Left(error))
     def refusal(method: String): Option[JsonRpcError] = Some(error)
-    def pool: IO[Seq[PendingTransaction]] = IO.raiseError(new McpToolError(error.message))
+    def pool: IO[Seq[PendingTransaction]] = IO.raiseError(new McpToolError(McpErrorCode.NotServed, error.message))
     def gasPrice: ServiceResponse[BigInt] = refused
     def priorityFee: ServiceResponse[BigInt] = refused
     def nextBaseFee: ServiceResponse[BigInt] = refused
     def blobBaseFee: ServiceResponse[BigInt] = refused
     def feeHistory(request: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse] = refused
     def logs(filter: Filter): ServiceResponse[Seq[TxLog]] = refused
-    def call(request: CallRequest): ServiceResponse[ByteString] = refused
-    def estimateGas(request: CallRequest): ServiceResponse[BigInt] = refused
+    def call(request: CallRequest): IO[Either[CallFailure, ByteString]] = IO.pure(Left(CallFailure.NotRun(error)))
+    def estimateGas(request: CallRequest): IO[Either[CallFailure, BigInt]] = IO.pure(Left(CallFailure.NotRun(error)))
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] = refused
+    def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
+      IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
 
   /** How long a lookup of a failure may take, from when it was asked for. */
@@ -123,10 +163,16 @@ object McpRpc:
     def logs(filter: Filter): ServiceResponse[Seq[TxLog]] =
       filters.getLogs(GetLogsRequest(filter)).map(_.map(_.filterLogs.logs))
     // run again on a fresh state where the state moved under them, as eth_call and eth_estimateGas are
-    def call(request: CallRequest): ServiceResponse[ByteString] =
-      StateRead.request(info.call(request)).map(_.map(_.returnData))
-    def estimateGas(request: CallRequest): ServiceResponse[BigInt] =
-      StateRead.request(info.estimateGas(request)).map(_.map(_.gas))
+    def call(request: CallRequest): IO[Either[CallFailure, ByteString]] =
+      StateRead.request(info.callOutcome(request)).map(_.left.map(CallFailure.NotRun(_)).flatMap(CallFailure.of))
+    def estimateGas(request: CallRequest): IO[Either[CallFailure, BigInt]] =
+      StateRead
+        .request(info.estimateOutcome(request))
+        .map(_.left.map(CallFailure.NotRun(_)).flatMap(_.left.map(CallFailure.of)))
+
+    private val tokens = new TokenReader(call)
+    def tokenFacts(asked: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
+      if refusal("eth_call").isDefined then IO.pure(Map.empty) else tokens.read(asked, block)
 
     private val replays = new OneAtATime(
       busy = "another transaction is being run again: ask once more in a few seconds",

@@ -29,14 +29,19 @@ import com.chipprbots.ethereum.utils.Hex
   * @param preWorld
   *   world state snapshot before transaction execution
   * @param diffMode
-  *   when true, return {pre, post} diff instead of just prestate
+  *   when true, return {pre, post} diff instead of just prestate. No RPC method offers it.
+  * @param alsoTouched
+  *   accounts the transaction touches that no hook names. go-ethereum's `OnTxStart` looks up the coinbase, the address
+  *   a creation makes, the delegation target of the recipient and the authorities of an EIP-7702 list; core-geth's
+  *   `CaptureStart` the first two
   */
 class PrestateTracer[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val preWorld: W,
-    diffMode: Boolean = false
+    diffMode: Boolean = false,
+    alsoTouched: Seq[Address] = Nil
 ) extends ExecutionTracer:
 
-  private val touchedAddresses = mutable.LinkedHashSet[Address]()
+  private val touchedAddresses = mutable.LinkedHashSet.from(alsoTouched)
   private val touchedStorageKeys = mutable.HashMap[Address, mutable.LinkedHashSet[UInt256]]()
   private var postWorld: Option[W] = None
 

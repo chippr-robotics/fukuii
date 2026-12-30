@@ -41,6 +41,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # The version is counted from git, in the image build too
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(scripts/version/version.sh check)
+          echo "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -80,6 +90,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile
+          build-args: EXPECTED_VERSION=${{ steps.version.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -212,6 +223,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # The version is counted from git, in the image build too
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(scripts/version/version.sh check)
+          echo "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -251,6 +272,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile.mainnet
+          build-args: EXPECTED_VERSION=${{ steps.version.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -269,6 +291,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # The version is counted from git, in the image build too
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(scripts/version/version.sh check)
+          echo "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -308,6 +340,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile.mordor
+          build-args: EXPECTED_VERSION=${{ steps.version.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -326,6 +359,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          # The version is counted from git, in the image build too
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(scripts/version/version.sh check)
+          echo "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -365,6 +408,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile.bootnode
+          build-args: EXPECTED_VERSION=${{ steps.version.outputs.version }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

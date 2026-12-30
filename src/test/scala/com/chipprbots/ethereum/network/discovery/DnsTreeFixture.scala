@@ -39,7 +39,11 @@ object DnsTreeFixture:
 
   private def utf8(s: String): RLPValue = RLPValue(s.getBytes("UTF-8"))
 
-  private def ipv4(i: Int): Array[Byte] = Array(10, (i >> 8) & 0xff, i & 0xff, 1).map(_.toByte)
+  /** The first node with a public address. */
+  val FirstPublic: Int = 50_000
+
+  private def ipv4(i: Int): Array[Byte] =
+    Array(if i < FirstPublic then 10 else 81, (i >> 8) & 0xff, i & 0xff, 1).map(_.toByte)
 
   private def sign(hash: Array[Byte], keyPair: AsymmetricCipherKeyPair): ECDSASignature =
     ECDSASignature.sign(hash, keyPair)
@@ -63,7 +67,9 @@ object DnsTreeFixture:
 
   private val enrCache = TrieMap.empty[Int, String]
 
-  /** A valid ENR for the `i`-th test node: 10.<i / 256>.<i % 256>.1, TCP 30303, signed by node key `1000 + i`. */
+  /** A valid ENR for the `i`-th test node: 10.<i / 256>.<i % 256>.1, or 81... from [[FirstPublic]] on, TCP 30303,
+    * signed by node key `1000 + i`.
+    */
   def enr(i: Int): String = enrCache.getOrElseUpdate(i, signedEnr(i, withScheme = true, corrupt = false))
 
   /** An ENR for the `i`-th node that fails verification: a signature with one bit flipped. */

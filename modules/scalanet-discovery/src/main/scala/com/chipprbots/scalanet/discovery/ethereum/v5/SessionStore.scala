@@ -1,7 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 import scala.concurrent.duration.*
 
@@ -87,18 +86,15 @@ final class SessionStore(
     challenges.put(id, OpenChallenge(challenge, nanoTime()))
   }
 
-  /** We are about to send a PING with this request id in the session. */
-  def awaitPong(session: ActiveSession, requestId: ByteVector): Unit =
-    session.awaitedPong.set(Some(AwaitedPong(requestId, nanoTime())))
+  /** The session for a request of ours to this node at this address; counts as a use of it. */
+  def sessionForRequest(id: Session.SessionId): Option[ActiveSession] = synchronized {
+    sessions.get(id).filterNot(_.isOutdated)
+  }
 
-  def isAwaitingPong(session: ActiveSession): Boolean = session.awaitedPong.get.exists(isOpen)
-
-  /** Whether a PONG with this request id, received in the session, is the one awaited there. It counts once. */
-  def pongArrived(session: ActiveSession, requestId: ByteVector): Boolean =
-    val awaited = session.awaitedPong.get
-    awaited.exists(a => a.requestId == requestId && isOpen(a)) && session.awaitedPong.compareAndSet(awaited, None)
-
-  private def isOpen(awaited: AwaitedPong): Boolean = nanoTime() - awaited.since < PongTimeout.toNanos
+  /** Our next request to each node starts a new session, and with it the node gets our record. Until then the sessions
+    * stay as they are: we read the answers to open requests with them, and answer the requests of others.
+    */
+  def renewSessions(): Unit = synchronized(sessions.values.foreach(_.isOutdated = true))
 
   def sessionCount: Int = synchronized(sessions.size)
 
@@ -132,11 +128,6 @@ object SessionStore:
     */
   final case class Challenge(data: ByteVector, wire: ByteVector, record: Option[EthereumNodeRecord])
 
-  /** How long an answer to a PING of ours counts, the delay before we send it included. */
-  val PongTimeout: FiniteDuration = 5.seconds
-
-  final private[v5] case class AwaitedPong(requestId: ByteVector, since: Long)
-
   final private case class OpenChallenge(challenge: Challenge, openedAt: Long)
 
   /** The keys of one completed handshake, and the message nonces used with them.
@@ -152,8 +143,10 @@ object SessionStore:
       val record: Option[EthereumNodeRecord],
       randomBytes: Int => ByteVector
   ):
-    private[v5] val awaitedPong = new AtomicReference[Option[AwaitedPong]](None)
     private val messagesSent = new AtomicInteger(0)
+
+    /** Whether our record has changed since the session started. The store's lock guards it. */
+    private[SessionStore] var isOutdated: Boolean = false
 
     def nextNonce(): ByteVector =
       val counter = ByteVector.fromInt(messagesSent.incrementAndGet())

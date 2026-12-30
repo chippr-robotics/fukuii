@@ -161,7 +161,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "send nothing once the deadline its calls share has passed" taggedAs UnitTest in withMiner(asic) {
     (miner, _) =>
       val late = new CgminerClient("127.0.0.1", miner.port, Fast, until = Some(System.nanoTime() - 1L))
-      late.summary().left.toOption.get shouldBe a[CgminerFailure.NotSent]
+      late.summary().left.toOption.get shouldBe a[CgminerFailure.NoTime]
       miner.commands shouldBe empty
   }
 
@@ -392,7 +392,8 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools) { case r if r.command == "switchpool" => Answer.Reply(error(45, "Access denied")) } { (miner, m) =>
       val said = m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser)
-      said.left.toOption.get should include("restore switches back")
+      said.left.map(_.message).left.toOption.get should include("restore switches back")
+      said.left.map(_.kind) shouldBe Left(MinerWriteFailure.Kind.Partial)
       m.pointed("rig1").isDefined shouldBe true
       pools.active shouldBe 0
       val before = miner.commands.size
@@ -415,7 +416,9 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
           Answer.Reply(success(55, "Added pool 1"))
         case r if r.command == "pools" && added => Answer.Reply("not json")
       } { (miner, m) =>
-        m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get should include("record is kept")
+        m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get.message should include(
+          "record is kept"
+        )
         writes(miner) shouldBe Vector("pools", "addpool", "pools")
         m.pointed("rig1").map(r => (r.ourUrl, r.added)) shouldBe Some((Ours, true))
         added = false
@@ -429,12 +432,62 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  /** A miner with `listed`, that is not to be reached after its `n`-th answer to pools. */
+  private def lostAfter[A](listed: Pools, n: Int)(body: (FakeCgminer, ManagedMiners) => A): A =
+    val fake = new java.util.concurrent.atomic.AtomicReference[FakeCgminer]
+    val asked = new java.util.concurrent.atomic.AtomicInteger
+    managed(listed) {
+      case r if r.command == "pools" && fake.get() != null && asked.incrementAndGet() == n =>
+        fake.get().hangUp()
+        Answer.Reply(listed.json)
+    } { (miner, m) =>
+      fake.set(miner)
+      body(miner, m)
+    }
+
+  it should "leave no record where nothing was sent, so that the same call works later" taggedAs UnitTest in {
+    // the add, and the switch to a pool that was listed before: either finds the miner gone
+    for listed <- Seq(Seq(Theirs -> TheirUser), Seq(Theirs -> TheirUser, Ours -> OurUser)) do
+      val pools = new Pools(listed)
+      lostAfter(pools, 1) { (miner, m) =>
+        def point() = m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser)
+        val failed = point().left.toOption.get
+        failed.kind shouldBe MinerWriteFailure.Kind.OutOfTime
+        failed.message should include("nothing was sent, and no point-here record is kept")
+        miner.commands shouldBe Vector("pools")
+        m.pointed("rig1") shouldBe None
+        miner.pickUp()
+        m.pollOnce("rig1")
+        point().isRight shouldBe true
+        pools.active shouldBe 1
+        pools.list shouldBe Vector(Theirs -> TheirUser, Ours -> OurUser)
+        m.pointed("rig1").map(r => (r.beforeUrl, r.added)) shouldBe Some((Theirs, listed.size == 1))
+      }
+  }
+
+  it should "keep the record where the pool was added and the switch not sent" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    lostAfter(pools, 2) { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.map(_.kind) shouldBe
+        Left(MinerWriteFailure.Kind.Partial)
+      miner.commands shouldBe Vector("pools", "addpool", "pools")
+      m.pointed("rig1").map(_.added) shouldBe Some(true)
+      miner.pickUp()
+      m.pollOnce("rig1")
+      m.restore("rig1").isRight shouldBe true
+      pools.list shouldBe Vector(Theirs -> TheirUser)
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
   it should "refuse a second point-here while one is recorded, sending nothing" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
       m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       val before = miner.commands.size
-      m.pointHere("rig1", Ours, "0xother.rig1", Theirs -> TheirUser).left.toOption.get should include("restore first")
+      m.pointHere("rig1", Ours, "0xother.rig1", Theirs -> TheirUser).left.toOption.get.message should include(
+        "restore first"
+      )
       miner.commands.drop(before).filterNot(Set("summary", "version", "pools", "devs", "stats")) shouldBe empty
       m.pointed("rig1").map(_.beforeUrl) shouldBe Some(Theirs)
     }
@@ -443,7 +496,9 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "refuse where the active pool is this node already" taggedAs UnitTest in {
     val pools = new Pools(Seq(Ours -> "0xsomeone.rig1"))
     managed(pools)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser, Ours -> "0xsomeone.rig1").left.toOption.get should include("this node already")
+      m.pointHere("rig1", Ours, OurUser, Ours -> "0xsomeone.rig1").left.toOption.get.message should include(
+        "this node already"
+      )
       writes(miner) shouldBe Vector("pools")
       m.pointed("rig1") shouldBe None
     }
@@ -455,7 +510,9 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     managed(pools)() { (miner, m) =>
       // the operator confirmed it works for Theirs; it moved to the other pool before the run
       pools.switch(1): Unit
-      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get should include("not the pool confirmed")
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get.message should include(
+        "not the pool confirmed"
+      )
       writes(miner) shouldBe Vector("pools")
       m.pointed("rig1") shouldBe None
     }
@@ -494,9 +551,11 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     val miner = new FakeCgminer(pools.answer())
     try
       val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = true)), node, Fast)
-      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser) shouldBe Left(ManagedMiners.NotPolled("rig1"))
-      m.command("rig1", MinerWrite.Restart) shouldBe Left(ManagedMiners.NotPolled("rig1"))
-      m.restore("rig1") shouldBe Left(ManagedMiners.NotPolled("rig1"))
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.map(_.message) shouldBe Left(
+        ManagedMiners.NotPolled("rig1")
+      )
+      m.command("rig1", MinerWrite.Restart).left.map(_.message) shouldBe Left(ManagedMiners.NotPolled("rig1"))
+      m.restore("rig1").left.map(_.message) shouldBe Left(ManagedMiners.NotPolled("rig1"))
       miner.commands shouldBe empty
     finally miner.close()
   }
@@ -504,9 +563,11 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "send nothing to a miner with write = false" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools, write = false)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
-      m.restore("rig1") shouldBe Left(ManagedMiners.ReadOnly("rig1"))
-      m.command("rig1", MinerWrite.Restart) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.map(_.message) shouldBe Left(
+        ManagedMiners.ReadOnly("rig1")
+      )
+      m.restore("rig1").left.map(_.message) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      m.command("rig1", MinerWrite.Restart).left.map(_.message) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
       miner.commands shouldBe empty
     }
   }
@@ -520,7 +581,9 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       managed(pools)() { (miner, m) =>
         // the operator confirmed removepool 1, pool b; the list shifted before it ran
         pools.remove(1): Unit
-        m.command("rig1", MinerWrite.RemovePool(1), Some(b)).left.toOption.get should include("nothing was sent")
+        m.command("rig1", MinerWrite.RemovePool(1), Some(b)).left.toOption.get.message should include(
+          "nothing was sent"
+        )
         writes(miner) shouldBe Vector("pools")
         pools.list shouldBe Vector(a, c)
         val before = miner.commands.size
@@ -529,7 +592,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         pools.list shouldBe Vector(a)
         // a number with no pool confirmed is not sent at all
         miner.forget()
-        m.command("rig1", MinerWrite.SwitchPool(0)).left.toOption.get should include("nothing was sent")
+        m.command("rig1", MinerWrite.SwitchPool(0)).left.toOption.get.message should include("nothing was sent")
         writes(miner) shouldBe empty
       }
     }
@@ -550,7 +613,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
 
   it should "refuse with no point-here recorded, sending nothing" taggedAs UnitTest in {
     managed(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
-      m.restore("rig1").left.toOption.get should include("nothing to restore")
+      m.restore("rig1").left.toOption.get.message should include("nothing to restore")
       writes(miner) shouldBe empty
     }
   }
@@ -562,7 +625,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       pools.switch(1): Unit
       pools.remove(0): Unit
       val before = miner.commands.size
-      m.restore("rig1").left.toOption.get should include("no longer in its list")
+      m.restore("rig1").left.toOption.get.message should include("no longer in its list")
       miner.commands.drop(before).takeWhile(_ != "summary") shouldBe Vector("pools")
       m.pointed("rig1").isDefined shouldBe true
     }
@@ -588,7 +651,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
           m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
           pools.active shouldBe 1
           miner.forget()
-          m.restore("rig1").left.toOption.get should include("still works for this node's pool")
+          m.restore("rig1").left.toOption.get.message should include("still works for this node's pool")
           writes(miner) shouldBe Vector("pools", "switchpool", "pools")
           pools.list should have size 2
           m.pointed("rig1").isDefined shouldBe true
@@ -602,7 +665,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         (_, m) =>
           m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
           m.pointed("rig1").map(_.added) shouldBe Some(false)
-          m.restore("rig1").left.toOption.get should include("still works for this node's pool")
+          m.restore("rig1").left.toOption.get.message should include("still works for this node's pool")
           m.pointed("rig1").isDefined shouldBe true
       }
     }
@@ -617,7 +680,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         pools.switch(1): Unit
         for w <- Seq(MinerWrite.RemovePool(1), MinerWrite.DisablePool(1)) do
           miner.forget()
-          m.command("rig1", w, Some(b)).left.toOption.get should include("the one it works for now")
+          m.command("rig1", w, Some(b)).left.toOption.get.message should include("the one it works for now")
           writes(miner) shouldBe Vector("pools")
         pools.list shouldBe Vector(a, b)
       }
@@ -631,7 +694,57 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       m.forget("rig1").toOption.get should include("nothing was sent")
       miner.commands shouldBe empty
       m.pointed("rig1") shouldBe None
-      m.forget("rig1").left.toOption.get should include("no point-here is recorded")
+      m.forget("rig1").left.toOption.get.message should include("no point-here is recorded")
+    }
+  }
+
+  "A write that failed" should "say by its kind, not by the miner's words, what it leaves behind" taggedAs UnitTest in {
+    import MinerWriteFailure.Kind
+    // a miner that talks like this node: none of it may count
+    val lies = error(45, "nothing was sent; the outcome is not known; in flight")
+    def kind(result: Either[MinerWriteFailure, String]): Option[Kind] = result.left.toOption.map(_.kind)
+    def point(m: ManagedMiners) = kind(m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser))
+    def fresh = new Pools(Seq(Theirs -> TheirUser))
+
+    managed(fresh) { case r if r.command == "restart" => Answer.Reply(lies) } { (_, m) =>
+      kind(m.command("rig1", MinerWrite.Restart)) shouldBe Some(Kind.Refused)
+      kind(m.command("rig9", MinerWrite.Restart)) shouldBe Some(Kind.NotManaged)
+      kind(m.command("rig1", MinerWrite.RemovePool(0))) shouldBe Some(Kind.NotSent)
+      // no time is left for the first command
+      kind(m.command("rig1", MinerWrite.Restart, until = Some(System.nanoTime()))) should
+        (be(Some(Kind.OutOfTime)))
+    }
+    managed(fresh) { case r if r.command == "restart" => Answer.Reply("not json") } { (_, m) =>
+      kind(m.command("rig1", MinerWrite.Restart)) shouldBe Some(Kind.Unknown)
+    }
+    // point-here: the add refused, its reply lost, taken and then not to be seen, and taken with the switch refused
+    managed(fresh) { case r if r.command == "addpool" => Answer.Reply(lies) }((_, m) =>
+      point(m) shouldBe Some(Kind.Refused)
+    )
+    managed(fresh) { case r if r.command == "addpool" => Answer.Close }((_, m) => point(m) shouldBe Some(Kind.Unknown))
+    managed(fresh) { case r if r.command == "addpool" => Answer.Reply(success(55, "Added")) }((_, m) =>
+      point(m) shouldBe Some(Kind.Partial)
+    )
+    managed(fresh) { case r if r.command == "switchpool" => Answer.Reply(lies) }((_, m) =>
+      point(m) shouldBe Some(Kind.Partial)
+    )
+    managed(fresh) { case r if r.command == "switchpool" => Answer.Close }((_, m) =>
+      point(m) shouldBe Some(Kind.Unknown)
+    )
+    // the pool was in its list already: a refused switch changed nothing
+    managed(new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))) {
+      case r if r.command == "switchpool" => Answer.Reply(lies)
+    }((_, m) => point(m) shouldBe Some(Kind.Refused))
+  }
+
+  "A restore that stopped half-way" should "be partial only where this very call changed the miner" taggedAs UnitTest in {
+    import MinerWriteFailure.Kind
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools) { case r if r.command == "removepool" => Answer.Reply(error(45, "Access denied")) } { (_, m) =>
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+      m.restore("rig1").left.map(_.kind) shouldBe Left(Kind.Partial)
+      // it works for the pool before by now: this one sends removepool alone, which is refused
+      m.restore("rig1").left.map(_.kind) shouldBe Left(Kind.Refused)
     }
   }
 
@@ -639,7 +752,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools) { case r if r.command == "removepool" => Answer.Reply(error(45, "Access denied")) } { (_, m) =>
       m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
-      m.restore("rig1").left.toOption.get should include("restore again removes it")
+      m.restore("rig1").left.toOption.get.message should include("restore again removes it")
       pools.active shouldBe 0
       m.pointed("rig1").isDefined shouldBe true
     }
@@ -689,7 +802,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       s.error.get should include("pools")
       s.pools should have size 1
       miner.forget()
-      m.command("rig1", MinerWrite.Restart).left.toOption.get should include("did not answer its last poll")
+      m.command("rig1", MinerWrite.Restart).left.toOption.get.message should include("did not answer its last poll")
       miner.commands shouldBe empty
     finally miner.close()
   }

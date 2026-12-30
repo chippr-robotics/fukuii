@@ -7,13 +7,13 @@ import scodec.Codec
 /** A node from an answer to FINDNODE, its record checked. That the node exists and is at that address is only what the
   * record says.
   */
-final case class CheckedNode private (
+final case class CheckedNode private[v5] (
     id: NodeId,
     publicKey: PublicKey,
     address: Node.Address,
     record: EthereumNodeRecord
 ):
-  def contact: Contact = Contact.of(Node(publicKey, address))
+  def contact: Contact = Contact(id, publicKey, address, Some(record))
 
 object CheckedNode:
 
@@ -42,9 +42,12 @@ object CheckedNode:
     ): (Answer, Option[String]) =
       // The key and the signature cost elliptic-curve operations. So they come last, and only so often.
       val worthChecking = for
-        address <- Node.Address.fromEnr(record).toRight("no address")
+        address <-
+          // The sender's own record. We know where it is.
+          if distances == Set(0) then Right(Node.Address.ofAnswer(record, sender.udpAddress))
+          else Node.Address.fromEnr(record).toRight("no address")
         _ <- Either.cond(address.udpPort > HighestSystemPort, (), s"port ${address.udpPort}")
-        _ <- Either.cond(isRelayable(address), (), "an address the sender may not pass on")
+        _ <- Either.cond(Contact.mayPassOn(sender.address.ip, address), (), "an address the sender may not pass on")
         _ <- Either.cond(checksLeft > 0, (), s"more than $MaxChecks records to check")
       yield address
       worthChecking match
@@ -68,12 +71,6 @@ object CheckedNode:
         _ <- Either.cond(hasRoom(distance), (), s"more than $MaxPerDistance nodes at distance $distance")
         checked <- candidate.verified
       yield CheckedNode(candidate.nodeId, checked.publicKey, address, checked.record)
-
-    private def isRelayable(address: Node.Address): Boolean =
-      Node.Address.checkRelay(
-        sender = SourceNetwork.withoutScope(sender.address.getAddress),
-        address = SourceNetwork.withoutScope(address.ip)
-      )
 
     private def hasRoom(distance: Int): Boolean =
       nodes.count(node => NodeId.logDistance(sender.id, node.id) == distance) < MaxPerDistance

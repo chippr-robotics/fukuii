@@ -185,6 +185,13 @@ class JsonRpcControllerSpec
     status \ "cacheScope" shouldBe JString("private")
     status \ "ttlMs" shouldBe JLong(0)
     result("tools/call", """"name":"mcp_node_info",""") \ "ttlMs" shouldBe JNothing
+    // structured answers and their schemas are of this revision too
+    result(
+      "tools/call",
+      """"name":"get_account","arguments":{"address":"0x12"},"""
+    ) \ "structuredContent" \ "code" shouldBe
+      JString("INVALID_INPUT")
+    (result("tools/list") \ "tools").children.count(_ \ "outputSchema" != JNothing) shouldBe 4
 
     val absent: JsonRpcError = send("resources/read", """"uri":"fukuii://none",""").error.getOrElse(fail("no error"))
     absent.code shouldBe -32602

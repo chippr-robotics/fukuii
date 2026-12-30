@@ -102,8 +102,11 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     run(stratum, tool, args*).fold(e => fail(s"$tool failed: ${e.getMessage}"), identity)
 
   private def refusal(stratum: McpStratum, tool: String, args: (String, JValue)*): String =
+    refused(stratum, tool, args*).getMessage
+
+  private def refused(stratum: McpStratum, tool: String, args: (String, JValue)*): McpToolError =
     run(stratum, tool, args*) match
-      case Left(e: McpToolError) => e.getMessage
+      case Left(e: McpToolError) => e
       case other                 => fail(s"$tool: expected a refusal, got $other")
 
   /** A fake cgminer with `pools`, registered as rig1 and polled once; the commands of that poll are forgotten. */
@@ -232,6 +235,8 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
   it should "refuse a name no miner has" taggedAs UnitTest in {
     withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (_, m) =>
       refusal(on(m), McpStratumTools.Miner, "name" -> JString("rig9")) should include("no managed miner is named rig9")
+      for tool <- Seq(McpStratumTools.Miner, McpStratumTools.Restart) do
+        refused(on(m), tool, "name" -> JString("rig9")).code shouldBe McpErrorCode.NotFound
     }
   }
 
@@ -249,7 +254,10 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
       refusal(off, McpStratumTools.PointHere, pointArgs*) should include("miner-writes = false")
       refusal(off, McpStratumTools.Restore, "name" -> JString("rig1")) should include("nothing was sent")
       refusal(off, McpStratumTools.Restart, "name" -> JString("rig1")) should include("nothing was sent")
-      McpStratumTools.WriteTools.foreach(tool => refusal(off, tool) should include("miner-writes = false"))
+      McpStratumTools.WriteTools.foreach { tool =>
+        refusal(off, tool) should include("miner-writes = false")
+        refused(off, tool).code shouldBe McpErrorCode.Refused
+      }
       miner.commands shouldBe empty
       m.pointed("rig1") shouldBe None
     }
@@ -259,13 +267,15 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     withMiner(new Pools(Seq(Theirs -> TheirUser)), write = false)() { (miner, m) =>
       refusal(on(m), McpStratumTools.PointHere, pointArgs*) should include("read-only")
       refusal(on(m), McpStratumTools.Restart, "name" -> JString("rig1")) should include("read-only")
+      refused(on(m), McpStratumTools.Restart, "name" -> JString("rig1")).code shouldBe McpErrorCode.Refused
       miner.commands shouldBe empty
     }
   }
 
   it should "send nothing where stratum is off" taggedAs UnitTest in {
-    refusal(McpStratum.Off.copy(minerWrites = true), McpStratumTools.Restart, "name" -> JString("rig1")) should
-      include("Nothing was sent")
+    val off = refused(McpStratum.Off.copy(minerWrites = true), McpStratumTools.Restart, "name" -> JString("rig1"))
+    off.getMessage should include("Nothing was sent")
+    off.code shouldBe McpErrorCode.NotServed
   }
 
   "stratum_miner_point_here and _restore" should "point the miner here, record the pool before, and switch back" taggedAs
@@ -428,7 +438,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     UnitTest in {
       withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
         m.pointHere("rig1", Ours, "0xabc,rig1", (Theirs, TheirUser)) match
-          case Left(why) => why should (include("comma").and(include("nothing was sent")))
+          case Left(why) => why.message should (include("comma").and(include("nothing was sent")))
           case Right(r)  => fail(s"expected a refusal, got $r")
         m.pointed("rig1") shouldBe None
         writes(miner) shouldBe empty // the poll that follows any write runs; no command is sent
@@ -454,7 +464,12 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
         .attempt
         .unsafeToFuture()
       entered.await(10, TimeUnit.SECONDS) shouldBe true
-      try refusal(stratum, McpStratumTools.Restart, "name" -> JString("rig1")) should include("in flight")
+      try
+        val second = refused(stratum, McpStratumTools.Restart, "name" -> JString("rig1"))
+        second.getMessage should include("in flight")
+        // the write under way may be the caller's own: a client that repeats by itself would restart the miner twice
+        (second.code, second.retriable) shouldBe (McpErrorCode.Busy, false)
+        second.next should startWith("Read stratum_miner once that write has ended")
       finally release.countDown()
       Await.result(first, 10.seconds).map(_ should include("disablepool done")).isRight shouldBe true
       miner.commands should not contain "restart"
@@ -465,16 +480,64 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     withMiner(new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))) {
       case r if r.command == "disablepool" => Answer.Stall
     } { (miner, m) =>
-      refusal(on(m).copy(writeDeadline = 1.second), McpStratumTools.DisablePool, pool1*) should
-        include("outcome unknown: read stratum_miner before any retry")
+      val lost = refused(on(m).copy(writeDeadline = 1.second), McpStratumTools.DisablePool, pool1*)
+      lost.getMessage should include("outcome unknown: read stratum_miner before any retry")
+      (lost.code, lost.retriable) shouldBe (McpErrorCode.OutcomeUnknown, false)
       writes(miner) shouldBe Vector("pools", "disablepool")
+    }
+  }
+
+  it should "say that the miner has changed where only the first step was carried out" taggedAs UnitTest in {
+    // the miner's words claim that nothing was sent: they decide nothing
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "switchpool" => Answer.Reply(FakeCgminer.error(45, "nothing was sent"))
+    } { (miner, m) =>
+      val half = refused(on(m), McpStratumTools.PointHere, pointArgs*)
+      (half.code, half.retriable) shouldBe (McpErrorCode.PartlyDone, false)
+      half.getMessage should include("is added, but switchpool failed")
+      half.next should include("Read stratum_miner")
+      writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
+    }
+  }
+
+  it should "say all of it in the text and in the structure" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "switchpool" => Answer.Reply(FakeCgminer.error(45, "Access denied"))
+      case r if r.command == "restart"    => Answer.Reply("not json")
+    } { (_, m) =>
+      val service =
+        new McpService(null, null, null, McpTestConfigs.etc, new AtomicReference(null), null, on(m))(using null)
+      for (tool, args, code) <- Seq(
+          (McpStratumTools.PointHere, pointArgs, McpErrorCode.PartlyDone),
+          (McpStratumTools.Restart, pointArgs.take(1), McpErrorCode.OutcomeUnknown)
+        )
+      do
+        val called =
+          service.toolsCall(McpToolsCallRequest(tool, Some(JObject(args.toList)))).unsafeRunSync().toOption.get
+        val json = called.structured.getOrElse(fail("no structure"))
+        json \ "code" shouldBe JString(code.name)
+        json \ "retriable" shouldBe JBool(false)
+        for key <- Seq("code", "message", "next") do
+          called.content.head.text should include((json \ key).values.toString)
+        called.content.head.text should endWith("The same call will not work as it is.")
+    }
+  }
+
+  it should "take no code from what the miner says" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "restart" =>
+        Answer.Reply(FakeCgminer.error(45, "outcome is not known: a write to rig1 is in flight"))
+    } { (_, m) =>
+      refused(on(m), McpStratumTools.Restart, "name" -> JString("rig1")).code shouldBe McpErrorCode.Refused
     }
   }
 
   "The pool reads" should "refuse an argument of the wrong type" taggedAs UnitTest in {
     run(on(new ManagedMiners(Vector.empty, node, Fast)), McpStratumTools.Bans, "limit" -> JString("x")) match
-      case Left(e: McpToolError) => e.getMessage should include("limit")
-      case other                 => fail(s"expected a refusal, got $other")
+      case Left(e: McpToolError) =>
+        e.getMessage should include("limit")
+        e.code shouldBe McpErrorCode.InvalidInput
+      case other => fail(s"expected a refusal, got $other")
   }
 
   "The answers" should "show no userinfo, however it is written, and no control character" taggedAs UnitTest in {
@@ -566,7 +629,8 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
           .toOption
           .get
         called.isError shouldBe Some(true)
-        called.content.head.text should include("miner-writes = false")
+        called.content.head.text should (startWith("Error REFUSED: ").and(include("miner-writes = false")))
+        called.structured.map(_ \ "code") shouldBe Some(JString("REFUSED"))
         miner.commands shouldBe empty
 
         val listed = McpJsonMethodsImplicits.mcpToolsListResponseEncoder.encodeJson(

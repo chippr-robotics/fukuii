@@ -122,7 +122,7 @@ SBT build configuration:
 - `.jvmopts` - JVM options for SBT
 - `.scalafmt.conf` - Code formatting rules (Scalafmt)
 - `.scalafix.conf` - Linting and refactoring rules (Scalafix)
-- `version.sbt` - Project version
+- `version.sbt` - Release line (`X.Y.0`); `scripts/version/version.sh` counts the patch number from git
 
 ### Configuration Files
 

@@ -39,7 +39,8 @@ class ForkIdTag(
 
   private val ethKey: ByteVector = EthereumNodeRecord.Keys.key("eth")
 
-  private val rule =
+  /** What decides whether a record is of our chain. */
+  val rule: EthEntryRule =
     new EthEntryRule(genesisHash, genesisTimestamp, blockchainConfig, currentBestBlock, currentBestBlockTimestamp)
 
   override def toAttr: Option[(ByteVector, ByteVector)] =

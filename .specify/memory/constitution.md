@@ -1,6 +1,33 @@
 <!--
 SYNC IMPACT REPORT
 ==================
+Version change: 1.3.1 → 1.4.0 (MINOR)
+Rationale: maintainer decision 2026-12-29: the version counts merges, a release is a deliberate act. Principle VII said
+"PATCH per merge", which since B-942 (2026-12-16) no longer happened: staging kept the last release's number between
+releases. The count is now computed by the build from git, without a bot commit, tag or release per merge. The principle
+(a version number says what the build is) is unchanged; its rule is stated as it is now kept.
+
+Changes:
+  - Principle VII, versioning rule: PATCH counts the merges to staging since the last minor or major release, taken from
+    git; `version.sbt` holds the `MAJOR.MINOR.0` it counts from; a release is dispatched and takes its commit's number.
+  - Principle VII, new sentence of that rule: a build that is not a release, staging or an unchanged promotion says so.
+  - Version bumped to 1.4.0 (a new MUST expands the section); Last Amended updated.
+
+Templates & artifacts reviewed for alignment:
+  ✅ .specify/templates/*.md (no change required: none states the version rule)
+  ✅ .github/VERSIONING.md, docs/governance/constitution-enforcement.md (row VII.1), .claude/agents/marshal.md (updated)
+  ✅ docs/development/{ci-cd,contributing,branch-protection,devnet-branches}.md, .github/{QUICKSTART,BRANCH_PROTECTION}.md
+    (updated: releases are dispatched, not tagged by hand)
+  ✅ CLAUDE.md (no change required)
+
+Follow-up TODOs: none.
+
+Last Amended: 2026-12-29
+-->
+
+<!--
+SYNC IMPACT REPORT
+==================
 Version change: 1.3.0 → 1.3.1 (PATCH)
 Rationale: user decision 2026-12-05 (backlog item B-717): spec 032 slice 6 (#2225) deleted `OlympiaOpCodes` and retired
 Olympia on ETC; Bastion and Olympia Zero replace it, Frames follows. Principle I named the deleted symbol and the
@@ -358,9 +385,14 @@ an immediate, irreversible compromise.
 Change history MUST be legible to operators and contributors.
 
 Rules:
-- Versioning is semantic (`MAJOR.MINOR.PATCH`, tracked in `version.sbt`): PATCH
-  per merge, MINOR at milestones, MAJOR for completion/breaking releases, per
-  `.github/VERSIONING.md`.
+- Versioning is semantic (`MAJOR.MINOR.PATCH`), per `.github/VERSIONING.md`:
+  MINOR at milestones, MAJOR for breaking releases, and PATCH counts the merges to
+  `staging` since the last of these. The build counts it from git; `version.sbt`
+  holds the `MAJOR.MINOR.0` it counts from. A release is a deliberate act: it is
+  dispatched, never a side effect of a merge, and takes the number its commit has.
+- Two different builds MUST NOT claim the same released version: a build that is
+  not of `staging`, a release tag or an unchanged promotion to `main` names its
+  commit or devnet, and one whose count is unknown says so.
 - Commits use conventional prefixes (`feat:`, `fix:`, `security:`, `docs:`,
   `chore:`), are atomic and imperative, and reference issues (`Fixes #NNN`).
 - Architecturally significant or consensus-relevant decisions are recorded as
@@ -459,4 +491,4 @@ provide operational detail.
   (`.claude/agent-protocols/backlog-tracker.md`) for claims and status; this file
   defines the standards those plans must satisfy.
 
-**Version**: 1.3.1 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-12-05
+**Version**: 1.4.0 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-12-29

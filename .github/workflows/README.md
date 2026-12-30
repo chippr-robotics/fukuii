@@ -431,9 +431,8 @@ Fukuii uses an automated release process with full traceability:
 3. **Auto-Draft:** Release Drafter automatically updates draft releases as PRs are merged
 4. **Ready to Release:** When ready to publish:
    ```bash
-   # Version is managed in version.sbt
-   git tag -a v1.0.0 -m "Release 1.0.0"
-   git push origin v1.0.0
+   # The version is counted from git; the dispatch tags it (.github/VERSIONING.md)
+   gh workflow run auto-version.yml --ref staging -f increment_type=patch   # or minor, major
    ```
 5. **Automatic Build:** Release workflow automatically:
    - Builds distribution ZIP and assembly JAR
@@ -492,12 +491,11 @@ Each release automatically includes:
 
 1. Ensure all milestone issues/PRs are closed
 2. Review the draft release created by Release Drafter
-3. Update version in `version.sbt` if needed, and assemble `CHANGELOG.md`: `python3 -I scripts/changelog/assemble.py --version X.Y.Z`
-4. Commit and push changes
-5. Create and push a version tag:
+3. Assemble `CHANGELOG.md`: `python3 -I scripts/changelog/assemble.py --version X.Y.Z`
+4. Merge that to staging through a pull request
+5. Dispatch the release on staging (`.github/VERSIONING.md`); it sets the version and the tag:
    ```bash
-   git tag -a v1.0.0 -m "Release version 1.0.0"
-   git push origin v1.0.0
+   gh workflow run auto-version.yml --ref staging -f increment_type=minor   # or patch, major
    ```
 6. The release workflow will automatically:
    - Build the distribution ZIP

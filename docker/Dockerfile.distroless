@@ -87,6 +87,13 @@ RUN --mount=type=cache,target=/root/.ivy2 \
     --mount=type=bind,source=scripts/ci/sbt-retry.sh,target=/usr/local/bin/sbt-retry \
     sbt-retry dist
 
+# The version comes from git (scripts/version/version.sh), so the context needs .git with full history. A workflow that
+# publishes passes the version it announces, and an image that turned out as another one is not built.
+ARG EXPECTED_VERSION=
+RUN if [ -n "$EXPECTED_VERSION" ] && [ ! -f "target/universal/fukuii-$EXPECTED_VERSION.zip" ]; then \
+        echo "ERROR: this build is not fukuii $EXPECTED_VERSION:" >&2; ls target/universal >&2; exit 1; \
+    fi
+
 # Extract the distribution zip
 RUN cd target/universal && \
     DIST_FILE=$(ls fukuii-*.zip | head -1) && \

@@ -337,7 +337,8 @@ trait PeerDiscoveryManagerBuilder:
                       .getOrElse(blockchainReader.genesisHeader.unixTimestamp.toLong)
                 )
               ),
-              status = discoveryStatus
+              status = discoveryStatus,
+              advertisedAddress = instanceConfig.Network.Server.advertisedAddress
             )(using discoveryIoRuntime),
             randomNodeBufferSize = instanceConfig.Network.peer.maxOutgoingPeers,
             dnsForkIdFilter = Some(dnsEnrForkIdFilter),
