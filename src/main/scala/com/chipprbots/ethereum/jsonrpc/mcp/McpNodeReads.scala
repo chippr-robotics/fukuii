@@ -333,7 +333,9 @@ object McpNodeReads:
       input: ByteString,
       accessList: List[AccessListItem],
       authorizations: List[SetCodeAuthorization],
-      intrinsicGas: Option[BigInt]
+      intrinsicGas: Option[BigInt],
+      frames: Option[FrameTransaction] = None,
+      frameReceipt: Option[FrameTxReceipt] = None
   )
 
   /** What a mined transaction offered and paid for gas, in wei.
@@ -417,7 +419,13 @@ object McpNodeReads:
     val receipts = deps.blockchainReader.getReceiptsByHash(header.hash)
     body.transactionList.zipWithIndex.slice(from, from + limit).map((stx, i) => view(deps, header, stx, i, receipts))
 
-  private def view(
+  /** Whether a receipt says success; None for one of before EIP-658, which carries a state root and no status. */
+  def succeeded(receipt: Receipt): Option[Boolean] = receipt.postTransactionStateHash match
+    case SuccessOutcome => Some(true)
+    case FailureOutcome => Some(false)
+    case HashOutcome(_) => None
+
+  private[mcp] def view(
       deps: McpDependencies,
       header: BlockHeader,
       stx: SignedTransaction,
@@ -444,13 +452,7 @@ object McpNodeReads:
       gasLimit = stx.tx.gasLimit.value,
       inputBytes = stx.tx.payload.size,
       gasUsed = gasUsed,
-      succeeded = receipt.flatMap(
-        _.postTransactionStateHash match
-          case SuccessOutcome => Some(true)
-          case FailureOutcome => Some(false)
-          case HashOutcome(_) => None
-        // before EIP-658 a receipt carries a state root, not a status
-      ),
+      succeeded = receipt.flatMap(succeeded),
       logs = receipt.map(_.logs),
       logsBefore = receipts.fold(0)(_.iterator.take(index).map(_.logs.size).sum),
       payment = payment(stx.tx, header, gasUsed, receipt),
@@ -465,6 +467,9 @@ object McpNodeReads:
       intrinsicGas = stx.tx match
         case t: FrameTransaction => Some(FrameTransaction.intrinsicGas(t))
         case t                   => from.map(StxLedger.intrinsicAndFloor(t, _, header)._1)
+      ,
+      frames = Some(stx.tx).collect { case t: FrameTransaction => t },
+      frameReceipt = receipt.collect { case r: FrameTxReceipt => r }
     )
 
   /** An account at the best block: `account` is None for an address the state has nothing at. */

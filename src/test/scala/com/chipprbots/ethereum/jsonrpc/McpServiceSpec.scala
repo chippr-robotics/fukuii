@@ -132,8 +132,8 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
-      // 21 node and chain tools, and the 11 stratum tools of B-896 (6 reads, 5 miner writes)
-      result.tools.length shouldBe 32
+      // 22 node and chain tools, and the 11 stratum tools of B-896 (6 reads, 5 miner writes)
+      result.tools.length shouldBe 33
       result.tools.map(_.name).distinct.length shouldBe result.tools.length
       (result.tools.map(_.name) should contain).allOf(
         "mcp_node_status",

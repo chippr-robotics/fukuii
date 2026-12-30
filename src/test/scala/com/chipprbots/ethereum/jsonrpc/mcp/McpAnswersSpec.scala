@@ -43,6 +43,7 @@ import com.chipprbots.ethereum.jsonrpc.McpService.McpToolsCallRequest
 import com.chipprbots.ethereum.jsonrpc.McpService.McpToolsListRequest
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.PeerManagerActor
@@ -198,6 +199,9 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
       IO.pure(facts)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
+    def authorizationsOf(txHash: ByteString): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+      IO.pure(Left(JsonRpcError.LogicError("not asked here")))
+    def codeOf(hash: ByteString): Option[ByteString] = None
 
   private def reporting(status: SyncProtocol.Status): Behavior[SyncController.Command] = Behaviors.receiveMessage {
     case SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)) =>

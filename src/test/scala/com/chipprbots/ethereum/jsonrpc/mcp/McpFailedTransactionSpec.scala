@@ -21,6 +21,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
@@ -34,6 +35,11 @@ import com.chipprbots.ethereum.jsonrpc.TxFailure
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.rlp.PrefixedRLPEncodable
+import com.chipprbots.ethereum.rlp.RLPImplicitConversions.toEncodeable
+import com.chipprbots.ethereum.rlp.RLPImplicits.given
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Role
@@ -120,7 +126,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       stateRoot: Option[ByteString] = None,
       config: BlockchainConfig = mystique,
       replayClock: () => ReplayClock = () => new ReplayClock(1.minute),
-      base: BlockHeader = Fixtures.Blocks.ValidBlock.header
+      base: BlockHeader = Fixtures.Blocks.ValidBlock.header,
+      accounts: Seq[(Address, ByteString)] = Nil
   ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
     private val keys = generateKeyPair(secureRandom)
@@ -140,9 +147,10 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
         ethCompatibleStorage = true
       )
       val funded = empty.saveAccount(sender, Account(UInt256(0), UInt256(BigInt(10).pow(24))))
-      InMemoryWorldStateProxy.persistStateAndWriteCode(contracts.foldLeft(funded) { case (w, (address, runtime)) =>
-        w.saveAccount(address, Account(UInt256(1), UInt256(0), codeHash = CodeHash(kec256(runtime))))
-          .saveCode(address, runtime)
+      InMemoryWorldStateProxy.persistStateAndWriteCode((contracts ++ accounts).foldLeft(funded) {
+        case (w, (address, runtime)) =>
+          w.saveAccount(address, Account(UInt256(1), UInt256(0), codeHash = CodeHash(kec256(runtime))))
+            .saveCode(address, runtime)
       })
 
     private val held = base.copy(number = BlockNumber(9), stateRoot = TrieRoot(world.stateRootHash))
@@ -413,10 +421,86 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       SetCodeTransaction(61, 0, 1, 1, GasAmount(200000), Some(Invalid), 0, ByteString.empty, Nil, List.fill(6)(code))
     val signedBy = new Node(Seq(delegating -> 200000))
     val out = signedBy.transaction(0)
-    out should include("Authorizations: 6\n")
+    out should include("Authorizations: 6, 0 applied\n")
     out should include(s"a signer that does not count runs the code of $Reverter (nonce 7, chain 61)")
     out should include("Left out: 1 more authorizations. access_list=true shows")
     (signedBy.transaction(0, "access_list" -> JBool(true)) should not).include("Left out")
+  }
+
+  private val authorityKeys = generateKeyPair(new java.security.SecureRandom())
+  private val authority: Address = Address(kec256(authorityKeys.getPublic match
+    case k: org.bouncycastle.crypto.params.ECPublicKeyParameters => k.getQ.getEncoded(false).drop(1)
+    case other                                                   => fail(s"not an EC key: $other")
+  ).takeRight(20))
+
+  /** An authorization `authority` signed (EIP-7702). */
+  private def signedFor(target: Address, nonce: BigInt): SetCodeAuthorization =
+    val fields = RLPList(toEncodeable(BigInt(0)), toEncodeable(target.toArray), toEncodeable(nonce))
+    val sig = ECDSASignature.sign(kec256(encode(PrefixedRLPEncodable(0x05, fields))), authorityKeys)
+    SetCodeAuthorization(0, target, nonce, sig.v - 27, sig.r, sig.s)
+
+  private def setCode(gas: BigInt, list: SetCodeAuthorization*): Transaction =
+    SetCodeTransaction(
+      11155111,
+      0,
+      Gwei,
+      Gwei * 100,
+      GasAmount(gas),
+      Some(Invalid),
+      0,
+      ByteString.empty,
+      Nil,
+      list.toList
+    )
+
+  it should "say whether each authorization applied, also where the transaction failed" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val unsigned = SetCodeAuthorization(0, Reverter, 7, 0, 0, 0)
+    val tx =
+      setCode(200000, signedFor(Reverter, 0), signedFor(Reverter, 0), signedFor(Address(0), 1), unsigned)
+    // INVALID takes all there is; 12,500 come back for the one authorization whose signer was there already
+    val node = new Node(Seq(tx -> (200000 - 12500)), config = prague, base = pragueHeader)
+    val out = node.transaction(0)
+    out should include("Authorizations: 4, 2 applied\n")
+    out should include(s"$authority runs the code of $Reverter (nonce 0, any chain): applied\n")
+    out should include(s"(nonce 0, any chain): not applied, the signer's nonce was 1\n")
+    out should include(s"$authority runs no other's code any more (nonce 1, any chain): applied\n")
+    out should include("not applied, no valid signer")
+    out should include("Failure: an invalid operation")
+    val list = node.structured(0) \ "authorizations"
+    list \ "appliedCount" shouldBe JInt(2)
+    (list \ "entries").children.map(_ \ "applied") shouldBe List(true, false, true, false).map(JBool(_))
+  }
+
+  it should "say why the signer's own code kept an authorization from applying" taggedAs (UnitTest, RPCTest) in {
+    val tx = setCode(200000, signedFor(Reverter, 1))
+    new Node(Seq(tx -> 200000), config = prague, base = pragueHeader, accounts = Seq(authority -> code("00")))
+      .transaction(0) should include("not applied, the signer has code of its own")
+  }
+
+  it should "say that authorizations were undone where the gas did not pay for them" taggedAs (UnitTest, RPCTest) in {
+    val amsterdam =
+      prague.copy(forkTimestamps = prague.forkTimestamps.copy(osakaTimestamp = Some(0), amsterdamTimestamp = Some(0)))
+    given BlockchainConfig = amsterdam
+    val free = StxLedger.intrinsicAndFloor(setCode(1000000, signedFor(Reverter, 0)), Reverter, pragueHeader)
+    // a little more than it takes to be valid, and less than the signer's new account costs
+    val gas = free._2.fold(free._1)(free._1.max(_)) + 100
+    val out = new Node(Seq(setCode(gas, signedFor(Reverter, 0)) -> gas), config = amsterdam, base = pragueHeader)
+      .transaction(0)
+    out should include("Authorizations: 1, 0 applied")
+    out should include("not applied, the gas ran out before the transaction's first call, which undid it")
+  }
+
+  it should "say that it does not know where the replay does not end as recorded" taggedAs (UnitTest, RPCTest) in {
+    val out =
+      new Node(Seq(setCode(200000, signedFor(Reverter, 0)) -> 1234), config = prague, base = pragueHeader)
+        .transaction(0)
+    out should include(
+      "Whether each authorization applied is not known, since run again here it did not end as its receipt says it did"
+    )
+    (out should not).include("applied\n")
   }
 
   it should "say how many entries of the access list it leaves out" taggedAs (UnitTest, RPCTest) in {

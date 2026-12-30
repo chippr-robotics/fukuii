@@ -23,6 +23,7 @@ import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.SuccessOutcome
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxyStorage
 import com.chipprbots.ethereum.ledger.InvalidFrameTransaction
@@ -260,6 +261,45 @@ class DebugTracingService(
     * block it is by then, and not told where the replay did not end as the receipt says the transaction did.
     */
   def failureOf(txHash: ByteString, clock: ReplayClock): ServiceResponse[TxFailure] =
+    replayingBounded(txHash, clock) { (block, txIndex, stx, world) =>
+      val tracer = new FailureTracer(clock)
+      val result = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+      val failure =
+        if tracer.frames.nonEmpty then Some(TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = tracer.frames))
+        else
+          result.vmError.map(TxFailure.of(stx.tx.tx, _, result.vmReturnData, tracer, toPrecompile(stx, block.header)))
+      if !asRecorded(block, txIndex, result, failed = failure.isDefined) then
+        Left(JsonRpcError.LogicError(NotAsRecorded))
+      else failure.toRight(JsonRpcError.LogicError("it did not fail"))
+    }
+
+  /** What the EIP-7702 authorizations of a mined transaction did (B-1302), found and bounded as [[failureOf]] is. */
+  def authorizationsOf(txHash: ByteString, clock: ReplayClock): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+    replayingBounded(txHash, clock) { (block, txIndex, stx, world) =>
+      val replay = stxLedger.replayAuthorizations(stx, block.header, world, Some(new ClockTracer(clock)))
+      Either.cond(
+        asRecorded(block, txIndex, replay.result, failed = replay.result.vmError.isDefined),
+        replay.seen,
+        JsonRpcError.LogicError(NotAsRecorded)
+      )
+    }
+
+  private val NotAsRecorded = "run again here it did not end as its receipt says it did"
+
+  /** Whether a replay ended as the receipt says the transaction did. */
+  private def asRecorded(block: Block, txIndex: Int, result: TxResult, failed: Boolean): Boolean =
+    receiptOf(block, txIndex).exists { (receipt, before) =>
+      val status = receipt.postTransactionStateHash match
+        case FailureOutcome => failed
+        case SuccessOutcome => !failed
+        case HashOutcome(_) => true // before EIP-658 a receipt has no status
+      status && result.gasUsed == receipt.cumulativeGasUsed - before
+    }
+
+  /** [[replaying]] within what one lookup may spend: [[TxFailure.MaxGas]], and the time of `clock`. */
+  private def replayingBounded[A](txHash: ByteString, clock: ReplayClock)(
+      run: (Block, Int, SignedTransactionWithSender, InMemoryWorldStateProxy) => Either[JsonRpcError, A]
+  ): ServiceResponse[A] =
     def refuse(block: Block, txIndex: Int): Option[JsonRpcError] =
       clock.check()
       receiptOf(block, txIndex) match
@@ -286,21 +326,7 @@ class DebugTracingService(
 
     replaying(txHash, refuse, advance) { (block, txIndex, stx, world) =>
       clock.check()
-      val tracer = new FailureTracer(clock)
-      val result = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
-      val failure =
-        if tracer.frames.nonEmpty then Some(TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = tracer.frames))
-        else
-          result.vmError.map(TxFailure.of(stx.tx.tx, _, result.vmReturnData, tracer, toPrecompile(stx, block.header)))
-      val asRecorded = receiptOf(block, txIndex).exists { (receipt, before) =>
-        val status = receipt.postTransactionStateHash match
-          case FailureOutcome => failure.isDefined
-          case SuccessOutcome => failure.isEmpty
-          case HashOutcome(_) => true // before EIP-658 a receipt has no status
-        status && result.gasUsed == receipt.cumulativeGasUsed - before
-      }
-      if !asRecorded then Left(JsonRpcError.LogicError("run again here it did not end as its receipt says it did"))
-      else failure.toRight(JsonRpcError.LogicError("it did not fail"))
+      run(block, txIndex, stx, world)
     }.recover {
       case TxFailure.TooLong          => Left(JsonRpcError.LogicError(TxFailure.GaveUp))
       case e: InvalidFrameTransaction => Left(JsonRpcError.LogicError(e.getMessage))

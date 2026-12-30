@@ -11,9 +11,14 @@ import org.json4s.JsonDSL.*
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.domain.AccessListItem
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameReceipt
+import com.chipprbots.ethereum.domain.SetCodeAuthorization
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 
 /** How the tools write a mined transaction (B-1279): its line in a block, its lists, and why it failed. */
 private[mcp] object McpTxText:
@@ -27,17 +32,19 @@ private[mcp] object McpTxText:
   /** What it shows on request, at most. */
   val MaxInput: Int = 8192
   val MaxLines: Int = 200
-  val MaxAuthorizations: Int = 40
+  val MaxAuthorizations: Int = 30
 
   /** One line of a block's transactions. */
   def line(t: McpNodeReads.TxView, deps: McpDependencies): String =
-    val to = t.created match
-      case Some(a) if t.creates => s"creates $a"
-      case _                    => s"to ${t.to.fold(if t.creates then "a new contract" else "none")(_.toString)}"
+    val to = t.frames.fold(recipient(t))(f => s"runs ${McpFrames.summary(f)}")
     val used = t.gasUsed.fold("gas unknown")(g => s"$g gas")
     val fee = t.payment.fee.fold("fee unknown")(f => s"fee ${RpcReads.amount(deps, f)}")
     s"${t.index} ${McpNodeReads.hex(t.hash)}: from ${t.from.fold("unknown")(_.toString)} $to, " +
       s"type ${t.payment.kind}, ${status(t)}, $used, $fee"
+
+  private def recipient(t: McpNodeReads.TxView): String = t.created match
+    case Some(a) if t.creates => s"creates $a"
+    case _                    => s"to ${t.to.fold(if t.creates then "a new contract" else "none")(_.toString)}"
 
   /** [[line]], with exact values. */
   def lineJson(t: McpNodeReads.TxView): JObject =
@@ -46,6 +53,7 @@ private[mcp] object McpTxText:
       ("from" -> t.from.map(_.toString)) ~
       ("to" -> t.to.map(_.toString)) ~
       ("creates" -> t.created.filter(_ => t.creates).map(_.toString)) ~
+      ("frameCount" -> t.frames.map(_.frames.size)) ~
       ("status" -> statusName(t)) ~
       ("gasUsed" -> t.gasUsed.map(Exact.number)) ~
       ("feeWei" -> t.payment.fee.map(Exact.amount))
@@ -112,7 +120,12 @@ private[mcp] object McpTxText:
 
   /** What an answer shows of the access list and of the EIP-7702 authorizations: a few entries, or most where `asked`.
     */
-  final case class Lists(t: McpNodeReads.TxView, asked: Boolean, deps: McpDependencies):
+  final case class Lists(
+      t: McpNodeReads.TxView,
+      asked: Boolean,
+      deps: McpDependencies,
+      outcomes: Option[Either[String, Vector[AuthorizationReplay.Seen]]] = None
+  ):
     private val keyCount = t.accessList.map(_.storageKeys.size).sum
 
     /** The entries shown, each with the keys shown. An entry counts as one, and so does each key. */
@@ -135,6 +148,10 @@ private[mcp] object McpTxText:
     private val signed = t.authorizations
       .take(if asked then MaxAuthorizations else EntriesShown)
       .map(a => a -> deps.rpc.authority(a).map(_.toString))
+    private val seen: Vector[AuthorizationReplay.Seen] = outcomes.flatMap(_.toOption).getOrElse(Vector.empty)
+    // what each did, as far as it is known, beside it
+    private val did = signed.zipWithIndex.map((_, i) => seen.lift(i))
+    private val applied = seen.count(_.stands)
     private val signedLeft = t.authorizations.size - signed.size
 
     def text: String =
@@ -147,11 +164,17 @@ private[mcp] object McpTxText:
       val authorizations =
         if t.authorizations.isEmpty then ""
         else
-          s"\n  Authorizations: ${t.authorizations.size}" + signed.map { (a, signer) =>
-            val chain = if a.chainId == 0 then "any chain" else s"chain ${a.chainId}"
-            s"\n    ${signer.getOrElse("a signer that does not count")} runs the code of ${a.address} " +
-              s"(nonce ${a.nonce}, $chain)"
-          }.mkString
+          val how = if seen.isEmpty then "" else s", $applied applied"
+          s"\n  Authorizations: ${t.authorizations.size}$how" + signed
+            .zip(did)
+            .map { case ((a, signer), outcome) =>
+              val chain = if a.chainId == 0 then "any chain" else s"chain ${a.chainId}"
+              val what =
+                if a.address == Address(0) then "runs no other's code any more" else s"runs the code of ${a.address}"
+              s"\n    ${signer.getOrElse("a signer that does not count")} $what " +
+                s"(nonce ${a.nonce}, $chain)${outcome.fold("")(o => s": ${told(o, a)}")}"
+            }
+            .mkString
       access + authorizations
 
     def json: JObject =
@@ -165,12 +188,15 @@ private[mcp] object McpTxText:
       )) ~
         ("authorizations" -> Option.when(t.authorizations.nonEmpty)(
           ("count" -> t.authorizations.size) ~
-            ("entries" -> signed.map((a, signer) =>
+            ("appliedCount" -> Option.when(seen.nonEmpty)(applied)) ~
+            ("entries" -> signed.zip(did).map { case ((a, signer), outcome) =>
               ("signer" -> signer) ~
                 ("runsCodeOf" -> a.address.toString) ~
                 ("nonce" -> Exact.number(a.nonce)) ~
-                ("chainId" -> Exact.number(a.chainId))
-            ))
+                ("chainId" -> Exact.number(a.chainId)) ~
+                ("applied" -> outcome.map(_.stands)) ~
+                ("whyNot" -> outcome.filterNot(_.stands).map(whyNot(_, a)))
+            })
         ))
 
     def notes: List[String] =
@@ -186,10 +212,52 @@ private[mcp] object McpTxText:
       List(
         Option.when(rest.nonEmpty)(s"Left out: ${rest.mkString(", ")}. $how"),
         Option.when(signed.exists(_._2.isEmpty))(
-          "An authorization without a signer has a signature or a chain that does not count, and does nothing"
+          "An authorization without a signer has a signature, a chain or a nonce that does not count, and does nothing"
         ),
-        Option.when(signed.exists(_._1.chainId == 0))("An authorization of chain 0 holds on any chain")
+        Option.when(signed.exists(_._1.chainId == 0))("An authorization of chain 0 holds on any chain"),
+        outcomes
+          .filter(_ => t.authorizations.nonEmpty)
+          .map(
+            _.fold(
+              why => s"Whether each authorization applied is not known, since $why",
+              _ =>
+                "Whether an authorization applied was found by running the transaction again on the state it ran on. " +
+                  "One that applied stays, also where the transaction failed after it"
+            )
+          )
       ).flatten
+
+  private def told(o: AuthorizationReplay.Seen, a: SetCodeAuthorization): String =
+    if o.stands then "applied" else s"not applied, ${whyNot(o, a)}"
+
+  /** Why an authorization that did not apply did not, in the order the rules are asked (EIP-7702, EIP-7851). */
+  private def whyNot(o: AuthorizationReplay.Seen, a: SetCodeAuthorization): String =
+    if o.accepted then "the gas ran out before the transaction's first call, which undid it"
+    else if o.authority.isEmpty then "no valid signer"
+    else if SetCodeTransaction.isEcdsaDisabledDelegation(o.code) then "the signer's key was disabled (EIP-7851)"
+    else if o.code.nonEmpty && !SetCodeTransaction.isDelegation(o.code) then "the signer has code of its own"
+    else if o.nonce != a.nonce then s"the signer's nonce was ${o.nonce}"
+    else "the rules of its block refused it"
+
+  /** What the authorizations did, or why that is not known; None for a transaction without any. */
+  def authorizations(
+      t: McpNodeReads.TxView,
+      deps: McpDependencies
+  ): IO[Option[Either[String, Vector[AuthorizationReplay.Seen]]]] =
+    if t.authorizations.isEmpty then IO.none
+    else
+      deps.rpc
+        .authorizationsOf(t.hash)
+        .handleErrorWith(e =>
+          IO(log.warn("Replay of the authorizations of {} for get_transaction failed", McpNodeReads.hex(t.hash), e))
+            .as(Left(JsonRpcError.LogicError("running it again failed, see mcp_recent_logs")))
+        )
+        .map(r => Some(r.left.map(refused)))
+
+  /** Why a transaction could not be run again. */
+  private def refused(e: JsonRpcError): String =
+    if e.message.startsWith(JsonRpcError.NodeNotFound.message) then "this node no longer holds the state it ran on"
+    else McpStratumTools.clean(e.message, 200)
 
   def status(t: McpNodeReads.TxView): String = t.succeeded match
     case Some(true)                  => "success"
@@ -205,7 +273,10 @@ private[mcp] object McpTxText:
     case None => Some("An unknown status, gas or fee means that this node does not hold the receipt")
 
   /** Why a transaction failed, in both forms. */
-  final case class Failure(text: String, json: JObject, notes: List[String])
+  final case class Failure(text: String, json: JObject, notes: List[String], frames: Map[Int, String] = Map.empty)
+
+  /** The characters of a reason a frame's own line shows; the failure's line has more of it. */
+  private val FrameReason = 120
 
   /** Found by running it again, or why that could not be done. */
   def failure(t: McpNodeReads.TxView, deps: McpDependencies): IO[Failure] =
@@ -239,13 +310,11 @@ private[mcp] object McpTxText:
               Option.when(f.reason.isDefined || f.frames.nonEmpty || f.inner.exists(_.reason.isDefined))(
                 s"What a contract reverted with is its own words: ${OtherParties.Data}"
               )
-            ).flatten
+            ).flatten,
+            f.frames.map((i, why) => i -> quoted(why.take(FrameReason))).toMap
           )
         case Left(e) =>
-          val why =
-            if e.message.startsWith(JsonRpcError.NodeNotFound.message) then
-              "this node no longer holds the state it ran on"
-            else McpStratumTools.clean(e.message, 200)
+          val why = refused(e)
           val likely = guess(t) + (if spent(t) then gasLeft(t, deps) else "")
           Failure(
             s"\n  Failure: not known, since $why. $likely",
@@ -266,8 +335,15 @@ private[mcp] object McpTxText:
     case TxFailure.Kind.Collision =>
       s"${McpStratumTools.clean(f.error)} (it has code or a nonce), so the init code was not run"
     case TxFailure.Kind.Invalid => s"an invalid operation: ${McpStratumTools.clean(f.error)}"
-    case TxFailure.Kind.Frames =>
-      f.frames.map((i, why) => s"frame $i: ${quoted(why)}").mkString("of its frames these failed: ", "; ", "")
+    case TxFailure.Kind.Frames  =>
+      // the replay names a skipped frame beside those that failed: it is no cause
+      val skipped = t.frameReceipt.fold(Set.empty[Int])(r =>
+        r.frames.indices.filter(i => r.frames(i).status == FrameReceipt.Skipped).toSet
+      )
+      f.frames
+        .filterNot((i, _) => skipped(i))
+        .map((i, why) => s"frame $i: ${quoted(why)}")
+        .mkString("of its frames these failed: ", "; ", "")
 
   private def reverted(reason: Option[String], returned: ByteString): String = reason match
     case Some(text)               => s" with the reason ${quoted(text)}"
@@ -305,6 +381,6 @@ private[mcp] object McpTxText:
 
   /** What the receipt alone tells of a failure: how much gas it used. */
   private def guess(t: McpNodeReads.TxView): String =
-    if t.payment.maxTotal.isDefined then "At least one of its frames failed: eth_getTransactionReceipt lists each"
+    if t.payment.maxTotal.isDefined then "At least one of its frames did not succeed: see its frames"
     else if spent(t) then "It used its whole gas limit, so it ran out of gas or came to an invalid operation."
     else "It had gas left over, so most likely the contract reverted. call_contract may show why, at the block before"
