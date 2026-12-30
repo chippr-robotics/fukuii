@@ -584,12 +584,16 @@ trait ConsensusBuilder:
               def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
                 blockchainReader.getCanonicalHashByNumber(number).map(_.value)
           )
-        )
+        ),
+        () => hasPeers()
       )
     }
 
   /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
   protected def escalationNow(): Long = System.currentTimeMillis()
+
+  /** Whether a peer is connected that blocks can be asked of; a test says so itself. */
+  protected def hasPeers(): Boolean = com.chipprbots.ethereum.network.NetworkMetrics.handshakedPeers > 0
 
   /** `state.recovery.escalation-cooldown`: the shortest time between two escalations. */
   lazy val escalationCooldownMillis: Long =

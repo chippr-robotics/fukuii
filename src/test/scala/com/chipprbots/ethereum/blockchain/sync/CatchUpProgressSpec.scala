@@ -29,6 +29,7 @@ class CatchUpProgressSpec extends AnyFlatSpec with Matchers:
     var head = 0
     var on: Int => BlockRef = ours
     var unreadable = false
+    var peers = true
     val escalated: mutable.ArrayBuffer[EscalationKind] = mutable.ArrayBuffer.empty
     val said: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
     val watch = new EscalationWatch(
@@ -42,7 +43,8 @@ class CatchUpProgressSpec extends AnyFlatSpec with Matchers:
             def headNumber(): BigInt = if unreadable then throw new IllegalStateException("a read failed") else head
             def hashAt(number: BigInt): Option[ByteString] = Option.when(number <= head)(on(number.toInt).hash)
         )
-      )
+      ),
+      hasPeers = () => peers
     )
     def refused(outcome: Outcome): Unit =
       clock += Slot
@@ -59,12 +61,6 @@ class CatchUpProgressSpec extends AnyFlatSpec with Matchers:
     val rig = new Rig
     // a block every 30 slots: the consensus client's head gets further away
     rig.missing(1000, _ => ours(5000))(i => rig.head = i / 30)
-    rig.escalated shouldBe empty
-  }
-
-  it should "not be given up on while the headers of the chain are fetched downwards" taggedAs UnitTest in {
-    val rig = new Rig
-    rig.missing(300, i => ours(5000 - i))()
     rig.escalated shouldBe empty
   }
 
@@ -122,10 +118,49 @@ class CatchUpProgressSpec extends AnyFlatSpec with Matchers:
   it should "be given up on when it imports another chain and the edge moves up ahead of it" taggedAs UnitTest in {
     val rig = new Rig
     rig.on = other
-    rig.missing(99, i => ours(100 + i))(i => rig.head = i)
-    rig.escalated shouldBe empty
-    rig.missing(66, i => ours(300 + i))(_ => rig.head += 1)
+    // a new edge 100 blocks ahead with each slot: it is let off for MaxMissed of those it reaches, and no more
+    rig.missing(1000, i => ours(100 + i))(i => rig.head = i - 1)
     rig.escalated should not be empty
+  }
+
+  // the edge was left by the consensus client before the head got there
+  it should "not be given up on when the edge it was on its way to is orphaned" taggedAs UnitTest in {
+    val rig = new Rig
+    rig.missing(1, _ => other(100))()
+    rig.missing(700, _ => ours(5000))(i => rig.head = i)
+    rig.escalated shouldBe empty
+  }
+
+  it should "not be given up on for lack of peers, but for a fault of its state all the same" taggedAs UnitTest in {
+    val rig = new Rig
+    rig.missing(40, _ => ours(5000))()
+    rig.peers = false
+    rig.missing(200, _ => ours(5000))()
+    rig.peers = true
+    rig.missing(64, _ => ours(5000))()
+    withClue("the count begins afresh when peers are there: ")(rig.escalated shouldBe empty)
+    rig.missing(1, _ => ours(5000))()
+    rig.escalated.toList shouldBe List(EscalationKind.LocalFault)
+
+    val faulty = new Rig
+    faulty.peers = false
+    (1 to 65).foreach { i =>
+      faulty.refused(Outcome.LocalFault("a corrupt record"))
+      if i % 5 == 0 then faulty.refused(Outcome.MissingHeader(ours(1).hash, Some(ours(2))))
+    }
+    faulty.escalated.toList shouldBe List(EscalationKind.LocalFault, EscalationKind.LocalFault)
+  }
+
+  it should "wait as for a missing block where more blocks than a recovery covers lie above it" taggedAs UnitTest in {
+    val rig = new Rig
+    val far = Outcome.TooLong("more than 8192 blocks", Some(ours(5000)))
+    (1 to 200).foreach { i =>
+      rig.head = i
+      rig.refused(far)
+    }
+    rig.escalated shouldBe empty
+    (1 to 65).foreach(_ => rig.refused(far))
+    rig.escalated.toList shouldBe List(EscalationKind.LocalFault)
   }
 
   it should "go on to the next gap once it has reached the first, on the same chain" taggedAs UnitTest in {

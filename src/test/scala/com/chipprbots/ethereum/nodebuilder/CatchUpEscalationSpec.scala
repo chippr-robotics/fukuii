@@ -60,6 +60,8 @@ class CatchUpEscalationSpec extends AnyFlatSpec with Matchers:
 
     @volatile private var millis = 0L
     override protected def escalationNow(): Long = millis
+    @volatile var peers = true
+    override protected def hasPeers(): Boolean = peers
 
     GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
     val handed: ArrayBuffer[EscalationWatch.Request] = ArrayBuffer.empty
@@ -75,6 +77,12 @@ class CatchUpEscalationSpec extends AnyFlatSpec with Matchers:
     // as a payload that waits for its parent is stored: by its hash, with no height
     private def storeByHash(of: BlockHeader): Unit =
       storagesInstance.storages.blockHeadersStorage.put(of.hash.value, of).commit()
+
+    /** The consensus client sent `blocks` blocks before the fork choices begin. */
+    def sent(blocks: Int): Unit = (1 to blocks).foreach { _ =>
+      tip = header(tip.number.value.toInt + 1, tip.hash.value)
+      storeByHash(tip)
+    }
 
     def anchored: Boolean = storagesInstance.storages.pathStateStorage.get.anchor.isDefined
     def held: Option[String] = stateEscalationPort.get.held
@@ -146,6 +154,31 @@ class CatchUpEscalationSpec extends AnyFlatSpec with Matchers:
         case Outcome.Escalate(record, givenUpFor, _) => port.clear(record, givenUpFor) shouldBe true
         case other                                   => fail(s"not acted on: $other")
       node.anchored shouldBe false
+    }
+
+  // more blocks than a recovery covers are stored over the gap: a consensus client that waited for a day and more
+  it should "keep its state while it imports, however many blocks its consensus client sent" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val node = new Started(StateConfig.Mode.Basic)
+      node.sent(8200)
+      // few slots: each walks down all of it, and one refusal as a head out of reach would have the state given up
+      (1 to 5).foreach { i =>
+        node.imported(i * 20)
+        node.slot()
+      }
+      node.handed shouldBe empty
+    }
+
+  it should "keep its state while it has no peers, and give it up when it has them and still stands" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val node = new Started(StateConfig.Mode.Basic)
+      node.peers = false
+      (1 to 200).foreach(_ => node.slot())
+      node.peers = true
+      (1 to 64).foreach(_ => node.slot())
+      node.handed shouldBe empty
+      node.slot()
+      node.handed.map(_.kind).toList shouldBe List(EscalationKind.LocalFault)
     }
 
   "An archive" should "not wait for its operator while regular sync brings it up to the consensus client's head" taggedAs

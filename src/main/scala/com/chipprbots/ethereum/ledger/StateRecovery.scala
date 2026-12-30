@@ -453,6 +453,9 @@ class StateRecovery(
       running.remove((ticket.head, authority), ticket)
       ticket.finish(outcome)
 
+  /** After a head's chain was walked down, before anything is made of it: a test stands there. */
+  protected def walkedDown(): Unit = ()
+
   private def recover(head: ByteString, sink: Sink, why: String, authority: Authority, walksLeft: Int): Outcome =
     // a fork choice walks as far as an extension of the head is caught up over; a payload, as far as its blocks are
     // kept as layers
@@ -460,11 +463,14 @@ class StateRecovery(
     // a fork choice's walk also ends where the head's chain meets the chain whose state is held, however far behind
     // what a view reaches: the head is moved there by the records (B-316)
     val byRecords = authority == Authority.ForkChoice
+    val wasBehind = isBehindTheAnchor(head)
     val walked = walk(head, reach, byRecords)
+    walkedDown()
     val onTheRecords = if byRecords then gapOnTheRecords(head, walked) else None
     (onTheRecords, walked) match
       case (Some(gap), _) => alongTheRecords(head, gap, sink, why)
-      case (_, Left(outcome)) =>
+      case (_, Left(refused)) =>
+        val outcome = orSuperseded(refused, head, wasBehind)
         logEnd(head, why, outcome)
         outcome
       case (_, Right(Walked(_, Nil, _))) => Outcome.AlreadyHeld
@@ -475,9 +481,13 @@ class StateRecovery(
         val outcome =
           if extendsTheHead(held) then catchUp(head, held, chain, sink, why)
           else
-            Outcome.TooLong(
-              s"${chain.size} blocks below the head ${hex(head)} have no state held, more than the " +
-                s"$maxAdoptedBlocks a branch is adopted over, and they are no extension of this node's head"
+            orSuperseded(
+              Outcome.TooLong(
+                s"${chain.size} blocks below the head ${hex(head)} have no state held, more than the " +
+                  s"$maxAdoptedBlocks a branch is adopted over, and they are no extension of this node's head"
+              ),
+              head,
+              wasBehind
             )
         logEnd(head, why, outcome)
         outcome
@@ -517,6 +527,31 @@ class StateRecovery(
                 logEnd(head, why, outcome)
                 outcome
 
+  /** `refused`, unless it says that `head`'s chain is out of reach while the head of the state is on that very chain
+    * (B-1299): a walk down that chain meets it, so it was moved there since, by the import of regular sync, which goes
+    * on beside the recovery. What the walk found is then of a head that is gone, and says nothing against the state:
+    * Superseded, asked for again. Not for a `head` that `wasBehind` the head of the state before the walk already: it
+    * was never on the way down (B-480).
+    */
+  private def orSuperseded(refused: Outcome, head: ByteString, wasBehind: Boolean): Outcome = refused match
+    case Outcome.TooLong(_, None) if !wasBehind && (isBehindTheAnchor(head) || leadsToTheAnchor(head)) =>
+      Outcome.Superseded
+    case other => other
+
+  // whether `head` is a block of the chain whose state is held, at its head or below (the index is that chain, I6)
+  private def isBehindTheAnchor(head: ByteString): Boolean =
+    reader.getBlockHeaderByHash(BlockHash(head)).exists { header =>
+      state.anchor.exists(_.number >= header.number.value) &&
+      reader.getCanonicalHashByNumber(header.number.value).contains(header.hash)
+    }
+
+  private def leadsToTheAnchor(head: ByteString): Boolean =
+    (for
+      header <- reader.getBlockHeaderByHash(BlockHash(head))
+      anchor <- state.anchor
+      ancestor <- reader.ancestorAt(header, anchor.number)
+    yield ancestor.hash.value == anchor.hash).contains(true)
+
   /** Where the walk found more blocks than may be executed, and the records lead nearly all of the way all the same
     * (B-1145): the head goes back to a branch it was on, and a redo record or a few of that branch are damaged or were
     * never written. A walk knows of states that are held and of none the records could make, so it would have the whole
@@ -533,9 +568,9 @@ class StateRecovery(
     */
   private def gapOnTheRecords(head: ByteString, walked: Either[Outcome, Walked]): Option[OnTheRecords] =
     val tooLong = walked match
-      case Left(Outcome.TooLong(_))   => true
-      case Left(_)                    => false
-      case Right(Walked(_, chain, _)) => chain.size > maxAdoptedBlocks
+      case Left(Outcome.TooLong(_, _)) => true
+      case Left(_)                     => false
+      case Right(Walked(_, chain, _))  => chain.size > maxAdoptedBlocks
     if !tooLong then None
     else
       for
@@ -591,7 +626,8 @@ class StateRecovery(
         Left(
           Outcome.TooLong(
             s"more than $reach blocks below the head ${hex(head)} have no state held (block ${at.number.value} " +
-              "has none either)"
+              "has none either)",
+            Option.when(mayBeReached(at))(refOf(at))
           )
         )
       else if at.number.value == 0 then
@@ -600,6 +636,11 @@ class StateRecovery(
         reader.getBlockHeaderByHash(BlockHash(at.parentHash.value)) match
           case Some(parent) => down(parent, at :: above)
           case None         => Left(Outcome.MissingHeader(at.parentHash.value, Some(refOf(at))))
+    // the import may bring the head of the state there: `at` is above it, and the chain below is not stored all the way
+    // to its height, or is its own chain. One that is stored and leads elsewhere is a branch, and stays out of reach
+    def mayBeReached(at: BlockHeader): Boolean = state.anchor.exists { anchor =>
+      anchor.number < at.number.value && reader.ancestorAt(at, anchor.number).forall(_.hash.value == anchor.hash)
+    }
     def ofTheIndex(at: BlockHeader): Boolean = reader.getCanonicalHashByNumber(at.number.value).contains(at.hash)
     def behindTheAnchor(at: BlockHeader): Boolean = state.anchor.exists(_.number > at.number.value) && ofTheIndex(at)
     reader.getBlockHeaderByHash(BlockHash(head)) match
@@ -1282,8 +1323,10 @@ object StateRecovery:
     /** The head's state was held when it was looked at: nothing was executed. */
     case AlreadyHeld
 
-    /** More blocks than a recovery covers have no state held, or none of the head's chain has. */
-    case TooLong(detail: String)
+    /** More blocks than a recovery covers have no state held, or none of the head's chain has. `edge` is the block the
+      * walk down stopped at, where the import may yet bring the head of the state there.
+      */
+    case TooLong(detail: String, edge: Option[BlockRef] = None)
 
     /** The header of the block `hash` names, on the head's chain, is not stored; `above` is the block that stands on
       * it, `None` where it is the head itself.
