@@ -259,7 +259,7 @@ class JsonRpcControllerFixture(implicit
   val mcpService: McpService = new McpService(
     TestProbe().ref.toTyped[PeerManagerActor.Command],
     TestProbe().ref,
-    null,
+    blockchainReader,
     blockchainConfig,
     new java.util.concurrent.atomic.AtomicReference[com.chipprbots.ethereum.utils.NodeStatus](),
     null
