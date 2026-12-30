@@ -5,6 +5,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -16,6 +17,8 @@ import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
@@ -53,10 +56,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     private val key = crypto.generateKeyPair(new SecureRandom)
     val status: DiscoveryStatus = DiscoveryStatus()
     val holder = new AtomicReference(NodeStatus(key, ServerStatus.NotListening, ServerStatus.NotListening))
-    val port: Int =
-      val socket = new DatagramSocket(0, loopback)
-      try socket.getLocalPort
-      finally socket.close()
+    val port: Int = Discv5DiscoverySpec.nextPort()
     // Nobody listens on the TCP port, and nobody here connects to it.
     val node: Node = Node(ByteString(holder.get.nodeId), loopback, port, port)
 
@@ -155,6 +155,30 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     answering.status.v5Nodes.lookups shouldBe 0L
   }
 
+  it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val events = new ConcurrentLinkedQueue[String]
+    def runs(name: String) = Resource.make(IO { events.add(name); name })(_ => IO(events.add(s"$name released")).void)
+    def fails(name: String) = runs(name).flatMap(_ => Resource.eval(IO.raiseError[String](new IOException(name))))
+    def start(v4: Option[Resource[IO, String]], v5: Option[Resource[IO, String]]) =
+      events.clear()
+      val started = DiscoveryServiceBuilder
+        .startEach(v4, v5)
+        .use(services => IO { events.add("used"); services })
+        .attempt
+        .unsafeRunSync()
+      (started.left.map(_.getMessage), events.asScala.toList)
+
+    start(Some(runs("a")), Some(fails("b"))) shouldBe
+      ((Right((Some("a"), None)), List("a", "b", "b released", "used", "a released")))
+    start(Some(fails("a")), Some(runs("b"))) shouldBe
+      ((Right((None, Some("b"))), List("a", "a released", "b", "used", "b released")))
+    start(Some(fails("a")), None) shouldBe ((Left("a"), List("a", "a released")))
+    start(Some(fails("a")), Some(fails("b")))._1 shouldBe Left("a")
+  }
+
   "DiscoveryServiceBuilder.unlessBlocked" should "send nothing to a blocked address, and say so" taggedAs (
     UnitTest,
     NetworkTest
@@ -174,3 +198,15 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     sendTo("203.0.113.10").isLeft shouldBe true
     sent.get shouldBe 1
   }
+
+object Discv5DiscoverySpec:
+  // Below the ports that the system gives out by itself, so that nobody gets one of ours between our look and its use,
+  // and from another start in each process, as several may run tests.
+  private val next = new AtomicInteger(20000 + (ProcessHandle.current.pid * 37 % 10000).toInt)
+
+  /** A free UDP port on the loopback interface, another one each time. */
+  @scala.annotation.tailrec
+  private def nextPort(): Int =
+    val port = next.getAndIncrement()
+    val isFree = Using(new DatagramSocket(port, InetAddress.getByName("127.0.0.1")))(_ => ()).isSuccess
+    if isFree then port else nextPort()

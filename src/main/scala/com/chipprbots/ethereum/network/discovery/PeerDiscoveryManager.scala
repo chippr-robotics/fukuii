@@ -41,6 +41,9 @@ object PeerDiscoveryManager:
   final case class GetDiscoveredNodesInfoReq(replyTo: ActorRef[DiscoveredNodesInfo]) extends Command
   final case class GetRandomNodeInfoReq(replyTo: ActorRef[RandomNodeInfo]) extends Command
 
+  /** We connected to this node, and it is a peer. */
+  final case class PeerConnected(nodeId: ByteString) extends Command
+
   /** Timers of the running service. */
   sealed private[discovery] trait Tick extends Command
   private case object CheckEnrolment extends Tick
@@ -102,15 +105,21 @@ object PeerDiscoveryManager:
 
       val discoveryResources: Resource[IO, Discovery] = for
         source <- discoveryServiceResource
-        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize)))
+        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize), source.isConfigured))
         // ONE feeder per protocol of the running service, cancelled with it (task #52). It used to be a stream compiled afresh by every
         // GetRandomNodeInfoReq, i.e. one full Kademlia lookup per request with no bound on how many ran at once.
         // IO.defer: a fresh lookup per round, not one captured IO reused forever (PR #1090).
         _ <- source.feeds.traverse_ { feed =>
           RandomNodeFeeder
             .supervised(
-              lookup = IO.defer(feed.lookup).map(_.filter(_.node.id != localNodeId)),
-              offer = (found: NodeSource.Found) => candidates.offer(feed.protocol, found).whenA(found.mayBeDialled),
+              lookup = candidates.awaitRoom(feed.protocol) >>
+                IO.defer(feed.lookup).map(_.filter(_.node.id != localNodeId)),
+              offer = (found: NodeSource.Found) =>
+                if found.mayBeDialled then
+                  candidates
+                    .offer(feed.protocol, found)
+                    .map(if _ then RandomNodeFeeder.Offered.Taken else RandomNodeFeeder.Offered.Refused)
+                else IO.pure(RandomNodeFeeder.Offered.Stranger),
               idOf = _.node.id,
               minDelay = feed.pause
             )
@@ -254,7 +263,8 @@ object PeerDiscoveryManager:
       // Whether the peer manager asked for candidates since the last status line: it does while it wants peers.
       var peersWanted = false
 
-      val protocols = status.searching(discoveryConfig)
+      // The protocols that run; one that is on in the configuration may have failed to start.
+      var protocols = status.searching(discoveryConfig)
       // Protocols whose enrolment is not reported yet.
       var enrolling = protocols
 
@@ -262,7 +272,7 @@ object PeerDiscoveryManager:
         val (done, waiting) = enrolling.partition { case (_, stats) => stats.table.bootnodesAnswered > 0 }
         enrolling = waiting
         if waiting.isEmpty then timers.cancel(CheckEnrolment)
-        if done.nonEmpty then timers.cancel(EnrolmentOverdue)
+        if waiting.isEmpty then timers.cancel(EnrolmentOverdue)
         done.foreach { case (protocol, stats) =>
           log.info(
             "Discovery enrolled: protocol={} bootnodesAnswered={} bootnodes={}",
@@ -272,24 +282,30 @@ object PeerDiscoveryManager:
           )
         }
 
+      /** The bootstrap nodes a protocol starts from. */
+      def bootnodesOf(protocol: String): List[Node] =
+        if protocol == status.of(DialFilter.Protocol.Discv5)._1 then
+          discoveryConfig.discoveryStartNodes.toList.map(b => NodeSource.toNode(b.node))
+        else discoveryConfig.bootstrapNodes.toList
+
       def warnNotEnrolled(): Unit =
-        // Those written as records are for discv5 only.
-        val bootnodes =
-          if discoveryConfig.discv5Enabled then
-            val start = discoveryConfig.discoveryStartNodes.map(b => NodeSource.toNode(b.node))
-            (start ++ discoveryConfig.bootstrapNodes.filter(_ => discoveryConfig.discv4Enabled)).toList.distinctBy(_.id)
-          else discoveryConfig.bootstrapNodes.toList
         // The answer may have come since the last look at it.
-        if bootnodes.nonEmpty && protocols.forall(_._2.table.bootnodesAnswered == 0) then
-          val names = bootnodes.take(MaxNodesInLog).map(formatNodeForLogs).mkString(", ")
-          val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
-          log.warn(
-            "No bootstrap node answered within {}: protocols={} bootnodes=[{}{}]. Check that UDP is not blocked.",
-            EnrolmentGrace,
-            protocols.map(_._1).mkString(","),
-            names,
-            more
-          )
+        val (enrolled, overdue) = protocols.partition { case (_, stats) => stats.table.bootnodesAnswered > 0 }
+        overdue.foreach { case (protocol, _) =>
+          val bootnodes = bootnodesOf(protocol)
+          if bootnodes.nonEmpty then
+            val names = bootnodes.take(MaxNodesInLog).map(formatNodeForLogs).mkString(", ")
+            val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
+            log.warn(
+              "No bootstrap node answered within {}: protocol={} bootnodes=[{}{}]. {}",
+              EnrolmentGrace,
+              protocol,
+              names,
+              more,
+              if enrolled.isEmpty then "Check that UDP is not blocked."
+              else s"Over ${enrolled.map(_._1).mkString(",")} one did, so these may not speak this protocol."
+            )
+        }
 
       def logStatus(): Unit =
         if peersWanted then
@@ -346,7 +362,7 @@ object PeerDiscoveryManager:
             stopDnsWalk()
             Behaviors.same
 
-          case _: StartAttempt | _: StopAttempt | _: Tick =>
+          case _: StartAttempt | _: StopAttempt | _: Tick | _: PeerConnected =>
             Behaviors.same
         }
         .receiveSignal(onPostStop)
@@ -386,12 +402,13 @@ object PeerDiscoveryManager:
             )
             init()
 
-          case _: StopAttempt | _: Tick =>
+          case _: StopAttempt | _: Tick | _: PeerConnected =>
             Behaviors.same
         }
         .receiveSignal(onPostStop)
 
       def started(discovery: Discovery): Behavior[Command] = Behaviors.withTimers { timers =>
+        protocols = discovery._1.feeds.map(feed => status.of(feed.protocol))
         enrolling = protocols
         timers.startTimerWithFixedDelay(CheckEnrolment, EnrolmentCheckPeriod)
         timers.startSingleTimer(EnrolmentOverdue, EnrolmentGrace)
@@ -425,6 +442,13 @@ object PeerDiscoveryManager:
             stopDiscoveryService()
             stopping()
 
+          case PeerConnected(nodeId) =>
+            discovery._1
+              .connected(nodeId)
+              .handleErrorWith(ex => IO(log.warn("Discovery cannot remember a peer", ex)))
+              .unsafeRunAndForget()(using runtime)
+            Behaviors.same
+
           case CheckEnrolment =>
             checkEnrolment(timers)
             Behaviors.same
@@ -452,7 +476,7 @@ object PeerDiscoveryManager:
           case GetRandomNodeInfoReq(_) =>
             Behaviors.same
 
-          case Start | Stop | _: Tick =>
+          case Start | Stop | _: Tick | _: PeerConnected =>
             Behaviors.same
 
           case DnsNodesFound(nodes) =>

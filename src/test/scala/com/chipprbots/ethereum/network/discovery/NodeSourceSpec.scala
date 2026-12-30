@@ -59,8 +59,14 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     def record(node: ENode, seq: Long, attrs: (ByteVector, ByteVector)*): EthereumNodeRecord =
       EthereumNodeRecord.fromNode(node, privateKey, seq, attrs*).require
 
-    def contact(tcp: Option[Int] = Some(30303), seq: Long = 1L, chain: Option[ForkIdTag] = Some(ourTag)): Contact =
-      val at = node(tcp)
+    /** In a network of its own, unless the address is given. */
+    def contact(
+        tcp: Option[Int] = Some(30303),
+        seq: Long = 1L,
+        chain: Option[ForkIdTag] = Some(ourTag),
+        ip: String = s"5.${id(0) & 0xff}.${id(1) & 0xff}.8"
+    ): Contact =
+      val at = node(tcp, ip)
       Contact(at, Some(record(at, seq, chain.flatMap(_.toAttr).toSeq*)))
 
   private def newIdentity(): Identity =
@@ -87,11 +93,13 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
   /** discv5 with these nodes. */
   private class StubV5(known: Contact*) extends v5.DiscoveryService:
     val offered: ListBuffer[(Contact, v5.NodeTable.Source)] = ListBuffer.empty
+    val peers: ListBuffer[v5.NodeId] = ListBuffer.empty
     override def lookup: IO[Vector[Contact]] = nodes
     override def nodes: IO[Vector[Contact]] = IO.pure(known.toVector)
     override def offer(nodes: Vector[Contact], source: v5.NodeTable.Source): IO[Unit] =
       IO(offered ++= nodes.map((_, source))).void
     override def arrived(node: Contact, observed: InetSocketAddress): Boolean = true
+    override def connected(node: v5.NodeId): IO[Unit] = IO(peers += node).void
 
   private def discv5(
       service: StubV5,
@@ -161,6 +169,43 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     v5Service.offered.toList.map { case (c, from) => (NodeSource.toNode(ENode(c.publicKey, c.address)), from) } shouldBe
       List((published, v5.NodeTable.Source.Published))
     v4Service.added.asScala.map(NodeSource.toNode).toSet shouldBe Set(published, badKey)
+  }
+
+  it should "keep the address that discv4 gives if both have the same record" taggedAs (UnitTest, NetworkTest) in {
+    val both = newIdentity()
+    val source = NodeSource(
+      Some(new StubV4(both.contact(Some(1111), seq = 3L))),
+      Some(discv5(new StubV5(both.contact(Some(2222), seq = 3L))))
+    )
+    source.nodes.unsafeRunSync().map(_.tcpPort) shouldBe Set(1111)
+  }
+
+  it should "give at most two nodes of one address and four of one network, those of our settings apart" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val oneHost = (1 to 9).map(_ => newIdentity().contact(ip = "81.1.1.1"))
+    val oneNetwork = (1 to 9).map(n => newIdentity().contact(ip = s"81.2.2.$n"))
+    val local = (1 to 9).map(_ => newIdentity().contact(ip = "192.168.1.1"))
+    val (inV4, inV5) = (oneHost ++ oneNetwork ++ local).partition(c => c.publicKey.value.last)
+    def hosts(source: NodeSource): Map[String, Int] =
+      source.nodes.unsafeRunSync().toList.groupMapReduce(_.addr.getHostAddress.takeWhile(_ != '.'))(_ => 1)(_ + _)
+    val (v4Service, v5Service) = (new StubV4(inV4*), new StubV5(inV5*))
+    val expected = Map("81" -> 6, "192" -> 9)
+    hosts(NodeSource(Some(v4Service), Some(discv5(v5Service)))) shouldBe expected
+    hosts(NodeSource.discv4(new StubV4(inV4 ++ inV5*))) shouldBe expected
+
+    val configured = oneHost.map(c => ByteString(c.publicKey.value.toByteArray)).toSet
+    val source = NodeSource(Some(v4Service), Some(discv5(v5Service)), configured)
+    hosts(source) shouldBe Map("81" -> (9 + 4), "192" -> 9)
+  }
+
+  it should "tell discv5 of the peers we connected to" taggedAs (UnitTest, NetworkTest) in {
+    val peer = newIdentity()
+    val service = new StubV5()
+    NodeSource(None, Some(discv5(service))).connected(peer.id).unsafeRunSync()
+    service.peers.toList shouldBe List(peer.contact().id)
+    NodeSource.discv4(new StubV4()).connected(peer.id).unsafeRunSync() shouldBe (())
   }
 
   it should "work with discv4 alone as before" taggedAs (UnitTest, NetworkTest) in {

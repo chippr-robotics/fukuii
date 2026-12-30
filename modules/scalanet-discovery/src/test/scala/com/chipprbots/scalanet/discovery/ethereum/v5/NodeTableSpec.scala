@@ -33,8 +33,8 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
       table = next
       added
 
-    def addOurs(contact: Contact): Added =
-      val (next, added) = table.addOurs(contact, Source.Configured, now, random)
+    def addOurs(contact: Contact, proven: Boolean = false): Added =
+      val (next, added) = table.addOurs(contact, Source.Configured, now, random, proven)
       table = next
       added
 
@@ -150,7 +150,7 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     val ours = (1 to 12).map(n => contact(idAt(256, 100 + n), s"8.$n.1.1"))
     // A node that is known to wait for a place can still take one.
     add(ours.head) shouldBe Added.Replacement
-    ours.map(addOurs) shouldBe List.fill(8)(Added.Entry) ++ List.fill(4)(Added.Replacement)
+    ours.map(addOurs(_)) shouldBe List.fill(8)(Added.Entry) ++ List.fill(4)(Added.Replacement)
     table.size shouldBe NodeTable.BucketSize
     checkCaps(table)
     // Not given to others before they answered a PING.
@@ -166,8 +166,31 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
 
   it should "hold nodes of our own chain to the limits of a network" in new Fixture:
     fillBucket(256)
-    (1 to 5).map(n => addOurs(contact(idAt(256, 100 + n), s"8.8.8.$n"))).count(_ == Added.Entry) shouldBe 2
+    (1 to 5).map(n => addOurs(contact(idAt(256, 100 + n), s"8.8.8.$n"))).count(_ == Added.Entry) shouldBe 1
     checkCaps(table)
+
+  it should "give one network one reserved place in a bucket and three in all" in new Fixture:
+    (253 to 256).foreach(fillBucket)
+    def reserved(network: Int): Seq[Added] = for distance <- 253 to 256; n <- 1 to 2
+    yield addOurs(contact(idAt(distance, 100 * network + n), s"8.8.$network.${distance - 240 + 100 * n}"))
+    reserved(1).count(_ == Added.Entry) shouldBe 3
+    table.buckets.map(_.entries.count(_.ours)).max shouldBe 1
+    // Another network has its own share, and so has every node of the local network.
+    reserved(2).count(_ == Added.Entry) shouldBe 3
+    (1 to 6).map(n => addOurs(contact(idAt(256, 500 + n), s"10.0.0.$n"))) shouldBe List.fill(6)(Added.Entry)
+    checkCaps(table)
+
+  it should "push out a node that has answered for long only for one that has done so too" in new Fixture:
+    val strangers = fillBucket(256)
+    // All but the last have answered often.
+    strangers.init.foreach(c => (1 to 5).foreach(_ => check(c, answered = true)))
+    addOurs(contact(idAt(256, 101), "8.1.1.1")) shouldBe Added.Entry
+    strangers.filterNot(c => table.contains(c.id)) shouldBe List(strangers.last)
+    val another = contact(idAt(256, 102), "8.2.1.1")
+    addOurs(another) shouldBe Added.Replacement
+    strangers.count(c => table.contains(c.id)) shouldBe strangers.size - 1
+    addOurs(another, proven = true) shouldBe Added.Entry
+    strangers.count(c => table.contains(c.id)) shouldBe strangers.size - 2
 
   it should "let one IPv6 provider push out two waiting nodes of a bucket at most" in new Fixture:
     fillBucket(256)

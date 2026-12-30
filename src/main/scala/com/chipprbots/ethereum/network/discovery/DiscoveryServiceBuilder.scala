@@ -189,24 +189,27 @@ trait DiscoveryServiceBuilder extends Logger:
             // If too many wait already, this one is left out; it will shake hands again.
             val _ = service.arrived(node, observed)
       )
+      // Without discv4, nobody is left to read a packet that is not of discv5.
+      v4Answers = new AtomicBoolean(discoveryConfig.discv4Enabled)
       // B-288: the operator's IP block reaches discovery. A packet from a blocked address is dropped before either
       // responder or the async path sees it (Stop: no reply, nothing decoded).
       chainedResponder = StaticUDPPeerGroup.chainResponders(
         DiscoveryServiceBuilder.dropBlocked(isBlocked),
         v5Responder,
-        if discoveryConfig.discv4Enabled then v4SyncResponder else DiscoveryServiceBuilder.DropAll
+        (sender, packet) =>
+          if v4Answers.get then v4SyncResponder(sender, packet) else StaticUDPPeerGroup.SyncResult.Stop
       )
       udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
       peerGroup <- StaticUDPPeerGroup[v4.Packet](udpConfig)
       sendV5 = DiscoveryServiceBuilder.unlessBlocked(isBlocked, peerGroup.sendRaw)
       _ <- Resource.eval(IO(v5OutboundSenderRef.set(Some(outboundSender(sendV5)))))
-      v4Service <- Option.when(discoveryConfig.discv4Enabled)(v4Config).traverse { config =>
+      startV4 = Option.when(discoveryConfig.discv4Enabled)(v4Config).map { config =>
         Resource
           .eval(makeDiscoveryNetwork(privateKey, localNode, config, peerGroup, pingDedup))
           .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
           .flatMap(makeDiscoveryService(privateKey, localNode, config, _, forkIdTag, localEnrSeqRef, status.v4))
       }
-      v5Service <- Option.when(discoveryConfig.discv5Enabled)(discoveryConfig).traverse { config =>
+      startV5 = Option.when(discoveryConfig.discv5Enabled)(discoveryConfig).map { config =>
         val network = v5.DiscoveryNetwork(
           localNodeId = v5NodeId,
           localEnrSeq = () => v5EnrRef.get.content.seq,
@@ -222,6 +225,9 @@ trait DiscoveryServiceBuilder extends Logger:
           )
           .flatTap(source => Resource.make(IO(v5ServiceRef.set(Some(source.service))))(_ => IO(v5ServiceRef.set(None))))
       }
+      services <- DiscoveryServiceBuilder.startEach(startV4, startV5)
+      (v4Service, v5Service) = services
+      _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
       // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
       _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
         DiscoveryServiceBuilder.forkIdRefreshLoop(
@@ -235,7 +241,12 @@ trait DiscoveryServiceBuilder extends Logger:
       _ <- Resource.eval {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.Listening(udpConfig.bindAddress))
       }
-    yield NodeSource(v4Service, v5Service)
+    yield NodeSource(
+      v4Service,
+      v5Service,
+      configured = discoveryConfig.bootstrapNodes.map(_.id) ++
+        discoveryConfig.discoveryStartNodes.map(b => NodeSource.toNode(b.node).id)
+    )
 
     resource
       .onFinalize {
@@ -403,6 +414,32 @@ trait DiscoveryServiceBuilder extends Logger:
 
 object DiscoveryServiceBuilder extends Logger:
 
+  /** Start both protocols, as far as they are on. One that cannot start is left out, with a warning, and the other runs
+    * alone. Fails if none can start.
+    */
+  private[discovery] def startEach[A, B](
+      v4Service: Option[Resource[IO, A]],
+      v5Service: Option[Resource[IO, B]]
+  ): Resource[IO, (Option[A], Option[B])] =
+    // Whatever a failed start had acquired is released at once.
+    def attempt[C](service: Resource[IO, C]): Resource[IO, Either[Throwable, C]] =
+      Resource
+        .makeCaseFull[IO, Either[Throwable, (C, Resource.ExitCase => IO[Unit])]](poll =>
+          poll(service.allocatedCase).attempt
+        )((started, exit) => started.fold(_ => IO.unit, _._2(exit)))
+        .map(_.map(_._1))
+
+    for
+      startedV4 <- v4Service.traverse(attempt)
+      startedV5 <- v5Service.traverse(attempt)
+      failures = startedV4.flatMap(_.left.toOption).map("discv4" -> _).toList ++
+        startedV5.flatMap(_.left.toOption).map("discv5" -> _)
+      runs = startedV4.exists(_.isRight) || startedV5.exists(_.isRight)
+      _ <- Resource.eval(failures.traverse_ { case (name, ex) =>
+        if runs then IO(log.warn(s"$name cannot start; discovery goes on without it", ex)) else IO.raiseError(ex)
+      })
+    yield (startedV4.flatMap(_.toOption), startedV5.flatMap(_.toOption))
+
   /** How often the head is checked for a fork id change (B-701).
     *
     * go-ethereum subscribes to chain-head events; fukuii has no head event that reaches the discovery layer (the head
@@ -506,9 +543,6 @@ object DiscoveryServiceBuilder extends Logger:
       val address = sender.getAddress
       if address != null && isBlocked(address) then StaticUDPPeerGroup.SyncResult.Stop
       else StaticUDPPeerGroup.SyncResult.Pass
-
-  /** The last responder if discv4 is off: nobody is left to read the packet. */
-  private val DropAll: StaticUDPPeerGroup.SyncResponder = (_, _) => StaticUDPPeerGroup.SyncResult.Stop
 
   /** `send`, but a packet to an address `isBlocked` names fails instead, so that no request waits for an answer to it.
     */

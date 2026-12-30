@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
 
 import com.chipprbots.ethereum.metrics.MetricsContainer
+import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
 
 /** What the discovery protocols report: written by the discovery service, read by the manager's log lines and by
   * [[DiscoveryMetrics]].
@@ -21,9 +22,15 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   */
 final case class DiscoveryStatus(v4: DiscoveryStats, v5: Discv5Counters, v5Nodes: DiscoveryStats):
 
+  /** What a protocol that looks for nodes is called, and what it reports. */
+  def of(protocol: Protocol): (String, DiscoveryStats) = protocol match
+    case Protocol.Discv4 => "v4" -> v4
+    case Protocol.Discv5 => "v5" -> v5Nodes
+
   /** The protocols that look for nodes, with their names. */
   def searching(config: DiscoveryConfig): List[(String, DiscoveryStats)] =
-    List("v4" -> v4).filter(_ => config.discv4Enabled) ++ List("v5" -> v5Nodes).filter(_ => config.discv5Enabled)
+    List(Protocol.Discv4).filter(_ => config.discv4Enabled).map(of) ++
+      List(Protocol.Discv5).filter(_ => config.discv5Enabled).map(of)
 
 object DiscoveryStatus:
   def apply(): DiscoveryStatus = DiscoveryStatus(new DiscoveryStats, new Discv5Counters, new DiscoveryStats)

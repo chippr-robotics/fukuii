@@ -17,6 +17,7 @@ import scala.util.control.NoStackTrace
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.network.discovery.RandomNodeFeeder.Offered
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Task #52: random peer candidates come from ONE lookup loop with backpressure and backoff, not one lookup per
@@ -30,7 +31,11 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
   // Stops the endless feeder loop after `rounds` pauses; the pauses requested are recorded.
   final private case class Stop() extends Exception with NoStackTrace
 
-  private def recordPauses(rounds: Int, lookup: IO[Set[Node]]): (List[FiniteDuration], Int) =
+  private def recordPauses(
+      rounds: Int,
+      lookup: IO[Set[Node]],
+      offer: Node => IO[Offered] = _ => IO.pure(Offered.Taken)
+  ): (List[FiniteDuration], Int) =
     val lookups = new AtomicInteger(0)
     val program =
       for
@@ -38,7 +43,7 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
         result <- RandomNodeFeeder
           .run(
             lookup = IO(lookups.incrementAndGet()) >> lookup,
-            offer = _ => IO.unit,
+            offer = offer,
             idOf = (_: Node).id,
             sleep = d =>
               pauses.updateAndGet(_ :+ d).flatMap(ps => if ps.size >= rounds then IO.raiseError(Stop()) else IO.unit)
@@ -49,18 +54,6 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
         result.left.toOption.exists(_.isInstanceOf[Stop]) shouldBe true
         recorded.toList
     (program.unsafeRunSync(), lookups.get)
-
-  behavior.of("RandomNodeFeeder.nextDelay")
-
-  it should "reset to the minimum after a lookup that found an unseen node" taggedAs (UnitTest, NetworkTest) in {
-    RandomNodeFeeder.nextDelay(32.seconds, foundUnseen = true) shouldBe RandomNodeFeeder.MinDelay
-  }
-
-  it should "double when nothing new was found, capped at the maximum" taggedAs (UnitTest, NetworkTest) in {
-    RandomNodeFeeder.nextDelay(2.seconds, foundUnseen = false) shouldBe 4.seconds
-    RandomNodeFeeder.nextDelay(48.seconds, foundUnseen = false) shouldBe RandomNodeFeeder.MaxDelay
-    RandomNodeFeeder.nextDelay(RandomNodeFeeder.MaxDelay, foundUnseen = false) shouldBe RandomNodeFeeder.MaxDelay
-  }
 
   behavior.of("RandomNodeFeeder.pruneSeen")
 
@@ -91,6 +84,21 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
     pauses shouldBe List.fill(5)(RandomNodeFeeder.MinDelay)
   }
 
+  it should "back off while nothing it finds is taken, however many nodes are new" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val counter = new AtomicInteger(0)
+    val newNodes = IO(Set(node(counter.incrementAndGet()), node(counter.incrementAndGet())))
+    def pauses(offered: Node => Offered) =
+      recordPauses(rounds = 7, newNodes, offer = n => IO.pure(offered(n)))._1.map(_.toSeconds)
+    pauses(_ => Offered.Refused) shouldBe List(4, 8, 16, 32, 64, 64, 64)
+    // Nodes of other chains show that the search gets on.
+    pauses(_ => Offered.Stranger) shouldBe List.fill(7)(4)
+    // One that is taken is enough to go on at full speed.
+    pauses(n => if n.id.head % 2 == 0 then Offered.Taken else Offered.Refused) shouldBe List.fill(7)(2)
+  }
+
   it should "treat a failed lookup as finding nothing and back off instead of failing" taggedAs (
     UnitTest,
     NetworkTest
@@ -110,7 +118,7 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
         _ <- RandomNodeFeeder
           .run(
             lookup = IO(lookups.incrementAndGet()).as(Set(node(1), node(2), node(3))),
-            offer = queue.offer,
+            offer = queue.offer(_).as(Offered.Taken),
             idOf = (_: Node).id,
             sleep = _ => IO.unit
           )
@@ -133,7 +141,9 @@ class RandomNodeFeederSpec extends AnyFlatSpec with Matchers:
             lookup = IO(lookups.incrementAndGet()).as(Set(node(1))),
             // The first offer blows up (a bug, not a failed lookup); the loop must come back.
             offer = _ =>
-              IO(offers.incrementAndGet()).flatMap(n => IO.raiseError(new IllegalStateException("bug")).whenA(n == 1)),
+              IO(offers.incrementAndGet())
+                .flatMap(n => IO.raiseError(new IllegalStateException("bug")).whenA(n == 1))
+                .as(Offered.Taken),
             idOf = (_: Node).id,
             sleep = _ => pauses.updateAndGet(_ + 1).flatMap(n => IO.raiseError(Stop()).whenA(n >= 4))
           )

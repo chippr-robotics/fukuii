@@ -16,7 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import ContactFixture.*
-import DiscoveryService.{Environment, StartingPoints}
+import DiscoveryService.{Environment, Origin, StartingPoints}
 import FakeDiscoveryNetwork.Reaction
 
 /** The service on virtual time, against nodes that answer without packets or keys. */
@@ -44,10 +44,15 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     val stats = new DiscoveryStats
     val live: mutable.Set[NodeId] = mutable.Set.empty
     var blocked: Set[InetAddress] = Set.empty
+    def ofOurChain(nodes: Vector[Contact]): Vector[Contact] = nodes.filter(chainOf(_).contains(OurChain))
 
     def use(test: DiscoveryService => IO[Assertion]): Assertion =
       val environment = Environment(
-        ofOurChain = nodes => IO(nodes.filter(chainOf(_).contains(OurChain))),
+        // It may throw instead of failing.
+        ofOurChain = nodes =>
+          val ours = ofOurChain(nodes)
+          IO.pure(ours)
+        ,
         isBlocked = address => blocked(address),
         onLive = contact => live += contact.id
       )
@@ -329,12 +334,135 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "start each lookup with nodes of every origin" in {
+    val random = new Random(1)
+    def ours(from: Int) = (from until from + 5).map(n => node(n, Some(OurChain)))
+    val origins = List(Origin.Kept -> ours(10), Origin.Given -> ours(20), Origin.Found -> ours(30))
+    val inTable = ours(40).map(_.id).toSet
+    val table = ours(40).foldLeft(NodeTable.empty(LocalId))(_.addOurs(_, NodeTable.Source.Configured, 0L, random)._1)
+    val start = origins.foldLeft(DiscoveryService.State(table)) { case (state, (origin, contacts)) =>
+      contacts.foldLeft(state)(_.withOurs(_, origin, 0L))
+    }
+    val (end, seeds) = (1 to 5).foldLeft((start, Vector.empty[Vector[Contact]])) { case ((state, all), _) =>
+      val (next, seeds) = state.takeSeeds(_ => true, random)
+      (next, all :+ seeds)
+    }
+    seeds.foreach { some =>
+      some should have size Lookup.MaxSeeds
+      (inTable :: origins.map((_, contacts) => ids(contacts))).foreach(part => some.count(c => part(c.id)) shouldBe 1)
+    }
+    // Others each time.
+    origins.foreach((_, contacts) => ids(seeds.flatten) should contain allElementsOf ids(contacts))
+    end.ours should have size start.ours.size.toLong
+  }
+
+  it should "keep a place for a node we connected to, also if it answers later only" in {
+    val f = new Fixture(Vector(node(1)))
+    f.network.join(node(1))
+    // They fill the places of their origin.
+    val crowd = (100 until 100 + Origin.Given.places).map(n => node(n, Some(OurChain))).toVector
+    val (early, late) = (node(2, Some(OurChain)), node(3, Some(OurChain)))
+    (crowd ++ Vector(early, late)).foreach(f.network.join(_))
+    def seeds(service: DiscoveryService): IO[Set[NodeId]] =
+      service.lookup.map(found => ids(found.filter(c => c.id == early.id || c.id == late.id)))
+    f.use { service =>
+      for
+        _ <- service.lookup
+        _ <- service.offer(crowd, NodeTable.Source.Configured)
+        _ <- IO.sleep(20.seconds)
+        _ <- service.connected(early.id)
+        _ <- service.offer(Vector(early, late), NodeTable.Source.Configured)
+        _ <- IO.sleep(5.seconds)
+        _ <- service.lookup
+        // From here on, only those that a lookup starts from or finds are returned.
+        before = f.network.calls.size
+        _ <- seeds(service).replicateA_(3)
+      yield f.network.calls.drop(before).count(c => c.kind == "findNode" && c.to == early.id) shouldBe 3
+    }
+  }
+
+  it should "leave out the nodes that the limits of the table refuse" in {
+    val f = new Fixture(Vector(node(1)))
+    val near = (11 to 19).map(n => contact(node(n).id, s"82.1.1.$n")).toVector
+    f.network.join(node(1), near)
+    (near :+ node(5)).foreach(f.network.join(_))
+    f.use { service =>
+      for
+        found <- service.lookup
+        _ <- IO(near.foreach(c => service.arrived(c, c.udpAddress)))
+        _ <- IO(service.arrived(node(5), node(5).udpAddress))
+        _ <- service.offer(near, NodeTable.Source.Configured)
+        _ <- IO.sleep(10.seconds)
+        later <- service.lookup
+      yield
+        found.count(near.contains) shouldBe NodeTable.MaxPerNetworkInBucket
+        later.count(near.contains) shouldBe NodeTable.MaxPerNetworkInBucket
+        ids(later) should contain(node(5).id)
+    }
+  }
+
+  it should "go on if it cannot tell which nodes are of our chain" in {
+    var fails = true
+    val f = new Fixture(Vector(node(1)), known = Vector(node(3))):
+      override def ofOurChain(nodes: Vector[Contact]): Vector[Contact] =
+        if fails then throw new IllegalStateException("no head") else super.ofOurChain(nodes)
+    val ours = node(2, Some(OurChain))
+    List(node(1), node(3), node(4), ours).foreach(f.network.join(_))
+    f.use { service =>
+      for
+        _ <- service.lookup
+        _ <- service.offer(Vector(ours), NodeTable.Source.Configured)
+        _ <- IO(service.arrived(node(4), node(4).udpAddress))
+        _ <- IO.sleep(1.minute)
+        without <- service.nodes
+        asked = f.network.to(node(1).id).count(_.kind == "requestEnr")
+        _ <- IO.sleep(DiscoveryService.RefreshInterval * 2)
+        refreshed = f.network.to(node(1).id).count(_.kind == "requestEnr")
+        // Those we knew before are not forgotten for it.
+        _ <- IO { fails = false }
+        _ <- IO.sleep(DiscoveryService.OfferMemory)
+        _ <- service.offer(Vector(ours), NodeTable.Source.Configured) >> IO.sleep(5.seconds) >> service.lookup
+        _ <- IO { fails = true }
+        before = f.network.to(ours.id).count(_.kind == "findNode")
+        _ <- service.lookup.replicateA_(3)
+        after = f.network.to(ours.id).count(_.kind == "findNode")
+      yield
+        ids(without) should contain allElementsOf ids(Vector(node(1), node(3), node(4)))
+        refreshed should be >= asked + 2
+        after should be >= before + 3
+    }
+  }
+
   "The nodes of our own chain" should "be few of one network, and the memory of offers bounded" in {
     val empty = DiscoveryService.State(NodeTable.empty(LocalId))
-    val near = (1 to 20).map(n => contact(idAt(256, n), s"81.1.1.$n"))
-    near.foldLeft(empty)(_.withOurs(_)).ours should have size DiscoveryService.MaxOursPerNetwork.toLong
-    val far = (1 to 100).map(n => node(n))
-    far.foldLeft(empty)(_.withOurs(_)).ours should have size DiscoveryService.MaxOurs.toLong
+    def add(state: DiscoveryService.State, contacts: Seq[Contact], origin: Origin) =
+      contacts.foldLeft(state)(_.withOurs(_, origin, 0L))
+    def near(network: Int) = (1 to 20).map(n => contact(idAt(256, 100 * network + n), s"82.1.$network.$n"))
+    add(empty, near(1), Origin.Found).ours should have size 1
+    add(empty, Seq.fill(5)(near(1).head), Origin.Found).ours should have size 1
+    // One address has one, whatever ids it goes by.
+    val oneHost = (1 to 20).map(n => contact(idAt(256, n), "82.1.1.1"))
+    add(empty, oneHost, Origin.Given).ours should have size 1
+    // Each origin has its own places.
+    val far = (1 to 300).map(n => node(n)).grouped(100).toVector
+    val found = add(empty, far(0), Origin.Found)
+    found.ours should have size Origin.Found.places.toLong
+    val all = add(add(found, far(1), Origin.Given), far(2), Origin.Kept)
+    all.ours.groupMapReduce(_.origin)(_ => 1)(_ + _) shouldBe Origin.values.map(o => o -> o.places).toMap
+    all.ours should have size DiscoveryService.MaxOurs.toLong
+    // Bootstrap nodes come from our own settings.
+    all.withOurs(near(1).head, Origin.Given, 0L, isBootstrap = true).ours.last.contact shouldBe near(1).head
+    // One that moves counts where it is now.
+    val moved = add(empty, near(1).take(1) :+ node(7), Origin.Found)
+      .withOurs(contact(node(7).id, "82.1.1.9", seq = 2L), Origin.Found, 0L)
+    moved.ours.map(_.contact) shouldBe near(1).take(1)
+
+    def offer(c: Contact) = DiscoveryService.Offer(c, NodeTable.Source.Configured)
+    val waiting = empty.withOffers(near(1).toVector.map(offer), near(2).toVector.map(offer), 0L)
+    waiting.preferred should have size 4
+    waiting.others should have size 4
+    val published = near(1).toVector.map(DiscoveryService.Offer(_, NodeTable.Source.Published))
+    empty.withOffers(published, Vector.empty, 0L).preferred should have size 20
     val offers = (1 to 6000).map(n => DiscoveryService.Offer(node(n), NodeTable.Source.Configured))
     val state = offers.zipWithIndex.foldLeft(empty) { case (s, (offer, at)) =>
       s.withOffers(Vector.empty, Vector(offer), at.toLong).takeOffer(at.toLong)._1

@@ -5,41 +5,69 @@ import org.apache.pekko.util.ByteString
 import cats.effect.IO
 import cats.syntax.all.*
 
+import scala.collection.immutable.VectorMap
 import scala.concurrent.duration.FiniteDuration
 
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v4
 import com.chipprbots.scalanet.discovery.ethereum.v5
 import scodec.bits.BitVector
+import scodec.bits.ByteVector
 
 import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
 import com.chipprbots.ethereum.utils.Logger
 
 /** The nodes that discovery finds, whichever of the two protocols finds them. Everything here is one node per node id:
   * if both know a node, the record with the higher sequence number counts.
+  *
+  * @param configured
+  *   the ids of the nodes in our own settings
   */
-final class NodeSource private (v4Service: Option[v4.DiscoveryService], v5Service: Option[NodeSource.Discv5])
-    extends Logger:
+final class NodeSource private (
+    v4Service: Option[v4.DiscoveryService],
+    v5Service: Option[NodeSource.Discv5],
+    configured: Set[ByteString]
+) extends Logger:
   import NodeSource.*
 
-  /** The known nodes that may be dialled. */
+  /** Whether this node is in our own settings. There are no limits for those. */
+  def isConfigured(id: ByteString): Boolean = configured(id)
+
+  /** The known nodes that may be dialled, at most two of one address and four of one network
+    * ([[AddressLimits.Dialling]]).
+    */
   def nodes: IO[Set[Node]] =
     for
       fromV4 <- v4Service.toVector.flatTraverse(service => service.getNodes.flatMap(withRecords(service, _)))
       fromV5 <- v5Service.toVector.flatTraverse(source => source.service.nodes.flatMap(source.judge(_)))
-    yield (fromV4 ++ fromV5).filter(_.mayBeDialled).groupMapReduce(_.node.id)(identity)(newer).values.map(_.node).toSet
+    yield withinLimits(merged((fromV4 ++ fromV5).filter(_.mayBeDialled)))
+
+  private def withinLimits(nodes: Vector[Node]): Set[Node] =
+    val (own, others) = nodes.partition(node => isConfigured(node.id))
+    val (_, chosen) = others.foldLeft((AddressLimits.Dialling.empty, own.toSet)) { case ((tally, all), node) =>
+      if tally.hasRoom(node.addr) then (tally.add(node.addr), all + node) else (tally, all)
+    }
+    chosen
 
   /** One for each protocol that runs. */
   def feeds: List[Feed] =
     v4Service.map(service => Feed(Protocol.Discv4, RandomNodeFeeder.MinDelay, lookupV4(service))).toList ++
       v5Service.map(source => Feed(Protocol.Discv5, source.lookupInterval, lookupV5(source)))
 
+  /** We connected to this node, and it is a peer. */
+  def connected(id: ByteString): IO[Unit] =
+    v5Service.traverse_(_.service.connected(v5.NodeId.fromPublicKey(ByteVector(id.toArray))))
+
   /** Use nodes from a public list, as in DNS, in both protocols. Returns how many of them failed in discv4. */
   def addPublished(nodes: Set[Node]): IO[Int] =
-    val contacts = nodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(toContact)
-    val offered = v5Service.traverse_(_.service.offer(contacts, v5.NodeTable.Source.Published))
+    val offered = v5Service.traverse_ { source =>
+      // This checks the keys, which costs elliptic-curve operations.
+      IO(nodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(toContact))
+        .flatMap(source.service.offer(_, v5.NodeTable.Source.Published))
+    }
     val added = v4Service.fold(IO.pure(0))(service =>
       nodes.toList.map(toENode).parTraverse(node => service.addNode(node).attempt).map(_.count(_.isLeft))
     )
@@ -63,18 +91,21 @@ final class NodeSource private (v4Service: Option[v4.DiscoveryService], v5Servic
   private def lookupV5(source: Discv5): IO[Vector[Found]] =
     source.service.lookup.flatMap(source.judge(_, count = true))
 
-  /** The sequence numbers matter only for comparing the two protocols. */
   private def withRecords(service: v4.DiscoveryService, nodes: Set[ENode]): IO[Vector[Found]] =
     nodes.toVector.traverse { node =>
-      val record = if v5Service.isEmpty then IO.none else service.getRecord(node.id)
       // discv4 keeps only nodes that passed the fork filter.
-      record.map(r => Found(toNode(node), r.map(_.content.seq), mayBeDialled = node.address.tcpPort.isDefined))
+      service
+        .getRecord(node.id)
+        .map(r => Found(toNode(node), r.map(_.content.seq), mayBeDialled = node.address.tcpPort.isDefined))
     }
 
 object NodeSource:
 
-  def apply(v4Service: Option[v4.DiscoveryService], v5Service: Option[Discv5]): NodeSource =
-    new NodeSource(v4Service, v5Service)
+  def apply(
+      v4Service: Option[v4.DiscoveryService],
+      v5Service: Option[Discv5],
+      configured: Set[ByteString] = Set.empty
+  ): NodeSource = new NodeSource(v4Service, v5Service, configured)
 
   def discv4(service: v4.DiscoveryService): NodeSource = apply(Some(service), None)
 
@@ -116,12 +147,26 @@ object NodeSource:
       case (Some(mine), Some(theirs)) => java.lang.Long.compareUnsigned(mine, theirs) > 0
       case (mine, _)                  => mine.isDefined
 
-  private def newer(a: Found, b: Found): Found = if b.isNewerThan(a) then b else a
+  object Found:
+    /** What we know of a node after another sighting: the higher sequence number counts, and what we knew if they are
+      * the same.
+      */
+    def merge(known: Found, seen: Found): Found = if seen.isNewerThan(known) then seen else known
+
+  /** Each node once, in the order of the first sightings. */
+  private def merged(found: Vector[Found]): Vector[Node] =
+    found
+      .foldLeft(VectorMap.empty[ByteString, Found]) { (all, seen) =>
+        all.updatedWith(seen.node.id)(known => Some(known.fold(seen)(Found.merge(_, seen))))
+      }
+      .values
+      .map(_.node)
+      .toVector
 
   /** The nodes one protocol finds.
     *
     * @param lookup
-    *   one lookup; for discv5 with the nodes that may not be dialled, as they show that the search gets on
+    *   one lookup; for discv5 with the nodes that may not be dialled
     */
   final case class Feed(protocol: Protocol, pause: FiniteDuration, lookup: IO[Vector[Found]])
 

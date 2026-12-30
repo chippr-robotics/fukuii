@@ -14,7 +14,14 @@ class FakeDiscoveryNetwork(delay: () => FiniteDuration = () => 50.millis) extend
   val calls: mutable.ArrayBuffer[Request] = mutable.ArrayBuffer.empty
 
   def join(contact: Contact, knows: => Vector[Contact] = Vector.empty): Peer =
-    val peer = new Peer(contact, () => knows)
+    joinWith(contact)(distances =>
+      val byDistance = knows.groupBy(c => NodeId.logDistance(contact.id, c.id))
+      distances.toVector.flatMap(byDistance.getOrElse(_, Vector.empty))
+    )
+
+  /** With what the node knows at the distances it is asked for. */
+  def joinWith(contact: Contact)(knownAt: List[Int] => Vector[Contact]): Peer =
+    val peer = new Peer(contact, knownAt)
     peers.put(contact.id, peer)
     peer
 
@@ -34,9 +41,7 @@ class FakeDiscoveryNetwork(delay: () => FiniteDuration = () => 50.millis) extend
 
   override def findNode(node: Contact, distances: List[Int]): IO[CallResult[FoundNodes]] =
     request("findNode", node) { peer =>
-      val byDistance = peer.knows().groupBy(c => NodeId.logDistance(node.id, c.id))
-      val nodes = distances.toVector.flatMap(byDistance.getOrElse(_, Vector.empty)).take(16)
-      FoundNodes(nodes.map(checked), complete = true)
+      FoundNodes(peer.knownAt(distances).take(16).map(checked), complete = true)
     }
 
   override def requestEnr(node: Contact): IO[CallResult[Option[CheckedNode]]] =
@@ -48,7 +53,7 @@ object FakeDiscoveryNetwork:
   enum Reaction:
     case Answers, Silent, Unsendable
 
-  final class Peer(var contact: Contact, val knows: () => Vector[Contact]):
+  final class Peer(var contact: Contact, val knownAt: List[Int] => Vector[Contact]):
     var reaction: Reaction = Reaction.Answers
 
   private def checked(contact: Contact): CheckedNode =

@@ -167,13 +167,13 @@ object NodeParser extends Logger:
         None
   }
 
-  /** The nodes among these that discovery can start from. The others are named in the log. They may still be dialled:
+  /** The nodes among these that discv5 can start from. The others are named in the log. They may still be dialled:
     * `discport=0` is how an `enode://` says that a node takes no part in discovery.
     */
   def toBootstrapNodes(nodes: Set[Node]): Set[BootstrapNode] = nodes.flatMap { node =>
     BootstrapNode.fromNode(node) match
       case Right(bootstrapNode) => Some(bootstrapNode)
       case Left(reason) =>
-        log.info(s"Not starting discovery from node: ${node.toUri} due to: $reason")
+        log.info(s"Not starting discv5 from node: ${node.toUri} due to: $reason. Discv4 may still use it.")
         None
   }

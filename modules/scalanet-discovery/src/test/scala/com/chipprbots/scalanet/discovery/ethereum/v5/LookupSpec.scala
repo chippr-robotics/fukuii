@@ -10,7 +10,10 @@ import ContactFixture.*
 
 class LookupSpec extends AnyFlatSpec with Matchers:
 
-  private def node(id: BigInt): Contact = contact(idOf(id), "5.6.7.8")
+  /** Each in a network of its own. */
+  private def node(id: BigInt): Contact =
+    val n = (id % (70 * 62500)).toInt
+    contact(idOf(id), s"${20 + n / 62500}.${n / 250 % 250}.${n % 250}.1")
   private def value(id: NodeId): BigInt = BigInt(1, id.bytes.toArray)
   private def ids(contacts: Iterable[Contact]): List[BigInt] = contacts.map(c => value(c.id)).toList
 
@@ -112,6 +115,33 @@ class LookupSpec extends AnyFlatSpec with Matchers:
       }
     all shouldBe Lookup.MaxQueries
     far.count(c => flooded.asked(c.id)) shouldBe Lookup.MaxSeeds
+  }
+
+  it should "send few queries to one address and to one network, whatever nodes it is told of" in {
+    def queries(host: Int => String): Int =
+      // All answers name nodes at such addresses, each closer to the target than the one before.
+      val start = contact(idOf(BigInt(2).pow(255)), host(0))
+      val (_, sent) = run(Lookup(idOf(BigInt(2).pow(256) - 1), idOf(0), Seq(start), Nil), new Random(1)) { query =>
+        val closer = BigInt(2).pow(value(query.contact.id).bitLength - 1)
+        Some((1 to 100).map(n => contact(idOf(closer - n), host(n))))
+      }
+      sent
+    queries(_ => "5.6.7.8") should be <= 2
+    queries(n => s"5.6.7.${1 + n}") should be <= 8
+    queries(n => s"2a01:4f8:1:$n::1") should be <= 8
+    queries(n => s"2a01:4f8:1:1::${1 + n}") should be <= 2
+    // A test network may be on one host.
+    queries(_ => "127.0.0.1") shouldBe Lookup.MaxQueries
+  }
+
+  it should "keep room among the closest nodes for other networks" in {
+    val crowd = (1 to 100).map(n => contact(idOf(n), s"5.6.7.$n"))
+    val others = (201 to 230).map(n => node(n))
+    val closest = Lookup(LocalId, idOf(0), others ++ crowd, Nil).closest
+    ids(closest) shouldBe ((1 to 2) ++ (201 to 214)).map(BigInt(_)).toList
+    // As many as come if there is no network but the local one.
+    val local = (1 to 100).map(n => contact(idOf(n), "127.0.0.1"))
+    Lookup(LocalId, idOf(0), local, Nil).closest should have size Lookup.ResultSize
   }
 
   it should "not take a local address from a node that is not local" in {

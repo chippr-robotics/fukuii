@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.network.discovery
 
+import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -24,6 +25,7 @@ import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v4.DiscoveryService
+import com.chipprbots.scalanet.discovery.ethereum.v5
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -97,6 +99,9 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       val probe = testKit.createTestProbe[PeerDiscoveryManager.RandomNodeInfo]()
       peerDiscoveryManager ! PeerDiscoveryManager.GetRandomNodeInfoReq(probe.ref)
       probe.expectNoMessage(timeout)
+
+    // Asked for the sequence numbers of the nodes.
+    discoveryService.getRecord.expects(*).returning(IO.none).anyNumberOfTimes()
 
     def test(): Unit
 
@@ -528,6 +533,8 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false, bootstrapNodes = sampleNodes)
 
     private val getNodesCount = new AtomicInteger(0)
+    def nodesAsked(): Unit =
+      val _ = getNodesCount.incrementAndGet()
     (() => discoveryService.getRandomNodes).expects().returning(IO.pure(Set.empty[ENode])).anyNumberOfTimes()
     (() => discoveryService.getNodes)
       .expects()
@@ -607,11 +614,75 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         events.map(_.getLevel) shouldBe List(Level.INFO)
   }
 
-  it should "report on each protocol that runs, and warn only if no bootstrap node answered over any" taggedAs (
+  /** Both protocols, or discv5 alone. */
+  trait V5Fixture extends TimerFixture:
+    def v4Runs: Boolean = true
+    val service: v5.DiscoveryService = new v5.DiscoveryService:
+      override def lookup: IO[Vector[v5.Contact]] = IO.pure(Vector.empty)
+      override def nodes: IO[Vector[v5.Contact]] = IO { nodesAsked(); Vector.empty }
+      override def offer(nodes: Vector[v5.Contact], source: v5.NodeTable.Source): IO[Unit] = IO.unit
+      override def arrived(node: v5.Contact, observed: InetSocketAddress): Boolean = true
+      override def connected(node: v5.NodeId): IO[Unit] = IO.unit
+    override lazy val discoveryServiceResource: Resource[IO, NodeSource] = Resource.pure(
+      NodeSource(
+        Option.when(v4Runs)(discoveryService),
+        Some(new NodeSource.Discv5(service, None, status.v5Nodes, 1.second))
+      )
+    )
+    override lazy val discoveryConfig: DiscoveryConfig = defaultConfig.copy(
+      discoveryEnabled = true,
+      reuseKnownNodes = false,
+      discv5Enabled = true,
+      bootstrapNodes = sampleNodes,
+      discoveryStartNodes = sampleNodes.map(n => BootstrapNode(toENode(n), None))
+    )
+
+  it should "warn of discv5 if only discv4 has enrolled, and the other way round" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    def warnsOf(silent: String, answers: String): Unit = test {
+      new V5Fixture:
+        override def test(): Unit =
+          val lines = logged {
+            (if answers == "v5" then status.v5Nodes else status.v4)
+              .publish(DiscoveryStats.Table.Empty.copy(bootnodes = 2, bootnodesAnswered = 1))
+            pass(1.second)
+            pass(60.seconds)
+          }
+          lines.map(_.getLevel) shouldBe List(Level.INFO, Level.WARN)
+          lines.head.getFormattedMessage should include(s"protocol=$answers")
+          lines.last.getFormattedMessage should include(s"protocol=$silent")
+          lines.last.getFormattedMessage should include(s"Over $answers one did")
+    }
+    warnsOf(silent = "v5", answers = "v4")
+    warnsOf(silent = "v4", answers = "v5")
+  }
+
+  it should "report on discv5 alone, also where discv4 is on but did not start" taggedAs (
     UnitTest,
     NetworkTest
   ) in test {
-    new TimerFixture:
+    new V5Fixture:
+      override def v4Runs: Boolean = false
+      override def test(): Unit =
+        val warnings = logged(pass(60.seconds))
+        warnings.map(_.getLevel) shouldBe List(Level.WARN)
+        warnings.head.getFormattedMessage should include("protocol=v5")
+        val probe = testKit.createTestProbe[PeerDiscoveryManager.RandomNodeInfo]()
+        val statusLines = logged {
+          peerDiscoveryManager ! PeerDiscoveryManager.GetRandomNodeInfoReq(probe.ref)
+          pass(5.minutes)
+        }.map(_.getFormattedMessage)
+        statusLines should have size 1
+        statusLines.head should include("protocol=v5")
+  }
+
+  it should "report on each protocol that runs, in warnings, enrolments and status lines" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new V5Fixture:
       private val record = BootstrapNode(toENode(sampleKnownUris.map(uri => Node.fromUri(uri)).head), None)
       override lazy val discoveryConfig: DiscoveryConfig = defaultConfig.copy(
         discoveryEnabled = true,
@@ -623,10 +694,14 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
 
       override def test(): Unit =
         val warning = logged(pass(60.seconds)).map(_.getFormattedMessage)
-        warning should have size 1
-        warning.head should include("protocols=v4,v5")
-        // The one that only discv5 can use is named too.
-        (sampleNodes.map(_.addr) + record.node.address.ip).foreach(ip => warning.head should include(ip.getHostAddress))
+        warning should have size 2
+        warning.head should include("protocol=v4")
+        warning.last should include("protocol=v5")
+        warning.foreach(_ should include("Check that UDP is not blocked"))
+        // The one that only discv5 can use is named there only.
+        val onlyV5 = record.node.address.ip.getHostAddress
+        warning.map(_.contains(onlyV5)) shouldBe List(false, true)
+        sampleNodes.foreach(n => warning.foreach(_ should include(n.addr.getHostAddress)))
 
         def answered(stats: DiscoveryStats): Unit =
           stats.publish(DiscoveryStats.Table.Empty.copy(bootnodes = 3, bootnodesAnswered = 1))

@@ -7,8 +7,12 @@ import cats.effect.Ref
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
 
+import scala.annotation.tailrec
 import scala.collection.immutable.Queue
-import scala.collection.immutable.VectorMap
+import scala.concurrent.duration.*
+
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
+import com.chipprbots.scalanet.discovery.ethereum.AddressTally
 
 import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
 import com.chipprbots.ethereum.network.discovery.NodeSource.Found
@@ -19,80 +23,169 @@ import com.chipprbots.ethereum.network.discovery.NodeSource.Found
   * A node that both protocols found is dialled once: it waits in one of the queues only, and is always given out at the
   * same address, the one in the record with the highest sequence number. The dialler skips an address it is dialling or
   * connected to.
+  *
+  * Within [[DialCandidates.AdmissionTime]], at most two nodes of one address and four of one network become candidates
+  * ([[AddressLimits.Dialling]]), whichever protocol finds them. A node that was given out is not offered again for
+  * [[DialCandidates.RetryAfter]].
   */
 final class DialCandidates private (
     state: Ref[IO, DialCandidates.State],
     room: Map[Protocol, Semaphore[IO]],
     waiting: Semaphore[IO]
 ):
+  import DialCandidates.*
 
-  /** Add a node. Waits while the queue of this protocol is full; does nothing if the node waits in the other one. */
-  def offer(protocol: Protocol, found: Found): IO[Unit] =
-    state
-      .modify { s =>
-        val learned = s.learn(found)
-        (learned, learned.isWaitingElsewhere(protocol, found.node.id))
-      }
-      .flatMap {
-        case true => IO.unit
-        case false =>
-          IO.uncancelable { poll =>
-            poll(room(protocol).acquire) >> state
-              .modify(s =>
-                // The other protocol may have found it while we waited.
-                if s.isWaitingElsewhere(protocol, found.node.id) then (s, false)
-                else (s.add(protocol, found.node), true)
-              )
-              .ifM(waiting.release, room(protocol).release)
-          }
-      }
+  /** Add a node. Waits while the queue of this protocol is full. False, at once, if the node is not taken: it waits
+    * already, was given out a moment ago, or there are enough of its network.
+    */
+  def offer(protocol: Protocol, found: Found): IO[Boolean] =
+    consider(_.learn(found, _)).flatMap {
+      case false => IO.pure(false)
+      case true =>
+        IO.uncancelable { poll =>
+          // Things may have changed while we waited.
+          poll(room(protocol).acquire) >> consider { (s, now) =>
+            s.learn(found, now) match
+              case (learned, true) => (learned.add(protocol, found.node), true)
+              case refused         => refused
+          }.flatTap(if _ then waiting.release else room(protocol).release)
+        }
+    }
+
+  /** Wait until the queue of this protocol has room: as long as it has none, nobody needs more nodes. */
+  def awaitRoom(protocol: Protocol): IO[Unit] = room(protocol).permit.surround(IO.unit)
 
   /** Take a node, as soon as there is one. */
   def take: IO[Node] = IO.uncancelable { poll =>
-    poll(waiting.acquire) >> state.modify(_.next).flatMap { case (protocol, node) =>
+    poll(waiting.acquire) >> now.flatMap(time => state.modify(_.next(time))).flatMap { case (protocol, node) =>
       room(protocol).release.as(node)
     }
   }
 
+  private def consider(change: (State, Long) => (State, Boolean)): IO[Boolean] =
+    now.flatMap(time => state.modify(change(_, time)))
+
 object DialCandidates:
-  /** How many nodes to remember the best address of. */
+  /** How many nodes to remember. */
   private[discovery] val MaxRemembered: Int = 4096
 
-  def apply(capacity: Int): IO[DialCandidates] =
+  /** How long a node counts for the limits of its address and network. */
+  val AdmissionTime: FiniteDuration = 30.minutes
+
+  /** How long not to offer a node again that was given out. */
+  val RetryAfter: FiniteDuration = 1.minute
+
+  private val now: IO[Long] = IO.monotonic.map(_.toNanos)
+
+  /** @param isConfigured
+    *   nodes of our own settings, by id, for which there are no limits
+    */
+  def apply(capacity: Int, isConfigured: ByteString => Boolean = _ => false): IO[DialCandidates] =
     for
-      state <- Ref[IO].of(State(Protocol.values.map(_ -> Queue.empty[Node]).toMap))
+      state <- Ref[IO].of(State.empty(isConfigured))
       room <- Protocol.values.toList.traverse(p => Semaphore[IO](capacity.toLong).map(p -> _))
       waiting <- Semaphore[IO](0L)
     yield new DialCandidates(state, room.toMap, waiting)
 
-  /** @param best
-    *   what we know best of each node, the oldest first
+  /** A node we remember.
+    *
+    * @param found
+    *   what we know best of it
+    * @param takenAt
+    *   when it was given out last
+    */
+  final private[discovery] case class Known(found: Found, admittedAt: Long, takenAt: Option[Long] = None)
+
+  /** @param known
+    *   the nodes we remember
+    * @param order
+    *   their ids, each once, in the order of admission
+    * @param tally
+    *   their addresses
     * @param turn
     *   the protocol whose turn it is
     */
   final private[discovery] case class State(
       queues: Map[Protocol, Queue[Node]],
-      best: VectorMap[ByteString, Found] = VectorMap.empty,
-      turn: Protocol = Protocol.Discv4
+      known: Map[ByteString, Known],
+      order: Queue[ByteString],
+      tally: AddressTally,
+      turn: Protocol,
+      isConfigured: ByteString => Boolean
   ):
-    def learn(found: Found): State =
+    /** Remember what is new about this node, and say whether it can be a candidate now. */
+    def learn(found: Found, now: Long): (State, Boolean) =
       val id = found.node.id
-      val better = best.get(id).fold(found)(known => if known.isNewerThan(found) then known else found)
-      val updated = (best - id).updated(id, better)
-      copy(best = if updated.size > MaxRemembered then updated.tail else updated)
+      val current = pruned(now)
+      current.known.get(id) match
+        case Some(before) =>
+          val isDue = !isWaiting(id) && !before.takenAt.exists(now - _ < RetryAfter.toNanos)
+          (current.updated(before, found), isDue)
+        case None if !isConfigured(id) && !current.tally.hasRoom(found.node.addr) => (current, false)
+        case None =>
+          val admitted = current.copy(
+            known = current.known.updated(id, Known(found, now)),
+            order = current.order :+ id,
+            tally = counted(id, found)(current.tally.add)(current.tally)
+          )
+          (admitted.pruned(now), true)
 
-    def isWaitingElsewhere(protocol: Protocol, id: ByteString): Boolean =
-      queues.exists { case (other, nodes) => other != protocol && nodes.exists(_.id == id) }
+    /** The better of two sightings, unless there is no room at the address of the new one. */
+    private def updated(before: Known, seen: Found): State =
+      val id = seen.node.id
+      val better = Found.merge(before.found, seen)
+      if better == before.found then this
+      else
+        val without = counted(id, before.found)(tally.remove)(tally)
+        if isConfigured(id) || without.hasRoom(better.node.addr) then
+          copy(
+            known = known.updated(id, before.copy(found = better)),
+            tally = counted(id, better)(without.add)(without)
+          )
+        else this
+
+    private def counted(id: ByteString, found: Found)(change: java.net.InetAddress => AddressTally)(
+        unchanged: AddressTally
+    ): AddressTally = if isConfigured(id) then unchanged else change(found.node.addr)
+
+    /** Without the oldest, if their time is over or there are too many. One that still waits is as good as new. */
+    @tailrec private def pruned(now: Long): State =
+      order.headOption.flatMap(known.get) match
+        case Some(oldest) if known.size > MaxRemembered || now - oldest.admittedAt >= AdmissionTime.toNanos =>
+          val (id, rest) = order.dequeue
+          val next =
+            if isWaiting(id) then copy(known = known.updated(id, oldest.copy(admittedAt = now)), order = rest :+ id)
+            else copy(known = known - id, order = rest, tally = counted(id, oldest.found)(tally.remove)(tally))
+          next.pruned(now)
+        case _ => this
+
+    private def isWaiting(id: ByteString): Boolean = queues.values.exists(_.exists(_.id == id))
 
     def add(protocol: Protocol, node: Node): State = copy(queues = queues.updated(protocol, queues(protocol) :+ node))
 
     /** There must be a node waiting. */
-    def next: (State, (Protocol, Node)) =
+    def next(now: Long): (State, (Protocol, Node)) =
       val other = Protocol.values.find(_ != turn).getOrElse(turn)
       val protocol = if queues(turn).nonEmpty then turn else other
       val (node, rest) = queues(protocol).dequeue
       val following = if protocol == turn then other else turn
+      val taken = known.get(node.id).map(_.copy(takenAt = Some(now)))
       (
-        copy(queues = queues.updated(protocol, rest), turn = following),
-        (protocol, best.get(node.id).fold(node)(_.node))
+        copy(
+          queues = queues.updated(protocol, rest),
+          turn = following,
+          known = taken.fold(known)(known.updated(node.id, _))
+        ),
+        (protocol, taken.fold(node)(_.found.node))
+      )
+
+  private[discovery] object State:
+    def empty(isConfigured: ByteString => Boolean = _ => false): State =
+      State(
+        queues = Protocol.values.map(_ -> Queue.empty[Node]).toMap,
+        known = Map.empty,
+        order = Queue.empty,
+        tally = AddressLimits.Dialling.empty,
+        turn = Protocol.Discv4,
+        isConfigured = isConfigured
       )

@@ -21,9 +21,14 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 class DialCandidatesSpec extends AnyFlatSpec with Matchers:
 
+  private def idOf(id: Int): ByteString = ByteString(java.nio.ByteBuffer.allocate(64).putInt(id).array)
+
+  private def foundAt(id: Int, host: String, seq: Option[Long] = None, port: Int = 30303): Found =
+    Found(Node(idOf(id), InetAddress.getByName(host), port, port), seq, mayBeDialled = true)
+
+  /** Each in a network of its own. */
   private def found(id: Int, seq: Option[Long] = None, port: Int = 30303): Found =
-    val bytes = ByteString(java.nio.ByteBuffer.allocate(64).putInt(id).array)
-    Found(Node(bytes, InetAddress.getByName("5.6.7.8"), port, port), seq, mayBeDialled = true)
+    foundAt(id, s"${20 + id / 62500}.${id / 250 % 250}.${id % 250}.1", seq, port)
 
   private def test[A](capacity: Int)(f: DialCandidates => IO[A]): A =
     TestControl.executeEmbed(DialCandidates(capacity).flatMap(f)).unsafeRunSync()
@@ -34,6 +39,10 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
       case None       => IO.pure(Nil)
       case Some(node) => takeAll(candidates).map(node :: _)
     }
+
+  /** How many of these it takes. */
+  private def accepted(candidates: DialCandidates, protocol: Protocol, nodes: Seq[Found]): IO[Int] =
+    nodes.toList.traverse(candidates.offer(protocol, _)).map(_.count(identity))
 
   private def offerAll(candidates: DialCandidates, protocol: Protocol, nodes: Found*): IO[Unit] =
     nodes.traverse_(candidates.offer(protocol, _))
@@ -61,6 +70,7 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
         for
           _ <- candidates.offer(Discv4, first) >> candidates.offer(Discv5, second)
           once <- takeAll(candidates)
+          _ <- IO.sleep(DialCandidates.RetryAfter)
           // Found again later, by the protocol that only knows the old address: the dialler sees the same one again.
           _ <- candidates.offer(Discv4, older)
           again <- takeAll(candidates)
@@ -97,10 +107,111 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
     taken shouldBe ((None, true, List(found(1), found(11), found(2)).map(_.node)))
   }
 
-  it should "remember the addresses of a bounded number of nodes" taggedAs (UnitTest, NetworkTest) in {
-    val start = DialCandidates.State(Map.empty)
-    val state = (1 to DialCandidates.MaxRemembered + 10).foldLeft(start)((s, n) => s.learn(found(n)))
-    state.best should have size DialCandidates.MaxRemembered.toLong
-    state.best.keySet should not contain found(1).node.id
-    state.best.keySet should contain(found(DialCandidates.MaxRemembered + 10).node.id)
+  it should "keep what it knows if another sighting has the same sequence number" taggedAs (UnitTest, NetworkTest) in {
+    val (first, second) = (found(1, Some(4L), port = 1111), found(1, Some(4L), port = 2222))
+    Found.merge(first, second) shouldBe first
+    Found.merge(found(1), found(1, port = 2222)) shouldBe found(1)
+    test(capacity = 8) { candidates =>
+      offerAll(candidates, Discv4, first) >> offerAll(candidates, Discv5, second) >> takeAll(candidates)
+    } shouldBe List(first.node)
+  }
+
+  it should "not offer a node that was given out again for a minute, and only once while it waits" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    test(capacity = 8) { candidates =>
+      for
+        first <- List(Discv4, Discv4, Discv5).traverse(candidates.offer(_, found(1)))
+        _ <- candidates.take
+        soon <- List(Discv4, Discv5).traverse(candidates.offer(_, found(1)))
+        _ <- IO.sleep(DialCandidates.RetryAfter)
+        later <- candidates.offer(Discv5, found(1))
+      yield (first, soon, later)
+    } shouldBe ((List(true, false, false), List(false, false), true))
+  }
+
+  it should "take at most two nodes of one address and four of one network, however often it is emptied" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    def taken(host: Int => String, isConfigured: ByteString => Boolean = _ => false): Int =
+      TestControl
+        .executeEmbed(DialCandidates(capacity = 8, isConfigured).flatMap { candidates =>
+          (1 to 100).toList.traverse { n =>
+            // The protocols share the limits.
+            val protocol = if n % 2 == 0 then Discv4 else Discv5
+            candidates.offer(protocol, foundAt(n, host(n))).flatTap(candidates.take.whenA(_)) <* IO.sleep(1.second)
+          }
+        })
+        .unsafeRunSync()
+        .count(identity)
+    taken(_ => "5.6.7.8") shouldBe 2
+    taken(n => s"5.6.7.$n") shouldBe 4
+    taken(n => s"2a01:4f8:1:1::$n") shouldBe 2
+    taken(n => s"2a01:4f8:1:$n::1") shouldBe 4
+    taken(n => s"5.6.$n.8") shouldBe 100
+    // Test networks are on one host, and our own settings count for more.
+    taken(_ => "127.0.0.1") shouldBe 100
+    taken(_ => "5.6.7.8", isConfigured = _ => true) shouldBe 100
+  }
+
+  it should "give an address its share again after half an hour" taggedAs (UnitTest, NetworkTest) in {
+    val near = (1 to 6).map(foundAt(_, "5.6.7.8"))
+    test(capacity = 8) { candidates =>
+      for
+        first <- accepted(candidates, Discv4, near.take(4))
+        _ <- takeAll(candidates) >> IO.sleep(DialCandidates.AdmissionTime)
+        second <- accepted(candidates, Discv4, near.drop(2))
+      yield (first, second)
+    } shouldBe ((2, 2))
+  }
+
+  it should "not follow a node to an address that has its share" taggedAs (UnitTest, NetworkTest) in {
+    test(capacity = 8) { candidates =>
+      accepted(candidates, Discv4, List(foundAt(1, "5.6.7.8"), foundAt(2, "5.6.7.8"), foundAt(3, "9.9.9.9"))) >>
+        candidates.offer(Discv4, foundAt(3, "5.6.7.8", seq = Some(9L))) >> takeAll(candidates)
+    }.map(_.addr.getHostAddress) shouldBe List("5.6.7.8", "5.6.7.8", "9.9.9.9")
+  }
+
+  it should "let a lookup wait while its queue is full" taggedAs (UnitTest, NetworkTest) in {
+    def hasRoom(candidates: DialCandidates) =
+      candidates.awaitRoom(Discv4).as(true).timeoutTo(1.second, IO.pure(false))
+    test(capacity = 1) { candidates =>
+      for
+        empty <- hasRoom(candidates)
+        _ <- candidates.offer(Discv4, found(1))
+        full <- hasRoom(candidates)
+        _ <- candidates.take
+        again <- hasRoom(candidates) >> candidates.offer(Discv4, found(2))
+      yield (empty, full, again)
+    } shouldBe ((true, false, true))
+  }
+
+  it should "stay small, whatever is offered and however often" taggedAs (UnitTest, NetworkTest) in {
+    def checkSizes(state: DialCandidates.State, nodes: Int) =
+      state.known should have size nodes.toLong
+      // All that grows: compare what is there, not what a collection says of itself.
+      state.order.iterator.toList should contain theSameElementsAs state.known.keySet
+      state.tally.counts.size should be <= 2 * nodes
+    val few = (1 to 5).map(n => found(n)).toVector
+    val millions = (1 to 3_000_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
+      // Half of them with a newer record at another address.
+      val node = few(n % few.size)
+      state.learn(if n % 2 == 0 then node else found(1 + n % few.size, Some(n.toLong), port = 1 + n % 60000), 0L)._1
+    }
+    checkSizes(millions, few.size)
+
+    val max = DialCandidates.MaxRemembered
+    val many = (1 to max + 10).foldLeft(DialCandidates.State.empty())((state, n) => state.learn(found(n), 0L)._1)
+    checkSizes(many, max)
+    many.known.keySet should not contain found(1).node.id
+    many.known.keySet should contain(found(max + 10).node.id)
+  }
+
+  it should "remember no node longer than it counts, but for those that wait" taggedAs (UnitTest, NetworkTest) in {
+    val start = (1 to 5).foldLeft(DialCandidates.State.empty())((state, n) => state.learn(found(n), 0L)._1)
+    val later = start.add(Discv4, found(3).node).learn(found(9), DialCandidates.AdmissionTime.toNanos)._1
+    later.known.keySet shouldBe Set(3, 9).map(found(_).node.id)
+    later.order.toSet shouldBe later.known.keySet
   }

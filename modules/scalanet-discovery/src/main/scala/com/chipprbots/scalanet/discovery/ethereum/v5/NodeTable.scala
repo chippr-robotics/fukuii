@@ -18,7 +18,9 @@ import scodec.bits.ByteVector
   *
   * The exception, which go-ethereum does not have: up to half of a bucket is reserved for nodes of our own chain
   * ([[addOurs]]), and they come first in an answer. All chains share the discv5 network. In a table full of strangers,
-  * the few nodes of a small chain would not find each other for a long time (measured in `DiscoverySimulationSpec`).
+  * the few nodes of a small chain would not find each other for a long time (measured with `DiscoverySimulation`). One
+  * network gets one of these places in a bucket, and a node that has answered for long gives way only to one that has
+  * done so too.
   *
   * Pure: every change gives a new table. Times are in nanoseconds of any steady clock, always the same one.
   *
@@ -66,8 +68,17 @@ final case class NodeTable private (
   /** [[add]] for a node of our own chain that has answered a request at this address. If its bucket is full, it takes
     * the place of a stranger, until half of the places are taken like that. The caller must have had an answer: anyone
     * can make up a record that says it is of our chain.
+    *
+    * @param proven
+    *   it has answered for long, so it may also take the place of a node with [[LongAnswering]] checks or more
     */
-  def addOurs(contact: Contact, source: Source, now: Long, random: Random): (NodeTable, Added) =
+  def addOurs(
+      contact: Contact,
+      source: Source,
+      now: Long,
+      random: Random,
+      proven: Boolean = false
+  ): (NodeTable, Added) =
     val (table, added) = add(contact, source, now, random)
     val index = bucketIndex(contact.id)
     val bucket = table.buckets(index)
@@ -75,10 +86,13 @@ final case class NodeTable private (
       case None => (table, added)
       case Some(slot) =>
         val marked = bucket.replace(slot.copy(ours = true))
-        val stranger = marked.entries.filterNot(_.ours).minByOption(s => (s.live, s.checks))
+        val stranger =
+          marked.entries
+            .filter(s => !s.ours && (proven || s.checks < LongAnswering))
+            .minByOption(s => (s.live, s.checks))
         val hasPlace = marked.entries.exists(_.contact.id == contact.id)
         stranger match
-          case Some(out) if !hasPlace && marked.entries.count(_.ours) < MaxReservedInBucket =>
+          case Some(out) if !hasPlace && table.reserveHasRoom(index, contact) =>
             (table.withBucket(index, marked.swapped(contact.id, out), now, random), Added.Entry)
           case _ => (table.withBucket(index, marked, now, random), added)
 
@@ -200,6 +214,17 @@ final case class NodeTable private (
     SourceNetwork.withoutScope(contact.address.ip).isLAN ||
     neighbours(buckets(index)) < MaxPerNetworkInBucket && buckets.map(neighbours).sum < MaxPerNetwork
 
+  /** Whether one more node of our own chain may take the place of a stranger in this bucket. */
+  private def reserveHasRoom(index: Int, contact: Contact): Boolean =
+    val mine = networkOf(contact)
+    val inBucket = buckets(index).entries.filter(_.ours)
+    def neighbours(slots: Vector[Slot]): Int = slots.count(slot => networkOf(slot.contact) == mine)
+
+    inBucket.size < MaxReservedInBucket &&
+    (SourceNetwork.withoutScope(contact.address.ip).isLAN ||
+      neighbours(inBucket) < MaxReservedPerNetworkInBucket &&
+      neighbours(entries.filter(_.ours)) < MaxReservedPerNetwork)
+
   private def withBucket(index: Int, bucket: Bucket, now: Long, random: Random): NodeTable =
     copy(buckets = buckets.updated(index, bucket)).scheduled(now, random)
 
@@ -220,6 +245,17 @@ object NodeTable:
 
   /** The places of a bucket that nodes of our own chain can take from strangers. */
   val MaxReservedInBucket: Int = BucketSize / 2
+
+  /** How many nodes of our own chain one network has in a bucket, and in the table, when there is no reserved place for
+    * another one of them.
+    */
+  val MaxReservedPerNetworkInBucket: Int = 1
+  val MaxReservedPerNetwork: Int = 3
+
+  /** Successful checks after which a node gives way only to one that has answered for long too. A full table checks
+    * each node about three times an hour.
+    */
+  val LongAnswering: Int = 3
 
   /** The longest time between two checks of nodes that are new, have moved or failed their last check. */
   val UnsettledInterval: FiniteDuration = 3.seconds

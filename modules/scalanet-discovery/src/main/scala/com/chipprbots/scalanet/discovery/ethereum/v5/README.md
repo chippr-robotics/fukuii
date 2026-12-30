@@ -21,5 +21,19 @@ Only the responder reads packets, creates sessions and answers challenges. `Disc
 `DiscoveryService` runs on top: it enrols, keeps the `NodeTable` checked, takes in nodes that contact us or were found
 over discv4 or DNS, and runs a `Lookup` when asked. The caller decides which of the found nodes may be dialled.
 
+No single network decides where we search, or whom we name to others. Addresses of the local network are exempt from
+these limits:
+
+| What | Limit |
+|---|---|
+| Places in the table (`NodeTable`) | 2 per /24 in a bucket, 10 in all, replacements included |
+| Reserved places for nodes of our own chain | 8 in a bucket; 1 per /24 in a bucket, 3 in all. A node that has answered for long gives way only to one that has done so for half an hour |
+| Nodes of our own chain that lookups start from (`DiscoveryService.Origin`) | 16 peers we connected to, 24 from outside discv5, 24 that others named; 1 per network. Bootstrap nodes always have a place. Each lookup takes one of each kind and one from the table |
+| Queries in one lookup | 64; 2 to one address, 8 to one network |
+| The 16 closest nodes a lookup keeps | 2 per network |
+
+`DiscoverySimulation`, in the test sources, measures how long a search takes and what share a crowd from a few networks
+gets. Run it after a change of these rules.
+
 The specs with real keys are in the root module, in `network/discovery`: `Discv5SyncResponderSpec` and
 `Discv5NetworkSpec`.
