@@ -148,18 +148,22 @@ class PeerManagerSpec
     def allowPeers(n: Int): Unit = peerManager ! PeerManagerActor.SetMaxPeersCmd(n, testKit.createTestProbe().ref)
     def dial(nodes: Int*): Unit = nodes.foreach(n => peerManager ! PeerManagerActor.ConnectToPeerCmd(uri(n)))
 
-    /** Discovery knows these nodes, and the manager asks it once. */
+    /** Discovery knows these nodes, and the manager asks it once. In small steps, as it does not wait long. */
     def discover(nodes: Int*): Unit =
-      testScheduler.timePasses(peerConfiguration.updateNodesInterval)
-      val request =
-        peerDiscoveryManager.fishForSpecificMessage(3.seconds) { case r: GetDiscoveredNodesInfoReq => r }
+      def nextRequest(): Option[GetDiscoveredNodesInfoReq] =
+        testScheduler.timePasses(1.second)
+        Iterator
+          .continually(peerDiscoveryManager.receiveOne(Duration.Zero))
+          .takeWhile(_ != null)
+          .collectFirst { case r: GetDiscoveredNodesInfoReq => r }
+      val request = Iterator.fill(60)(nextRequest()).flatten.next()
       request.replyTo ! PeerDiscoveryManager.DiscoveredNodesInfo(nodes.map(n => Node.fromUri(uri(n))).toSet)
 
   it should "not count the dials that the operator asked for, also before the handshake" taggedAs (
     UnitTest,
     NetworkTest
   ) in new OneNetworkSetup:
-    override val discoveryConfig: DiscoveryConfig =
+    override lazy val discoveryConfig: DiscoveryConfig =
       DiscoveryConfig(Config.config, Config.blockchains.blockchainConfig.bootstrapNodes)
         .copy(bootstrapNodes = Set(Node.fromUri(uri(1))))
     start()
@@ -1205,7 +1209,7 @@ class PeerManagerSpec
     val createdPeerQueue = new java.util.concurrent.LinkedBlockingQueue[TestPeer]()
 
     val peerConfiguration: PeerConfiguration = Config.Network.peer
-    val discoveryConfig: DiscoveryConfig =
+    lazy val discoveryConfig: DiscoveryConfig =
       DiscoveryConfig(Config.config, Config.blockchains.blockchainConfig.bootstrapNodes)
 
     /** Spec 030: the node allowlist the manager is given. Off unless a test mixes in [[AllowlistSetup]]. */

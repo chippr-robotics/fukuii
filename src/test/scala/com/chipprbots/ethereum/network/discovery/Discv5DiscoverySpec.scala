@@ -86,11 +86,13 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         status = status
       )
 
-  /** What the feeder of this protocol does, until it has found all of these. */
-  private def lookUpUntil(source: NodeSource, protocol: Protocol)(expected: Set[Node]): IO[Vector[NodeSource.Found]] =
+  /** What the feeder of this protocol does, until it has found all of these: to dial (true), or not. */
+  private def lookUpUntil(source: NodeSource, protocol: Protocol)(
+      expected: (Node, Boolean)*
+  ): IO[Vector[NodeSource.Found]] =
     val feed = source.feeds.find(_.protocol == protocol).get
     def loop(found: Vector[NodeSource.Found]): IO[Vector[NodeSource.Found]] =
-      if expected.subsetOf(found.map(_.node).toSet) then IO.pure(found)
+      if expected.toSet.subsetOf(found.map(f => (f.node, f.mayBeDialled)).toSet) then IO.pure(found)
       else feed.lookup.flatMap(more => IO.sleep(100.millis) >> loop(found ++ more))
     loop(Vector.empty).timeout(60.seconds)
 
@@ -109,8 +111,12 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       .use { source =>
         source.feeds.map(_.protocol) shouldBe List(Protocol.Discv5)
         for
-          found <- lookUpUntil(source, Protocol.Discv5)(Set(bootnode, peer, stranger).map(_.node))
-          known <- source.nodes()
+          found <- lookUpUntil(source, Protocol.Discv5)(
+            bootnode.node -> true,
+            peer.node -> true,
+            stranger.node -> false
+          )
+          known <- source.nodes
         yield (found, known)
       }
       .unsafeRunSync()
@@ -133,9 +139,9 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       .flatMap(_ => searcher.start)
       .use { source =>
         for
-          _ <- lookUpUntil(source, Protocol.Discv5)(Set(bootnode.node))
-          _ <- lookUpUntil(source, Protocol.Discv4)(Set(bootnode.node))
-          nodes <- source.nodes()
+          _ <- lookUpUntil(source, Protocol.Discv5)(bootnode.node -> true)
+          _ <- lookUpUntil(source, Protocol.Discv4)(bootnode.node -> true)
+          nodes <- source.nodes
         // discv4 knows itself too, which the manager leaves out.
         yield (nodes - searcher.node) shouldBe Set(bootnode.node)
       }
@@ -152,7 +158,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       .flatMap(quiet => searcher.start.map((quiet, _)))
       .use { case (quiet, source) =>
         quiet.feeds.map(_.protocol) shouldBe List(Protocol.Discv4)
-        lookUpUntil(source, Protocol.Discv5)(Set(answering.node))
+        lookUpUntil(source, Protocol.Discv5)(answering.node -> true)
       }
       .unsafeRunSync()
     answering.status.v5Nodes.lookups shouldBe 0L

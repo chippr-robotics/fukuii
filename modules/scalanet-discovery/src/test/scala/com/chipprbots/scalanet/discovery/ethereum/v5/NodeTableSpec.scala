@@ -122,25 +122,25 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "not let one network push out live nodes, or take more than its part" in {
-    // Networks as the flood may choose them; the last one has a whole provider's IPv6 block.
-    val floods = List[Random => String](
+    // Different networks; the last one a provider's whole IPv6 block.
+    val crowds = List[Random => String](
       r => s"6.6.6.${1 + r.nextInt(254)}",
       r => s"2a06:6:6:6::${1 + r.nextInt(9999)}",
       r => s"2a06:6:${1 + r.nextInt(9999)}::1"
     )
-    floods.zipWithIndex.foreach { case (host, i) =>
+    crowds.zipWithIndex.foreach { case (host, i) =>
       new Fixture(i.toLong):
-        val honest = fillBucket(256) ++ fillBucket(255) :+ contact(idAt(254, 1), "7.7.7.7")
-        addLive(honest.last)
+        val settled = fillBucket(256) ++ fillBucket(255) :+ contact(idAt(254, 1), "7.7.7.7")
+        addLive(settled.last)
         (1 to 5000).foreach { n =>
           val someone = contact(idAt(256 - random.nextInt(30), 1000 + n), host(random), seq = n.toLong)
           val source = if random.nextBoolean() then Source.Configured else inbound(someone)
           add(someone, source)
         }
-        honest.foreach(c => table.contains(c.id) shouldBe true)
-        table.liveCount shouldBe honest.size
-        val attackers = table.buckets.flatMap(_.all).filterNot(s => honest.exists(_.id == s.contact.id))
-        withClue(s"flood $i: ")(attackers.size shouldBe 10)
+        settled.foreach(c => table.contains(c.id) shouldBe true)
+        table.liveCount shouldBe settled.size
+        val others = table.buckets.flatMap(_.all).filterNot(s => settled.exists(_.id == s.contact.id))
+        withClue(s"crowd $i: ")(others.size shouldBe 10)
         checkCaps(table)
     }
   }

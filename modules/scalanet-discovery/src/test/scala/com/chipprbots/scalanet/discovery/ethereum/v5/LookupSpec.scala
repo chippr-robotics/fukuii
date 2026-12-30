@@ -107,14 +107,14 @@ class LookupSpec extends AnyFlatSpec with Matchers:
     sent shouldBe Lookup.ResultSize + Lookup.MaxSeeds
     done.closest.size shouldBe Lookup.ResultSize
 
-    // They are asked where made-up nodes use up all queries, and in place of some of those.
-    val (flooded, all) =
+    // They are asked where other nodes use up all queries, and in place of some of those.
+    val (crowded, all) =
       run(Lookup(idOf(BigInt(2).pow(256) - 1), idOf(0), Seq(node(BigInt(2).pow(254))), far), new Random(1)) { query =>
         val closer = BigInt(2).pow(value(query.contact.id).bitLength - 1)
         Some((1 to 100).map(n => node(closer - n)))
       }
     all shouldBe Lookup.MaxQueries
-    far.count(c => flooded.asked(c.id)) shouldBe Lookup.MaxSeeds
+    far.count(c => crowded.asked(c.id)) shouldBe Lookup.MaxSeeds
   }
 
   it should "send few queries to one address and to one network, whatever nodes it is told of" in {
