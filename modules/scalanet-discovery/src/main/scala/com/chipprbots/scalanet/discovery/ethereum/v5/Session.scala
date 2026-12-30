@@ -5,7 +5,6 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.{GCMParameterSpec, SecretKeySpec}
 
-import cats.effect.IO
 import org.bouncycastle.asn1.sec.SECNamedCurves
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
@@ -15,9 +14,8 @@ import scodec.bits.ByteVector
 
 import scala.util.Try
 
-import com.chipprbots.scalanet.discovery.hash.Keccak256
-
-/** discv5 session crypto per discv5-wire.md.
+/** discv5 session crypto, per https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5-theory.md
+  * (v5.1, read at 42ceb27d).
   *
   * Three core primitives:
   *   - [[ecdh]]: 33-byte compressed shared secret over secp256k1
@@ -29,8 +27,7 @@ import com.chipprbots.scalanet.discovery.hash.Keccak256
   *
   * Plus AES-128-GCM helpers used to encrypt/decrypt the per-message ciphertext.
   *
-  * Session state is keyed on `(NodeId, InetSocketAddress)` so that the same peer probing from a new IP correctly hits a
-  * session miss and triggers a fresh WHOAREYOU — required for hive's `PingMultiIP` test.
+  * The sessions themselves are kept in [[SessionStore]].
   */
 object Session:
 
@@ -41,7 +38,6 @@ object Session:
   val GcmTagBits: Int = 128
   val SharedSecretSize: Int = 33 // compressed point: prefix byte + 32-byte X
   val IdNonceSize: Int = 16
-  val NodeIdSize: Int = 32
 
   private val KeyAgreementInfo: ByteVector =
     ByteVector.view("discovery v5 key agreement".getBytes("US-ASCII"))
@@ -49,7 +45,7 @@ object Session:
   private val IdProofTag: ByteVector =
     ByteVector.view("discovery v5 identity proof".getBytes("US-ASCII"))
 
-  // ---- Session keys + cache key types ------------------------------------
+  // ---- Session keys + identity ------------------------------------
 
   /** Session keys derived from a completed handshake. The initiator's `writeKey` equals the recipient's `readKey` and
     * vice versa, so [[flip]] gives the recipient-side view.
@@ -59,16 +55,10 @@ object Session:
     require(readKey.size == AesKeySize.toLong, s"readKey must be $AesKeySize bytes")
     def flip: Keys = Keys(writeKey = readKey, readKey = writeKey)
 
-  /** A live session with a peer. The peer is identified by `(nodeId, addr)` — same nodeId from a new addr is treated as
-    * a session miss per spec.
+  /** Whom a session or a challenge is with. The address is part of it: the same node at another address has to shake
+    * hands again.
     */
-  final case class Session(
-      keys: Keys,
-      lastSeenMillis: Long
-  )
-
-  /** Map key for [[SessionCache]]. */
-  final case class SessionId(nodeId: ByteVector, addr: InetSocketAddress)
+  final case class SessionId(nodeId: NodeId, addr: InetSocketAddress)
 
   // ---- HKDF key derivation ------------------------------------------------
 
@@ -80,24 +70,21 @@ object Session:
     * @param peerPublic
     *   the recipient's public key (64 bytes uncompressed)
     * @param initiatorNodeId
-    *   the initiator's node id (32 bytes)
+    *   the initiator's node id
     * @param recipientNodeId
-    *   the recipient's node id (32 bytes)
+    *   the recipient's node id
     * @param challengeBytes
     *   the entire WHOAREYOU packet bytes (the "challenge data") — used as the HKDF salt.
     */
   def deriveKeys(
       ephemeralPrivate: ByteVector,
       peerPublic: ByteVector,
-      initiatorNodeId: ByteVector,
-      recipientNodeId: ByteVector,
+      initiatorNodeId: NodeId,
+      recipientNodeId: NodeId,
       challengeBytes: ByteVector
   ): Keys =
-    require(initiatorNodeId.size == NodeIdSize.toLong, s"initiatorNodeId must be $NodeIdSize bytes")
-    require(recipientNodeId.size == NodeIdSize.toLong, s"recipientNodeId must be $NodeIdSize bytes")
-
     val sharedSecret = ecdh(ephemeralPrivate, peerPublic)
-    val info = KeyAgreementInfo ++ initiatorNodeId ++ recipientNodeId
+    val info = KeyAgreementInfo ++ initiatorNodeId.bytes ++ recipientNodeId.bytes
 
     val hkdf = new HKDFBytesGenerator(new SHA256Digest())
     hkdf.init(new HKDFParameters(sharedSecret.toArray, challengeBytes.toArray, info.toArray))
@@ -118,14 +105,13 @@ object Session:
   def idNonceHash(
       challengeBytes: ByteVector,
       ephemeralPubkey: ByteVector,
-      destNodeId: ByteVector
+      destNodeId: NodeId
   ): ByteVector =
-    require(destNodeId.size == NodeIdSize.toLong, s"destNodeId must be $NodeIdSize bytes")
     val md = new SHA256.Digest()
     md.update(IdProofTag.toArray)
     md.update(challengeBytes.toArray)
     md.update(ephemeralPubkey.toArray)
-    md.update(destNodeId.toArray)
+    md.update(destNodeId.bytes.toArray)
     ByteVector.view(md.digest())
 
   // ---- ECDH (compressed shared secret) ------------------------------------
@@ -212,15 +198,21 @@ object Session:
 
   // ---- Random helpers ------------------------------------------------------
 
-  def randomIdNonce: ByteVector =
-    val bytes = Array.ofDim[Byte](IdNonceSize)
-    new SecureRandom().nextBytes(bytes)
+  private val secureRandom = new SecureRandom()
+
+  def randomBytes(size: Int): ByteVector =
+    val bytes = Array.ofDim[Byte](size)
+    secureRandom.nextBytes(bytes)
     ByteVector.view(bytes)
 
-  /** Compute the discv5 node ID for a public key — keccak256(pubkey64). */
-  def nodeIdFromPublicKey(publicKey: ByteVector): ByteVector =
-    require(publicKey.size == 64L, s"publicKey must be 64 bytes uncompressed, got ${publicKey.size}")
-    Keccak256(publicKey.bits).value.bytes
+  def randomIdNonce: ByteVector = randomBytes(IdNonceSize)
+
+  /** The 64-byte form (X || Y) of a 33-byte compressed public key. Fails if it is not a point of the curve. */
+  def decompressPublicKey(compressed: ByteVector): Try[ByteVector] = Try {
+    require(compressed.size == 33L, s"a compressed public key is 33 bytes, got ${compressed.size}")
+    val point = SECNamedCurves.getByName("secp256k1").getCurve.decodePoint(compressed.toArray)
+    ByteVector.view(point.getEncoded(false)).drop(1)
+  }
 
   /** Derive a secp256k1 public key from a private scalar.
     *
@@ -243,42 +235,3 @@ object Session:
       val xBytes = pubPoint.getAffineXCoord.getEncoded
       val yBytes = pubPoint.getAffineYCoord.getEncoded
       ByteVector.view(xBytes ++ yBytes)
-
-  // ---- Session cache ------------------------------------------------------
-
-  /** In-memory cache of established sessions, keyed on `(nodeId, addr)`.
-    *
-    * Synchronous primitives (no IO wrapping) so the netty-thread sync responder can hit the cache without an IO
-    * trampoline; an `IO` counterpart is provided for the async pipeline.
-    *
-    * Eviction is lazy — on insert, entries older than `maxAgeMillis` are pruned. Bounded memory under sustained load.
-    */
-  class SessionCache(maxAgeMillis: Long = 60L * 60 * 1000):
-    import java.util.concurrent.ConcurrentHashMap
-    private val map = new ConcurrentHashMap[SessionId, Session]()
-
-    def get(id: SessionId): Option[Session] = Option(map.get(id))
-
-    def put(id: SessionId, session: Session): Unit =
-      val now = System.currentTimeMillis()
-      // Lazy prune — bounded work per insert.
-      if map.size > 4096 then
-        val cutoff = now - maxAgeMillis
-        map.entrySet.removeIf(e => e.getValue.lastSeenMillis < cutoff)
-      // Per discv5 spec, only one session per peer at a time. When a peer
-      // bonds from a new address, any prior session bound to the same nodeId
-      // on a different address is invalidated — re-probing from the old
-      // address must trigger a fresh WHOAREYOU. Hive's PingMultiIP relies on
-      // exactly this behavior.
-      map.entrySet.removeIf(e => e.getKey.nodeId == id.nodeId && e.getKey != id)
-      val _ = map.put(id, session)
-
-    def remove(id: SessionId): Unit =
-      val _ = map.remove(id)
-
-    def size: Int = map.size
-
-    // IO wrappers for the async pipeline.
-    def getIO(id: SessionId): IO[Option[Session]] = IO(get(id))
-    def putIO(id: SessionId, session: Session): IO[Unit] = IO(put(id, session))
-    def removeIO(id: SessionId): IO[Unit] = IO(remove(id))

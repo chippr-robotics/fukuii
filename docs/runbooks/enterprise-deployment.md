@@ -83,8 +83,8 @@ cat > /opt/fukuii/chains/myenterprise-chain.conf << 'EOF'
   magneto-block-number = "0"
   mystique-block-number = "0"
   spiral-block-number = "0"
-  # The forks after Spiral (B-760: etc-fork-1, etc-fork-2; each <name>-block-number or <name>-timestamp;
-  # etc-fork-2-* is refused at load until it matches the ECIPs PR #592 Fork 2 draft, B-925)
+  # The forks after Spiral (B-760: wasp, stinger; each <name>-block-number or <name>-timestamp;
+  # stinger-* is refused at load until it matches the ECIPs PR #592 Stinger draft, B-925)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
   # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 

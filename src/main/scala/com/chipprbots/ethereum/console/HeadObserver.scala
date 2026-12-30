@@ -91,6 +91,23 @@ final case class ChainSample(
 ):
   def head: Option[BlockSummary] = recent.lastOption
 
+  /** The chain's mean block time, from the timestamps of the oldest and newest blocks seen: their numbers say how many
+    * blocks lie between them, so a sampled `recent` still gives it. None below [[ChainSample.MinBlockTimeSpan]] blocks,
+    * where a single slow or fast block decides it.
+    */
+  def secondsPerBlock: Option[Double] =
+    for
+      first <- recent.headOption
+      last <- recent.lastOption
+      span = last.number - first.number
+      if span >= ChainSample.MinBlockTimeSpan && last.timestamp > first.timestamp
+    yield (last.timestamp - first.timestamp).toDouble / span
+
+object ChainSample:
+
+  /** The fewest blocks a mean block time is taken over. */
+  val MinBlockTimeSpan: Long = 16
+
 /** Follows the head (spec 029 FR-023, FR-026, research §6.1). At each poll it walks from the new head back through its
   * parents to a block it already has: the blocks on the way are new, and a meeting point that is not the previous head
   * is a reorg. The walk is bounded, so a poll costs a bounded number of reads whatever the chain did.

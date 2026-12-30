@@ -12,12 +12,10 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.sync.ProgressMilestones
+import com.chipprbots.ethereum.blockchain.sync.snap.AccountRangeTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.AccountTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetCodeHashesFileInfo
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetContractAccounts
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetContractStorageAccounts
@@ -86,9 +84,9 @@ private[actors] trait ContractTaskFilesApi:
 
 /** The account-trie assembly (spec 016 C-A3, coordinator-characterization.md §3.2): inserting a stored response's
   * accounts chunk by chunk into its range's StackTrie (yielding to the mailbox between chunks), the per-range StackTrie
-  * itself (Hash scheme: nodes flush to the pivot's trie store; Path scheme: path-keyed account nodes, with the
-  * left-boundary skip on a resumed range), the range-complete commit, the off-actor trie finalisation and the
-  * `finalizing` behaviour that waits for it. The coordinator core keeps the behaviour arms that call it.
+  * itself (position-keyed account nodes, with the left-boundary skip on a resumed range), the range-complete commit,
+  * the off-actor trie finalisation and the `finalizing` behaviour that waits for it. The coordinator core keeps the
+  * behaviour arms that call it.
   */
 private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
   self: AccountTrieAssemblyState & AccountRangeEnv & AccountActivePeersApi & AccountTaskLifecycleApi &
@@ -191,11 +189,11 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
     }
 
   // How many accounts to insert per chunk before yielding to the actor mailbox.
-  // SnapHashTrie inserts are O(depth) memory + O(1) amortised compute (~2-20ms per 2000 accounts).
+  // SnapPathTrie inserts are O(depth) memory + O(1) amortised compute (~2-20ms per 2000 accounts).
   private lazy val storeChunkSize = 2000
 
-  /** Handle a chunk of account storage, inserting a batch into the per-task SnapHashTrie and yielding back to the actor
-    * mailbox between chunks. Nodes batch-flush to RocksDB inside SnapHashTrie at the 8 MiB threshold.
+  /** Handle a chunk of account storage, inserting a batch into the per-task SnapPathTrie and yielding back to the actor
+    * mailbox between chunks. The chunk's nodes are written at their positions in one batch before it yields.
     */
   def handleStoreAccountChunk(
       task: AccountTask,
@@ -208,12 +206,13 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
 
     try
       // Route accounts to this task's per-range StackTrie. Inserts are O(depth) memory + O(1)
-      // amortised compute; emitted nodes batch-flush to RocksDB inside SnapHashTrie at the 8 MiB
-      // threshold, so we never accumulate a multi-GiB in-memory pivot trie.
+      // amortised compute; the emitted nodes are written per chunk, so no multi-GiB pivot trie accumulates in memory.
       val trie = getOrCreateTaskStackTrie(task)
       chunk.foreach { case (accountHash, account) =>
         trie.update(accountHash.toArray, Account.accountSerializer.toBytes(account))
       }
+      // One write for the chunk's nodes (B-1244), before anything below counts them as stored.
+      trie.flushEmitted()
 
       val newStored = storedSoFar + chunk.size
       // Report incremental progress so the stagnation watchdog sees activity
@@ -282,8 +281,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
           // flushes the trie batches and fsyncs the task files, which is too heavy per response).
           sendProgressSnapshot()
 
-        // Each task's SnapHashTrie batches its emissions and flushes to RocksDB at the 8 MiB
-        // threshold (or on task-complete commit). No global flush required.
+        // Each chunk's emissions were written above. No global flush required.
         log.debug(s"Stored all $totalCount accounts via StackTrie ($accountsDownloaded total)")
         ctx.self ! CheckCompletion
     catch
@@ -355,28 +353,22 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
   /** Get-or-create the per-task [[SnapTrie]] for the StackTrie path. Each task gets its own streaming trie keyed by
     * `task.last` (the end-of-range boundary, unique per task).
     *
-    * HashScheme (default): nodes flush to `mptStorage` via `storeRawNodes`, into the pruning mode's backing storage for
-    * the pivot block (`StateStorage.getBackingStorage`: `ArchiveNodeStorage`, or `ReferenceCountNodeStorage` tagged
-    * with the pivot block number). PathScheme: nodes are written path-keyed to `PathNodeStorage`, with left-boundary
-    * skip when `resumeProgress` has a cursor for this task.
+    * Nodes are written at their positions to `PathNodeStorage`, with left-boundary skip when `resumeProgress` has a
+    * cursor for this task.
     */
   private def getOrCreateTaskStackTrie(task: AccountTask): SnapTrie =
     taskStackTries.getOrElseUpdate(
-      task.last,
-      storageScheme match
-        case StorageScheme.Hash =>
-          new SnapHashTrie(batch => mptStorage.storeRawNodes(batch))
-        case StorageScheme.Path =>
-          val pns = stateIngest.pathNodes.getOrElse(
-            throw new IllegalStateException("PathScheme requires pathNodeStorage to be set")
-          )
-          val skipLeft = resumeProgress.contains(task.last)
-          new SnapPathTrie(
-            owner = ByteString.empty,
-            skipLeftBoundary = skipLeft,
-            writePath = (path, _, blob) => pns.writeAccountNode(path, blob),
-            deleteExact = path => pns.deleteAccountNode(path)
-          )
+      task.last, {
+        val pns = stateIngest.pathNodes.getOrElse(
+          throw new IllegalStateException("the account download needs a position store (stateIngest.pathNodes)")
+        )
+        new AccountRangeTrie(
+          skipLeftBoundary = resumeProgress.contains(task.last),
+          upsert = pns.accountNodeUpsert,
+          remove = pns.accountNodeRemoval,
+          write = pns.commitDirect
+        )
+      }
     )
 
   /** Finalize the trie and ensure all nodes including the root are persisted to storage.
@@ -389,7 +381,7 @@ private[actors] trait AccountTrieAssembly extends AccountTrieCommitApi:
     // the thread-confined `ctx.log`.
     try
       futureLog.info("Finalizing state trie...")
-      // StackTrie path: each task's SnapHashTrie was committed on task-complete in
+      // StackTrie path: each task's SnapPathTrie was committed on task-complete in
       // `handleStoreAccountChunk`, flushing its right boundary + remaining batch to
       // RocksDB. Defensively commit any stragglers (should be empty unless a task
       // finished after its `isTaskRangeComplete` branch was missed).

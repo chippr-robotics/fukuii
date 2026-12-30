@@ -100,3 +100,20 @@ class MissingAncestorProbeSpec extends AnyFlatSpec with Matchers:
     MissingAncestorProbe.target(headOf(s5), blockchainReader, maxWalk = 0) shouldBe None
     MissingAncestorProbe.target(headOf(s5), blockchainReader, maxWalk = 1) shouldBe
       Some(Target(s3.hash.value, s3.number.value))
+
+  // B-589: where regular sync has to fetch from to reach a head this node holds but never executed
+  "MissingAncestorProbe.lowestToImport" should "be the first block missing below the CL head" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Setup:
+    storeByHashOnly(s5)
+    MissingAncestorProbe.lowestToImport(s5.header, blockchainReader) shouldBe Some(s4.number.value)
+
+  it should "be the lowest block held but not executed when none is missing" taggedAs (UnitTest, SyncTest) in new Setup:
+    side.foreach(storeByHashOnly)
+    MissingAncestorProbe.lowestToImport(s5.header, blockchainReader) shouldBe Some(s3.number.value)
+
+  it should "be nothing for an executed head, and past the walk bound" taggedAs (UnitTest, SyncTest) in new Setup:
+    MissingAncestorProbe.lowestToImport(canonical.last.header, blockchainReader) shouldBe None
+    side.foreach(storeByHashOnly)
+    MissingAncestorProbe.lowestToImport(s5.header, blockchainReader, maxWalk = 1) shouldBe None

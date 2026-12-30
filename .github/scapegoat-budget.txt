@@ -3,8 +3,9 @@
 # count below it prints the lower number, which the next PR commits here. Lower these, never raise them: a new finding
 # is fixed, not budgeted.
 #
-# Seeded 2026-12-16 from staging (scapegoat 3.4.1, Scala 3.9.0): errors are OptionGet (78, one of them in crypto) and
-# ComparingFloatingPointTypes (53); every warning is AvoidRequire.
-error   131
-warning 219
+# Seeded 2026-12-16 from staging (scapegoat 3.4.1, Scala 3.9.0). Errors are OptionGet (75, one of them in crypto) and
+# ComparingFloatingPointTypes (52). Every warning was AvoidRequire, which build.sbt disables since B-1195: `require` is
+# how arguments are checked here. Any other warning is a new finding.
+error   127
+warning 0
 info    0

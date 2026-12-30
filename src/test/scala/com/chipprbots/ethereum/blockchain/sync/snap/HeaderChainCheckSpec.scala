@@ -1,12 +1,18 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
+import java.util.concurrent.Executor
+
 import org.apache.pekko.util.ByteString
+
+import scala.collection.mutable
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.consensus.engine.TransitionBlockHeaderValidator
+import com.chipprbots.ethereum.consensus.pow.EthashCacheProvider
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDifficultyError
@@ -189,6 +195,69 @@ class HeaderChainCheckSpec extends AnyFlatSpec with Matchers:
   it should "fall back to the parent-link-only check when the import validator has no separate seal (test mode)" taggedAs UnitTest in {
     HeaderChainCheck.forChain(mordorConfig, new Mocks.MockValidatorsAlwaysSucceed().blockHeaderValidator) shouldBe
       HeaderChainCheck.LinkOnly
+  }
+
+  // B-1246: a chain's check computes the sampled seals ahead with the import's prewarm, which holds real Ethash caches
+  it should "give the results of the plain check on real headers across ECIP-1099, their seals computed ahead" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val check = HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator)
+    val boundary = acrossEcip1099.indexWhere(_.number.value == 2_520_000)
+    boundary should be > 1
+    boundary should be < acrossEcip1099.size - 1
+    def resultsOf(headers: IndexedSeq[BlockHeader]) =
+      check.withSealsAhead(headers.head, headers.tail, IndexedSeq.fill(headers.size - 1)(true), atMost = 1024) {
+        checkRun(check, headers, seal = true)
+      }
+    def withBadSealAt(i: Int): IndexedSeq[BlockHeader] =
+      acrossEcip1099.updated(i, acrossEcip1099(i).copy(nonce = ByteString(Array.fill(8)(1.toByte))))
+
+    // Only the epoch before the boundary has its light cache at first: the seals after it are computed in turn, and
+    // build theirs. The second time both are held.
+    check.check(acrossEcip1099(1), acrossEcip1099(0), checkSeal = true) shouldBe Right(BlockHeaderValid)
+    (1 to 2).foreach(_ => resultsOf(acrossEcip1099).filter(_._2.isLeft) shouldBe empty)
+
+    Seq(boundary - 1, boundary, acrossEcip1099.size - 1).foreach { i =>
+      val headers = withBadSealAt(i)
+      val results = resultsOf(headers)
+      results shouldBe checkRun(validated(), headers, seal = true)
+      results.collectFirst { case (number, Left(error)) => number -> error } shouldBe
+        Some(headers(i).number.value -> HeaderPoWError)
+    }
+  }
+
+  /** A chain's check on a prewarm and light caches of its own, tiny ones, whose work waits in `waiting`. */
+  private class Wired:
+    val waiting: mutable.Queue[Runnable] = mutable.Queue.empty
+    private val later: Executor = (task: Runnable) => waiting.enqueue(task): Unit
+    val caches = new EthashCacheProvider(build = (epoch, _) => Array(epoch.toInt))
+    val prewarm = new EthashSealPrewarm(caches, later)
+    val check: HeaderChainCheck =
+      HeaderChainCheck.forChain(mordorConfig, PoWBlockHeaderValidator, prewarm, caches, later)
+    val ecip1099: Long = mordorConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+
+  it should "hand the seals to be checked to the prewarm, and take back those not come to" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val wired = new Wired
+    val _ = wired.caches.forBlock(1L, wired.ecip1099) // epoch 0 held
+    val run = fromGenesis.slice(1, 4)
+    wired.check.withSealsAhead(fromGenesis.head, run, IndexedSeq(true, false, true), atMost = 1024) {
+      wired.prewarm.held shouldBe 2
+      wired.waiting.size shouldBe 2
+    }
+    wired.prewarm.held shouldBe 0
+  }
+
+  it should "have the next epoch's light cache built ahead" taggedAs (UnitTest, ConsensusTest) in {
+    val wired = new Wired
+    val _ = wired.caches.forBlock(2_370_000L, wired.ecip1099) // epoch 79
+    wired.check.headersStored(BigInt(2_370_000), BigInt(3_000_000))
+    val next = (80L, EthashUtils.seed(2_400_000L, wired.ecip1099))
+    wired.caches.asideEpoch shouldBe Some(next)
+    wired.waiting.size shouldBe 1
   }
 
   "HeaderChainCheck.LinkOnly" should "accept every header and check no seal" taggedAs UnitTest in {

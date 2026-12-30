@@ -36,7 +36,7 @@ class SimulationOverridesAmsterdamSpec extends AnyFlatSpec with Matchers with Si
     )(using EthAmsterdam.config) match
       case Right(result) =>
         val outcome = BlockOutcome(
-          result.worldState.stateRootHash,
+          result.worldState.rootOnceSaved,
           result.receipts,
           result.gasUsed,
           result.executionGasUsed,

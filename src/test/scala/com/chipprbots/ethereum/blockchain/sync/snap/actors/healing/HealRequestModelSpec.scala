@@ -15,7 +15,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingStatistics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
@@ -26,7 +25,6 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 1, T009 (D2, Hash scheme): a heal request is keyed by node hash, so a child shared by two parents is
   * one request, reference-counted per parent edge.
@@ -50,7 +48,7 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
   import HealRequestFixtures.*
 
-  "Hash-scheme healing" should "request a child shared by two parents once, even when the second parent arrives while it is in flight (T009)" taggedAs UnitTest in {
+  "Healing" should "request a child shared by two parents once, even when the second parent arrives while it is in flight (T009)" taggedAs UnitTest in {
     // root (branch) []
     //   ├─[0] A (branch)  [0]      ├─[0] leafA [0,0]    └─[5] C [0,5]
     //   └─[1] B (branch)  [1]      ├─[0] leafB [1,0]    └─[5] C [1,5]     ← the same node C under both parents
@@ -76,11 +74,9 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       stateRoot = ByteString(root.hash),
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(), // empty: nothing is stored yet
       batchSize = 1,
       snapSyncController = createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Hash,
       movingRootDeltaHeal = true
     )
     peer.coordinator.set(coordinator)
@@ -160,11 +156,9 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       stateRoot = ByteString(root.hash),
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 1,
       snapSyncController = createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Hash,
       movingRootDeltaHeal = true
     )
     peer.coordinator.set(coordinator)
@@ -203,7 +197,8 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
         PeerTestHelpers.createTestPeer("exit-peer-2", createTestProbe[Any]().ref.toClassic)
       )
       val again = peer.manual.expectMessageType[SNAP.GetTrieNodes]
-      again.paths shouldBe reqC.paths // C, re-dispatched once
+      // C, re-dispatched once, from one of the two positions that wait on it
+      Seq(Seq(accountPathset(0, 5)), Seq(accountPathset(1, 5))) should contain(again.paths)
       peer.answerFrom(again, served)
       val afterC = stats() // C filled for both parents: nothing queued, only the two leaves in flight
       afterC.pendingTasks shouldBe 0
@@ -236,48 +231,10 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
   private def hashOf(seed: String): ByteString = kec256(ByteString(seed))
 
-  "HealRequestBook under the Hash scheme" should "record a child shared by two parents once, keep one edge per parent, and hand both edges over when it arrives (T009, forge N5)" taggedAs UnitTest in {
-    val book = new HealRequestBook()
-    val (pa, pb) = (hashOf("parent-a"), hashOf("parent-b"))
-    val c = hashOf("shared-child")
-    val leafA = HealRequest.ofNode(accountPathset(0, 0), hashOf("leaf-a"))
-    val leafB = HealRequest.ofNode(accountPathset(1, 0), hashOf("leaf-b"))
-    val cUnderA = HealRequest.ofNode(accountPathset(0, 5), c)
-    val cUnderB = HealRequest.ofNode(accountPathset(1, 5), c)
-
-    book.addChildren(pa, Seq(leafA, cUnderA)) shouldBe Seq(leafA, cUnderA) // both need a fetch
-    book.addChildren(pb, Seq(leafB, cUnderB)) shouldBe Seq(leafB) // C is live: B gains an edge, no second fetch
-    book.size shouldBe 3
-    book.waitingOn(c) shouldBe Seq(cUnderA) // one request for the node, fetched from where it was first found
-    book.parentsOf(c) shouldBe Seq(pa, pb)
-
-    // C arrives: its request goes, and both parents' edges are handed over to it (held, or committed). Nothing is
-    // decremented here: a parent's count goes down when C's whole subtree is committed (forge N5, HeldNodeSet).
-    book.satisfy(cUnderA) shouldBe Seq(pa, pb)
-    book.isFetching(c) shouldBe false
-    book.parentsOf(c) shouldBe empty
-
-    book.satisfy(leafA) shouldBe Seq(pa)
-    book.satisfy(leafB) shouldBe Seq(pb)
-    book.isEmpty shouldBe true
-    book.bytes shouldBe 0L
-  }
-
-  it should "count a child one parent references twice as two edges, fetched once" taggedAs UnitTest in {
+  "HealRequestBook" should "add no second set of edges when a parent is processed again" taggedAs UnitTest in {
     val book = new HealRequestBook()
     val parent = hashOf("parent")
-    val c = hashOf("twice")
-    val atSlot2 = HealRequest.ofNode(accountPathset(2), c)
-    book.addChildren(parent, Seq(atSlot2, HealRequest.ofNode(accountPathset(9), c))) shouldBe Seq(atSlot2)
-    book.parentsOf(c) shouldBe Seq(parent, parent)
-    book.satisfy(atSlot2) shouldBe Seq(parent, parent)
-    book.isEmpty shouldBe true
-  }
-
-  it should "add no second set of edges when a parent is processed again" taggedAs UnitTest in {
-    val book = new HealRequestBook()
-    val parent = hashOf("parent")
-    val child = HealRequest.ofNode(accountPathset(3), hashOf("child"))
+    val child = HealRequest.atPosition(accountPathset(3), hashOf("child"))
     book.addChildren(parent, Seq(child)) shouldBe Seq(child)
     book.addChildren(parent, Seq(child)) shouldBe empty
     book.parentsOf(child.key) shouldBe Seq(parent)
@@ -287,8 +244,8 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   it should "give a parent processed again an edge to a child no longer live, but no second one to a live one (review item 5)" taggedAs UnitTest in {
     val book = new HealRequestBook()
     val parent = hashOf("parent")
-    val a = HealRequest.ofNode(accountPathset(3), hashOf("a"))
-    val b = HealRequest.ofNode(accountPathset(4), hashOf("b"))
+    val a = HealRequest.atPosition(accountPathset(3), hashOf("a"))
+    val b = HealRequest.atPosition(accountPathset(4), hashOf("b"))
     book.addChildren(parent, Seq(a, b)) shouldBe Seq(a, b)
     book.satisfy(b) shouldBe Seq(parent) // b arrived: its edge went with it
     // Processed again, the parent finds a still live (it has the edge already) and b missing again.
@@ -298,31 +255,16 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     book.satisfy(b) shouldBe Seq(parent)
   }
 
-  it should "count each parent's edges to a shared child apart, never one parent's against another's (forge N1)" taggedAs UnitTest in {
-    val book = new HealRequestBook()
-    val (p1, p2) = (hashOf("p1"), hashOf("p2"))
-    val c = hashOf("shared")
-    val cAt = (i: Int) => HealRequest.ofNode(accountPathset(i), c)
-    book.addChildren(p1, Seq(cAt(1))) shouldBe Seq(cAt(1))
-    // p2 finds C live with p1's edge only: p2 still gets its own.
-    book.addChildren(p2, Seq(cAt(2))) shouldBe empty
-    book.parentsOf(c) shouldBe Seq(p1, p2)
-    // p2 processed again: no second edge. p1 processed again, now referencing C twice: one more edge, not two.
-    book.addChildren(p2, Seq(cAt(2))) shouldBe empty
-    book.addChildren(p1, Seq(cAt(1), cAt(3))) shouldBe empty
-    book.parentsOf(c) shouldBe Seq(p1, p2, p1)
-    book.satisfy(cAt(1)) shouldBe Seq(p1, p2, p1)
-  }
-
   it should "keep a request live until it is satisfied, so a walk entry for a live hash is not fetched again" taggedAs UnitTest in {
     val book = new HealRequestBook()
     val h = hashOf("node")
-    book.add(HealRequest.ofNode(accountPathset(1), h)) shouldBe HealRequestBook.Added.NewFetch
-    book.add(HealRequest.ofNode(accountPathset(4), h)) shouldBe HealRequestBook.Added.Duplicate
-    book.opensNewSubtree(h) shouldBe true
+    val key = HealRequest.atPosition(accountPathset(1), h).key
+    book.add(HealRequest.atPosition(accountPathset(1), h)) shouldBe HealRequestBook.Added.NewFetch
+    book.add(HealRequest.atPosition(accountPathset(1), h)) shouldBe HealRequestBook.Added.Duplicate
+    book.opensNewSubtree(key) shouldBe true
     book.fetchFreesHeld(h) shouldBe false
-    book.addChildren(hashOf("parent"), Seq(HealRequest.ofNode(accountPathset(1), h))) shouldBe empty
-    book.opensNewSubtree(h) shouldBe false // a parent now waits on it
+    book.addChildren(hashOf("parent"), Seq(HealRequest.atPosition(accountPathset(1), h))) shouldBe empty
+    book.opensNewSubtree(key) shouldBe false // a parent now waits on it
     book.fetchFreesHeld(h) shouldBe true
     book.bytes should be > 0L
     book.clear()
@@ -331,7 +273,7 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     book.bytes shouldBe 0L
   }
 
-  "HealRequestBook under the Path scheme" should "keep each position of one node as its own request, fetched once, each released to its own parent" taggedAs UnitTest in {
+  it should "keep each position of one node as its own request, fetched once, each released to its own parent" taggedAs UnitTest in {
     val book = new HealRequestBook()
     val s = hashOf("storage-root")
     val (a0, a1) = (ByteString(Array.fill[Byte](32)(0x0a)), ByteString(Array.fill[Byte](32)(0x0b)))
@@ -476,6 +418,6 @@ class HealRequestModelSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     val storageNode = Seq(ByteString(Array.fill[Byte](32)(1)), compact(nibbles(1, 2)))
     HealRequest.depthOf(storageNode) shouldBe 66
     HealRequest.atPosition(storageNode, hashOf("x")).kind shouldBe HealRequestKind.StorageNode
-    HealRequest.ofNode(accountPathset(4), hashOf("y")).kind shouldBe HealRequestKind.AccountNode
-    HealRequest.ofNode(accountPathset(4), hashOf("y")).key shouldBe hashOf("y")
+    HealRequest.atPosition(accountPathset(4), hashOf("y")).kind shouldBe HealRequestKind.AccountNode
+    HealRequest.atPosition(accountPathset(4), hashOf("y")).key shouldBe HealRequest.positionKey(accountPathset(4))
   }

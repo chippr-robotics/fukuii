@@ -44,6 +44,8 @@ import com.chipprbots.ethereum.consensus.pow.blocks.RestrictedPoWBlockGeneratorI
 import com.chipprbots.ethereum.consensus.pow.difficulty.EthashDifficultyCalculator
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -403,7 +405,10 @@ class EthMiningServiceSpec
     EthMiningService.workTarget(BigInt(2).pow(256)) shouldEqual ByteString(Hex.decode("00" * 31 + "01"))
   }
 
-  it should "reject submitted correct PoW when header is no longer taggedAs (UnitTest, RPCTest) in cache" in new TestSetup:
+  it should "reject submitted correct PoW when header is no longer in cache" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
 
     val headerHash: ByteString = ByteString(Hex.decode("01" * 32))
 
@@ -433,6 +438,24 @@ class EthMiningServiceSpec
 
     val response: ServiceResponse[GetHashRateResponse] = ethMiningService.getHashRate(GetHashRateRequest())
     response.unsafeRunSync() shouldEqual Right(GetHashRateResponse(rate))
+
+  it should "tell an external miner from the built-in one's reports" taggedAs (UnitTest, RPCTest) in new TestSetup:
+
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, BuiltInMinerId)).unsafeRunSync()
+    ethMiningService.lastActive.get should not be empty
+    ethMiningService.externalLastActive.get shouldBe None
+
+    // work handed in, by a miner that never reports a hash rate; none of it is this node's
+    val submitted: SubmitWorkRequest =
+      SubmitWorkRequest(ByteString("nonce"), ByteString("unknown"), ByteString("mix"))
+    (blockGenerator.getPrepared).expects(submitted.powHeaderHash).returning(None)
+    ethMiningService.submitWork(submitted).unsafeRunSync()
+    val seen: Option[java.util.Date] = ethMiningService.externalLastActive.get
+    seen should not be empty
+
+    // the built-in miner's next report does not hide it
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, BuiltInMinerId)).unsafeRunSync()
+    ethMiningService.externalLastActive.get shouldBe seen
 
   it should "combine hashrates from many miners and remove timed out rates" taggedAs (
     UnitTest,
@@ -554,6 +577,31 @@ class EthMiningServiceSpec
 
     // the same solution after the unfence is taken, once: it was not recorded as taken while fenced
     fence.lower() shouldBe true
+    blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil)))
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    minedCount.get shouldBe 1
+
+  // B-1149 (forge F3): an archive that waits for its operator imports no block sealed on its chain
+  it should "answer false to eth_submitWork while an archive is held, count and import nothing, and take the work after" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val req: SubmitWorkRequest = SubmitWorkRequest(ByteString("nonce"), powHash, ByteString(Hex.decode("01" * 32)))
+    blockchainWriter.save(parentBlock, Nil, ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value), true)
+    held = true
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(false))
+    syncingController.expectNoMessage(300.millis)
+    minedCount.get shouldBe 0
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    pendingTransactionsManager.expectNoMessage(200.millis)
+    // a miner's hashrate is counted as before
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, ByteString("id"))).unsafeRunSync() shouldEqual
+      Right(SubmitHashRateResponse(true))
+    ethMiningService.hashRate should have size 1
+
+    held = false
     blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil)))
     ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
     syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
@@ -1360,7 +1408,8 @@ class EthMiningServiceSpec
     val nodeSyncing = new java.util.concurrent.atomic.AtomicBoolean(false)
     lazy val syncingProbe: SyncingProbe = new SyncingProbe(
       cats.effect.IO(
-        if nodeSyncing.get then SyncProtocol.Status.Syncing(0, SyncProtocol.Status.Progress(1, 100), None)
+        if held then SyncProtocol.Status.Stopped("this archive waits for its operator")
+        else if nodeSyncing.get then SyncProtocol.Status.Syncing(0, SyncProtocol.Status.Progress(1, 100), None)
         else SyncProtocol.Status.NotSyncing
       ),
       cacheFor = 0.seconds
@@ -1397,6 +1446,9 @@ class EthMiningServiceSpec
     // the node's fence (spec 023 S5b-2): a test raises it
     val fence: FenceSignal = new FenceSignal
 
+    // whether the node is an archive that waits for its operator (B-1149)
+    @volatile var held: Boolean = false
+
     lazy val ethMiningService = new EthMiningService(
       blockchainReader,
       mining,
@@ -1408,7 +1460,8 @@ class EthMiningServiceSpec
       syncingProbe,
       () => clock,
       () => (minedCount.incrementAndGet(): Unit),
-      fence = fence
+      fence = fence,
+      held = () => held
     )
 
     // a reader of the `pending` tag on the same source as eth_getWork: they are asked for the one block (B-624)
@@ -1472,7 +1525,7 @@ class EthMiningServiceSpec
 
     val fakeWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getReadOnlyMptStorage(),
+      StateStorage.getReadOnlyStorage(EphemDataSource()),
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,

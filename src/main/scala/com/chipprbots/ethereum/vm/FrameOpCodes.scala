@@ -70,6 +70,17 @@ object FrameOpCodes:
   * tests-hegota-devnet@v1.0.0).
   */
 case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
+  /** A halt for the state gas forfeits the frame's gas (`forfeit_remaining_gas` in the execution specs): it is 0, and
+    * the memory expansion is not taken from it after that, which left the frame below zero for a tracer (B-1179). Out
+    * of gas only: an APPROVE that reverts still pays for the memory it expanded.
+    */
+  override protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      gas: BigInt
+  ): ProgramState[W, S] =
+    val next = exec(state)
+    if next.error.contains(OutOfGas) then next else next.spendGas(gas)
+
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
       case None      => state.withError(FrameOpCodes.OutsideFrameTx)
@@ -95,7 +106,7 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
             state.stateGasReservoir
           ) match
             case FrameApproval.Outcome.Reverted      => state.revert(ByteString.empty)
-            case FrameApproval.Outcome.OutOfStateGas => state.withError(OutOfGas)
+            case FrameApproval.Outcome.OutOfStateGas => state.copy(gas = 0).withError(OutOfGas)
             case FrameApproval.Outcome.NonceOverflow => state.withError(FrameApproval.NonceOverflowHalt)
             case FrameApproval.Outcome.Approved(world, journal, left) =>
               // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is

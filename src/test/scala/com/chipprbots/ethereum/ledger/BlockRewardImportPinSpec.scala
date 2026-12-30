@@ -54,7 +54,7 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
   private val mordor: BlockchainConfig = shipped("mordor")
   private val eth: BlockchainConfig = shipped("eth")
   private def withZero(config: BlockchainConfig, block: BigInt): BlockchainConfig =
-    config.copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(block))))
+    config.copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(block))))
   private val etcZero: BlockchainConfig = withZero(etc, 23_000_000)
   private val mordorZero: BlockchainConfig = withZero(mordor, 15_000_000)
 
@@ -94,7 +94,7 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
     def saveParent(number: BigInt, difficulty: BigInt, extraFields: HeaderExtraFields): BlockHeader =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         config.accountStartNonce,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -110,7 +110,7 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         unixTimestamp = Timestamp(1_499_999_985L),
         extraFields = extraFields
       )
-      blockchainWriter.save(Block(parent, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
+      holdState(Block(parent, BlockBody.empty))
       parent
 
   /** Imports block `number` (a transfer at `gasPrice`, and `ommers` as (miner, distance)) and renders what it paid. */

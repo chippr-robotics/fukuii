@@ -367,7 +367,12 @@ object EthBlocksJsonMethodsImplicits extends JsonMethodsImplicits:
   // eth_capabilities
   given eth_capabilities: (NoParamsMethodDecoder[CapabilitiesRequest] & JsonEncoder[CapabilitiesResponse]) =
     new NoParamsMethodDecoder(CapabilitiesRequest()) with JsonEncoder[CapabilitiesResponse]:
+      // a disabled resource carries nothing else: the schema requires `disabled` only, and an `oldestBlock` beside
+      // it would name a block that is not served (B-1217)
       private def encodeResource(r: CapabilitiesResource): JValue =
+        if r.disabled then JObject("disabled" -> JBool(true)) else encodeServed(r)
+
+      private def encodeServed(r: CapabilitiesResource): JValue =
         val base = List("disabled" -> JBool(r.disabled), "oldestBlock" -> encodeAsHex(r.oldestBlock))
         val deleteStrategy = r.deleteStrategy
           .map(retentionBlocks =>

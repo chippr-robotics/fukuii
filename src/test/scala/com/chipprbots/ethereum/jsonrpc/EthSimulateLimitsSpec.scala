@@ -58,7 +58,7 @@ class EthSimulateLimitsSpec extends AnyFlatSpec with Matchers with AmsterdamFixt
     private val baseStateRoot: ByteString =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -72,7 +72,7 @@ class EthSimulateLimitsSpec extends AnyFlatSpec with Matchers with AmsterdamFixt
       }
       InMemoryWorldStateProxy.persistStateAndWriteCode(stubs).stateRootHash
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(BaseNumber),
@@ -85,10 +85,7 @@ class EthSimulateLimitsSpec extends AnyFlatSpec with Matchers with AmsterdamFixt
           extraFields = HefPostPrague(7, emptyRoot, 0, 0, zero32, zero32)
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(

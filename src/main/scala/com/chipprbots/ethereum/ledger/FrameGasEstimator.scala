@@ -73,7 +73,7 @@ object FrameGasEstimator:
     var index: Int = -1
     var error: Option[String] = None
     var output: ByteString = ByteString.empty
-    var gas: BigInt = 0
+    var gasSpent: BigInt = 0
     override def onFrameEnd(
         i: Int,
         gasUsed: BigInt,
@@ -81,7 +81,7 @@ object FrameGasEstimator:
         err: Option[String],
         enteredEvm: Boolean
     ): Unit =
-      gas += gasUsed
+      gasSpent += gasUsed
       // the first failure is the one that matters: an unrolled batch reports its skipped frames after it
       if error.isEmpty then
         index = i
@@ -112,7 +112,7 @@ object FrameGasEstimator:
         Left(Reverted(last.index, last.output))
       case Left(why) => Left(Failed(why))
     // a proof frame that does not hold is not reported as ended: count its limit
-    val spent = if outcome.isLeft then last.gas + tx.frames(end).executionLimit else last.gas
+    val spent = if outcome.isLeft then last.gasSpent + tx.frames(end).executionLimit else last.gasSpent
     (answer, spent)
 
   /** A placeholder proof can only be taken as proven where a proof could ever hold: a contract verifier has code of its

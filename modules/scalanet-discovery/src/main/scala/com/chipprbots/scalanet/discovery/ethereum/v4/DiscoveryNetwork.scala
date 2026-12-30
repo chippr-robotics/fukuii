@@ -382,7 +382,8 @@ object DiscoveryNetwork:
               channel.collectAndFoldResponses(peer.id, config.kademliaTimeout, Vector.empty[Node]) {
                 case Neighbors(nodes, _) => nodes
               } { (acc, nodes) =>
-                val found = (acc ++ nodes.filter(n => n.address.udpPort > 0 && n.address.tcpPort > 0))
+                // A node without a TCP port is good for lookups; one without a UDP port cannot be asked anything.
+                val found = (acc ++ nodes.filter(_.address.udpPort > 0))
                   .take(config.kademliaBucketSize)
                 if found.size < config.kademliaBucketSize then Left(found) else Right(found)
               }

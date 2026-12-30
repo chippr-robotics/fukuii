@@ -19,6 +19,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.blockchain.data.ChainImporter
+import com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportFailure
+import com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportSummary
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
@@ -99,13 +102,13 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     info.activeFork should not be empty
 
   /** admin_nodeInfo's activeFork on an ETC chain that schedules the forks after Spiral (spec 032 slice 6 review W2):
-    * until then a private net past ETC Fork 1 reported "Spiral".
+    * until then a private net past Wasp reported "Spiral".
     */
   private def activeForkAt(schedule: EtcForkSchedule, number: BigInt, time: Long = 0L): String =
     val setup = new TestSetup {}
     val head =
       Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(number), unixTimestamp = Timestamp(time))
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch: Branch = BestBranch(head.hash.value, number)
       override def getChainWeightByHash(hash: BlockHash) = None
@@ -122,30 +125,30 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
     ).nodeInfo(AdminService.AdminNodeInfoRequest()).unsafeRunSync().toOption.get.activeFork
 
-  it should "name ETC Fork 1 and Fork 2 by block once the head reaches them (Fork 1 at 5, Fork 2 at 10)" taggedAs UnitTest in {
+  it should "name Wasp and Stinger by block once the head reaches them (Wasp at 5, Stinger at 10)" taggedAs UnitTest in {
     val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(10)))
-    activeForkAt(schedule, 4) should not be "ETC Fork 1"
-    activeForkAt(schedule, 5) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 9) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 10) shouldBe "ETC Fork 2"
-    activeForkAt(schedule, 1_000_000) shouldBe "ETC Fork 2"
-    // A shared block names Fork 2, the later of the two.
+    activeForkAt(schedule, 4) should not be "Wasp"
+    activeForkAt(schedule, 5) shouldBe "Wasp"
+    activeForkAt(schedule, 9) shouldBe "Wasp"
+    activeForkAt(schedule, 10) shouldBe "Stinger"
+    activeForkAt(schedule, 1_000_000) shouldBe "Stinger"
+    // A shared block names Stinger, the later of the two.
     activeForkAt(EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(5))), 5) shouldBe
-      "ETC Fork 2"
+      "Stinger"
   }
 
-  it should "name ETC Fork 1 and Fork 2 by the head header's timestamp" taggedAs UnitTest in {
+  it should "name Wasp and Stinger by the head header's timestamp" taggedAs UnitTest in {
     val t = 1_900_000_000L
     val schedule =
       EtcForkSchedule(Some(ForkActivation.AtTimestamp(t)), Some(ForkActivation.AtTimestamp(t + 10)))
-    activeForkAt(schedule, 100, t - 1) should not be "ETC Fork 1"
-    activeForkAt(schedule, 100, t) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 101, t + 10) shouldBe "ETC Fork 2"
+    activeForkAt(schedule, 100, t - 1) should not be "Wasp"
+    activeForkAt(schedule, 100, t) shouldBe "Wasp"
+    activeForkAt(schedule, 101, t + 10) shouldBe "Stinger"
   }
 
   it should "name only the ladder's fork where nothing after Spiral is scheduled" taggedAs UnitTest in {
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 1"
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 2"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Wasp"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Stinger"
   }
 
   it should "return minimal info when server is not listening" taggedAs UnitTest in new TestSetup:
@@ -180,6 +183,29 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     try body
     finally
       val _ = AdminService.resetLogLevels()
+
+  // B-1145: the offline import command alone leaves changeset records out; this one runs in a node
+  "AdminService.importChain" should "have every changeset record written" taggedAs UnitTest in new TestSetup:
+    @volatile var asked: List[(String, Option[BigInt])] = Nil
+    val importer: ChainImporter = new com.chipprbots.ethereum.blockchain.data.ChainImporter(stubBlockchainReader, null):
+      override def importChainFileStrict(filePath: String, recordsFrom: Option[BigInt])(implicit
+          blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig
+      ): Either[ImportFailure, ImportSummary] =
+        asked :+= (filePath, recordsFrom)
+        Right(com.chipprbots.ethereum.blockchain.data.ChainImporter.ImportSummary(0, 0, None))
+    val svc = new AdminService(
+      nodeStatusHolder,
+      null,
+      stubBlockchainReader,
+      Config.blockchains.blockchainConfig,
+      5.seconds,
+      "/tmp",
+      new BlockedIPRegistry(Set.empty),
+      importer,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+    )
+    svc.importChain(AdminService.AdminImportChainRequest("chain.rlp")).unsafeRunSync().isRight shouldBe true
+    asked shouldBe List(("chain.rlp", None))
 
   "AdminService.changeLogLevel" should "accept valid log level INFO" taggedAs UnitTest in new TestSetup:
     val result: Either[JsonRpcError, AdminChangeLogLevelResponse] = restoringLogLevels {
@@ -553,7 +579,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val registry = new BlockedIPRegistry(Set.empty)
 
     /** Minimal BlockchainReader stub — only overrides the three methods used by nodeInfo. */
-    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch = EmptyBranch
       override def getChainWeightByHash(hash: BlockHash) = None

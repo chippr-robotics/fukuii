@@ -3,18 +3,20 @@
 Two drafts for the `ethereumclassic/ECIPs` repository, written from what fukuii built and tested in spec 032. They live
 here because they are prepared in this repository; submitting them upstream is the maintainer's step.
 
-**B-760 (2026-12-08).** Reframed to the user's decisions on ECIPs discussion #593 (2026-12-07): ETC Fork 1 (the EVM
-set, the zero base fee with EIP-3198, and EIP-7702; types 0, 1, 2 and 4) and ETC Fork 2 (EIP-7623, EIP-7825 and
+**Names (B-1026).** These drafts say Wasp and Stinger. They were written as "ETC Fork 1" and "ETC Fork 2" (config keys `etc-fork-1-*` and `etc-fork-2-*`); since #2415 the keys are `wasp-*` and `stinger-*`. Wasp is ECIP-1132 (with ECIP-1131) and Stinger is ECIP-1133, both drafts in ECIPs PR #592. No activation height is scheduled on ETC mainnet or Mordor.
+
+**B-760 (2026-12-08).** Reframed to the user's decisions on ECIPs discussion #593 (2026-12-07): Wasp (the EVM
+set, the zero base fee with EIP-3198, and EIP-7702; types 0, 1, 2 and 4) and Stinger (EIP-7623, EIP-7825 and
 EIP-8141's ETC profile, adding type 6; type 3 invalid throughout). Bastion is withdrawn for a co-authored bundle, the
 zero base fee is a standalone ECIP with no reference to Olympia, ECIP-1111 or a vault, EIP-6122 (timestamp activation)
-is parked, and the Fork 2 header is option C (no change). The drafts no longer use the names Olympia Zero, Bastion or
+is parked, and the Stinger header is option C (no change). The drafts no longer use the names Olympia Zero, Bastion or
 Frames for the forks. fukuii's test class names still carry the old names and are cited as they are.
 
 | File | What it is | Where it goes upstream |
 | --- | --- | --- |
-| [`zero-base-fee.md`](./zero-base-fee.md) | Zero Base Fee (EIP-1559 with a pinned base fee), draft 3: a standalone Core ECIP, listed by ETC Fork 1. Formerly `olympia-zero.md` (draft 2), a revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Test cases carry the fukuii test that pins each, and generated vectors. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
-| [`frames.md`](./frames.md) | ETC Fork 2 (frame transactions, EIP-8141, on ETC, with EIP-7623 and EIP-7825), a design draft. fukuii implements EIP-7623 and EIP-7825 at Fork 2; EIP-8141's ETC profile is planned. Header: option C. | A new pull request to `ethereumclassic/ECIPs` |
-| [`zero-base-fee-pr-notes.md`](./zero-base-fee-pr-notes.md) | Not ECIP text: the PR #592 description (changes from draft 1 and draft 2, with reason and evidence) and a comment for the Fork 1 bundle on the BLS12-381 addresses. | The PR #592 description, and a comment on the Fork 1 Meta ECIP |
+| [`zero-base-fee.md`](./zero-base-fee.md) | Zero Base Fee (EIP-1559 with a pinned base fee), draft 3: a standalone Core ECIP, listed by Wasp. Formerly `olympia-zero.md` (draft 2), a revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Test cases carry the fukuii test that pins each, and generated vectors. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
+| [`frames.md`](./frames.md) | Stinger (frame transactions, EIP-8141, on ETC, with EIP-7623 and EIP-7825), a design draft. fukuii implements EIP-7623 and EIP-7825 at Stinger; EIP-8141's ETC profile is planned. Header: option C. | A new pull request to `ethereumclassic/ECIPs` |
+| [`zero-base-fee-pr-notes.md`](./zero-base-fee-pr-notes.md) | Not ECIP text: the PR #592 description (changes from draft 1 and draft 2, with reason and evidence) and a comment for the Wasp bundle on the BLS12-381 addresses. | The PR #592 description, and a comment on the Wasp Meta ECIP |
 | [`frames-pr-notes.md`](./frames-pr-notes.md) | Not ECIP text: the pull request description for `frames.md`. | The new pull request's description |
 
 Both use the ECIP front matter of draft 1. `author: TBD` stays until the authors are agreed with draft 1's authors (an HTML
@@ -43,7 +45,7 @@ Update both drafts when:
 
 - EIP-8141's ETC profile lands in fukuii (B-761): `frames.md` gets the pinned EIP-8141 revision, its EIP-7976 and
   EIP-8037 interaction with EIP-7623 and EIP-7825, and results in place of planned tests;
-- the Fork 1 Meta ECIP (the co-authored bundle that replaces ECIP-1130) is published: both drafts cite its number;
+- the Wasp Meta ECIP (the co-authored bundle that replaces ECIP-1130) is published: both drafts cite its number;
 - the upstream discussion (#593) or PR #592 changes either draft.
 
 ## Test gaps closed before submission
@@ -64,11 +66,11 @@ The drafts cite these fukuii tests. Three did not assert everything the text rel
 
 Related gaps outside the tests:
 
-- **Fork 2 ordering in code.** Closed (B-714, reworked by B-760): `EtcForkSchedule.isFork2Active` requires Fork 2's
-  activation and Fork 1 active in the same block; `EtcForkSchedule.validate`, given the genesis timestamp by the
-  genesis loader, refuses a Fork 2 timestamp at or below the genesis timestamp plus Fork 1's block number.
-  `EtcForkScheduleSpec` "keep Fork 2 by timestamp inactive until Fork 1 by block is active in the same block" (head
-  at Fork 1 − 1, time ≥ Fork 2: inactive), "refuse, given the genesis timestamp, …" and "refuse such a schedule when
+- **Stinger ordering in code.** Closed (B-714, reworked by B-760): `EtcForkSchedule.isStingerActive` requires Stinger's
+  activation and Wasp active in the same block; `EtcForkSchedule.validate`, given the genesis timestamp by the
+  genesis loader, refuses a Stinger timestamp at or below the genesis timestamp plus Wasp's block number.
+  `EtcForkScheduleSpec` "keep Stinger by timestamp inactive until Wasp by block is active in the same block" (head
+  at Wasp − 1, time ≥ Stinger: inactive), "refuse, given the genesis timestamp, …" and "refuse such a schedule when
   the genesis is loaded". The fork id is unchanged (EIP-6122). `frames.md` Activation rule 2 states the same rule.
 - **`research.md` § 2b and § 3** describe EIP-8141's pre-#12714 signature-list format (beacon). They are stale against
   EIPs master `7188434f` (PROOF frames, `HASCLAIM`, protocol verifiers).

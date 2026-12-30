@@ -71,7 +71,7 @@ class FukuiiJRCSpec extends FreeSpecBase with SpecFixtures with AsyncMockFactory
       null,
       new java.util.concurrent.atomic.AtomicReference[com.chipprbots.ethereum.utils.NodeStatus](),
       null
-    )(using scala.concurrent.ExecutionContext.global, summon)
+    )(using summon)
 
     val jsonRpcController =
       new JsonRpcController(

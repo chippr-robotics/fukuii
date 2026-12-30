@@ -163,8 +163,8 @@ class SnapSyncProgressStorage(val dataSource: DataSource)
   // ---- spec 022 T053: where the background audit has got to ---
   //
   // Raw bytes under one key in `p`, none of them a root's hash. `clearAll` wiping it costs the audit its place, nothing
-  // more. `commit`, never `commitSync`: the data source holds its lock through an fsync, a lost cursor repeats a little
-  // of a walk, and this is written every few minutes while import runs.
+  // more. `commit`, never `commitSync`: an fsync costs the disk, a lost cursor repeats a little of a walk, and
+  // this is written every few minutes while import runs.
 
   def readAuditCursors(): Option[Array[Byte]] =
     dataSource.getOptimized(namespace, SnapSyncProgressStorage.AuditCursorsKey)
@@ -219,18 +219,13 @@ class SnapSyncProgressStorage(val dataSource: DataSource)
   /** Record `entries`, durably, before any action is taken on them. An entry already there is overwritten. */
   def recordExcluded(entries: Seq[ExcludedAccount]): Unit = updateExcluded(Nil, entries)
 
-  /** Take `entries` out of the set, durably: only when they are complete at the current root. Under `pruning.mode =
-    * inmemory` (Hash) a node read as present may be only in the node cache, so "complete" there holds until the cache
-    * is lost: the entry is gone and a crash can take the node back. That is one of the reasons the walk stays for
-    * inmemory (T051, T052).
-    */
+  /** Take `entries` out of the set, durably: only when they are complete at the current root. */
   def removeExcluded(entries: Seq[ExcludedAccount]): Unit = updateExcluded(entries, Nil)
 
   /** Take `remove` out of the set and put `record` in, durably. Atomic up to `ExcludedWriteBatch` keys, which covers a
     * page's moves between kinds. A larger write is batches of that size with the fsync on the last
-    * (`storage-rocksdb.md`, and the exclusive lock of the data source is not held for the whole of a 200k-account
-    * force-complete), `record` first: a failure or a crash part way loses no entry, and leaves what it did write;
-    * writing again is idempotent.
+    * (`storage-rocksdb.md`, so that a 200k-account force-complete is not one huge batch), `record` first: a failure or
+    * a crash part way loses no entry, and leaves what it did write; writing again is idempotent.
     */
   def updateExcluded(remove: Seq[ExcludedAccount], record: Seq[ExcludedAccount]): Unit =
     import SnapSyncProgressStorage.*

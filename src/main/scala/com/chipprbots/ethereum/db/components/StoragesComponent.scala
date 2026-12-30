@@ -18,8 +18,6 @@ trait StoragesComponent:
 
     val receiptStorage: ReceiptStorage
 
-    val nodeStorage: NodeStorage
-
     val evmCodeStorage: EvmCodeStorage
 
     val chainWeightStorage: ChainWeightStorage

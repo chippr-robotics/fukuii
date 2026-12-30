@@ -112,7 +112,7 @@ class PowBlockImportParitySpec extends AnyFlatSpec with Matchers:
     ): Block =
       val withSender = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         config.accountStartNonce,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -133,7 +133,7 @@ class PowBlockImportParitySpec extends AnyFlatSpec with Matchers:
         extraFields = extraFields
       )
       val block = Block(header, BlockBody.empty)
-      blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(ParentDifficulty), saveAsBestBlock = true)
+      holdState(block, ChainWeight.totalDifficultyOnly(ParentDifficulty))
       block
 
     /** Builds the next block with the PoW block generator, BlockTime seconds after the last one, and seals it. */
@@ -153,7 +153,7 @@ class PowBlockImportParitySpec extends AnyFlatSpec with Matchers:
 
     def balance(address: Address, at: Block): BigInt =
       blockchainReader
-        .getAccount(blockchainReader.getBestBranch, address, at.number.value)
+        .accountAt(at.header, address)
         .fold(BigInt(0))(_.balance.toBigInt)
 
     def transfer(nonce: BigInt, gasPrice: BigInt): SignedTransaction =
@@ -229,7 +229,7 @@ class PowBlockImportParitySpec extends AnyFlatSpec with Matchers:
     chain.importBlock(block1) shouldBe a[BlockImportedToTop]
     codeStore.get(codeHash) shouldBe Some(runtime)
     chain.blockchainReader
-      .getAccount(chain.blockchainReader.getBestBranch, contract, block1.number.value)
+      .accountAt(block1.header, contract)
       .map(_.codeHash.value) shouldBe Some(codeHash)
 
     // the next block calls it: the generator and import both read its code

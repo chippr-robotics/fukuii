@@ -49,7 +49,7 @@ class OverlayStressSpec extends AnyFlatSpec with Matchers with LayerChains:
         maxLayerBytes = 5000L,
         pinnedMaxBytes = 20000L,
         // and few records, so that forks lose their fork point
-        retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 12)
+        retention = new RetentionPolicy((_, _) => 12)
       ),
       maxViewAgeMoves = 4,
       source = source

@@ -16,7 +16,6 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingAccountNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingStorageNodeException
@@ -143,7 +142,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
     // Create a new WS instance based on storages and new root state and check
     val newWorldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       persistedWorldState.stateRootHash,
@@ -204,7 +203,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
     val fresh: () => InMemoryWorldStateProxy = () =>
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         persisted.stateRootHash,
@@ -312,51 +311,6 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
     acc1.nonce shouldEqual UInt256.One
     acc1.balance shouldEqual UInt256.Zero
 
-  it should "get changed account from not persisted read only world" in new TestSetup:
-    val account: Account = Account(0, 100)
-
-    val worldStateWithAnAccount: InMemoryWorldStateProxy = worldState.saveAccount(address1, account)
-
-    val persistedWorldStateWithAnAccount: InMemoryWorldStateProxy =
-      InMemoryWorldStateProxy.persistState(worldStateWithAnAccount)
-
-    val readWorldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
-      storagesInstance.storages.evmCodeStorage,
-      blockchain.getReadOnlyMptStorage(),
-      (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-      UInt256.Zero,
-      persistedWorldStateWithAnAccount.stateRootHash,
-      noEmptyAccounts = false,
-      ethCompatibleStorage = false
-    )
-
-    readWorldState.getAccount(address1) shouldEqual Some(account)
-
-    val changedAccount: Account = account.copy(balance = 90)
-
-    val changedReadState: InMemoryWorldStateProxy = readWorldState
-      .saveAccount(address1, changedAccount)
-
-    val changedReadWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
-      changedReadState
-    )
-
-    assertThrows[MPTException] {
-      val newReadWorld = InMemoryWorldStateProxy(
-        storagesInstance.storages.evmCodeStorage,
-        blockchain.getReadOnlyMptStorage(),
-        (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-        UInt256.Zero,
-        changedReadWorld.stateRootHash,
-        noEmptyAccounts = false,
-        ethCompatibleStorage = false
-      )
-
-      newReadWorld.getAccount(address1) shouldEqual Some(changedAccount)
-    }
-
-    changedReadState.getAccount(address1) shouldEqual Some(changedAccount)
-
   // spec 022 T062: on Mordor a corrupt account leaf failed import as a decode error ("Invalid Node", or an out-of-bounds
   // read), or decoded (0x80) and read as no account at all. It is a missing account node, so the importer fetches it.
   it should "read a corrupt account leaf as a missing account node, with the leaf's hash" taggedAs (
@@ -367,7 +321,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
       .persistState(worldState.saveAccount(address1, Account(0, 100)).saveAccount(address2, Account(0, 200)))
       .stateRootHash
     val leafHash: ByteString =
-      MerklePatriciaTrie[Address, Account](root.toArray, blockchain.getBackingMptStorage(-1))(using
+      MerklePatriciaTrie[Address, Account](root.toArray, scratchState)(using
         Address.hashedAddressEncoder,
         Account.accountSerializer
       ).getProof(address1).flatMap(_.lastOption) match
@@ -376,10 +330,10 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
     leafHash should not be root
 
     Seq(Array(0x01.toByte), Array(0xc1.toByte), Array(0x80.toByte)).foreach { junk =>
-      storagesInstance.storages.nodeStorage.put(leafHash, junk)
+      scratchNodes.put(leafHash, junk)
       val fresh = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         root,
@@ -416,7 +370,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
             replacedAt = Some(ByteString(path.toHexPrefix))
             throw new MerklePatriciaTrie.CorruptNodeException(ByteString(node.hash), "wrapper does not unwrap")
           case _ => super.update(newRoot, removals)
-    val failing: MptStorage = new FailingReplace(blockchain.getBackingMptStorage(-1))
+    val failing: MptStorage = new FailingReplace(scratchState)
     val again: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
       failing,
@@ -454,7 +408,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
 
     val world2: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       world1.stateRootHash,
@@ -481,7 +435,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
 
     val worldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -491,7 +445,7 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
 
     val postEIP161WorldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

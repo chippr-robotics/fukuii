@@ -1,7 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.{InetAddress, InetSocketAddress}
-import java.util.concurrent.atomic.AtomicReference
+import java.net.InetAddress
 
 import scala.concurrent.duration.*
 
@@ -11,11 +10,8 @@ import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node}
 import com.chipprbots.scalanet.discovery.ethereum.codecs.DefaultCodecs
 import com.chipprbots.scalanet.discovery.ethereum.v4.mocks.MockSigAlg
-import com.chipprbots.scalanet.peergroup.CloseableQueue
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import scodec.{Attempt, Codec, DecodeResult, Err}
-import scodec.bits.{BitVector, ByteVector}
 
 /** Tests for [[DiscoveryService]] focused on the high-level orchestration: record peers, getNodes/getRandomNode
   * lookups, periodic discovery firing.
@@ -28,22 +24,13 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
   import DefaultCodecs.given
   given sigalg: SigAlg = new MockSigAlg
 
-  /** Stub Codec[Payload] — same shape as the DiscoveryNetworkSpec stub. */
-  given stubCodec: Codec[Payload] = Codec[Payload](
-    (p: Payload) => Attempt.successful((ByteVector(p.messageType) ++ ByteVector("body".getBytes)).bits),
-    (bits: BitVector) =>
-      val b = bits.toByteVector
-      if b.isEmpty then Attempt.failure(Err("empty"))
-      else
-        Attempt.successful(
-          DecodeResult(Payload.Ping(ByteVector.fromValidHex("01020304"), 1L), BitVector.empty)
-        )
-  )
-
-  /** No-op sender. */
-  val nullSender: DiscoveryNetwork.PeerGroupSender[InetSocketAddress] =
-    new DiscoveryNetwork.PeerGroupSender[InetSocketAddress]:
-      override def sendRaw(remoteAddress: InetSocketAddress, bytes: ByteVector): IO[Unit] = IO.unit
+  /** A network on which nobody answers. */
+  private val silentNetwork: DiscoveryNetwork = new DiscoveryNetwork:
+    override def ping(node: Contact): IO[CallResult[DiscoveryNetwork.PingResult]] =
+      IO.pure(CallResult.NoAnswer)
+    override def findNode(node: Contact, distances: List[Int]): IO[CallResult[DiscoveryNetwork.FoundNodes]] =
+      IO.pure(CallResult.NoAnswer)
+    override def requestEnr(node: Contact): IO[CallResult[Option[CheckedNode]]] = IO.pure(CallResult.NoAnswer)
 
   // ---- Test fixtures ------------------------------------------------------
 
@@ -52,41 +39,24 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     id = localPub,
     address = Node.Address(InetAddress.getLoopbackAddress, udpPort = 30303, tcpPort = 30303)
   )
-  private val localNodeId = Session.nodeIdFromPublicKey(localPub.value.bytes)
+  private val localNodeId = NodeId.fromPublicKey(localPub.value.bytes)
 
   private def buildService(@scala.annotation.unused bootstrapNodes: Set[Node] = Set.empty) =
-    val sessions = new Session.SessionCache()
-    val challenges = new Discv5SyncResponder.ChallengeCache()
-    val bystanders = new Discv5SyncResponder.BystanderEnrTable()
-    for
-      queue <- CloseableQueue.unbounded[(InetSocketAddress, ByteVector)]
-      network <- DiscoveryNetwork[InetSocketAddress](
-        peerGroup = nullSender,
-        privateKey = localPriv,
-        publicKey = localPub,
-        localNodeId = localNodeId,
-        localEnrRef = new AtomicReference[EthereumNodeRecord](
-          EthereumNodeRecord.fromNode(localNode, localPriv, seq = 1).require
-        ),
-        sessions = sessions,
-        challenges = challenges,
-        bystanders = bystanders,
-        dispatchQueue = queue,
-        config = DiscoveryConfig.default.copy(requestTimeout = 50.millis)
-      )
-      cfg = DiscoveryConfig.default.copy(
-        requestTimeout = 50.millis,
-        discoveryInterval = 100.millis, // fire fast in tests
-        lookupParallelism = 2
-      )
-    yield (network, sessions, bystanders, cfg)
+    val sessions = new SessionStore()
+    val bystanders = new BystanderEnrTable(localNodeId)
+    val cfg = DiscoveryConfig.default.copy(
+      requestTimeout = 50.millis,
+      discoveryInterval = 100.millis, // fire fast in tests
+      lookupParallelism = 2
+    )
+    (silentNetwork, sessions, bystanders, cfg)
 
   // ---- Tests --------------------------------------------------------------
 
   behavior.of("DiscoveryService")
 
   it should "start with an empty node table and a local ENR available" in {
-    val (network, sessions, bystanders, cfg) = buildService().unsafeRunSync()
+    val (network, sessions, bystanders, cfg) = buildService()
 
     DiscoveryService(
       privateKey = localPriv,
@@ -110,7 +80,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "record an inbound peer ENR and surface it via getNodes / getRandomNode" in {
-    val (network, sessions, bystanders, cfg) = buildService().unsafeRunSync()
+    val (network, sessions, bystanders, cfg) = buildService()
 
     val (peerPub, peerPriv) = sigalg.newKeyPair
     val peerNode = Node(
@@ -142,7 +112,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "release the periodic discovery fiber on Resource finalization" in {
-    val (network, sessions, bystanders, cfg) = buildService().unsafeRunSync()
+    val (network, sessions, bystanders, cfg) = buildService()
 
     // Build + immediately release the resource. If the fiber leaks, we'd see
     // it via the bystander table (which periodicDiscovery would populate)

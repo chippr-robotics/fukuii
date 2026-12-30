@@ -128,6 +128,36 @@ class TxArgsSpec extends AnyFlatSpec with Matchers with EitherValues with TableD
     ok("""{"foo":"bar","nonce":"0x1"}""") shouldBe TxArgs(nonce = Some(1))
   }
 
+  it should "not take a frame transaction's fields for an ordinary transaction's (B-1150)" taggedAs (UnitTest) in {
+    def request(extra: String) = parse(s"""{"from":"$A1","to":"$A1","value":"0x1",$extra}""")
+    val refused = Seq(
+      """"frames":[{"mode":"0x1"}]""",
+      """"frames":[]""",
+      """"FRAMES":[]""", // keys match case-insensitively
+      """"maxFee":"0x1"""",
+      """"nonceKeys":["0x1"]"""
+    )
+    for extra <- refused do
+      val json = request(extra)
+      val simulate = JArray(List(JObject("blockStateCalls" -> JArray(List(JObject("calls" -> JArray(List(json))))))))
+      val answers = Seq(
+        TxArgsJson.decodeForSend(json).map(_ => ()),
+        TxArgsJson.decodeForCall(json).map(_ => ()),
+        EthSimulateJsonMethodsImplicits.eth_simulateV1.decodeJson(Some(simulate)).map(_ => ())
+      )
+      for answer <- answers do
+        withClue(s"$extra: ") {
+          answer.left.value.code shouldBe -32602
+        }
+    // eth_fillTransaction takes them; the methods that sign refuse what `isFrameTx` says (PersonalServiceTypedTxSpec)
+    TxArgsJson
+      .decodeForSend(parse(s"""{"from":"$A1","frames":[{"mode":"0x1"}]}"""))
+      .map(_.isFrameTx) shouldBe Right(true)
+    // absent, and an empty nonceKeys, which any request may have
+    for extra <- Seq(""""frames":null""", """"maxFee":null""", """"nonceKeys":[]""") do
+      TxArgsJson.decodeForSend(request(extra)).isRight shouldBe true
+  }
+
   it should "reject a non-object argument" taggedAs (UnitTest) in {
     TxArgsJson.decode(JString("0x1"), 1).left.value.message should startWith("invalid argument 1:")
   }

@@ -19,8 +19,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
@@ -138,7 +136,7 @@ class FramePoolDirectEvaluationSpec
     locally {
       given BlockchainConfig = mordor
       val tx = signed(k, mordor.chainId.value, Seq(selfVerify(), call()))
-      local(tx, accounts, mordorHead) shouldBe Left(Rejection.TypeNotSupported(6, "ETC Fork 2"))
+      local(tx, accounts, mordorHead) shouldBe Left(Rejection.TypeNotSupported(6, "Stinger"))
     }
   }
 
@@ -388,11 +386,11 @@ class FramePoolDirectEvaluationSpec
       txPool: TxPoolConfig = poolConfig
   ):
     given BlockchainConfig = cfg
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private def blockOver(s: Map[Address, Account], number: BigInt, ts: Timestamp): Block =
       val root = s
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+          MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
             Account.accountSerializer
           )
@@ -404,7 +402,7 @@ class FramePoolDirectEvaluationSpec
       )
 
     @volatile private var best: Block = blockOver(state, head.number.value, head.unixTimestamp)
-    private val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
 
@@ -419,7 +417,7 @@ class FramePoolDirectEvaluationSpec
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
-        stateStorage = stateStorage,
+        readsState = true,
         chainConfig = cfg,
         metrics = metrics
       )
@@ -906,7 +904,7 @@ class FramePoolDirectEvaluationSpec
       given BlockchainConfig = mordor
       val pool = new Pool(mordor, mordorHead, Map(sender -> funded()))
       val frame = SignedTransaction(signed(k, mordor.chainId.value, Seq(selfVerify(), call())))
-      TxAdmission.typeRejection(frame.tx, mordorHead) shouldBe Some(Rejection.TypeNotSupported(6, "ETC Fork 2"))
+      TxAdmission.typeRejection(frame.tx, mordorHead) shouldBe Some(Rejection.TypeNotSupported(6, "Stinger"))
       pool.fromPeer(SignedTransactionWithSender(frame, sender))
       eventually(pool.rejected.get("TypeNotSupported") shouldBe Some(1L))
       pool.pooled shouldBe empty

@@ -41,8 +41,8 @@ object Fixtures:
     chainId = ChainId(0x3d)
   )
 
-  /** ETC Fork 1 (B-760) on Spiral: TLOAD/TSTORE, MCOPY, CLZ, BASEFEE, EIP-6780, BLS12-381, P256VERIFY, the MODEXP bound
-    * and repricing, and EIP-7702's delegation rules. The retired Olympia bundle's opcode table and precompile set, with
-    * EIP-7702 and without EIP-7623 / EIP-7825 (ETC Fork 2's, which are not EVM rules).
+  /** Wasp (B-760) on Spiral: TLOAD/TSTORE, MCOPY, CLZ, BASEFEE, EIP-6780, BLS12-381, P256VERIFY, the MODEXP bound and
+    * repricing, and EIP-7702's delegation rules. The retired Olympia bundle's opcode table and precompile set, with
+    * EIP-7702 and without EIP-7623 / EIP-7825 (Stinger's, which are not EVM rules).
     */
-  lazy val etcFork1Config: EvmConfig = EvmConfig.Fork1Overlay(EvmConfig.SpiralConfigBuilder(blockchainConfig))
+  lazy val waspConfig: EvmConfig = EvmConfig.WaspOverlay(EvmConfig.SpiralConfigBuilder(blockchainConfig))

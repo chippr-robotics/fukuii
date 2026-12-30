@@ -12,8 +12,8 @@
  etc              |   Stratum  4 sessions . pool 1.2 GH/s . 48 shares/min . stale 1.0% . found 21,884,090 3m 0s ago                                             
  PoW . id 61      |---------------------------------------------------------------------------------------------------------------------------------------------
  main network     | Forks (block)                                                                                                                               
-                  |   Atlantis + - Agharta + - Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> ETC Fork 1 not scheduled                   
- [1] Overview     |   block 21,884,102 . Spiral since 19,250,000 . ETC Fork 1 not scheduled on this network                                                     
+                  |   DiffBomb-Removal + - Atlantis + - Agharta + - Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> Wasp not scheduled    
+ [1] Overview     |   block 21,884,102 . Spiral since 19,250,000 . Wasp not scheduled on this network                                                           
  [2] Chain        |---------------------------------------------------------------------------------------------------------------------------------------------
  [3] Peers        | Peers (top 8 of 41 by score)                                                                                                                
  [4] Mempool      |   id          dir  client                best        score  trend  age                                                                      

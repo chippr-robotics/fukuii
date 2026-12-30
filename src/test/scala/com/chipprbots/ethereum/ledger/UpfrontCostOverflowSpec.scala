@@ -68,7 +68,7 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
         chainId = ChainId(63),
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
+          wasp = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(

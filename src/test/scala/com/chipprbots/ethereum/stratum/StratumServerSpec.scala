@@ -195,6 +195,25 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     work(low.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(4000000000L).min(network)))
   }
 
+  // B-1149 (forge F3)
+  it should "give no work once its jobs are withdrawn, and push the next one" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Stale))
+    val first = job(login)
+    val watcher = c.loginWith(first)
+    c.next()
+    watcher ! JobManager.Withdrawn
+    val submitted = s"""["0x${"00" * 8}","${hex(first.sealHash)}","0x${"00" * 32}"]"""
+    // the miner has the job still, and is told that a share for it is stale
+    c.send(s"""{"id":3,"jsonrpc":"2.0","method":"eth_submitWork","params":$submitted}""")
+    c.next() \ "error" \ "code" shouldBe JInt(21)
+    c.send("""{"id":4,"jsonrpc":"2.0","method":"eth_getWork","params":[]}""")
+    c.next() \ "error" \ "message" shouldBe JString("Work not ready")
+    c.send("""{"id":5,"jsonrpc":"2.0","method":"eth_submitHashrate","params":["0x10","0x01"]}""")
+    c.next() \ "result" shouldBe org.json4s.JBool(true)
+    watcher ! JobManager.JobIssued(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+  }
+
   it should "answer true when no job comes within the login wait, and push the job when it comes" taggedAs UnitTest in {
     val c = new Connection()
     c.send(s"""{"id":7,"method":"eth_submitLogin","params":["$loginHex"]}""")

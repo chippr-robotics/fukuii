@@ -117,7 +117,8 @@ read 0. They are listed so operators don't mistake a permanent 0 for a healthy s
 | `app_snapsync_healing_requests_total` | counter | Reserved — healing request counter; no emitter wired (always 0). | SNAP Sync: State Healing (Healing Request Rate) |
 | `app_snapsync_healing_requests_failed_total` | counter | Reserved — failed healing requests; no emitter wired (always 0). | SNAP Sync: Request Health, State Healing |
 | `app_snapsync_healing_timer` | timer | Reserved — healing batch latency; no emitter wired (always 0). | SNAP Sync: Request Health (Request Latency) |
-| `app_snapsync_validation_missing_nodes_gauge` | gauge | Reserved — missing nodes found by state validation; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
+| `app_snapsync_validation_missing_nodes_gauge` | gauge | Reserved — missing nodes found by state validation; no emitter wired (always 0). | — |
+| `app_db_state_handoff_held_excluded_consecutive` | gauge | Hand-offs from SNAP to block import held back in a row because the sync left accounts out. 0 after a hand-off; from 3 on the node logs each at ERROR (`[HANDOFF]`). Alert on `>= 3`. | SNAP Sync: Request Health (Data Integrity) |
 
 > ### Reading the healing walk
 >
@@ -190,7 +191,7 @@ raise `block-cache-size` cautiously.
 | `app_snapsync_requests_retries_total` | counter | Reserved — SNAP request retries; no emitter wired (always 0). | SNAP Sync: Request Health |
 | `app_snapsync_proofs_invalid_total` | counter | Reserved — responses failing Merkle-proof verification; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
 | `app_snapsync_responses_malformed_total` | counter | Reserved — undecodable SNAP responses; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
-| `app_snapsync_validation_failures_total` | counter | Reserved — state-validation failures; no emitter wired (always 0). | SNAP Sync: Request Health; Node Health: Errors |
+| `app_snapsync_validation_failures_total` | counter | Reserved — state-validation failures; no emitter wired (always 0). | — |
 | `app_snapsync_errors_total` | counter | Reserved — general SNAP sync errors; no emitter wired (always 0). | SNAP Sync: Request Health; Node Health: Errors |
 
 ## Network (`app_network_*`)
@@ -202,6 +203,18 @@ raise `block-cache-size` cautiously.
 | `app_network_peers_pending_gauge` | gauge | Connections in progress (not yet handshaked), from the peer manager's periodic stats. | Node Health: Peers |
 | `app_network_tried_peers_gauge` | gauge | Distinct discovered nodes this process has attempted to connect to. | — |
 | `app_network_discovery_foundPeers_gauge` | gauge | Nodes currently known to discovery (DHT + DNS). | Node Health: Peers |
+| `app_network_discovery_bootnodes` | gauge | Bootstrap and known nodes that discovery enrols with (label `protocol`, as on every row below). | — |
+| `app_network_discovery_bootnodes_answered` | gauge | Those of them that answered. 0 a minute after the start means that discovery has nobody to ask. | — |
+| `app_network_discovery_nodes` | gauge | Nodes with a valid record. | — |
+| `app_network_discovery_nodes_live` | gauge | Those of them that answered recently. | — |
+| `app_network_discovery_nodes_eth` | gauge | Those of them whose record names a compatible chain. | — |
+| `app_network_discovery_nodes_discovery_only` | gauge | Those of them without a TCP port: used for lookups, never dialled. | — |
+| `app_network_discovery_lookups_total` | counter | Lookups finished. | — |
+| `app_network_discovery_found_total` | counter | Nodes that lookups turned up and that answered; a node can count again in a later lookup. | — |
+| `app_network_discovery_rejected_total` | counter | Node records not used, or not in full, by `reason`: `no-tcp` (kept for lookups only), `no-eth`, `fork-id`, `signature`, `address`, `limit` (too many nodes from one network). | — |
+| `app_network_discovery_challenges_sent_total` | counter | discv5 challenges sent, repeats included. | — |
+| `app_network_discovery_handshakes_finished_total` | counter | discv5 handshakes that ended in a session. | — |
+| `app_network_discovery_dropped_total` | counter | discv5 packets dropped, by `reason`: over a limit (`challenge-limit`, `handshake-limit`, `request-limit`), `no-challenge`, `record`, `signature`, `undecryptable`, `unexpected-challenge`, `unexpected-answer`, `malformed`. | — |
 | `app_network_peers_blacklisted_gauge` | gauge | Current blacklist size (live entries in the blacklist cache). | Node Health: Peers; SNAP Sync: Peer Pool Health |
 | `app_network_peers_blacklisted_fastSyncGroup_counter_total` | counter | Blacklist events for bad chain-download responses (headers, bodies, receipts), from the SNAP chain downloader and the branch resolver. The name is left over from fast sync, which was removed. | — |
 | `app_network_peers_blacklisted_regularSyncGroup_counter_total` | counter | Blacklist events attributed to regular-sync reasons. | Node Health: Errors |
@@ -261,7 +274,7 @@ defined in code but only appear on `/metrics` after their emitting subsystem fir
 
 | Family | Emitting subsystem | Examples | Surfaced in |
 |--------|--------------------|----------|-------------|
-| `app_regularsync_*` | Regular (full) sync block import | `block_current_number_gauge`, `block_bestKnown_number_gauge`, `blocks_imported_total`, `reorg_total`, `reorg_last_depth_gauge`, `blocks_propagation_timer{blocktype=}` | Node Health: Current Block, Blocks Behind, Block height, Import rate |
+| `app_regularsync_*` | Regular (full) sync block import | `block_current_number_gauge`, `block_bestKnown_number_gauge`, `blocks_imported_total`, `reorg_total`, `reorg_last_depth_gauge`, `blocks_propagation_timer{blocktype=}`; while a proof-of-work branch of more than 512 blocks is followed: `deepbranch_headers_gauge`, `deepbranch_bytes_gauge`, `deepbranch_blocks_missing_gauge`, `deepbranch_fetches_total{ended=}` (`Picked`, `OverTheCap`, `Stalled`, `Dropped`), `deepbranch_headerfetches_total{ended=}` (`Enough`, `NoMore`, `AtTheMost`, `OffTrack`, `TooSlow`, `Failed`, `NotTheBranch`, `Invalid`, `NotJudgedAgain`, `NotChecked`), and `deepbranch_undecided_total`, to alert on: a branch goes on past what this node weighs, and nothing was decided | Node Health: Current Block, Blocks Behind, Block height, Import rate |
 | `app_sync_block_*` | Per-imported-block stats | `number`, `gasUsed`/`gasLimit`, `transactions`, `uncles`, `difficulty`, `timeBetweenParent_seconds` | Node Health: Block time, Transactions/Gas per block |
 | `app_chain_mess_*` | ECBP-1100 (MESS) reorg arbitration | `rejected_total`, `accepted_total`, `gravity_gauge` | — |
 | `app_mining_*` | Internal Ethash miner | `minedblocks_evaluation_timer` | — |

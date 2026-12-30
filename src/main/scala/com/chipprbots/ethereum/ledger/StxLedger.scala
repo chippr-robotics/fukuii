@@ -108,6 +108,33 @@ class StxLedger(
         )
       result
 
+  /** Re-executes a transaction that a stored block carries as block import executed it, on every fork of both chain
+    * families, where [[replayTransaction]] does so from Amsterdam only: the authorization list, the refund of unused
+    * gas, the fee to the coinbase, the calldata floor and the deletions are all done. So the world it hands on is the
+    * one the block's next transaction ran on, and its gas and error are the receipt's (B-1279).
+    *
+    * @param world
+    *   the state just before it: [[advanceWorldToTx]] to index 0, then this for each earlier transaction
+    * @throws InvalidFrameTransaction
+    *   where a frame transaction is invalid here, which no imported block's is
+    */
+  def replayAsImported(
+      stx: SignedTransactionWithSender,
+      blockHeader: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      tracer: Option[ExecutionTracer]
+  ): TxResult =
+    val sender = stx.senderAddress
+    // as BlockPreparator.executeTransactions: the sender exists, but a frame transaction is handed the world as it is
+    val start = stx.tx.tx match
+      case _: FrameTransaction => world
+      case _ =>
+        world.saveAccount(
+          sender,
+          world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+        )
+    blockPreparator.executeTransaction(stx.tx, sender, blockHeader, start, tracer = tracer)
+
   /** Like `simulateTransaction` but threads an optional EVM tracer into the run. Used by `debug_traceTransaction` /
     * `debug_traceCall` to capture per-opcode structLog entries. The sim still honors world / blockHeader so the trace
     * reflects post-block state (historical replay requires archive mode).
@@ -240,7 +267,7 @@ class StxLedger(
     if !blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp) then
       val world0 = InMemoryWorldStateProxy(
         evmCodeStorage = evmCodeStorage,
-        mptStorage = blockchainReader.scratchStateAt(parentHeader),
+        mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
         // BLOCKHASH walks the block's own ancestry, as block import does (BlockExecution.buildInitialWorld), not the
         // canonical index, which names another chain above the fork point of a traced side-chain block.
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
@@ -628,9 +655,8 @@ class StxLedger(
           else Right(())
     yield ()
 
-  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague or ETC Fork 2, EIP-7976 at
-    * Amsterdam), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList
-    * reports.
+  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague or Stinger, EIP-7976 at Amsterdam),
+    * else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList reports.
     */
   def callFloorGas(stx: SignedTransactionWithSender, blockHeader: BlockHeader): Option[BigInt] =
     intrinsicAndFloor(stx, blockHeader)._2

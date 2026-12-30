@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
@@ -524,6 +525,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Add
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
   }
 
@@ -555,6 +560,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Mul
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
   }
 
@@ -582,7 +591,43 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
       val result = vm.run(context)
 
       result.returnData shouldEqual ByteString(Hex.decode(expectedResult))
+      // the same on the JVM code, whichever backend the node runs on
+      PrecompiledContracts.Bn128Pairing
+        .execJvm(ByteString(Hex.decode(input)))
+        .getOrElse(ByteString.empty) shouldEqual ByteString(Hex.decode(expectedResult))
     }
+  }
+
+  // EIP-1108 comes with Phoenix: block 999,983 on Mordor
+  test("BN128_gas_on_either_side_of_Phoenix", UnitTest, VMTest) {
+    val mordor = BlockchainConfig.fromRawConfig(
+      com.typesafe.config.ConfigFactory.load().getConfig("fukuii.blockchains.mordor")
+    )
+    val (g, minusG) =
+      (f"${1}%064x${2}%064x", f"${1}%064x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd45")
+    val q =
+      "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c21800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed" +
+        "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa"
+    for
+      (block, costs) <- Seq(999_982 -> Seq(500, 40_000, 260_000), 999_983 -> Seq(150, 6_000, 113_000))
+      ((address, input), cost) <- Seq(
+        PrecompiledContracts.Bn128AddAddr -> (g + g),
+        PrecompiledContracts.Bn128MulAddr -> (g + f"${7}%064x"),
+        PrecompiledContracts.Bn128PairingAddr -> (g + q + minusG + q)
+      ).zip(costs)
+    do
+      def run(gas: Int) = vm.run(
+        buildContext(address, ByteString(Hex.decode(input)), gas, block)
+          .copy(evmConfig = EvmConfig.forBlock(BigInt(block), mordor))
+      )
+      withClue(s"$address at block $block: ") {
+        val exact = run(cost)
+        (exact.error, exact.gasRemaining) shouldBe ((None, BigInt(0)))
+        exact.returnData should not be empty
+        run(cost + 3).gasRemaining shouldBe BigInt(3)
+        val short = run(cost - 1)
+        (short.error, short.gasRemaining, short.returnData) shouldBe ((Some(OutOfGas), BigInt(0), ByteString.empty))
+      }
   }
 
   // EIP-197: a G2 point that is on the twist curve but outside the order-r subgroup is invalid input, so the
@@ -604,6 +649,10 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
     val ok = vm.run(buildContext(PrecompiledContracts.Bn128PairingAddr, ByteString(Hex.decode(generatorPair))))
     ok.error shouldBe None
     ok.returnData shouldEqual PrecompiledContracts.Bn128Pairing.positiveResult
+
+    PrecompiledContracts.Bn128Pairing.execJvm(ByteString(Hex.decode(pair * 2))) shouldBe None
+    PrecompiledContracts.Bn128Pairing.execJvm(ByteString(Hex.decode(generatorPair))) shouldBe
+      Some(PrecompiledContracts.Bn128Pairing.positiveResult)
   }
 
   test("BLAKE2bCompress") {

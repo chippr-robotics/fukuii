@@ -24,7 +24,7 @@ access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 | Platåberget | 7091047534 | 2026-08-20 07:50:24 | `1787212224` | 1536 | `conf/base/chains/plataberget-chain.conf` |
 | Sepolia | 11155111 | **2026-10-06 13:53:36** | `1791294816` | 353024 | `conf/base/chains/sepolia-chain.conf` |
 | Hoodi | 560048 | **2026-12-15 19:12:24** | `1797361944` | 143616 | `conf/base/chains/hoodi-chain.conf` |
-| Mainnet | 1 | not scheduled | — | — | `conf/base/chains/eth-chain.conf` (deliberately unset) |
+| Mainnet | 1 | **2027-01-26 14:40:23** | `1800974423` | 505600 | `conf/base/chains/eth-chain.conf` (from 1.0.0) |
 
 Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com/eth-clients/sepolia)
 `metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 353024`); go-ethereum
@@ -33,6 +33,10 @@ Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com
 Hoodi (B-691, checked 2026-12-03): [eth-clients/hoodi](https://github.com/eth-clients/hoodi) `metadata/genesis.json`
 (`amsterdamTime`, 2026-11-28), go-ethereum v1.17.11 `params/chainspecs/hoodi.json` and Besu 26.11.3 `hoodi.json`; Gloas
 epoch 143616 = beacon genesis 1742213400 + 143616 × 384 s.
+Mainnet (B-1089, checked 2026-12-22): [eth-clients/mainnet](https://github.com/eth-clients/mainnet)
+`metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 505600`), consensus-specs
+`configs/mainnet.yaml`, Besu 26.12.1 and Erigon main; Gloas epoch 505600 = beacon genesis 1606824023 + 505600 × 384 s.
+go-ethereum master does not carry the mainnet timestamp yet.
 
 No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
 14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this; Hoodi's upstream `blobSchedule` has no
@@ -41,7 +45,7 @@ No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fract
 ### Fork identifiers (EIP-2124 / EIP-6122)
 
 A node that disagrees on these is refused at the `Status` handshake, so they are pinned in tests
-(`ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
+(`ForkIdEthMainnetSpec`, `ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
 
 | Network | Head | Fork hash | Next | Ground truth |
 |---|---|---|---|---|
@@ -49,6 +53,8 @@ A node that disagrees on these is refused at the `Status` handshake, so they are
 | Sepolia | Amsterdam onward | `0x6c1d9423` | `0` | go-ethereum `core/forkid/forkid_test.go` |
 | Hoodi | BPO2 … Amsterdam − 1 | `0x23aa1351` | `1797361944` | go-ethereum v1.17.11 `core/forkid/forkid_test.go` |
 | Hoodi | Amsterdam onward | `0x3ae0b2e6` | `0` | go-ethereum v1.17.11 `core/forkid/forkid_test.go`, CRC32 recomputed |
+| Mainnet | BPO2 … Amsterdam − 1 | `0x07c9462e` | `1800974423` | Erigon main `p2p/forkid/forkid_test.go`; hash also in go-ethereum's |
+| Mainnet | Amsterdam onward | `0xb58019c7` | `0` | Erigon main `p2p/forkid/forkid_test.go`, CRC32 recomputed |
 | Platåberget | genesis … Amsterdam − 1 | `0x94ebe4ed` | `1787212224` | CRC32(genesis hash), computed independently |
 | Platåberget | Amsterdam onward | `0x05842a50` | `0` | live `eth_config` → `current.forkId` |
 
@@ -109,7 +115,7 @@ From [execution-apis `src/engine/amsterdam.md`](https://github.com/ethereum/exec
 | Method / structure | Change | fukuii |
 |---|---|---|
 | `ExecutionPayloadV4` | `ExecutionPayloadV3` + `blockAccessList` (RLP, EIP-7928) + `slotNumber` (EIP-7843) | Implemented: the header commits to `keccak256` of the list's bytes as sent; block execution rebuilds the list and checks it against that hash |
-| `PayloadAttributesV4` | `PayloadAttributesV3` + `slotNumber` + `targetGasLimit` | Implemented: `slotNumber` required, `targetGasLimit` optional (as in go-ethereum); both are in the payload ID, and the builder steers the gas limit toward `targetGasLimit` |
+| `PayloadAttributesV4` | `PayloadAttributesV3` + `slotNumber` + `targetGasLimit` | Implemented: `slotNumber` required; `targetGasLimit` not yet required (go-ethereum's `verifyAttributesV4` requires it; here that waits for B-1213); both are in the payload ID, and the builder steers the gas limit toward `targetGasLimit` |
 | `engine_newPayloadV5` | Takes `ExecutionPayloadV4`; missing `blockAccessList` → `-32602`; undecodable BAL → `INVALID` | Implemented. The access list is decoded strictly and bound to the header through the block hash, and block execution validates it ([#1426](https://github.com/chippr-robotics/fukuii/issues/1426)) |
 | `engine_getPayloadV6` | Returns `ExecutionPayloadV4` | Implemented: serves the Amsterdam payloads fukuii builds, block access list included (see below) |
 | `engine_forkchoiceUpdatedV4` | Takes `PayloadAttributesV4` and `custodyColumns` | Implemented. `custodyColumns` must be 16-byte DATA or null (else `-32602`) and is otherwise ignored: fukuii does not sample blobs |
@@ -128,7 +134,8 @@ the execution and state dimensions. The gas limit moves at go-ethereum's `CalcGa
 toward `targetGasLimit` when the attributes carry one, and otherwise toward the node's gas ceiling,
 `mining.gas-limit-target` (default 60,000,000); every engine payload does this, on every fork, as go-ethereum's
 builder does. Transactions are packed by EIP-8037's per-dimension capacity rule: one that would overflow either dimension is left out. Attributes without `slotNumber`
-at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied.
+at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied;
+`-38005` (attributes for another fork) follows the same order.
 
 Conformance, from execution-specs `tests@v21.0.0`, run by the CI job `EEST Amsterdam`:
 
@@ -230,11 +237,10 @@ exercising the Amsterdam implementation **before Sepolia activates on 2026-10-06
 4. **Check the handshake.** Peers should accept the fork id `0x05842a50` (and `0x94ebe4ed` before Amsterdam);
    anything else means the fork schedule or genesis is wrong.
 
-**SNAP or regular sync.** The `plataberget` chain entry declares `sync.do-snap-sync = false`, which the node takes
-when its profile sets none (spec 024 DC-5): a fresh node imports
-the chain from genesis over devp2p, toward the head the CL designates with `forkchoiceUpdated`. Set
-`fukuii.sync.do-snap-sync = true` in the profile to SNAP-sync to the head instead (Platåberget uses `storage-scheme = "path"`, which the
-config already sets). A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
+**SNAP or regular sync.** From 1.0.0 the `plataberget` chain entry declares `sync.do-snap-sync = true`, which the node
+takes when its profile sets none (spec 024 DC-5): a fresh node SNAP-syncs to the head the CL designates with
+`forkchoiceUpdated`. Set `fukuii.sync.do-snap-sync = false` in the profile to import the chain from genesis over devp2p
+instead. A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
 [0.9.0 release notes](https://github.com/chippr-robotics/fukuii/blob/main/docs/releases/0.9.0.md#known-issues)
 for the known limits.
 
@@ -254,3 +260,6 @@ usual bottleneck.
 Every Sepolia node must run it before 2026-10-06 13:53:36 UTC. A fukuii Sepolia node running a build without
 Amsterdam support stops following the chain at the first Amsterdam block: it cannot validate that block, and its
 fork id no longer matches its peers'.
+
+An Ethereum mainnet node needs **1.0.0 or later** before 2027-01-26 14:40:23 UTC: every release up to and including
+0.16.0 has the Amsterdam rules but no mainnet activation time, so it stops following mainnet at the fork.

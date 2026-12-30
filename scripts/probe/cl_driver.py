@@ -101,6 +101,8 @@ class Driver:
         }
         if self.fork is not None and self.fork.slot_number:
             attrs["slotNumber"] = quantity(int(parent.get("slotNumber", "0x0"), 16) + 1)
+            # PayloadAttributesV4 has both fields; go-ethereum answers -38003 without the target (here: B-1213)
+            attrs["targetGasLimit"] = parent["gasLimit"]
         return attrs
 
     def step(self) -> str:

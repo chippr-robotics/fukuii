@@ -106,6 +106,7 @@ class FrameTxFillSimulateSpec extends AnyFlatSpec with Matchers with EitherValue
   private class Node(config: BlockchainConfig = bogota, time: Long = 500, gasCap: BigInt = 50_000_000)
       extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
+    override protected def everyStateReadable: Boolean = true
 
     lazy val ledger = new StxLedger(
       blockchainReader,
@@ -466,7 +467,7 @@ class FrameTxFillSimulateSpec extends AnyFlatSpec with Matchers with EitherValue
   it should "refuse type 0x06 before Bogotá and on ETC" taggedAs (UnitTest, RPCTest) in {
     val frames = request(Seq(proofFrame, selfVerify))
     new Node(amsterdamConfig).fill(frames).left.value.message should include("Bogota")
-    new Node(bogota.copy(networkType = NetworkType.ETC)).fill(frames).left.value.message should include("ETC Fork 2")
+    new Node(bogota.copy(networkType = NetworkType.ETC)).fill(frames).left.value.message should include("Stinger")
   }
 
   it should "answer PR-907's unsigned transaction and nothing else" taggedAs (UnitTest, RPCTest) in {

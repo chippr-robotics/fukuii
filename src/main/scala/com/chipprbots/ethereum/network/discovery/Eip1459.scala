@@ -223,7 +223,8 @@ object Eip1459:
   * still an authenticated tree. go-ethereum ships its keys the same way, in code (`params/bootnodes.go:72`,
   * `dnsPrefix`, used by `KnownDNSNetwork`), not in a config file.
   *
-  * Checked against the live trees on 2026-11-08: every root below verifies under the key beside it.
+  * Checked against the live trees on 2026-11-08: every root below verifies under the key beside it, except mainnet's,
+  * added later (B-1100) from go-ethereum and Besu and not yet checked live.
   */
 object DnsTrustAnchors:
   import Eip1459.DnsTree
@@ -235,7 +236,8 @@ object DnsTrustAnchors:
 
   /** The Ethereum Foundation's key: go-ethereum `params/bootnodes.go:72`, used there for `all.sepolia.ethdisco.net`
     * (line 89). `KnownDNSNetwork` (`params/bootnodes.go:108-115`) uses this one key for every EF tree, so it also signs
-    * `all.hoodi.ethdisco.net`: checked against the live Hoodi root on 2026-11-12 (`Eip1459Spec`, recorded vector).
+    * `all.hoodi.ethdisco.net`: checked against the live Hoodi root on 2026-11-12 (`Eip1459Spec`, recorded vector), and
+    * `all.mainnet.ethdisco.net`, which Besu's `mainnet.json` publishes with this key too.
     */
   val EthKey = "AKA3AM6LPBYEUDMVNU3BSVQJ5AD45Y7YPOHJLEF6W26QOE4VTUDPE"
 
@@ -244,6 +246,7 @@ object DnsTrustAnchors:
     "all.classic.blockd.info" -> EtcKey,
     "all.mordor.etcdisco.net" -> EtcKey,
     "all.mordor.blockd.info" -> EtcKey,
+    "all.mainnet.ethdisco.net" -> EthKey,
     "all.sepolia.ethdisco.net" -> EthKey,
     "all.hoodi.ethdisco.net" -> EthKey
   )

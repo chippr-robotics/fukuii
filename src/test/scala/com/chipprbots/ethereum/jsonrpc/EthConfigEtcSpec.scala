@@ -33,8 +33,8 @@ import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 
-/** EIP-7910 `eth_config` on ETC (spec 032 T060): the block ladder to Spiral, then a row for ETC Fork 1 and one for ETC
-  * Fork 2 where the chain schedules them, each keyed on its own activation (`activationBlock` or `activationTime`),
+/** EIP-7910 `eth_config` on ETC (spec 032 T060): the block ladder to Spiral, then a row for Wasp and one for ETC
+  * Stinger where the chain schedules them, each keyed on its own activation (`activationBlock` or `activationTime`),
   * with the precompiles the EVM runs there under their EIP-7910 names and no system contract.
   *
   * Before slice 6 every shipped ETC chain answered the retired Olympia bundle as `next` and `last`, at its 10^18
@@ -54,9 +54,9 @@ class EthConfigEtcSpec
   private val SpiralNames: Set[String] =
     Set("ECREC", "SHA256", "RIPEMD160", "ID", "MODEXP", "BN254_ADD", "BN254_MUL", "BN254_PAIRING", "BLAKE2F")
 
-  /** ETC Fork 1's: Spiral's. The Fork 1 Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7951 (B-924). No KZG on ETC.
+  /** Wasp's: Spiral's. The Wasp Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7951 (B-924). No KZG on ETC.
     */
-  private val Fork1Names: Set[String] = SpiralNames
+  private val WaspNames: Set[String] = SpiralNames
 
   private val Etc: BlockchainConfig = Config.blockchains.blockchains("etc")
   private val Mordor: BlockchainConfig = Config.blockchains.blockchains("mordor")
@@ -104,7 +104,7 @@ class EthConfigEtcSpec
     response.last shouldBe None
   )
 
-  "eth_config on ETC with ETC Fork 1 by block" should "list one row at its block, Fork 1's set" taggedAs (
+  "eth_config on ETC with Wasp by block" should "list one row at its block, Wasp's set" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000)))):
@@ -113,7 +113,7 @@ class EthConfigEtcSpec
     val next = response.next.value
     next.activationBlock shouldBe Some(BigInt(25_000_000))
     next.activationTime shouldBe None
-    next.precompiles.keySet shouldBe Fork1Names
+    next.precompiles.keySet shouldBe WaspNames
     next.systemContracts shouldBe empty
     response.last.value shouldBe next
   )
@@ -128,20 +128,20 @@ class EthConfigEtcSpec
     response.last shouldBe None
   )
 
-  it should "list a row each for Fork 1 and Fork 2 at distinct blocks: Fork 2 keeps Fork 1's set" taggedAs (
+  it should "list a row each for Wasp and Stinger at distinct blocks: Stinger keeps Wasp's set" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(26_000_000)))):
     val response: ConfigResponse = config()
-    val fork1 = response.next.value
-    val fork2 = response.last.value
-    fork1.activationBlock shouldBe Some(BigInt(25_000_000))
-    fork2.activationBlock shouldBe Some(BigInt(26_000_000))
-    fork1.precompiles.keySet shouldBe Fork1Names
-    fork2.precompiles.keySet shouldBe Fork1Names
+    val wasp = response.next.value
+    val stinger = response.last.value
+    wasp.activationBlock shouldBe Some(BigInt(25_000_000))
+    stinger.activationBlock shouldBe Some(BigInt(26_000_000))
+    wasp.precompiles.keySet shouldBe WaspNames
+    stinger.precompiles.keySet shouldBe WaspNames
   )
 
-  it should "list one row where Fork 1 and Fork 2 share a block" taggedAs (UnitTest, RPCTest) in (new TestSetup(
+  it should "list one row where Wasp and Stinger share a block" taggedAs (UnitTest, RPCTest) in (new TestSetup(
     Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(25_000_000)))
   ):
     val response: ConfigResponse = config()
@@ -149,7 +149,7 @@ class EthConfigEtcSpec
     response.last.value shouldBe response.next.value
   )
 
-  "eth_config on ETC with ETC Fork 1 by timestamp" should "key the row on activationTime" taggedAs (
+  "eth_config on ETC with Wasp by timestamp" should "key the row on activationTime" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(
@@ -161,7 +161,7 @@ class EthConfigEtcSpec
     val next = response.next.value
     next.activationBlock shouldBe None
     next.activationTime shouldBe Some(T)
-    next.precompiles.keySet shouldBe Fork1Names
+    next.precompiles.keySet shouldBe WaspNames
     response.last.value shouldBe next
   )
 
@@ -196,7 +196,7 @@ class EthConfigEtcSpec
       )
     )
 
-  "eth_config on a private ETC net with ETC Fork 1 at block 0" should "answer one genesis row with Fork 1's set, and null next and last" taggedAs (
+  "eth_config on a private ETC net with Wasp at block 0" should "answer one genesis row with Wasp's set, and null next and last" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(AllAtGenesis.copy(etcForkSchedule = EtcForkSchedule(atBlock(0))), head = 5):
@@ -204,13 +204,13 @@ class EthConfigEtcSpec
     val current = response.current.value
     current.activationBlock shouldBe Some(BigInt(0))
     current.activationTime shouldBe None
-    current.precompiles.keySet shouldBe Fork1Names
+    current.precompiles.keySet shouldBe WaspNames
     current.systemContracts shouldBe empty
     response.next shouldBe None
     response.last shouldBe None
   )
 
-  "eth_config on ETC with ETC Fork 1 by block and Fork 2 by timestamp" should "key each row on its own activation, Fork 2's with Fork 1's set" taggedAs (
+  "eth_config on ETC with Wasp by block and Stinger by timestamp" should "key each row on its own activation, Stinger's with Wasp's set" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(
@@ -219,15 +219,15 @@ class EthConfigEtcSpec
   ):
     val response: ConfigResponse = config()
     response.current.value.activationBlock shouldBe Some(BigInt(19_250_000))
-    val fork1 = response.next.value
-    fork1.activationBlock shouldBe Some(BigInt(25_000_000))
-    fork1.activationTime shouldBe None
-    fork1.precompiles.keySet shouldBe Fork1Names
-    val fork2 = response.last.value
-    fork2.activationBlock shouldBe None
-    fork2.activationTime shouldBe Some(T)
-    // Evaluated after every block fork, Fork 1's included (EIP-6122 folds block forks first).
-    fork2.precompiles.keySet shouldBe Fork1Names
+    val wasp = response.next.value
+    wasp.activationBlock shouldBe Some(BigInt(25_000_000))
+    wasp.activationTime shouldBe None
+    wasp.precompiles.keySet shouldBe WaspNames
+    val stinger = response.last.value
+    stinger.activationBlock shouldBe None
+    stinger.activationTime shouldBe Some(T)
+    // Evaluated after every block fork, Wasp's included (EIP-6122 folds block forks first).
+    stinger.precompiles.keySet shouldBe WaspNames
     val rendered: String = compact(render(EthJsonMethodsImplicits.eth_config.encodeJson(response)))
     rendered should include("\"activationBlock\":\"0x17d7840\"")
     rendered should include(s"\"activationTime\":$T")

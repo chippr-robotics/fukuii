@@ -78,7 +78,7 @@ class EthSimulateSystemContractsSpec extends AnyFlatSpec with Matchers with Amst
         HefPostAmsterdam(7, emptyRoot, 0, 0, zero32, zero32, BlockAccessList.EmptyHash, slotNumber = 29)
       else HefPostPrague(7, emptyRoot, 0, 0, zero32, zero32)
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -90,10 +90,7 @@ class EthSimulateSystemContractsSpec extends AnyFlatSpec with Matchers with Amst
           extraFields = baseExtraFields
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(

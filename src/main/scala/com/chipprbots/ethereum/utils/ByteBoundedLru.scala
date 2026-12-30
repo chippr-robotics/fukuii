@@ -34,6 +34,7 @@ final class ByteBoundedLru[K, V](val maxBytes: Long, weigh: V => Long, val stron
   private val queue = new ReferenceQueue[V]
   private val map = new java.util.LinkedHashMap[K, Entry](256, 0.75f, true)
   private var used = 0L
+  private var evicted = 0L
 
   /** Drops the entries the collector has cleared. Caller holds the lock. */
   private def reap(): Unit =
@@ -74,6 +75,7 @@ final class ByteBoundedLru[K, V](val maxBytes: Long, weigh: V => Long, val stron
           val eldest = it.next()
           used -= eldest.getValue.weight
           it.remove()
+          evicted += 1
       }
 
   def remove(key: K): Unit = synchronized {
@@ -85,6 +87,11 @@ final class ByteBoundedLru[K, V](val maxBytes: Long, weigh: V => Long, val stron
     map.clear()
     used = 0L
   }
+
+  /** Entries dropped to keep the total within the budget, since this cache was made: not removals, clears or values the
+    * collector reclaimed.
+    */
+  def evictions: Long = synchronized(evicted)
 
   def sizeBytes: Long = synchronized {
     reap()

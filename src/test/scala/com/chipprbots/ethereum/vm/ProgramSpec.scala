@@ -160,7 +160,7 @@ class ProgramSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyCheck
       EvmConfig.ConstantinopleOpCodes,
       EvmConfig.PhoenixOpCodes,
       EvmConfig.SpiralOpCodes,
-      EvmConfig.EtcFork1OpCodes,
+      EvmConfig.WaspOpCodes,
       EvmConfig.LondonOpCodes,
       EvmConfig.ShanghaiOpCodes,
       EvmConfig.CancunOpCodes,

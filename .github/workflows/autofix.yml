@@ -33,6 +33,8 @@ on:
       - develop
       - staging
       - '*-devnet-*'
+      # B-1055: long-lived performance integration branches (perf/regular-sync-cycle)
+      - 'perf/**'
     paths:
       - '**.scala'
       - '**.sbt'

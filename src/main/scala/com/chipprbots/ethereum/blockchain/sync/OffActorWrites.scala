@@ -7,19 +7,16 @@ import scala.concurrent.Promise
 /** The writes a sync's actors run off their own threads, counted so that the controller can wait for the last of them
   * (spec 023 S5b-1, B-827).
   *
-  * Stopping an actor does not stop a Future it started: the healed-node flush, the frontier walk, the account trie's
-  * finalisation, the storage slots' batches, the Path publish and the audit's repairs by position each keep writing
-  * after the actor that started them is gone. `SyncController.Pause` answers only once none of them runs, so that a
-  * fenced node's datadir is quiet. A write is counted from the moment it is started, on the starting actor's thread,
-  * before its Future is queued: one queued and not yet begun is counted too. Once every actor that can start one has
-  * terminated, [[drained]] is a correct wait for the rest, with no sleep.
+  * Stopping an actor does not stop a Future it started: the frontier walk, the account trie's finalisation, the storage
+  * slots' batches and the audit's repairs by position each keep writing after the actor that started them is gone.
+  * `SyncController.Pause` answers only once none of them runs, so that a fenced node's datadir is quiet. A write is
+  * counted from the moment it is started, on the starting actor's thread, before its Future is queued: one queued and
+  * not yet begun is counted too. Once every actor that can start one has terminated, [[drained]] is a correct wait for
+  * the rest, with no sleep.
   *
   * Counting changes nothing of what a write does or when it runs. Thread-safe.
   */
-final class OffActorWrites(
-    // B-860: the node's work a fence cannot pause, which [[runUnpausable]] marks
-    unpausable: com.chipprbots.ethereum.utils.UnpausableWork = new com.chipprbots.ethereum.utils.UnpausableWork
-):
+final class OffActorWrites:
   private var running: Int = 0
   private var waiters: List[Promise[Unit]] = Nil
 
@@ -40,15 +37,6 @@ final class OffActorWrites(
         end()
         result.failure(refused)
     result.future
-
-  /** As [[run]], and marked as `name` among the node's work a fence cannot pause (B-860), from now until the write has
-    * returned or thrown: a fence asked meanwhile is refused `busy` rather than wait for it at the pause.
-    */
-  def runUnpausable[A](name: String)(body: => A)(using ec: ExecutionContext): Future[A] =
-    unpausable.started(name)
-    val written = run(body)
-    written.onComplete(_ => unpausable.ended(name))(using ExecutionContext.parasitic)
-    written
 
   /** How many counted writes run now. */
   def inFlight: Int = synchronized(running)

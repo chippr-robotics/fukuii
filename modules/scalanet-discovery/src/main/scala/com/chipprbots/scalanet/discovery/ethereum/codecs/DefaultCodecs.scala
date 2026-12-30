@@ -55,7 +55,7 @@ object DefaultCodecs:
   given addressCodec: Codec[Node.Address] =
     (inetAddressCodec :: int32 :: int32).xmap(
       { case (ip, udpPort, tcpPort) => Node.Address(ip, udpPort, tcpPort) },
-      (addr: Node.Address) => (addr.ip, addr.udpPort, addr.tcpPort)
+      (addr: Node.Address) => (addr.ip, addr.udpPort, addr.wireTcpPort)
     )
 
   // Manual implementation for Node

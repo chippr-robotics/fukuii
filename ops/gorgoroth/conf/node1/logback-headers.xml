@@ -134,7 +134,6 @@
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5" level="INFO" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryService" level="INFO" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryNetwork" level="INFO" />
-    <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryRPC" level="INFO" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.Session" level="INFO" />
     
     <!-- =================================================================== -->
@@ -223,7 +222,6 @@
     <!-- Set to DEBUG for database operation troubleshooting -->
     <logger name="com.chipprbots.ethereum.db" level="INFO" />
     <logger name="com.chipprbots.ethereum.db.dataSource.RocksDbDataSource" level="INFO" />
-    <logger name="com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage" level="INFO" />
     
     <!-- =================================================================== -->
     <!-- MPT - Merkle Patricia Trie                                          -->

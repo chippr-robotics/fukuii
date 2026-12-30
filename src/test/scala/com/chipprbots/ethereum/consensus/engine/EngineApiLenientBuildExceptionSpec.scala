@@ -113,7 +113,17 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
     /** Proposer executions so far. */
     val executions = new java.util.concurrent.atomic.AtomicInteger(0)
     private val env = new Env
-    import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
+    import env.{
+      blockQueue,
+      blockchain,
+      blockchainReader,
+      blockchainWriter,
+      stateHeldAt,
+      mining,
+      scratchTheHeldState,
+      sealer
+    }
+    import env.storagesInstance
 
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, "PragueToOsakaAtTime15k", ChainId)
@@ -123,34 +133,33 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
     private def predeploy(code: ByteString) =
       GenesisAccount(None, UInt256.Zero, Some(code), Some(UInt256(1)), None)
 
-    new GenesisDataLoader(
-      blockchainReader,
-      blockchainWriter,
-      storagesInstance.storages.evmCodeStorage,
-      storagesInstance.storages.stateStorage
-    ).loadGenesisData(
-      GenesisData(
-        nonce = ByteString(new Array[Byte](8)),
-        mixHash = Some(zero32),
-        difficulty = "0x0",
-        extraData = ByteString.empty,
-        gasLimit = "0x5f5e100", // 100,000,000
-        coinbase = ByteString(new Array[Byte](20)),
-        timestamp = "0x0",
-        alloc = Map(
-          hex(sender) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None),
-          hex(other) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
-        ) ++ manyKeyPairs.map(key =>
-          hex(Address(key)) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
-        ) ++ Map(
-          hex(BlockExecution.WithdrawalQueueAddress) -> predeploy(QueuePredeploys.WithdrawalQueueCode),
-          hex(BlockExecution.ConsolidationQueueAddress) -> predeploy(QueuePredeploys.ConsolidationQueueCode)
-        ),
-        baseFeePerGas = Some("0x7"),
-        excessBlobGas = Some("0x0"),
-        blobGasUsed = Some("0x0")
+    GenesisDataLoader
+      .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+      .loadGenesisData(
+        GenesisData(
+          nonce = ByteString(new Array[Byte](8)),
+          mixHash = Some(zero32),
+          difficulty = "0x0",
+          extraData = ByteString.empty,
+          gasLimit = "0x5f5e100", // 100,000,000
+          coinbase = ByteString(new Array[Byte](20)),
+          timestamp = "0x0",
+          alloc = Map(
+            hex(sender) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None),
+            hex(other) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
+          ) ++ manyKeyPairs.map(key =>
+            hex(Address(key)) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
+          ) ++ Map(
+            hex(BlockExecution.WithdrawalQueueAddress) -> predeploy(QueuePredeploys.WithdrawalQueueCode),
+            hex(BlockExecution.ConsolidationQueueAddress) -> predeploy(QueuePredeploys.ConsolidationQueueCode)
+          ),
+          baseFeePerGas = Some("0x7"),
+          excessBlobGas = Some("0x0"),
+          blobGasUsed = Some("0x0")
+        )
       )
-    ).get
+      .get
+    scratchTheHeldState()
 
     val genesis: BlockHeader = blockchainReader.getBlockHeaderByNumber(0).get
 
@@ -174,7 +183,8 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using config, null)
 
     /** Block 1 at `timestamp` carrying `txs`, its execution-determined fields left as the parent's: for a block that
@@ -185,7 +195,7 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
 
     def isStored(block: Block): Boolean = blockchainReader.getBlockHeaderByHash(block.header.hash).isDefined
     def bestNumber: BigInt = blockchainReader.getBestBlockNumber
-    def invalidBlocks: Map[ByteString, ByteString] = service.invalidBlocksSnapshot
+    def invalidBlocks: Map[ByteString, Option[ByteString]] = service.invalidBlocksSnapshot
 
     private def template(timestamp: Long, txs: Seq[SignedTransaction]): BlockHeader =
       BlockHeader(
@@ -218,7 +228,7 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
     def block1(timestamp: Long, txs: Seq[SignedTransaction]): Block =
       val template = this.template(timestamp, txs)
       val body = BlockBody(txs, Nil, withdrawals = Some(Nil))
-      blockExecution.executeBlockNoValidationWithRequests(Block(template, body)) match
+      sealer.executeBlockNoValidationWithRequests(Block(template, body)) match
         case Right((receipts, gasUsed, stateRoot, requests, _)) =>
           requests shouldBe empty
           Block(

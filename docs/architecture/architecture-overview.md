@@ -29,7 +29,7 @@ Fukuii is a full EVM execution layer implementation that:
 - **Executes the EVM**: Runs the Ethereum Virtual Machine with support for the full current EIP set (base fee, blob transactions, withdrawals, beacon root, execution requests, transient storage) and the full ETC fork schedule
 - **Synchronizes with the network**: SNAP / fast / regular sync over devp2p for PoW chains; optimistic block import via Engine API `engine_newPayload` for PoS chains
 - **Supports pluggable consensus**: Ethash PoW for ETC mainnet and Mordor; Engine API-driven PoS for Ethereum mainnet and Sepolia; architected for future PoA, OP-style derivation, ZK verification, and checkpoint-based sidechains
-- **Provides JSON-RPC API**: Exposes standard Ethereum JSON-RPC (`eth_*`, `net_*`, `web3_*`, `debug_*`, `trace_*`, `admin_*`, `txpool_*`, `personal_*`; HTTP and WebSocket serve only `eth`, `net`, `web3` and `fukuii` until you opt in, IPC serves all of them) plus the Engine API (`engine_*` on JWT-authenticated authrpc, default port 8551) and MCP 2025-11-25 for agentic AI control
+- **Provides JSON-RPC API**: Exposes standard Ethereum JSON-RPC (`eth_*`, `net_*`, `web3_*`, `debug_*`, `trace_*`, `admin_*`, `txpool_*`, `personal_*`; HTTP and WebSocket serve only `eth`, `net`, `web3` and `fukuii` until you opt in, IPC serves all of them) plus the Engine API (`engine_*` on JWT-authenticated authrpc, default port 8551) and MCP 2026-07-28 for agentic AI control
 - **Manages peer connections**: Discovers, connects to, and communicates with other nodes via RLPx over devp2p, with current ETH wire protocol and SNAP capability support
 
 ### Supported Networks
@@ -468,7 +468,7 @@ graph TB
             TXPOOL[Txpool Service]
             ADMIN[Admin Service]
             ENGINESVC[Engine Service<br/>authrpc 8551 JWT]
-            MCP[MCP Service<br/>MCP 2025-11-25]
+            MCP[MCP Service<br/>MCP 2026-07-28]
             TEST[Test Service]
             FUKUII[Fukuii Service]
         end
@@ -516,7 +516,7 @@ graph TB
 - **Txpool Service**: `txpool_status`, `txpool_content`, `txpool_inspect` mempool views
 - **Admin Service**: Peer manipulation (`addPeer`, `removePeer`), datadir query, log-level control, chain import/export
 - **Engine Service**: post-Merge CL/EL interface (see "Engine API / Consensus Layer Integration" below)
-- **MCP Service**: Model Context Protocol 2025-11-25 — 15 tools, 9 resources, guided prompts for agentic AI clients
+- **MCP Service**: Model Context Protocol (2026-07-28 and earlier) at `/mcp` on the HTTP port and over IPC: read-only tools for the node and its chain, stratum tools on ETC, JSON resources and guided prompts ([MCP](../MCP.md))
 - **Personal Service**: Account management
 - **Test Service**: Testing utilities (test mode only)
 

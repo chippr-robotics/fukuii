@@ -3,7 +3,7 @@ package com.chipprbots.scalanet.discovery.ethereum.v4
 import cats.implicits.*
 import cats.effect.Ref
 import com.chipprbots.scalanet.discovery.crypto.{PublicKey, Signature}
-import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node}
+import com.chipprbots.scalanet.discovery.ethereum.{DiscoveryStats, EthereumNodeRecord, Node, RejectReason}
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag, KeyValueTag.NetworkId
 import com.chipprbots.scalanet.discovery.ethereum.codecs.DefaultCodecs
 import com.chipprbots.scalanet.discovery.ethereum.v4.mocks.{AwaitCondition, MockSigAlg}
@@ -23,6 +23,7 @@ import org.scalatest.prop.TableDrivenPropertyChecks
 import scala.concurrent.duration.*
 import scala.util.Random
 import java.net.InetAddress
+import scodec.bits.ByteVector
 
 class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenPropertyChecks:
   import DiscoveryService.{State, BondingResults}
@@ -791,6 +792,70 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         (state.lastPongTimestampMap should contain).key(remotePeer)
   }
 
+  it should "enrol with a bootstrap node without a TCP port, ask it for nodes, and never offer it" in test {
+    new LookupFixture:
+      override val expectedTarget = None
+
+      override lazy val remoteNode =
+        Node(remotePublicKey, Node.Address(remoteAddress.getAddress, remoteAddress.getPort, tcpPort = None))
+
+      override lazy val config = defaultConfig.copy(knownPeers = Set(remoteNode))
+
+      override val test = for
+        enrolled <- service.enroll
+        state <- stateRef.get
+        nodes <- service.getNodes
+        random <- service.getRandomNodes
+        closest <- service.getClosestNodes(remotePublicKey)
+      yield
+        enrolled shouldBe true
+        state.kBuckets.contains(remotePeer) shouldBe true
+        // Only the bootstrap node could have named these.
+        state.lastPongTimestampMap.size should be > 1
+
+        nodes.map(_.id) should not contain remotePublicKey
+        random.map(_.id) should not contain remotePublicKey
+        closest.map(_.id) should not contain remotePublicKey
+        random should not be empty
+
+        stats.rejected(RejectReason.NoTcp) shouldBe 1
+        stats.table.bootnodes shouldBe 1
+        stats.table.bootnodesAnswered shouldBe 1
+        stats.table.withoutTcp shouldBe 1
+        stats.table.live should be > 0
+        stats.lookups shouldBe 3
+        stats.nodesFound should be > 0L
+  }
+
+  it should "count why records are rejected" in test {
+    new Fixture:
+      override lazy val tags = List(new KeyValueTag.StringEquals("eth", "ours"))
+
+      val eth = EthereumNodeRecord.Keys.key("eth")
+      def record(attrs: (ByteVector, ByteVector)*) =
+        EthereumNodeRecord.fromNode(remoteNode, remotePrivateKey, seq = 1, attrs*).require
+      val ours = eth -> ByteVector("ours".getBytes)
+      val accepted = record(ours)
+      val records = List(
+        RejectReason.NoEth -> record(),
+        RejectReason.ForkId -> record(eth -> ByteVector("other".getBytes)),
+        RejectReason.Signature -> accepted.copy(signature = Signature(accepted.signature.value.reverse)),
+        RejectReason.Address -> EthereumNodeRecord(remotePrivateKey, 1L, ours).require
+      )
+      val answers = Ref.unsafe[IO, List[EthereumNodeRecord]](records.map(_._2))
+
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => answers.modify(rest => rest.tail -> rest.headOption)
+      )
+
+      override val test =
+        for results <- records.traverse(_ => service.fetchEnr(remotePeer))
+        yield
+          results.flatten shouldBe empty
+          Inspectors.forAll(records) { case (reason, _) => stats.rejected(reason) shouldBe 1 }
+  }
+
   behavior of "getNode"
 
   it should "return the local node" in test {
@@ -1191,6 +1256,8 @@ object DiscoveryServiceSpec:
 
     lazy val tags: List[KeyValueTag] = Nil
 
+    lazy val stats = new DiscoveryStats
+
     // Only using `new` for testing, normally we'd use it as a Resource with `apply`.
     lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
       localPrivateKey,
@@ -1198,7 +1265,8 @@ object DiscoveryServiceSpec:
       rpc,
       stateRef,
       toAddress = nodeAddressToInetSocketAddress,
-      enrFilter = KeyValueTag.toFilter(tags)
+      enrFilter = KeyValueTag.toFilter(tags),
+      stats = stats
     )
 
   def nodeAddressToInetSocketAddress(address: Node.Address): InetSocketAddress =

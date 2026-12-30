@@ -55,7 +55,7 @@ case class PayloadAttributes(
     parentBeaconBlockRoot: Option[ByteString] = None,
     // Amsterdam+ (PayloadAttributesV4). Decoded for engine_forkchoiceUpdatedV4 only; the V1-V3 methods never read them.
     // `slotNumber` is the new payload's EIP-7843 slot (required); `targetGasLimit` the gas limit the CL wants the chain
-    // to converge on (optional, as in go-ethereum: see EngineApiController.payloadAttributesVersionError).
+    // to converge on (not yet required, B-1213: see EngineApiController.payloadAttributesVersionError).
     slotNumber: Option[BigInt] = None,
     targetGasLimit: Option[BigInt] = None
 )
@@ -85,7 +85,12 @@ case class PayloadStatusV1(
 /** Response to engine_forkchoiceUpdated */
 case class ForkchoiceUpdatedResponse(
     payloadStatus: PayloadStatusV1,
-    payloadId: Option[ByteString] = None
+    payloadId: Option[ByteString] = None,
+    // The head named is a VALID ancestor of the canonical head and the head was not moved back to it (below the
+    // finalized block, paris.md engine_forkchoiceUpdatedV1 point 2; the service has skips of its own too): the fork
+    // choice state was not applied, and no payload build begins. For the controller only, which then does not judge
+    // the payload attributes (B-1208); it is not part of the JSON answer.
+    updateSkipped: Boolean = false
 )
 
 /** Payload ID for tracking built payloads */

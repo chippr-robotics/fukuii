@@ -58,8 +58,10 @@ import com.chipprbots.ethereum.network.*
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.PeerManagerActor.PeerConfiguration
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
+import com.chipprbots.ethereum.network.discovery.DiscoveryMetrics
 import com.chipprbots.ethereum.network.discovery.DiscoveryRuntime
 import com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder
+import com.chipprbots.ethereum.network.discovery.DiscoveryStatus
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.network.handshaker.Handshaker
 import com.chipprbots.ethereum.network.handshaker.NetworkHandshaker
@@ -158,7 +160,23 @@ trait StorageBuilder:
       built.storages.appStateStorage,
       built.storages.blockNumberMappingStorage
     )(built.dataSource.close())
+    // Then the state history (data-model 15.8), before any block: begun on an archive that has none, refused or given
+    // up where the mode is no archive's. Not sooner: a directory the guard refuses is not written to.
+    built.storages.pathStateStorage.foreach { state =>
+      val config = com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config)
+      try state.settleHistory(config.dropHistory)
+      catch
+        case refused: com.chipprbots.ethereum.db.storage.StateLayoutGuard.Refused =>
+          try built.dataSource.close()
+          catch case scala.util.control.NonFatal(failed) => refused.addSuppressed(failed)
+          throw refused
+    }
     built
+
+  /** Whether the storages are built to buffer a bulk import's writes (`RocksDbDataSourceComponent`): the offline chain
+    * tool alone. A running node writes every block as it is imported.
+    */
+  protected def writesMayBeBuffered: Boolean = false
 
   private def buildStorages(): DataSourceComponent & StoragesComponent & PruningModeComponent =
     instanceConfig.Db.dataSource match
@@ -168,6 +186,7 @@ trait StorageBuilder:
           with Storages.DefaultStorages
           with InstanceConfigProvider:
           override def instanceConfig: InstanceConfig = self.instanceConfig
+          override protected def writesMayBeBuffered: Boolean = self.writesMayBeBuffered
           // The guard as the node's configuration has it, the value its capabilities are made from, not the
           // process-wide `Config` the default reads (a node built from another config, as in tests, differs).
           override protected def statePathLive: Boolean = self.instanceConfig.statePathLive
@@ -283,6 +302,12 @@ trait PeerDiscoveryManagerBuilder:
       )
       if !released then log.warn(s"Discovery did not release within $timeout; shut its runtime down anyway")
 
+  // Outlives a restart of the manager and of the service, so the counters in it only go up.
+  private lazy val discoveryStatus: DiscoveryStatus =
+    val status = DiscoveryStatus()
+    DiscoveryMetrics.observe(status)
+    status
+
   // Typed ref — for in-scope callers and direct Typed wiring.
   lazy val peerDiscoveryManagerTyped: org.apache.pekko.actor.typed.ActorRef[PeerDiscoveryManager.Command] =
     classicSystem.spawn(
@@ -311,10 +336,12 @@ trait PeerDiscoveryManagerBuilder:
                       .map(_.unixTimestamp.toLong)
                       .getOrElse(blockchainReader.genesisHeader.unixTimestamp.toLong)
                 )
-              )
+              ),
+              status = discoveryStatus
             )(using discoveryIoRuntime),
             randomNodeBufferSize = instanceConfig.Network.peer.maxOutgoingPeers,
-            dnsForkIdFilter = Some(dnsEnrForkIdFilter)
+            dnsForkIdFilter = Some(dnsEnrForkIdFilter),
+            status = discoveryStatus
           )(using discoveryIoRuntime)
         )
         .onFailure[Throwable](SupervisorStrategy.restart),
@@ -474,7 +501,10 @@ trait ConsensusBuilder:
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
       Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
       // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
-      fence = chainImportFence
+      fence = chainImportFence,
+      // B-1092: a strict import has the senders of the blocks it reads ahead recovered on the verification pool, and
+      // their seals checked there where this node checks seals
+      prewarm = ChainImporter.Prewarm.shared(checksSeals = ChainImporter.checksEthashSeals(mining.protocol))
     )
 
   /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake
@@ -482,6 +512,39 @@ trait ConsensusBuilder:
     */
   protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState =
     com.chipprbots.ethereum.utils.FenceState.Never
+
+  /** What stands between a verdict to give the state up and the clear, on an archive (T358, B-1149): it stops and waits
+    * for its operator. None in the other modes, whose verdicts go straight to the sync controller.
+    */
+  lazy val archiveHolds: Option[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds] =
+    storagesInstance.storages.pathStateStorage
+      .filter(_.keepsHistory)
+      .map { pathState =>
+        val holdLog = org.slf4j.LoggerFactory.getLogger(classOf[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds])
+        new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds(
+          storagesInstance.storages.appStateStorage,
+          pathState.allowClear,
+          hash =>
+            blockchainReader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)).map(_.number.value),
+          () => System.currentTimeMillis(),
+          holdLog.error(_),
+          holdLog.warn(_),
+          com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.archiveIsHeld,
+          () => pathState.anchor.isDefined,
+          new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds.Chain:
+            def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+            def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+              blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+            def headWeight(): Option[BigInt] = exactHeadWeight().map(_.totalDifficulty.value)
+          ,
+          syncConfig.maxReadyBlocksQueueSize,
+          com.chipprbots.ethereum.db.storage.pathstate
+            .StateConfig(instanceConfig.config)
+            .recovery
+            .forgetGivenUpBranches,
+          syncConfig.maxDeepBranchBytes
+        )
+      }
 
   /** The count of what the node could not follow, on the unified layout (spec 018 C5a part 6): 64 refused fork choices
     * in a row for a fault of this node, and no less than 64 slots; at once for a chain that cannot be reached. '''It
@@ -501,11 +564,16 @@ trait ConsensusBuilder:
         (kind, why) =>
           escalationLog.error(
             s"[STATE-ESCALATION] This node cannot follow the chain with the state it has (${kind.text}): $why. " +
-              "Whether its state is given up for a sync from scratch is the sync controller's to say, while it runs " +
-              "regular sync; a node whose sync controller was not started gives no state up."
+              (if archiveHolds.isDefined then
+                 "It is an archive, which gives its state up on its operator's word alone: see [STATE-HOLD]."
+               else
+                 "Whether its state is given up for a sync from scratch is the sync controller's to say, while it runs " +
+                   "regular sync; a node whose sync controller was not started gives no state up."
+              )
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
-        request => escalationRequests.get().apply(request)
+        request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
+        end => archiveHolds.forall(_.over(end))
       )
     }
 
@@ -524,17 +592,19 @@ trait ConsensusBuilder:
   private lazy val escalationLog =
     org.slf4j.LoggerFactory.getLogger("com.chipprbots.ethereum.blockchain.sync.EscalationWatch")
 
+  // exact only: a head weighed from an estimate is outweighed by any block below it (forge)
+  private def exactHeadWeight(): Option[com.chipprbots.ethereum.domain.ChainWeight] =
+    blockchainReader.getBestBlockHeader
+      .map(com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.classify(blockchainReader, _))
+      .collect { case com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.Status.Exact(weight) => weight }
+
   /** What the import of proof-of-work blocks tells the watch (spec 018 C5a part 6b). */
   lazy val powEscalationFeed: Option[com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed] =
     escalationWatch.map { watch =>
       new com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed(
         watch,
         blockchainReader.getChainWeightByHash,
-        // exact only: a head weighed from an estimate is outweighed by any block below it (forge)
-        () =>
-          blockchainReader.getBestBlockHeader
-            .map(com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.classify(blockchainReader, _))
-            .collect { case com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.Status.Exact(weight) => weight },
+        () => exactHeadWeight(),
         hash => blockchainReader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)),
         header => blockchainReader.getCanonicalHashByNumber(header.number.value).contains(header.hash),
         // where the chain has MESS: a branch it would refuse is no chain to follow (forge, B-306)
@@ -551,7 +621,9 @@ trait ConsensusBuilder:
         // the head `headWeight` weighs: a block whose weight is not stored is weighed from it (B-385)
         () => blockchainReader.getBestBlockHeader,
         // a branch is counted by the rule the import takes branches by, its ties included (B-284)
-        powForkChoice
+        powForkChoice,
+        // an archive that waited for its operator when it stopped is as far behind as it was
+        archiveHolds.flatMap(_.refusedWeight)
       )
     }
 
@@ -801,7 +873,7 @@ object PendingTransactionsManagerBuilder:
               peerEventBus,
               pendingTxTopic,
               blockchainReader,
-              storagesInstance.storages.stateStorage,
+              readsState = true,
               txGossipGate = txGossipGate,
               codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
               framePrefixSimulator = Some(
@@ -955,7 +1027,7 @@ trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
     SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder & StratumAbuseBuilder &
-    NodeKeyBuilder =>
+    NodeKeyBuilder & ConsensusBuilder =>
 
   /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
   lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
@@ -1417,7 +1489,8 @@ trait StratumJobsBuilder:
           // pending source passes the same
           IORuntime.global,
           // S7: pool_status' current job
-          onIssued = job => stratumPool.foreach(_.jobIssued(job))
+          onIssued = job => stratumPool.foreach(_.jobIssued(job)),
+          held = () => archiveHolds.exists(_.held.isDefined)
         ),
         "stratum-job-manager"
       )
@@ -1508,7 +1581,8 @@ trait EthSimulateServiceBuilder:
 
 trait EthMiningServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
-    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder =>
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder &
+    ConsensusBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
@@ -1523,7 +1597,8 @@ trait EthMiningServiceBuilder:
     // no work while the node is syncing (B-649)
     syncingProbe,
     // spec 023 S5b-2: no work, no solution taken and no miner_start while the node is fenced
-    fence = fenceSignal
+    fence = fenceSignal,
+    held = () => archiveHolds.exists(_.held.isDefined)
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,
@@ -1585,7 +1660,9 @@ trait EthBlocksServiceBuilder:
       // This node's chain config, not the constructor's global default: it renders every transaction object.
       blockchainConfig,
       gasPriceOracleOpt = Some(gasPriceOracle),
-      pendingSource = pendingSource
+      pendingSource = pendingSource,
+      // the unified layout's store says where its state begins; the hash layout has none to ask
+      stateFloor = () => EthBlocksService.StateFloor.of(storagesInstance.storages.pathStateStorage, blockchainReader)
     )
 
 trait EthUserServiceBuilder:
@@ -1644,10 +1721,235 @@ trait FukuiiServiceBuilder:
 
   lazy val fukuiiService = new FukuiiService(transactionHistoryService, jsonRpcConfig)
 
+/** What the MCP tools show of this process beside its chain (B-1279): reads of state other parts of the node hold, none
+  * of which changes it. Nothing it hands over is a key, a path or a configured secret.
+  */
+trait McpNodeFactsBuilder:
+  self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
+    InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
+    PeerManagerActorBuilder & SyncConfigBuilder =>
+
+  import com.chipprbots.ethereum.jsonrpc.RpcCallStats
+  import com.chipprbots.ethereum.jsonrpc.mcp.*
+  import com.chipprbots.ethereum.tls.BindPolicy
+  import com.chipprbots.ethereum.tls.ListenerId
+
+  /** Where the node serves `mcp`: what only its tools read is recorded on such a node, and on no other. */
+  private lazy val mcpServing: McpServing = McpServing.of(instanceConfig.config)
+
+  lazy val chainActivity: Option[ChainActivity] = Option.when(mcpServing.any)(new ChainActivity)
+
+  /** Starts the record of reorganisations and of the head's advance, where `mcp` is served; before the sync imports, as
+    * the fork crossing observer is.
+    */
+  def startChainActivityObserver(): Unit = chainActivity.foreach { activity =>
+    import com.chipprbots.ethereum.jsonrpc.NewBlockImported
+    val observer = classicSystem.spawn(
+      ChainActivityObserver(
+        activity,
+        () => blockchainReader.getBestBlockNumber,
+        // the bound of block import; the fork choice of the Engine API tells of more (AdoptedChainWeights.MaxWalk)
+        toldAtMost = syncConfig.maxQueuedBlockNumberBehind
+          .min(com.chipprbots.ethereum.consensus.ConsensusImpl.OldBranchToldAtMost)
+      ),
+      "chain-activity-observer"
+    )
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(observer.narrow[NewBlockImported])
+  }
+
+  lazy val mcpNodeFacts: McpNodeFacts =
+    val limits = peerConfiguration
+    val datadir = java.nio.file.Path.of(instanceConfig.config.getString("datadir"))
+    McpNodeFacts(
+      mining = () => mcpMiningFacts,
+      transports = () => mcpTransports,
+      crypto = () => mcpCrypto,
+      disk = McpNodeFacts.diskOf(datadir),
+      databaseBytes = McpNodeFacts.bounded("the database") {
+        com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
+          .rocksDb(storagesInstance.dataSource)
+          .flatMap(_.properties())
+          .flatMap(_.sstBytes)
+      },
+      dagFiles = mcpDagFiles(datadir),
+      network = Some(instanceConfig.chainKey),
+      p2pBind = Some(instanceConfig.Network.Server.listenAddress),
+      peerLimits = Some(
+        PeerLimits(limits.minOutgoingPeers, limits.maxOutgoingPeers, limits.maxIncomingPeers, limits.maxPendingPeers)
+      ),
+      peerTrouble = () =>
+        import com.chipprbots.ethereum.network.rlpx.RLPxConnectionHandler as Dials
+        Some(
+          PeerTrouble(
+            com.chipprbots.ethereum.network.PeerChurnStats.global.recent,
+            tcpFailed = Dials.tcpFailedCount.get,
+            authFailed = Dials.authFailedCount.get,
+            authTimedOut = Dials.authTimeoutCount.get
+          )
+        )
+      ,
+      discovery = () =>
+        import com.chipprbots.ethereum.network.NetworkMetrics
+        Some(DiscoveryFacts(NetworkMetrics.DiscoveredPeersSize.get, NetworkMetrics.BlacklistedPeersSize.get))
+      ,
+      // EngineApiMetrics is started by a node that serves the Engine API, and by no other
+      lastForkchoice = () =>
+        Option
+          .when(engineApiConfig.enabled)(
+            com.chipprbots.ethereum.consensus.engine.EngineApiMetrics.lastForkchoiceUpdated
+          )
+          .flatten,
+      activity = chainActivity,
+      logs = Option.when(mcpServing.any)(RecentLogs.Node)
+    )
+
+  /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */
+  private def mcpDagFiles(datadir: java.nio.file.Path): cats.effect.IO[Option[DagFiles]] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    mining.ifEthash[cats.effect.IO[Option[DagFiles]]] { pow =>
+      val own = pow.config.specific.ethashDir
+      McpNodeFacts.dagFilesOf(
+        java.nio.file.Path.of(own) +:
+          com.chipprbots.ethereum.stratum.StratumConfig
+            .from(instanceConfig.config)
+            .toOption
+            .flatMap(_.verification.dagDirectory(datadir.toString, own).toOption)
+            .toSeq
+      )
+    }(cats.effect.IO.none)
+
+  /** The miner's state. It reads what `eth_mining` and `eth_hashrate` read, but not through them: they forget the
+    * miners that have gone quiet as they answer, and a read-only tool must not.
+    */
+  private def mcpMiningFacts: Option[MiningFacts] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
+    mining.ifEthash[Option[MiningFacts]] { pow =>
+      val activeFor = jsonRpcConfig.minerActiveTimeout
+      val since = System.currentTimeMillis() - activeFor.toMillis
+      // the epoch first and the loaded flag last, as they are written (PoWMiningMetrics.recordDagStarted)
+      val epoch = PoWMiningMetrics.dagEpoch.value.toLong
+      val phase = PoWMiningMetrics.dagPhase.value.toInt match
+        case 1 => "loading it from its file"
+        case 2 => "generating it"
+        case _ => "making its cache"
+      val percent = PoWMiningMetrics.dagProgress.value.toInt
+      val loaded = PoWMiningMetrics.dagLoaded.value > 0
+      val foundAt = PoWMiningMetrics.lastBlockMinedAt.value.toLong
+      Some(
+        MiningFacts(
+          enabled = pow.config.miningEnabled,
+          builtIn = pow.hasInternalMiner,
+          builtInRunning = pow.isMinerRunning,
+          coinbase = coinbaseProvider.workEtherbase,
+          externalAt = ethMiningService.externalLastActive.get.map(_.toInstant),
+          activeFor = activeFor,
+          hashRates = ethMiningService.hashRate.values.collect {
+            case (rate, at) if at.getTime >= since => rate
+          }.toList,
+          blocksFound = PoWMiningMetrics.blocksMinedTotal.value.toLong,
+          lastFoundAt = Option.when(foundAt > 0)(java.time.Instant.ofEpochSecond(foundAt)),
+          staleSolutions = PoWMiningMetrics.staleSharesTotal.value.toLong,
+          dag = Option.when(epoch >= 0)(DagFacts(epoch, loaded, phase, percent))
+        )
+      )
+    }(None)
+
+  // resolved once: the interface may be a name
+  private lazy val rpcOnLoopback: String => Boolean =
+    import com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck
+    val known = Seq(
+      jsonRpcConfig.httpServerConfig.interface,
+      jsonRpcConfig.wsServerConfig.interface,
+      engineApiConfig.interface
+    ).distinct.map(i => i -> RpcExposureCheck.isLoopback(i)).toMap
+    known.getOrElse(_, false)
+
+  private def mcpTransports: Seq[TransportFacts] =
+    val http = jsonRpcConfig.httpServerConfig
+    val ws = jsonRpcConfig.wsServerConfig
+    val tls = BindPolicy.listeners(instanceConfig.config).filter(_.tls).map(_.id).toSet
+    val calls = RpcCallStats.Node.snapshot
+    def state(transport: String): String =
+      if calls.stopped.contains(transport) then "stopped by the operator"
+      else
+        calls.listening.get(transport) match
+          case Some(true)  => "listening"
+          case Some(false) => "not listening (it could not bind, or closed)"
+          case None        => "not started"
+    val engine = Option.when(blockchainConfig.networkType == NetworkType.ETH || engineApiConfig.enabled)(
+      TransportFacts(
+        "Engine API",
+        engineApiConfig.enabled,
+        Some(s"${engineApiConfig.interface}:${engineApiConfig.port}"),
+        tls.contains(ListenerId.EngineApi),
+        Seq("engine", "eth", "net", "web3"),
+        state(RpcCallStats.Engine),
+        loopback = rpcOnLoopback(engineApiConfig.interface),
+        servesMcp = false,
+        auth = Some("JWT required")
+      )
+    )
+    Seq(
+      TransportFacts(
+        "HTTP RPC",
+        http.enabled,
+        Some(s"${http.interface}:${http.port}"),
+        tls.contains(ListenerId.RpcHttp),
+        jsonRpcConfig.httpApis,
+        state(RpcCallStats.Http),
+        loopback = rpcOnLoopback(http.interface),
+        servesMcp = mcpServing.http
+      ),
+      TransportFacts(
+        "WebSocket RPC",
+        ws.enabled,
+        Some(s"${ws.interface}:${ws.port}"),
+        tls.contains(ListenerId.RpcWs),
+        jsonRpcConfig.wsApis,
+        state(RpcCallStats.Ws),
+        loopback = rpcOnLoopback(ws.interface),
+        servesMcp = mcpServing.ws
+      ),
+      TransportFacts(
+        "IPC RPC",
+        jsonRpcConfig.ipcServerConfig.enabled,
+        None,
+        tls = false,
+        jsonRpcConfig.ipcApis,
+        state(RpcCallStats.Ipc),
+        loopback = true,
+        servesMcp = mcpServing.ipc
+      )
+    ) ++ engine
+
+  /** The libraries the start-up check chose, and a native one that failed since. */
+  private def mcpCrypto: Seq[String] =
+    import com.chipprbots.ethereum.crypto.Secp256k1Backend
+    import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
+    import com.chipprbots.ethereum.vm.NativeBackends
+    val required = NativeBackends.required(blockchainConfig)
+    val unused = List(
+      NativeBackends.Backend.Bls12381 -> "BLS12-381",
+      NativeBackends.Backend.Kzg -> "KZG"
+    ).collect { case (backend, name) if !required.contains(backend) => name }
+    val failed = Secp256k1Backend.nativeFailure.fold("")(_ => " (the native library failed since: see mcp_recent_logs)")
+    Seq(
+      s"secp256k1 recovery on ${Secp256k1Backend.description}$failed",
+      s"BN254 on ${Bn254Backend.description}"
+    ) ++
+      Option.when(required.contains(NativeBackends.Backend.Bls12381))(
+        s"BLS12-381 on ${NativeBackends.blsBackendName}"
+      ) ++
+      Option.when(required.contains(NativeBackends.Backend.Kzg))("KZG on c-kzg-4844 (native)") ++
+      Option.when(unused.nonEmpty)(s"${unused.mkString(" and ")} not used: no fork of this chain has them")
+
 trait McpServiceBuilder:
-  self: PeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder & BlockchainBuilder &
-    BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder & MiningBuilder &
-    InstanceConfigProvider =>
+  self: PeerManagerActorBuilder & NetworkPeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder &
+    BlockchainBuilder & BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder &
+    MiningBuilder & InstanceConfigProvider & PendingTransactionsManagerBuilder & EthInfoServiceBuilder &
+    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder & McpNodeFactsBuilder &
+    DebugTracingServiceBuilder & StxLedgerBuilder =>
 
   /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
     * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
@@ -1674,8 +1976,20 @@ trait McpServiceBuilder:
     blockchainConfig,
     nodeStatusHolder,
     storagesInstance.storages.transactionMappingStorage,
-    mcpStratum
-  )(using classicSystem.dispatcher, classicSystem.toTyped.scheduler)
+    mcpStratum,
+    Some(networkPeerManager),
+    new com.chipprbots.ethereum.jsonrpc.mcp.McpRpc.Node(
+      instanceConfig.role,
+      pendingTransactionsManager,
+      ethInfoService,
+      ethTxService,
+      ethBlocksService,
+      ethFilterService,
+      debugTracingService,
+      stxLedger
+    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds)),
+    mcpNodeFacts
+  )(using classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:
   self: SecureRandomBuilder & KeyStoreConfigBuilder =>
@@ -1931,11 +2245,34 @@ trait EngineApiBuilder extends Logger:
     blockchainReader,
     blockchainWriter,
     blockchain,
-    onNewCanonical = (block, head) =>
-      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
-        com.chipprbots.ethereum.jsonrpc.NewBlockImported(block, head)
-      )
+    onNewCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
   )
+
+  /** The forks this node crossed live in this process (spec 036 FR-009): the observer writes it, the TUI reads it. */
+  lazy val forkCrossingRecord: com.chipprbots.ethereum.forkbanner.ForkCrossingRecord =
+    new com.chipprbots.ethereum.forkbanner.ForkCrossingRecord
+
+  /** `fukuii.fork-banner`, with `logging.json-output` (spec 036 FR-004, FR-006, FR-013). */
+  lazy val forkBannerConfig: com.chipprbots.ethereum.forkbanner.ForkBannerConfig =
+    com.chipprbots.ethereum.forkbanner.ForkBannerConfig.load(instanceConfig.config, ConfigFactory.load())
+
+  /** Starts the fork crossing observer on the block topic (spec 036), unless `fukuii.fork-banner.enabled` is off. It
+    * reads the head it starts from, so it is started once the genesis is loaded and before the sync imports.
+    */
+  def startForkCrossingObserver(): Unit =
+    if forkBannerConfig.enabled then
+      import com.chipprbots.ethereum.forkbanner.ForkCrossingObserver
+      val chain = ForkCrossingObserver.Chain(
+        networkName = instanceConfig.blockchains.network,
+        config = blockchainConfig,
+        bestHeader = () => blockchainReader.getBestBlockHeader,
+        parentOf = header => blockchainReader.getBlockHeaderByHash(header.parentHash),
+        genesis = () => blockchainReader.genesisHeader
+      )
+      val observer =
+        classicSystem.spawn(ForkCrossingObserver(chain, forkBannerConfig, forkCrossingRecord), "fork-crossing-observer")
+      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic
+        .Subscribe(observer.narrow[com.chipprbots.ethereum.jsonrpc.NewBlockImported])
 
   /** The recovery of a state that is no longer held, on the unified layout only (spec 018 C4d part 3). It covers
     * `state.recovery.max-blocks`, and no more than half of `state.overlay.max-forward-layers`: its layers are kept
@@ -1956,7 +2293,9 @@ trait EngineApiBuilder extends Logger:
         maxAdoptedBlocks = config.recovery.maxBlocks.max(layered),
         // a straight extension of the head, as after a sync's hand-off, as far as `state.recovery.max-catch-up` (C5a
         // part 8)
-        catchUpBlocks = config.recovery.maxCatchUp
+        catchUpBlocks = config.recovery.maxCatchUp,
+        // B-1070: what it commits and moves the head over goes to eth_subscribe, as the import's does
+        onCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
       )(using blockchainConfig)
     }
 
@@ -1978,7 +2317,9 @@ trait EngineApiBuilder extends Logger:
       escalationWatch = escalationWatch,
       txPoolHead = txPoolHead,
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
-      builderExtraData = mining.config.generic.headerExtraData
+      builderExtraData = mining.config.generic.headerExtraData,
+      // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
@@ -1990,7 +2331,8 @@ trait EngineApiBuilder extends Logger:
       engineApiService,
       Some(jsonRpcController.onTransport(com.chipprbots.ethereum.jsonrpc.RpcCallStats.Engine)),
       blockchainConfig,
-      fenceSignal
+      fenceSignal,
+      () => archiveHolds.flatMap(_.syncing)
     )
 
   /** Bind the p2p import path's invalid-chain channel to this node's Engine API registry. Called once, from
@@ -2110,7 +2452,9 @@ trait GraphQLServiceBuilder:
   lazy val maybeGraphQLService: Option[com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService] =
     if !graphQLConfig.enabled then None
     else
-      given ec: scala.concurrent.ExecutionContext = classicSystem.dispatcher
+      // the resolvers read state and blocks from the disk: not on the dispatcher the actors run on (B-1149)
+      given ec: scala.concurrent.ExecutionContext =
+        classicSystem.dispatchers.lookup("pekko.actor.default-blocking-io-dispatcher")
       given runtime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
       val ctx = com.chipprbots.ethereum.jsonrpc.graphql.GraphQLContext(
         blockchain = blockchain,
@@ -2395,7 +2739,8 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
       val escalationLog = org.slf4j.LoggerFactory.getLogger(classOf[EscalationHandler])
       val handler = new EscalationHandler(
         new EscalationGuard(
-          escalationCooldownMillis,
+          // an archive is cleared on its operator's word, each time: there is no cool-down to hold that up
+          if archiveHolds.isDefined then 0L else escalationCooldownMillis,
           () => appState.getStateEscalationLast(),
           () => appState.getStateEscalationGivenUp()
         ),
@@ -2408,7 +2753,8 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
       )
       new SyncController.StateEscalationPort:
         def decide(request: EscalationWatch.Request, nowMillis: Long): EscalationHandler.Outcome =
-          handler.onRequest(request, nowMillis)
+          archiveHolds.fold(handler.onRequest(request, nowMillis))(_.decide(handler.onRequest(request, nowMillis)))
+        override def held: Option[String] = archiveHolds.flatMap(_.reason)
         def clear(record: StateEscalation, givenUpFor: Option[GivenUpBranch]): Boolean =
           // With no recovery running and none taken (beacon, B-307): one between two blocks it commits in place would
           // move the head back over a state that is gone, and one that then fails the state closed would keep the
@@ -2535,12 +2881,10 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     val ref = classicSystem
       .spawn(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,
@@ -2555,7 +2899,6 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           this,
           messConfigOpt,
           forkChoiceManagerForSync,
-          reorgState = blockchain,
           txGossipGate = txGossipGate,
           peerScoringManager = Some(peerScoringManager),
           stateEscalation = stateEscalationPort,
@@ -2577,9 +2920,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           historySettings = historySettings,
           // spec 023 S5b-2: the import sink refuses a sealed block while the node is fenced
           fence = fenceSignal,
-          unpausable = unpausableWork,
-          // B-860: the Path publish, run through the sync's counted writes, marks itself in the same work
-          offActorWrites = new com.chipprbots.ethereum.blockchain.sync.OffActorWrites(unpausableWork)
+          unpausable = unpausableWork
         ),
         "sync-controller"
       )
@@ -2857,6 +3198,7 @@ trait Node
     with DebugServiceBuilder
     with QaServiceBuilder
     with FukuiiServiceBuilder
+    with McpNodeFactsBuilder
     with McpServiceBuilder
     with AdminServiceBuilder
     with TxPoolServiceBuilder

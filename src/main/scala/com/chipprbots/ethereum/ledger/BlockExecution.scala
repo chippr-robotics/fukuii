@@ -11,7 +11,6 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.BlockError
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
@@ -160,6 +159,9 @@ class BlockExecution(
         // batch as the state that refers to it (B-230, B-454). A block that failed above stages none, and a commit the
         // caller refuses (a head that moved, a branch too large to hold) discards it with the state.
         InMemoryWorldStateProxy.deployedCodeWrite(result.worldState).foreach(staged.stageCode)
+        // The root the block's state was computed at: archive pruning commits only the trie nodes it reaches (B-1080).
+        // Storage only: it changes which nodes are written, never a root, a receipt or a validation.
+        staged.stageStateRoot(result.worldState.stateRootHash)
         (result.receipts, result.executionRequests, result.blockAccessList)
 
     if blockExecResult.isRight then
@@ -281,14 +283,11 @@ class BlockExecution(
     executeBlock(block, isProposer = true)
 
   /** [[executeForProposer]] for a block that is never imported: an Engine-API node's pending block (B-624; go-ethereum
-    * `Miner.getPending`, whose statedb is never committed). The same execution, on scratch state: on the hash store the
-    * read-only buffer over it (`getReadOnlyMptStorage`, which the PoW generator and `eth_call` execute on), so nothing
-    * the execution persists reaches the store, where [[executeForProposer]] writes the trie nodes of every build
-    * through to it. A pending block is built on demand for RPC readers, as often as every two seconds, and its nodes
-    * would be written for no block. On the unified layout [[buildInitialWorld]] already gives a proposer a layer of its
-    * own.
+    * `Miner.getPending`, whose statedb is never committed). The same execution, on the layer of its own that
+    * [[buildInitialWorld]] gives every proposer, so nothing it persists reaches the state. (The tests' reference
+    * execution, which has no layers, runs it on `getReadOnlyMptStorage`.)
     *
-    * The returned world reads the post-execution state from that buffer for as long as its holder keeps it. No existing
+    * The returned world reads the post-execution state from that layer for as long as its holder keeps it. No existing
     * caller's execution changes: this is a separate entry point.
     *
     * The EIP-4788 beacon-root call is not made (B-628). go-ethereum's `getPending` passes `beaconRoot: nil`, so its
@@ -427,34 +426,15 @@ class BlockExecution(
   )(implicit
       blockchainConfig: BlockchainConfig
   ): InMemoryWorldStateProxy =
-    // `isProposer` originally switched to `getReadOnlyMptStorage()` to keep proposer-mode tx
-    // state from leaking into the canonical DB. It was dropped because the read-only wrapping
-    // broke the Shanghai withdrawals stateRoot: proposer-computed and newPayload-computed
-    // roots diverged for reasons we haven't fully isolated (likely buffered-node read ordering
-    // inside SerializingMptStorage/MerklePatriciaTrie; until #1607 the buffer also dropped a node
-    // an update replaced, leaving an earlier root of the same build unreadable). The commit that
-    // dropped it (2cd0a1191) also said the isolation never held, because ReadOnlyNodeStorage's
-    // `persist()` flushes to the wrapped storage and `persistState` ends up calling it. That part
-    // was wrong: `persistState` goes through `InMemorySimpleMapProxy.persist` and the trie's
-    // `updateNodesInStorage`, which only fills the buffer. `MptStorage.persist()` is called by
-    // genesis loading, `PathToHashExporter` and SNAP healing's flush, never by block execution, so
-    // a read-only buffer stays in memory (`executeForPending` and the PoW generator rely on that).
-    // On the hash store this path still uses the writable backing in both modes; we get
-    // idempotence because the MPT hash is deterministic given the same inputs.
-    //
-    // On the unified layout a proposer has a storage of its own: the parent's state under a layer that is dropped
-    // with it (spec 018 C3c). It is the storage import executes the same block on, less the record of what changed,
-    // so the divergence above has no counterpart there; `ProposerOnPositionsSpec` holds a build to the block that
-    // import commits. With the guard off there is none, and the store is the one it was.
+    // A proposer has a storage of its own: the parent's state under a layer that is dropped with it (spec 018 C3c). It is
+    // the storage import executes the same block on, less the record of what changed; `ProposerOnPositionsSpec` holds a
+    // build to the block that import commits. The last arm is the tests' reference execution: a node refuses it.
     InMemoryWorldStateProxy(
       evmCodeStorage = evmCodeStorage,
       staged
         .map(_.storage)
         .orElse(if isProposer then blockchainReader.proposerStateOn(parentHeader) else None)
-        .getOrElse(blockchain.getBackingMptStorage(block.header.number.value)) match
-        // Execution alone reads through the decoded-node cache; see DecodedNodeCache.
-        case serializing: SerializingMptStorage => serializing.cachedForExecution
-        case other                              => other,
+        .getOrElse(blockchain.getBackingMptStorage(block.header.number.value)),
       // BLOCKHASH walks this block's own ancestry (core-geth GetHashFn), never the canonical index — see
       // AncestorBlockHashes for why the index can name a different chain at the heights being asked about.
       AncestorBlockHashes.forBlock(block.header, blockchainReader),
@@ -619,7 +599,6 @@ class BlockExecution(
           catch case fault: StateFault => Left(fault)
         step match
           case Right(Right(newBlockData)) =>
-            blockchain.saveBlockState(blockToExecute.header.number.value)
             blockchainReader.recordBlockDifficulty(blockToExecute.header.difficulty)
             go(newBlockData :: executedBlocksDecOrder, remainingBlocksIncOrder.tail, newBlockData.weight)
           case Right(Left(executionError)) =>
@@ -628,6 +607,17 @@ class BlockExecution(
             (executedBlocksDecOrder.reverse, Some(BlockExecutionError.StateFaulted(fault)))
 
     go(List.empty[BlockData], blocks, parentChainWeight)
+
+  /** Whether `block` was executed here and its state is in force: held beside the head's as a forward layer, or the
+    * state the disk holds. An execution of the block under way is waited for. Nothing is executed, staged or written.
+    */
+  def isHeldApart(block: Block): Boolean =
+    val hash = block.header.hash.value
+    ChainInsertLock.shared(BlockImportGate.withBlock(hash) {
+      val staged = blockchain.stageBlockStateApart(block.header)
+      try BlockImportGate.alreadyExecuted(hash, staged).isDefined
+      finally staged.discard()
+    })
 
   /** One block of [[executeAndValidateBlocksWithAccessLists]]: execute, validate and commit atomically. `beforeCommit`
     * runs after validation, immediately before the commit; a `Some` error discards the staged state and is returned
@@ -639,7 +629,8 @@ class BlockExecution(
       adoptEachBlock: Boolean,
       suppliedBlockAccessList: Option[BlockAccessList],
       beforeCommit: () => Option[BlockExecutionError],
-      pin: Option[BranchPin] = None
+      pin: Option[BranchPin] = None,
+      recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
     val blockHash = blockToExecute.header.hash.value
     // One execution + commit per block hash at a time, across the Engine API and this importer. A block the other
@@ -654,6 +645,7 @@ class BlockExecution(
       val staged =
         if apart then blockchain.stageBlockStateApart(blockToExecute.header)
         else blockchain.stageBlockState(blockToExecute.header)
+      recordsFrom.foreach(staged.recordsNeededFrom)
       val outcome =
         try
           BlockImportGate.alreadyExecuted(blockHash, staged) match
@@ -784,15 +776,20 @@ class BlockExecution(
     * execution, validation and atomic commit (with the head pointer) as [[executeAndValidateBlocks]], plus
     * `beforeCommit`, checked after validation and immediately before the commit, so a head that moved meanwhile (a
     * consensus client's forkchoiceUpdated is not under the lock) fails the block instead of being overwritten.
+    *
+    * @param recordsFrom
+    *   for the offline import command alone (B-1145): on the unified layout, a block below this height is written with
+    *   no changeset record. Nothing of the block's execution or validation depends on it
     */
   def executeAndAdoptBlockIf(
       block: Block,
       parentWeight: ChainWeight,
-      beforeCommit: () => Option[BlockExecutionError]
+      beforeCommit: () => Option[BlockExecutionError],
+      recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
-    val result = executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit)
+    val result =
+      executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit, recordsFrom = recordsFrom)
     result.foreach { _ =>
-      blockchain.saveBlockState(block.header.number.value)
       blockchainReader.recordBlockDifficulty(block.header.difficulty)
     }
     result
@@ -1045,7 +1042,7 @@ object BlockExecution:
             case Some(err) =>
               failure = Some(s"SYSTEM_CONTRACT_CALL_FAILED: system call to $queueAddr failed: $err")
             case None =>
-              w = InMemoryWorldStateProxy.persistState(result.world)
+              w = InMemoryWorldStateProxy.settleCode(result.world)
               // EIP-7685 request bytes = single-byte type prefix || raw system-call returndata.
               // Empty returndata (no queued requests) means no bytes are emitted for this type.
               if result.returnData.nonEmpty then outputs += ByteString(Array(requestType.toByte)) ++ result.returnData
@@ -1517,7 +1514,7 @@ object BlockExecution:
       val context = systemCallContext(header, world, target, input, evmConfig, accessRecorder, precompileRelocations)
       val result =
         new com.chipprbots.ethereum.vm.VM[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage].run(context)
-      if result.error.isDefined then world else InMemoryWorldStateProxy.persistState(result.world)
+      if result.error.isDefined then world else InMemoryWorldStateProxy.settleCode(result.world)
 
   /** EIP-6110 `DepositEvent` ABI layout: (offset, size) of pubkey, withdrawal_credentials, amount, signature, index. */
   private val DepositEventLength = 576

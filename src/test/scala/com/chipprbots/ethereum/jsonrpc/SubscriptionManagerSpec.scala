@@ -22,9 +22,15 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BloomFilter
+import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.LegacyReceipt
+import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 /** Unit tests for SubscriptionManager actor.
   *
@@ -252,6 +258,123 @@ class SubscriptionManagerSpec
     val received = Await.result(messages, 5.seconds)
     val number = (parse(received.head) \ "params" \ "result" \ "number").values.toString
     BigInt(number.drop(2), 16) shouldBe head.header.number.value
+  }
+
+  // B-1060: go-ethereum's reorg sends the logs of the blocks it drops with removed=true (oldest block first) before the
+  // logs of the chain it adopts; a block that extends the chain tells no removed log
+  private def logsReorgSetup(): (
+      ActorRef[SubscriptionManager.Command],
+      ActorRef[org.apache.pekko.actor.typed.pubsub.Topic.Command[NewBlockImported]],
+      Seq[Block],
+      Block
+  ) =
+    val setup = new EphemBlockchainTestSetup {}
+    val topic = makeBlockTopic()
+    val mgr = testKit.spawn(SubscriptionManager(setup.blockchainReader, makePendingTxTopic(), topic))
+    def withLog(block: Block, tag: Int): Block =
+      val receipt = LegacyReceipt(
+        HashOutcome(org.apache.pekko.util.ByteString("r")),
+        42,
+        BloomFilter(org.apache.pekko.util.ByteString.empty),
+        Seq(TxLogEntry(Address(1), Seq(org.apache.pekko.util.ByteString(1)), org.apache.pekko.util.ByteString(tag)))
+      )
+      setup.blockchainWriter.storeReceipts(block.header.hash, Seq(receipt)).commit()
+      block
+    def sibling(number: Int, salt: Int): Block =
+      val b = fixtureBlock.copy(header =
+        fixtureBlock.header.copy(
+          number = fixtureBlock.header.number + number,
+          extraData = org.apache.pekko.util.ByteString(salt.toByte)
+        )
+      )
+      withLog(b, salt)
+    val dropped = Seq(sibling(0, 2), sibling(1, 1)) // oldest first
+    val adopted = sibling(2, 3)
+    (mgr, topic, dropped, adopted)
+
+  it should "send the logs of the blocks a reorg drops as removed, oldest first, before the new blocks' logs (B-1060)" taggedAs UnitTest in {
+    val (mgr, topic, dropped, adopted) = logsReorgSetup()
+    val (queue, source) = makeQueue()
+    val messages = collectN(source, 3)
+    mgr ! RegisterConnection("conn-logs-reorg", queue)
+    subscribe(mgr, "conn-logs-reorg", "logs")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(adopted, removed = dropped))
+
+    val results = Await.result(messages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    results.map(r => (r \ "removed").values) shouldBe Seq(true, true, false)
+    results.map(r => (r \ "blockHash").values.toString) shouldBe
+      (dropped :+ adopted).map(b => "0x" + b.header.hash.value.toHex)
+  }
+
+  // B-1068: a head moved back to an ancestor: the dropped blocks' logs as removed, and not the head's again (it was
+  // canonical already); newHeads announces the head, as go-ethereum's SetCanonical sends a ChainEvent for it
+  it should "send only the removed logs for a head moved back to an ancestor, and announce the head (B-1068)" taggedAs UnitTest in {
+    val (mgr, topic, dropped, adopted) = logsReorgSetup()
+    val (logsQueue, logsSource) = makeQueue()
+    val logMessages = collectN(logsSource, 3)
+    mgr ! RegisterConnection("conn-logs-rewind", logsQueue)
+    subscribe(mgr, "conn-logs-rewind", "logs")
+    val (headsQueue, headsSource) = makeQueue()
+    val headMessages = collectN(headsSource, 2)
+    mgr ! RegisterConnection("conn-heads-rewind", headsQueue)
+    subscribe(mgr, "conn-heads-rewind", "newHeads")
+
+    // the head left on: `adopted`, canonical already, with logs of its own that must not be sent again
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
+      NewBlockImported(adopted, removed = dropped, madeCanonical = false)
+    )
+    // then a block that extends the chain: its log comes next, so nothing came between
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(dropped.last))
+
+    val logs = Await.result(logMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    logs.map(r => (r \ "removed").values) shouldBe Seq(true, true, false)
+    logs.map(r => (r \ "blockHash").values.toString) shouldBe
+      (dropped :+ dropped.last).map(b => "0x" + b.header.hash.value.toHex)
+    val heads = Await.result(headMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    heads.map(r => (r \ "hash").values.toString) shouldBe
+      Seq(adopted, dropped.last).map(b => "0x" + b.header.hash.value.toHex)
+  }
+
+  // B-1071: a reorganisation onto stored side blocks, as core-geth's reorg tells it: the removed logs of the old branch,
+  // then the side block's logs (rebirth logs, no chain event: no newHeads), then the executed head's logs and newHeads
+  it should "send a side block's logs and no newHeads for it, between the removed logs and the head's (B-1071)" taggedAs UnitTest in {
+    val (mgr, topic, blocks, side) = logsReorgSetup()
+    val (dropped, head) = (blocks.head, blocks.last)
+    val (logsQueue, logsSource) = makeQueue()
+    val logMessages = collectN(logsSource, 3)
+    mgr ! RegisterConnection("conn-logs-side", logsQueue)
+    subscribe(mgr, "conn-logs-side", "logs")
+    val (headsQueue, headsSource) = makeQueue()
+    val headMessages = collectN(headsSource, 1)
+    mgr ! RegisterConnection("conn-heads-side", headsQueue)
+    subscribe(mgr, "conn-heads-side", "newHeads")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
+      NewBlockImported(side, head = false, removed = Seq(dropped))
+    )
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(head))
+
+    val logs = Await.result(logMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    logs.map(r => (r \ "removed").values) shouldBe Seq(true, false, false)
+    logs.map(r => (r \ "blockHash").values.toString) shouldBe
+      Seq(dropped, side, head).map(b => "0x" + b.header.hash.value.toHex)
+    // the head only: the first newHeads message is the head's, so none came for the side block
+    val heads = Await.result(headMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    heads.map(r => (r \ "hash").values.toString) shouldBe Seq("0x" + head.header.hash.value.toHex)
+  }
+
+  it should "send no removed logs for a block that extends the chain (B-1060)" taggedAs UnitTest in {
+    val (mgr, topic, _, adopted) = logsReorgSetup()
+    val (queue, source) = makeQueue()
+    val messages = collectN(source, 1)
+    mgr ! RegisterConnection("conn-logs-plain", queue)
+    subscribe(mgr, "conn-logs-plain", "logs")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(adopted))
+
+    val results = Await.result(messages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    results.map(r => (r \ "removed").values) shouldBe Seq(false)
   }
 
   it should "not push newHeads to other connections" taggedAs UnitTest in {

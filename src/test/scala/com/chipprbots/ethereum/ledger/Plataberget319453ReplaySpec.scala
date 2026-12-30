@@ -60,7 +60,7 @@ class Plataberget319453ReplaySpec extends AnyFlatSpec with Matchers with Amsterd
     )
     var world = InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

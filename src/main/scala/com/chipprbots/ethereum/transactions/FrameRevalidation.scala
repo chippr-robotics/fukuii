@@ -222,8 +222,7 @@ object FrameRevalidation:
     val count = new java.util.concurrent.atomic.AtomicInteger(0)
     java.util.concurrent.Executors.newFixedThreadPool(
       1,
+      // an EVM thread: the prefixes it simulates run the EVM without a hop (B-1054)
       (r: Runnable) =>
-        val t = new Thread(r, s"fukuii-frame-revalidation-${count.incrementAndGet()}")
-        t.setDaemon(true)
-        t
+        com.chipprbots.ethereum.vm.EvmThreads.newThread(r, s"fukuii-frame-revalidation-${count.incrementAndGet()}")
     )

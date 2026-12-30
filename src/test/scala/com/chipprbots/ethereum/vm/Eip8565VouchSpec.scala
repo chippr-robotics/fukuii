@@ -225,6 +225,14 @@ class Eip8565VouchSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
     recovered(ClearsThenReverts, callVouchee(1, 0xf1), callVouchee(0, 0xf1)) shouldBe Unvouched
   }
 
+  it should "be kept from initcode that succeeds, for the created account" taggedAs (VMTest, ConsensusTest) in {
+    // PUSH6 (PUSH1 7, PUSH1 3, VOUCH, STOP), MSTORE at 0, CREATE(0, 26, 6), STOP
+    val r = runCode(code("65" + "60076003a500" + "600052" + "6006601a6000f0" + "00"))
+    r.error shouldBe None
+    r.vouchStorage.toSeq.map { case ((account, key), value) => (account == Contract, key.value, value) } shouldBe
+      Seq((false, BigInt(3), BigInt(7)))
+  }
+
   it should "not be made by a STATICCALL: VOUCH halts there" taggedAs (VMTest, ConsensusTest) in {
     recovered(Vouching, callVouchee(1, 0xfa)) shouldBe Unvouched
   }

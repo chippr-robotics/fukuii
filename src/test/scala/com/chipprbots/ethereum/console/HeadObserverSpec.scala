@@ -206,3 +206,12 @@ class HeadObserverSpec extends AnyFlatSpec with Matchers with OptionValues with 
     block(1).copy(gasUsed = 2_000_000, gasLimit = 8_000_000).gasShare shouldBe 0.25
     block(1).copy(gasLimit = 0).gasShare shouldBe 0.0
   }
+
+  "ChainSample.secondsPerBlock" should "be the mean over the blocks seen, sampled or not, from 16 blocks" taggedAs (
+    UnitTest
+  ) in {
+    ChainSample(recent = (1L to 16L).map(block(_)).toVector).secondsPerBlock shouldBe None // a span of 15
+    ChainSample(recent = (1L to 17L).map(block(_)).toVector).secondsPerBlock shouldBe Some(13.0)
+    ChainSample(recent = Vector(block(10), block(40), block(90)), sampled = true).secondsPerBlock shouldBe Some(13.0)
+    ChainSample().secondsPerBlock shouldBe None
+  }

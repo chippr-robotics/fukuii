@@ -107,6 +107,8 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     val bestBlock = new AtomicReference[Option[Block]](best)
     // the next read of the pool coinbase throws: the actor fails
     val crash = new AtomicBoolean(false)
+    // the node is an archive that waits for its operator
+    val held = new AtomicBoolean(false)
     // the next read of the best block throws: the actor fails as it starts
     val crashOnStart = new AtomicBoolean(failStart)
     // the build pools the incarnations made, in order
@@ -138,7 +140,8 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
             pools.add(made)
             made
           },
-          restartBackoff = RestartBackoff
+          restartBackoff = RestartBackoff,
+          held = () => held.get
         )
       )
 
@@ -243,6 +246,34 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     val job = issued(pool)
     job.clean shouldBe true
     job.height shouldBe BigInt(101)
+  }
+
+  // B-1149 (forge F3). The source says "not syncing" throughout, as a status kept for a second may
+  it should "withdraw its jobs while an archive is held, and issue them again on the same head after it" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val job = issued(pool)
+    setup.held.set(true)
+    // a share for it, before any tick: stale at once
+    setup.lookup(job.id) shouldBe Stale
+    pool.expectMessage(Withdrawn)
+    // neither a tick, nor a new head, nor a new miner brings work
+    manualTime.timePasses(Recommit)
+    setup.manager ! HeadImported(head(101), head = true)
+    val solo = setup.watcher(SoloA)
+    manualTime.timePasses(Recommit)
+    pool.expectNoMessage(Quiet)
+    solo.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 1
+
+    setup.held.set(false)
+    manualTime.timePasses(Recommit)
+    val again = issued(pool)
+    (again.height, again.clean) shouldBe ((BigInt(102), true))
+    issued(solo).height shouldBe BigInt(102)
+    setup.lookup(again.id) shouldBe Found(again)
+    setup.lookup(job.id) shouldBe Stale
   }
 
   it should "issue no pool job on a node with no etherbase, and still serve a watched solo coinbase" taggedAs UnitTest in {

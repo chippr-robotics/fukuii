@@ -35,7 +35,6 @@ import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
@@ -233,13 +232,13 @@ class FramePoolPeerDebtSpec
     val now = new AtomicLong(1_000_000_000L)
     def advance(d: FiniteDuration): Unit = now.addAndGet(d.toMillis)
 
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
     codes.foreach(c => codeStorage.put(ByteString(crypto.kec256(c.toArray)), c).commit())
     private def blockOver(s: Map[Address, Account], number: BigInt, ts: Timestamp): Block =
       val root = s
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+          MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
             Account.accountSerializer
           )
@@ -260,7 +259,7 @@ class FramePoolPeerDebtSpec
 
     /** Set: every read of the head's state throws it, on any thread. */
     @volatile var stateFault: Option[() => Throwable] = None
-    private val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
       override def stateAt(header: BlockHeader): MptStorage =
@@ -296,7 +295,7 @@ class FramePoolPeerDebtSpec
       createTestProbe[PeerEventBusActor.Command]().ref,
       spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
       blockchainReader = reader,
-      stateStorage = stateStorage,
+      readsState = true,
       chainConfig = cfg,
       metrics = metrics,
       frameSlots = frameSlots,
@@ -602,10 +601,11 @@ class FramePoolPeerDebtSpec
     // B-873: a withheld delivery counts like a refusal toward the flood thresholds (Nethermind's
     // FramePeerValidationBudgetSpent). The 23 refused by verdict do not: a proof that does not hold disconnects the
     // peer at the first of them, once (B-1109), and the debt outlives the connection (the next test)
-    eventually(pool.metrics.snapshot.floodCounted shouldBe 233L)
+    eventually(pool.floodCounted shouldBe 233L)
     pool.pooled shouldBe empty
     pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("flood")
     pool.peerManager.expectNoMessage(100.millis)
+    pool.floodCounted shouldBe 233L // and nothing counted late
     // while withheld, its type-6 announcements are not fetched
     pool.announce("flood", failingLastClaim(keys(256)))
     pool.network.expectNoMessage(200.millis)
@@ -638,7 +638,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.withheld shouldBe 1L)
     evaluator.count.get shouldBe 1
     // B-873: the delivery withheld at arrival counts as a refusal; the refused claim disconnected the peer (B-1109)
-    eventually(pool.metrics.snapshot.floodCounted shouldBe 1L)
+    eventually(pool.floodCounted shouldBe 1L)
     // another node is not
     pool.connectPeer("10.0.0.2:30303", Some(ByteString(8)))
     pool.broadcast("10.0.0.2:30303", selfRelay(keys(1)))

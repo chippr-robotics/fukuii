@@ -59,7 +59,7 @@ restart must rebuild it from scratch. Persist it so restart resumes instead of r
 
 - Add a dedicated RocksDB column family (`Namespaces`) for the healing frontier:
   `hash → pathset`. Write on `queueNodes`; delete when a node is healed
-  (`rawNodeBuffer` flush / heal-complete path).
+  (the healed-node flush of that time, which spec 018 C8a removed: a heal is one atomic write now).
 - Plumb a small `HealingFrontierStorage` into the `TrieNodeHealingCoordinator` constructor
   from `SNAPSyncController` (mirrors how `FlatSlotStorage` was wired).
 - On `[HEAL-RESTART]`: if the persisted frontier is non-empty, load it via `queueNodes` and

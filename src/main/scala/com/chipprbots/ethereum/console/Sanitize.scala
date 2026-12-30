@@ -57,16 +57,31 @@ object Sanitize:
       val marked = if (more || cut) && kept.nonEmpty then kept + Ellipsis else if more || cut then Ellipsis else kept
       cap(marked, limit)
 
+  /** `text` with every line of it, each line break as a space: what [[line]] removes is removed, and no more than
+    * `maxChars` code points are kept, then `mark`. For a text whose later lines matter and may not stand as lines.
+    */
+  def joined(text: String, maxChars: Int = MaxChars, mark: String = Ellipsis): String =
+    val limit = maxChars.max(1)
+    if text.length <= limit && isAscii(text) then text
+    else
+      val (cps, cut) = readBounded(text, (limit.toLong * InputFactor).min(Int.MaxValue).toInt)
+      val flat = stripSequences(cps).replace("\r\n", " ").map(ch => if isLineBreak(ch.toInt) then ' ' else ch)
+      if flat.codePointCount(0, flat.length) > limit then flat.substring(0, flat.offsetByCodePoints(0, limit)) + mark
+      else if cut then flat + mark
+      else flat
+
   /** Already what [[line]] would return: printable ASCII only, no blank at either end, within the cap. The common case
     * (a client id, a short log message) allocates nothing.
     */
   private def isPlain(text: String, maxChars: Int): Boolean =
     val n = text.length
-    n <= maxChars && (n == 0 || (text.charAt(0) != ' ' && text.charAt(n - 1) != ' ')) && {
-      var i = 0
-      while i < n && text.charAt(i) >= ' ' && text.charAt(i) <= '~' do i += 1
-      i == n
-    }
+    n <= maxChars && (n == 0 || (text.charAt(0) != ' ' && text.charAt(n - 1) != ' ')) && isAscii(text)
+
+  private def isAscii(text: String): Boolean =
+    val n = text.length
+    var i = 0
+    while i < n && text.charAt(i) >= ' ' && text.charAt(i) <= '~' do i += 1
+    i == n
 
   /** The first `bound` code points of `text`, and whether any follow. Costs `bound`, not `text.length`. */
   private def readBounded(text: String, bound: Int): (Array[Int], Boolean) =

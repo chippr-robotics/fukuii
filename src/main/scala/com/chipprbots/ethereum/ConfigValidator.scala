@@ -10,6 +10,9 @@ import com.chipprbots.ethereum.stratum.job.JobManagerConfig
 import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.utils.PruningConfig
+import com.chipprbots.ethereum.utils.StateLayoutConfig
+import com.chipprbots.ethereum.utils.StateReadCacheConfig
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
   *
@@ -112,8 +115,11 @@ object ConfigValidator extends Logger:
       )
     else Nil
 
-  /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
-    * startup.
+  /** Writes a warning about the configuration. */
+  def logWarning(warning: String): Unit = log.warn(warning)
+
+  /** Returns the fatal errors in `config`. Warnings do not stop startup: [[removedKeyWarnings]] and the chain
+    * registry's notices go to `warn`.
     *
     * The chain comes first: the checks after it read the configuration as the node will, with `mining.protocol` and
     * `sync.do-snap-sync` derived from the chain (spec 024 DC-5).
@@ -121,19 +127,22 @@ object ConfigValidator extends Logger:
     * @param offline
     *   the process is a tool that opens the database with the node stopped (`export`, `import`): no consensus client
     *   drives it
+    * @param warn
+    *   takes each warning. The node holds them back until it has truncated its log file (`Fukuii`)
     */
   def validate(
       config: TypesafeConfig,
       networkType: Option[NetworkType] = None,
-      offline: Boolean = false
+      offline: Boolean = false,
+      warn: String => Unit = logWarning
   ): List[String] =
-    val (chainErrors, derived) = chainChecks(config, offline)
-    removedKeyWarnings(derived).foreach(warning => log.warn(warning))
+    val (chainErrors, derived) = chainChecks(config, offline, warn)
+    removedKeyWarnings(derived).foreach(warn)
 
     val errors = List.newBuilder[String]
     errors ++= chainErrors
     checkPortClash(derived, errors)
-    errors ++= stateGuardErrors(derived)
+    errors ++= removedStateLayoutErrors(derived)
     errors ++= ephemeryErrors(derived)
     errors ++= stratumErrors(derived, networkType)
     errors ++= roleErrors(derived)
@@ -151,12 +160,24 @@ object ConfigValidator extends Logger:
     *   as for [[validate]]; the default suits the offline tools that call this alone (`checkpoint`)
     */
   def registryErrors(config: TypesafeConfig, offline: Boolean = true): List[String] =
-    chainChecks(config, offline)._1
+    chainChecks(config, offline, logWarning)._1
+
+  /** What an offline tool that only reads the state checks (`checkpoint`): the chain registry, and the keys of the hash
+    * state layout. The removed keys that do not refuse go to `warn`, as in [[validate]].
+    */
+  def stateToolErrors(config: TypesafeConfig, warn: String => Unit = logWarning): List[String] =
+    val (chainErrors, derived) = chainChecks(config, offline = true, warn)
+    removedKeyWarnings(derived).foreach(warn)
+    chainErrors ++ removedStateLayoutErrors(derived)
 
   /** The chain errors, and `config` as the node will read it. With errors, or when the chain cannot be loaded at all,
     * `config` comes back as it is: `utils.Config` then fails with the loader's own message.
     */
-  private def chainChecks(config: TypesafeConfig, offline: Boolean): (List[String], TypesafeConfig) =
+  private def chainChecks(
+      config: TypesafeConfig,
+      offline: Boolean,
+      warn: String => Unit
+  ): (List[String], TypesafeConfig) =
     if !config.hasPath("blockchains") then (Nil, config)
     else
       val blockchains = config.getConfig("blockchains")
@@ -166,7 +187,7 @@ object ConfigValidator extends Logger:
         ChainRegistry.load(blockchains) match
           case Left(errors) => (errors.toList.map(_.render), config)
           case Right(registry) =>
-            registry.warnings.foreach(w => log.warn(w))
+            registry.warnings.foreach(warn)
             val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
             registry.spec(network) match
               case Left(unknown) => (List(unknown.render), config)
@@ -227,55 +248,69 @@ object ConfigValidator extends Logger:
         case e: com.typesafe.config.ConfigException =>
           List(s"fukuii.ephemery.refresh-timeout is not a duration: ${e.getMessage}")
 
-  /** What `config` (a `fukuii` block) asks for that the in-development guard of the unified state layout (spec 018
-    * Track C) cannot do yet. Fatal: the node would start and not do what it was asked.
+  /** Keys of the state layout that are gone, or whose old value is, and that `config` (a `fukuii` block) still sets
+    * (spec 018 C8a). Fatal, with no deprecation window: both chose the hash-keyed state layout, which SNAP no longer
+    * writes, so a node that ignored them would run on another layout than the one it was asked for.
     *
-    * A SNAP sync runs on the guard since C5a part 10: it hands its state off onto the unified layout, and SNAP is
-    * advertised. Mining runs on it since B-293: the miners read the head under its generation, and build again on the
-    * head a move leaves (`SettledHeadBuild`). A checkpoint import runs on it since C5c PR3: it writes the position rows
-    * and ends with the one synced batch that anchors them (`CheckpointImporter`). What is still refused:
-    *
-    * `sync.snap-sync.storage-scheme = hash`, asked for. A SNAP sync on the guard writes the position families, which
-    * the hand-off samples and commits, with the path scheme on every network (ETC's and Mordor's fallback to hash
-    * included); the hash scheme writes the hash-keyed store, which this layout never reads, so every hand-off would
-    * stop.
-    *
-    * The chain file imported at start is taken since C3c, and with parity since B-220: a block built on the head is
-    * committed in place, a block before the merge that is not goes through the node's fork choice (queued, executed on
-    * layers and moved to once its branch outweighs the head), and one after the merge is adopted as the head when it is
-    * valid, as on the hash store and in go-ethereum.
-    *
-    * Test mode is taken since C3c too, and since C4b and B-220 with parity but for a fork deeper than the changeset
-    * records reach: a heavier branch is reorganised to on layers, `test_rewindToBlock` moves the head back to any block
-    * of its chain, and `debug_storageRangeAt` and `debug_accountRange` read a block behind the head from the records.
-    * `test_setChainParams` destroys the state the chain before it left: a node in test mode is the only one whose
-    * position store can do that.
+    *   - `sync.snap-sync.storage-scheme`, whatever its value: deleted. SNAP writes the position rows on every network.
+    *   - `state.path-live = false`: the hash layout asked for. `true` is what every node runs, and only warned of
+    *     ([[RemovedKeys]]).
+    *   - `pruning.mode = "inmemory"`: the hash layout's node cache, retired. Refused here with the other keys, before
+    *     the node is built, rather than by the pruning reader's exception.
     */
-  def stateGuardErrors(config: TypesafeConfig): List[String] =
-    def on(key: String): Boolean = config.hasPath(key) && config.getBoolean(key)
-    val guard = "fukuii.state.path-live = true (the in-development guard of the unified state layout) cannot run with "
-    if !on("state.path-live") then Nil
-    else
-      List(
-        Option.when(
-          config.hasPath("sync.snap-sync.storage-scheme") &&
-            config.getString("sync.snap-sync.storage-scheme").trim.equalsIgnoreCase("hash")
-        )(
-          guard + "fukuii.sync.snap-sync.storage-scheme = hash: a SNAP sync on this layout writes the position " +
-            "families its hand-off commits, and the hash scheme writes the hash-keyed store, which this layout never " +
-            "reads, so the sync would never hand off. Remove the key: the guard syncs with the path scheme on every " +
-            "network."
-        )
-      ).flatten
+  def removedStateLayoutErrors(config: TypesafeConfig): List[String] =
+    val scheme = Option.when(config.hasPathOrNull("sync.snap-sync.storage-scheme"))(
+      "fukuii.sync.snap-sync.storage-scheme was removed in 1.0.0: SNAP sync writes the unified state layout on every " +
+        "network, and there is no hash scheme to choose. Remove the key. A data directory of the hash layout cannot be " +
+        "used: the node syncs its state again."
+    )
+    val layout = Option.when(config.hasPath("state.path-live") && !config.getBoolean("state.path-live"))(
+      "fukuii.state.path-live = false asks for the hash-keyed state layout, which was removed in 1.0.0: the unified " +
+        "layout is the only one. Remove the key. A data directory of the hash layout cannot be used: the node syncs its " +
+        "state again."
+    )
+    val inMemory = Option.when(
+      config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
+    )(PruningConfig.RetiredInMemoryMessage)
+    scheme.toList ++ layout ++ inMemory
 
-  /** One warning for each removed fast-sync key that `config` (a `fukuii` block) still sets, and one for
-    * [[LegacyRecoveryScanKey]] set to any value.
+  /** Keys and blocks 1.0.0 removed with what read them, and why (spec 018 C8b). One that is still set is ignored and
+    * the node starts. No shipped file sets them, so one that is there is the operator's.
+    */
+  val RemovedKeys: List[(String, String)] =
+    val hashStore = "it configured the hash-keyed state store, which was removed in 1.0.0. Remove it."
+    List(
+      "node-caching" -> hashStore,
+      "inmemory-pruning-node-caching" -> hashStore,
+      "db.state-node-reads" -> hashStore,
+      "sync.snap-sync.storage-recovery-max-root-rolls" ->
+        "the storage recovery it bounded was removed in 1.0.0. Remove it.",
+      StateLayoutConfig.PathLiveKey -> "the unified state layout is the only one since 1.0.0. Remove it."
+    )
+
+  /** The one key 1.0.0 renamed: its value is still used, unless the new key is set too (`StateReadCacheConfig`). */
+  private def renamedKeyWarning(config: TypesafeConfig): Option[String] =
+    val old = s"state-read-caches.${StateReadCacheConfig.OldPrefetchedNodeKey}"
+    val now = s"state-read-caches.${StateReadCacheConfig.PrefetchedNodeKey}"
+    Option.when(config.hasPath(old))(
+      if config.hasPath(now) then
+        s"fukuii.$old is ignored: 1.0.0 renamed it to fukuii.$now, which is set too, and that value is used. Remove " +
+          "the old key."
+      else s"fukuii.$old was renamed in 1.0.0: its value is used for fukuii.$now. Rename the key."
+    )
+
+  /** One warning for each removed key that `config` (a `fukuii` block) still sets: the fast-sync keys, [[RemovedKeys]],
+    * the renamed one, [[LegacyRecoveryScanKey]] set to any value, and stratum's retired ones.
     */
   def removedKeyWarnings(config: TypesafeConfig): List[String] =
     RemovedFastSyncKeys.filter(key => config.hasPath(s"sync.$key")).map {
       case "do-fast-sync" => doFastSyncWarning(config)
       case key            => s"fukuii.sync.$key is ignored: fast sync, the only reader of this key, was removed."
-    } ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
+    } ++ RemovedKeys.collect {
+      // `state.path-live = false` is refused, which says it already
+      case (key, why) if config.hasPath(key) && (key != StateLayoutConfig.PathLiveKey || config.getBoolean(key)) =>
+        s"fukuii.$key is ignored: $why"
+    } ++ renamedKeyWarning(config) ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
       case (key, replacement) if config.hasPath(key) =>
         s"fukuii.$key is ignored: it was the stratum JobManager's hidden key in spec 031 S2. Use $replacement."
     }

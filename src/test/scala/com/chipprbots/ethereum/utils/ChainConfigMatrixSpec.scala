@@ -90,12 +90,13 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   // T006 as amended 2026-09-24 (specs/009-amsterdam-fork-support/tasks.md): Amsterdam is declared exactly where it
   // is scheduled, at exactly the published value, and nowhere else. A wrong value is a chain split at the fork
   // boundary and a missing one is a node that stops there, so each value is pinned, not merely checked for presence.
-  "the live ETH-family shipped configs" should "leave Amsterdam undeclared on mainnet, which has not scheduled it" taggedAs (
+  "the live ETH-family shipped configs" should "declare Amsterdam on mainnet at exactly its published activation" taggedAs (
     UnitTest
   ) in {
-    withClue("eth-chain.conf declared an Amsterdam activation timestamp: ") {
-      shippedChain("eth").forkTimestamps.amsterdamTimestamp shouldBe None
-    }
+    // 2027-01-26 14:40:23 UTC, Gloas epoch 505600: eth-clients/mainnet metadata/genesis.json `amsterdamTime`,
+    // consensus-specs configs/mainnet.yaml, Besu 26.12.1 mainnet.json (B-1089).
+    shippedChain("eth").forkTimestamps.amsterdamTimestamp shouldBe Some(1800974423L)
+    1606824023L + 505600L * 384L shouldBe 1800974423L // beacon genesis + epoch * 32 slots * 12 s
   }
 
   it should "declare Amsterdam on Sepolia at exactly its published activation" taggedAs (UnitTest) in {
@@ -161,7 +162,6 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     "sepolia" -> Address("0x7f02c3e3c98b133055b8b348b2ac625669ed295d"),
     "plataberget" -> MainnetDepositContract,
     "hoodi" -> Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"), // eth-clients/hoodi, go-ethereum HoodiChainConfig
-    "hegota-devnet-0" -> MainnetDepositContract, // devnet-0 genesis.json depositContractAddress
     "hive" -> MainnetDepositContract
   )
 
@@ -212,27 +212,16 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     parsed.isAmsterdamTimestamp(Timestamp(360L)) shouldBe true
   }
 
-  // ── Bogotá stays dormant (spec 032 FR-012, slice 7), but on hegota-devnet-0 (spec 033 T009) ──
+  // ── Bogotá stays dormant (spec 032 FR-012, slice 7) ──
   //
-  // Hegotá's execution-layer fork has no mainnet or public-testnet date, so no shipped chain but the hegota-devnet-0
-  // devnet may set it: a node that did would fork off its chain at that timestamp with Amsterdam's rules where peers
-  // run Hegotá's. The devnet runs Bogotá since 1797254880 (its genesis.json `bogotaTime`).
-  private val BogotaScheduled: Map[String, Long] = Map("hegota-devnet-0" -> 1797254880L)
-
-  "every shipped chain config" should "leave bogota-timestamp unset, but hegota-devnet-0's (FR-012)" taggedAs (
-    UnitTest
-  ) in {
-    shippedChainNames should contain("hegota-devnet-0")
-    shippedChainNames.filterNot(BogotaScheduled.contains).foreach { name =>
+  // Hegotá's execution-layer fork has no mainnet or public-testnet date, so no shipped chain may set it: a node that
+  // did would fork off its chain at that timestamp with Amsterdam's rules where peers run Hegotá's. A devnet declares
+  // it on its own branch (B-1022), never in a shipped chain list.
+  "every shipped chain config" should "leave bogota-timestamp unset (FR-012)" taggedAs (UnitTest) in {
+    shippedChainNames.foreach { name =>
       withClue(s"$name-chain.conf declared a Bogota activation timestamp: ") {
         shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe None
         shippedChain(name).isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false
-      }
-    }
-    BogotaScheduled.foreach { (name, bogota) =>
-      withClue(s"$name-chain.conf: ") {
-        shippedChain(name).networkType shouldBe NetworkType.ETH
-        shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe Some(bogota)
       }
     }
   }
@@ -249,7 +238,8 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "refuse bogota-timestamp on a chain without amsterdam-timestamp" taggedAs (UnitTest) in {
-    val eth = shippedRoot.getConfig("fukuii.blockchains.eth") // mainnet: Amsterdam not scheduled
+    // every shipped ETH chain schedules Amsterdam now, so it is taken out of mainnet's
+    val eth = shippedRoot.getConfig("fukuii.blockchains.eth").withoutPath("amsterdam-timestamp")
     val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(eth)
     intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withBogota)).getMessage should include(
       "declared without amsterdam-timestamp"

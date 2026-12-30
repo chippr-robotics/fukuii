@@ -253,10 +253,9 @@ object App extends Logger:
         |                         Run with the node stopped.
         |
         |MCP (Model Context Protocol) Support:
-        |  MCP methods are available via the JSON-RPC API on port 8545
+        |  Endpoint: http://localhost:8546/mcp (the JSON-RPC HTTP port), off by default
         |  Enable with: fukuii.network.rpc.http.apis = "eth,net,web3,fukuii,mcp"
-        |  Methods: mcp_initialize, tools/list, tools/call, resources/list,
-        |           resources/read, prompts/list, prompts/get
+        |  Connect with: claude mcp add --transport http fukuii http://localhost:8546/mcp
         |
         |Options:
         |  --help, -h             Show this help message
@@ -296,7 +295,12 @@ object App extends Logger:
         |""".stripMargin
     )
 
-  def main(args: Array[String]): Unit = run(args, StartupDeps.production)
+  def main(args: Array[String]): Unit =
+    // Before anything uses IORuntime.global: its compute threads hand an error that ends one to the JVM default
+    // handler, which halts the node once Cats Effect has shut its runtimes down after a fatal error (B-1054). Refuses
+    // to start, exit 1, when that runtime cannot be installed or the EVM threads' stack size cannot be used.
+    FatalErrors.prepareProcess()
+    run(args, StartupDeps.production)
 
   /** The launcher, with what it takes from outside the process (the clock, the network, the exit) passed in, so the
     * forked integration harness can run the real startup with its own (spec 028 R5, "Test seam").

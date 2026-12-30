@@ -2,7 +2,6 @@ package com.chipprbots.ethereum.domain
 
 import org.apache.pekko.util.ByteString
 
-import org.scalacheck.Gen
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
@@ -11,8 +10,6 @@ import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.ObjectGenerators.*
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account.accountSerializer
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -49,13 +46,16 @@ class BlockchainSpec
   ) in new EphemBlockchainTestSetup:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.storeBlock(validBlock).commit()
-    blockchainWriter.saveBestKnownBlocks(validBlock.hash, validBlock.number.value)
+    bestBlockIs(validBlock.hash, validBlock.number.value)
     val block: Option[Block] =
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, validBlock.header.number.value)
     block.isDefined should ===(true)
     validBlock should ===(block.get)
 
-  it should "be able to do strict check of block existence taggedAs (UnitTest, StateTest) in the chain" in new EphemBlockchainTestSetup:
+  it should "be able to do strict check of block existence in the chain" taggedAs (
+    UnitTest,
+    StateTest
+  ) in new EphemBlockchainTestSetup:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.save(
       validBlock.copy(header = validBlock.header.copy(number = validBlock.number - 1)),
@@ -66,7 +66,7 @@ class BlockchainSpec
     blockchainWriter.save(validBlock, Seq.empty, ChainWeight.totalDifficultyOnly(BigInt(100)), saveAsBestBlock = true)
     blockchainReader.isInChain(blockchainReader.getBestBranch, validBlock.hash) should ===(true)
     // simulation of node restart
-    blockchainWriter.saveBestKnownBlocks(validBlock.header.parentHash, validBlock.header.number.value - 1)
+    bestBlockIs(validBlock.header.parentHash, validBlock.header.number.value - 1)
     blockchainReader.isInChain(blockchainReader.getBestBranch, validBlock.hash) should ===(false)
 
   it should "be able to query a stored blockHeader by it's number" taggedAs (
@@ -84,7 +84,7 @@ class BlockchainSpec
       .getBlockByNumber(blockchainReader.getBestBranch, Fixtures.Blocks.ValidBlock.header.number.value) shouldBe None
     blockchainReader.getBlockByHash(Fixtures.Blocks.ValidBlock.header.hash) shouldBe None
 
-  it should "return an account given an address and a block number" taggedAs (
+  it should "return an account given an address and a block" taggedAs (
     UnitTest,
     StateTest,
     MPTTest
@@ -94,18 +94,16 @@ class BlockchainSpec
 
     val validHeader = Fixtures.Blocks.ValidBlock.header
 
-    StateStorage.createTestStateStorage(EphemDataSource())._1
     val emptyMpt: MerklePatriciaTrie[Address, Account] = MerklePatriciaTrie[Address, Account](
-      storagesInstance.storages.stateStorage.getBackingStorage(0)
+      scratchState
     )
     val mptWithAcc: MerklePatriciaTrie[Address, Account] = emptyMpt.put(address, account)
     val headerWithAcc: BlockHeader = validHeader.copy(stateRoot = TrieRoot(ByteString(mptWithAcc.getRootHash)))
 
-    blockchainWriter.storeBlockHeader(headerWithAcc).commit()
-    blockchainWriter.saveBestKnownBlocks(headerWithAcc.hash, headerWithAcc.number.value)
+    holdStateOfHeader(headerWithAcc)
 
     val retrievedAccount: Option[Account] =
-      blockchainReader.getAccount(blockchainReader.getBestBranch, address, headerWithAcc.number.value)
+      blockchainReader.accountAt(headerWithAcc, address)
     retrievedAccount shouldEqual Some(account)
 
   it should "return correct account proof" taggedAs (UnitTest, StateTest, MPTTest) in new EphemBlockchainTestSetup:
@@ -115,14 +113,13 @@ class BlockchainSpec
     val validHeader = Fixtures.Blocks.ValidBlock.header
 
     val emptyMpt: MerklePatriciaTrie[Address, Account] = MerklePatriciaTrie[Address, Account](
-      storagesInstance.storages.stateStorage.getBackingStorage(0)
+      scratchState
     )
     val mptWithAcc: MerklePatriciaTrie[Address, Account] = emptyMpt.put(address, account)
 
     val headerWithAcc: BlockHeader = validHeader.copy(stateRoot = TrieRoot(ByteString(mptWithAcc.getRootHash)))
 
-    blockchainWriter.storeBlockHeader(headerWithAcc).commit()
-    blockchainWriter.saveBestKnownBlocks(headerWithAcc.hash, headerWithAcc.number.value)
+    holdStateOfHeader(headerWithAcc)
 
     // unhappy path
     val wrongAddress: Address = Address(666)
@@ -152,15 +149,14 @@ class BlockchainSpec
     MPTTest
   ) in new EphemBlockchainTestSetup:
     val emptyMpt: MerklePatriciaTrie[Address, Account] = MerklePatriciaTrie[Address, Account](
-      storagesInstance.storages.stateStorage.getBackingStorage(0)
+      scratchState
     )
     val mptWithAcc: MerklePatriciaTrie[Address, Account] = emptyMpt.put(Address(42), Account.empty(UInt256(7)))
 
     val headerWithAcc: BlockHeader =
       Fixtures.Blocks.ValidBlock.header.copy(stateRoot = TrieRoot(ByteString(mptWithAcc.getRootHash)))
 
-    blockchainWriter.storeBlockHeader(headerWithAcc).commit()
-    blockchainWriter.saveBestKnownBlocks(headerWithAcc.hash, headerWithAcc.number.value)
+    holdStateOfHeader(headerWithAcc)
 
     val wrongAddress: Address = Address(666)
     val retrievedAccountProofWrong: Option[Vector[MptNode]] =
@@ -189,15 +185,6 @@ class BlockchainSpec
       // Import blocks
       val blocksToImport = BlockHelpers.generateChain(numberBlocksToImport, Fixtures.Blocks.Genesis.block)
 
-      // Randomly select the block import to persist (empty means no persistence)
-      val blockImportToPersist = Gen.option(Gen.oneOf(blocksToImport)).sample.get
-      (stubStateStorage
-        .onBlockSave(_: BigInt, _: BigInt)(_: () => Unit))
-        .when(*, *, *)
-        .onCall { (bn, _, persistFn) =>
-          if blockImportToPersist.exists(_.number.value == bn) then persistFn()
-        }
-
       blocksToImport.foreach { block =>
         blockchainWriterWithStubPersisting.save(block, Nil, ChainWeight.zero, saveAsBestBlock = true)
       }
@@ -208,16 +195,6 @@ class BlockchainSpec
       val numberBlocksToKeep = intGen(0, numberBlocksToImport).sample.get
 
       val (_, blocksToRollback) = blocksToImport.splitAt(numberBlocksToKeep)
-
-      // Randomly select the block rollback to persist (empty means no persistence)
-      val blockRollbackToPersist =
-        if blocksToRollback.isEmpty then None else Gen.option(Gen.oneOf(blocksToRollback)).sample.get
-      (stubStateStorage
-        .onBlockRollback(_: BigInt, _: BigInt)(_: () => Unit))
-        .when(*, *, *)
-        .onCall { (bn, _, persistFn) =>
-          if blockRollbackToPersist.exists(_.number.value == bn) then persistFn()
-        }
 
       blocksToRollback.reverse.foreach { block =>
         blockchainWithStubPersisting.removeBlock(block.hash)
@@ -230,7 +207,6 @@ class BlockchainSpec
     val maxNumberBlocksToImport: Int = 30
 
     trait StubPersistingBlockchainSetup:
-      def stubStateStorage: StateStorage
       def blockchainStoragesWithStubPersisting: BlockchainStorages
       def blockchainReaderWithStubPersisting: BlockchainReader
       def blockchainWriterWithStubPersisting: BlockchainWriter
@@ -238,7 +214,6 @@ class BlockchainSpec
 
     def newSetup(): StubPersistingBlockchainSetup =
       new StubPersistingBlockchainSetup with EphemBlockchainTestSetup:
-        override val stubStateStorage: StateStorage = stub[StateStorage]
         override val blockchainStoragesWithStubPersisting: BlockchainStorages = new BlockchainStorages:
           val blockHeadersStorage = storagesInstance.storages.blockHeadersStorage
           val blockBodiesStorage = storagesInstance.storages.blockBodiesStorage
@@ -249,7 +224,6 @@ class BlockchainSpec
           val chainWeightStorage = storagesInstance.storages.chainWeightStorage
           val transactionMappingStorage = storagesInstance.storages.transactionMappingStorage
           val appStateStorage = storagesInstance.storages.appStateStorage
-          val stateStorage = stubStateStorage
         override val blockchainReaderWithStubPersisting: BlockchainReader =
           BlockchainReader(blockchainStoragesWithStubPersisting)
         override val blockchainWriterWithStubPersisting: BlockchainWriter =

@@ -1,656 +1,419 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
 import java.net.InetSocketAddress
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.{AtomicInteger, AtomicLong, AtomicReference}
+import java.util.concurrent.atomic.AtomicReference
 
+import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.scalanet.discovery.crypto.{PrivateKey, PublicKey, SigAlg, Signature}
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.peergroup.udp.StaticUDPPeerGroup
 import com.typesafe.scalalogging.LazyLogging
-import scodec.Codec
-import scodec.bits.{BitVector, ByteVector}
+import scodec.{Attempt, Codec}
+import scodec.bits.ByteVector
 
 /** Synchronous discv5 fast-path — handles inbound discv5 packets on the netty event-loop thread, mirroring the v4
   * [[com.chipprbots.scalanet.discovery.ethereum.v4.Discv4SyncResponder]] pattern from PR #1092.
   *
-  * Responsibilities (per-packet on the netty thread):
+  * Per packet:
   *
-  *   - Inbound `MessagePacket` with an existing session: decrypt, dispatch to the local handler, encrypt the response,
-  *     write it back.
-  *   - Inbound `MessagePacket` without a session: respond with WHOAREYOU and remember the challenge so we can verify
-  *     the follow-up handshake.
-  *   - Inbound `HandshakePacket`: verify the ID-nonce signature, derive session keys via ECDH+HKDF, store the session,
-  *     decrypt the embedded message and respond.
-  *   - Inbound `WhoareyouPacket`: not handled by the sync path — that's an unsolicited challenge meaning we should
-  *     INITIATE a handshake with them, which lives in the async DiscoveryNetwork (Step 4). Returns `None`.
+  *   - A message we can decrypt: answer it if it is a request.
+  *   - A message we cannot decrypt, because there is no session or because the peer lost the one we know: challenge the
+  *     sender with WHOAREYOU. The session we hold stays until a handshake replaces it, so an unreadable packet from a
+  *     made-up address does not end it.
+  *   - A handshake that answers an open challenge: check the sender's record and id signature, derive the session keys
+  *     and answer the message inside. Session and record are stored only after all of that succeeded.
+  *   - A WHOAREYOU that answers a request of our own ([[ActiveCalls]]): shake hands and send the request again, here
+  *     and now, as the peer forgets its challenge after about a second. Any other one is dropped.
+  *   - An answer to a request of our own: hand it to whoever waits for it, as a [[CallEvent]].
   *
-  * Time budget: ECDSA verify (~3-5 ms) + ECDH (~3-5 ms) + AES-GCM encrypt/decrypt (~50 µs) ≈ 10 ms total per handshake
-  * — well under hive's 300 ms `waitTime` deadline.
+  * Packets that belong to a request of our own are matched before any limit, so a flood cannot use up their share.
   *
-  * The responder MUST NOT throw — any exception is caught and turned into `None` so netty's event-loop stays alive.
+  * A packet with a discv5 header for this node is always claimed, whatever becomes of it, so it never reaches the
+  * discv4 decoder; every other packet is passed on and counts towards no limit. [[Discv5Limits]] bounds the work done
+  * for others, and [[Discv5Counters]] counts what was dropped and why.
+  *
+  * A handshake takes about 2 ms to check, well under hive's 300 ms `waitTime` deadline.
+  *
+  * The responder MUST NOT throw — any exception is caught so netty's event-loop stays alive.
   */
 object Discv5SyncResponder extends LazyLogging:
 
-  // ---- Caches ------------------------------------------------------------
-
-  /** In-flight WHOAREYOU challenges we sent. Keyed on `(srcId, peerAddr)` so the follow-up handshake — whose own
-    * `header.nonce` is a fresh GCM nonce unrelated to the trigger — is matched back to the right challenge.
-    *
-    * Two forms of the WHOAREYOU bytes are stored:
-    *   - `challengeBytes`: the spec-defined `masking-iv || unmasked static-header || unmasked authdata`, used as the
-    *     HKDF salt for session-key derivation and the input to the id-nonce signature hash. Both peers compute this
-    *     from their own view of the WHOAREYOU after unmasking.
-    *   - `wireBytes`: the encoded wire-form (with masked region) — used to re-send the same challenge if the peer
-    *     retransmits the trigger packet (HandshakeResend semantics).
-    *
-    * `triggerNonce` is the inbound message's nonce the WHOAREYOU echoed back; reused when the peer retries the same
-    * packet.
-    */
-  final case class PendingChallenge(
-      idNonce: ByteVector,
-      challengeBytes: ByteVector,
-      wireBytes: ByteVector,
-      triggerNonce: ByteVector,
-      sentAtMillis: Long
-  )
-
-  class ChallengeCache(maxAgeMillis: Long = 30_000L):
-    private val map = new ConcurrentHashMap[Session.SessionId, PendingChallenge]()
-
-    def get(key: Session.SessionId): Option[PendingChallenge] = Option(map.get(key))
-
-    def put(key: Session.SessionId, ch: PendingChallenge): Unit =
-      if map.size > 1024 then
-        val cutoff = System.currentTimeMillis() - maxAgeMillis
-        map.entrySet.removeIf(e => e.getValue.sentAtMillis < cutoff)
-      val _ = map.put(key, ch)
-
-    def remove(key: Session.SessionId): Unit =
-      val _ = map.remove(key)
-
-  /** ENRs we've seen in incoming handshakes. Used to satisfy hive's `TestFindnodeResults` which expects `findNode([d])`
-    * to return ENRs for peers that have previously bonded with us.
-    */
-  class BystanderEnrTable(maxAgeMillis: Long = 60L * 60 * 1000):
-    private val map = new ConcurrentHashMap[ByteVector, (EthereumNodeRecord, Long)]()
-
-    def add(nodeId: ByteVector, enr: EthereumNodeRecord): Unit =
-      val now = System.currentTimeMillis()
-      if map.size > 4096 then
-        val cutoff = now - maxAgeMillis
-        map.entrySet.removeIf(e => e.getValue._2 < cutoff)
-      val _ = map.put(nodeId, (enr, now))
-
-    def all: List[EthereumNodeRecord] =
-      map.values.iterator
-        .asInstanceOf[java.util.Iterator[(EthereumNodeRecord, Long)]]
-        .asScala
-        .map(_._1)
-        .toList
-
-    /** ENRs at the given log-distance from our local node ID. */
-    def atDistance(localNodeId: ByteVector, distance: Int): List[EthereumNodeRecord] =
-      val it = map.entrySet().iterator()
-      val builder = List.newBuilder[EthereumNodeRecord]
-      while it.hasNext do
-        val entry = it.next()
-        val nodeId = entry.getKey
-        val (enr, _) = entry.getValue
-        if logDistance(localNodeId, nodeId) == distance then builder += enr
-      builder.result()
-
-  /** Log-distance between two node IDs as defined in discv4/discv5: the number of bits in the longer common prefix XOR.
-    * Returns 0 if equal, 256 for maximally different IDs.
-    */
-  def logDistance(a: ByteVector, b: ByteVector): Int =
-    require(a.size == 32L && b.size == 32L, "node IDs must be 32 bytes")
-    val xor = a.xor(b)
-    var i = 0
-    while i < 32 && xor(i.toLong) == 0 do i += 1
-    if i == 32 then 0
-    else
-      val byte = xor(i.toLong) & 0xff
-      val bitsInByte = (Integer.SIZE - 1) - Integer.numberOfLeadingZeros(byte)
-      256 - (i * 8) - (8 - bitsInByte - 1)
-
-  // ---- Rate limiter ------------------------------------------------------
-
-  /** Token-bucket limiter to bound netty-thread cost under flood. Same shape as the v4 limiter; tuned for discv5's
-    * heavier per-packet ECDSA+ECDH cost — defaults to 100 tokens/sec, burst 50.
-    */
-  class RateLimiter(tokensPerSecond: Int, maxBurst: Int):
-    require(tokensPerSecond > 0)
-    require(maxBurst > 0)
-    private val tokens = new AtomicInteger(maxBurst)
-    private val lastRefillNanos = new AtomicLong(System.nanoTime())
-    private val nanosPerToken: Long = 1_000_000_000L / tokensPerSecond.toLong
-
-    def tryAcquire(): Boolean =
-      val now = System.nanoTime()
-      val last = lastRefillNanos.get()
-      val elapsed = now - last
-      if elapsed >= nanosPerToken then
-        val toAdd = (elapsed / nanosPerToken).toInt
-        if toAdd > 0 && lastRefillNanos.compareAndSet(last, now) then
-          tokens.updateAndGet(t => math.min(t + toAdd, maxBurst))
-      var t = tokens.get()
-      while t > 0 do
-        if tokens.compareAndSet(t, t - 1) then return true
-        t = tokens.get()
-      false
-
-  private val DefaultTokensPerSecond = 100
-  private val DefaultMaxBurst = 50
-
-  /** Delay applied to the post-handshake ping-back so it doesn't race the synchronous response back to the same peer.
-    * Hive's `Ping` and `PingMultiIP` tests interrogate fukuii in tight ~300 ms reqresp cycles and treat any unsolicited
-    * Ping interleaved with the response as a protocol violation; `FindnodeResults` waits 60 seconds for the bond signal
-    * so a 1-second delay is well within the budget.
+  /** Delay applied to our PING to a peer so it doesn't race the synchronous response back to the same peer. Hive's
+    * `Ping` and `PingMultiIP` tests interrogate fukuii in tight ~300 ms reqresp cycles and treat any unsolicited Ping
+    * interleaved with the response as a protocol violation; `FindnodeResults` waits 60 seconds for the bond signal so a
+    * 1-second delay is well within the budget.
     */
   private val PingBackDelayMillis: Long = 1000L
+
+  /** The most records in an answer to FINDNODE, as the specification recommends and go-ethereum does. */
+  val MaxFindNodeRecords: Int = 16
+
+  /** The most NODES packets in an answer: go-ethereum reads no more than 5. Sixteen records of the largest size would
+    * need 6.
+    */
+  private[v5] val MaxNodesPackets: Int = 5
+
+  /** Room for records in one NODES packet, as in go-ethereum: a packet is at most 1280 bytes, and the packet frame and
+    * the other fields of the message take up to about 100.
+    */
+  private[v5] val MaxRecordBytesPerPacket: Int = 1000
 
   // ---- Handler interface --------------------------------------------------
 
   /** Side-effect-free handler the responder calls into to fetch local state. The implementations live in
-    * [[com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder]] which has the keys / ENR / kademlia-table
-    * view. Synchronous so the netty thread doesn't go through cats-effect.
+    * [[com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder]] which has the ENR. Synchronous so the netty
+    * thread doesn't go through cats-effect.
     */
   trait Handler:
 
-    /** The current local ENR. Used as auth-data record on outbound handshakes (when we initiate; not used in the
-      * responder) and as the response to `findNode([0])`.
-      */
+    /** The current local ENR. */
     def localEnr: EthereumNodeRecord
 
     /** The current local ENR sequence number. */
     def localEnrSeq: Long
 
-    /** ENRs at the given log-distances from our local node id, drawn from the kademlia table. Returns an empty list if
-      * there are no buckets yet (early-startup case is fine — hive's `FindnodeResults` populates via prior PINGs and we
-      * look up via the bystander table).
-      */
-    def findNodes(distances: List[Int]): List[EthereumNodeRecord]
-
   // ---- The responder factory ----------------------------------------------
 
   /** Side-channel sender for unsolicited outbound packets. Set by the wiring layer once the underlying UDP peer group
     * exists. The `delayMillis` argument lets the responder request a fire-and-forget delay before the UDP write — used
-    * for the post-handshake ping-back so it doesn't race the immediate response back to the same peer. Multi-packet
-    * replies (e.g. chunked NODES) pass `0` and go out as soon as netty can flush.
+    * for our PING to a peer so it doesn't race the immediate response back to the same peer. Multi-packet replies (e.g.
+    * chunked NODES) pass `0` and go out as soon as netty can flush.
     */
   type OutboundSender = (InetSocketAddress, ByteVector, Long) => Unit
 
   def apply(
       privateKey: PrivateKey,
-      localNodeId: ByteVector,
+      localNodeId: NodeId,
       handler: Handler,
-      sessions: Session.SessionCache,
-      challenges: ChallengeCache,
+      sessions: SessionStore,
       bystanders: BystanderEnrTable,
       outboundSenderRef: AtomicReference[Option[OutboundSender]] = new AtomicReference(None),
-      rateLimiter: RateLimiter = new RateLimiter(DefaultTokensPerSecond, DefaultMaxBurst)
+      limits: Discv5Limits = Discv5Limits.default(),
+      counters: Discv5Counters = new Discv5Counters,
+      calls: ActiveCalls = new ActiveCalls
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
+      enrContentCodec: Codec[EthereumNodeRecord.Content],
       sigalg: SigAlg
-  ): StaticUDPPeerGroup.SyncResponder = (sender: InetSocketAddress, incomingBits: BitVector) =>
-    if !rateLimiter.tryAcquire() then
-      logger.debug(s"discv5 sync-fastpath: rate-limited request from $sender")
-      StaticUDPPeerGroup.SyncResult.Pass
-    else
-      val maybeReply: Option[BitVector] =
-        try
-          respond(
-            sender,
-            incomingBits,
-            privateKey,
-            localNodeId,
-            handler,
-            sessions,
-            challenges,
-            bystanders,
-            outboundSenderRef
-          )
-        catch
-          case NonFatal(ex) =>
-            logger.debug(
-              s"discv5 sync-fastpath: error handling packet from $sender: ${ex.getClass.getSimpleName}: ${ex.getMessage}"
-            )
-            None
-      // The discv5 sync responder claims any v5-shaped packet that decodes
-      // under the local node id mask — even if it produces no reply (e.g. the
-      // peer sent a Pong correlated by the async pipeline). That keeps v5
-      // bytes out of the v4 codec's error stream. v5 packets that we DON'T
-      // recognize at the wire level (mask mismatch) return None and fall
-      // through to v4 as a regular Pass.
-      maybeReply match
-        case Some(bits) => StaticUDPPeerGroup.SyncResult.Reply(bits)
-        case None       =>
-          // Did `respond` see a v5-shaped packet at all? If yes, claim it
-          // silently with `Stop`; if no, pass through.
-          val isV5 = isDiscv5Packet(incomingBits.toByteVector, localNodeId)
-          if isV5 then StaticUDPPeerGroup.SyncResult.Stop
-          else StaticUDPPeerGroup.SyncResult.Pass
+  ): StaticUDPPeerGroup.SyncResponder =
+    // The first key pair takes some 400 ms, to load classes and seed the random source. Spend that here, and not on the
+    // network thread while the first node that challenges us waits: it forgets its challenge after a second.
+    val _ = sigalg.newKeyPair
+    val responder =
+      new Responder(privateKey, localNodeId, handler, sessions, bystanders, outboundSenderRef, limits, counters, calls)
+    (sender, bits) => responder.handle(sender, bits.toByteVector)
 
-  /** Cheap peek to decide whether a packet is a discv5 packet under our mask — used by [[apply]] to choose between
-    * [[StaticUDPPeerGroup.SyncResult.Stop]] and `Pass` when there's no synchronous reply to send.
+  /** Split records over NODES messages by their encoded size. Records that do not fit into [[MaxNodesPackets]] are left
+    * out, so the number of messages is the `total` to announce.
     */
-  private def isDiscv5Packet(bytes: ByteVector, localNodeId: ByteVector): Boolean =
-    Packet.decode(bytes, localNodeId).isSuccessful
+  private[v5] def packRecords(records: List[EthereumNodeRecord])(implicit
+      enrCodec: Codec[EthereumNodeRecord]
+  ): List[List[EthereumNodeRecord]] =
+    val (packets, last, _) =
+      records.foldLeft((Vector.empty[List[EthereumNodeRecord]], Vector.empty[EthereumNodeRecord], 0L)) {
+        case ((packets, current, used), record) =>
+          val size = enrCodec.encode(record).require.bytes.size
+          if current.nonEmpty && used + size > MaxRecordBytesPerPacket then
+            (packets :+ current.toList, Vector(record), size)
+          else (packets, current :+ record, used + size)
+      }
+    // An empty result is still one NODES message, with no records in it.
+    (packets :+ last.toList).toList.take(MaxNodesPackets)
 
-  // ---- Core dispatch ------------------------------------------------------
-
-  private def respond(
-      sender: InetSocketAddress,
-      incomingBits: BitVector,
+  final private class Responder(
       privateKey: PrivateKey,
-      localNodeId: ByteVector,
+      localNodeId: NodeId,
       handler: Handler,
-      sessions: Session.SessionCache,
-      challenges: ChallengeCache,
+      sessions: SessionStore,
       bystanders: BystanderEnrTable,
-      outboundSenderRef: AtomicReference[Option[OutboundSender]]
+      outboundSenderRef: AtomicReference[Option[OutboundSender]],
+      limits: Discv5Limits,
+      counters: Discv5Counters,
+      calls: ActiveCalls
   )(implicit
       payloadCodec: Codec[Payload],
       enrCodec: Codec[EthereumNodeRecord],
+      enrContentCodec: Codec[EthereumNodeRecord.Content],
       sigalg: SigAlg
-  ): Option[BitVector] =
-    val incoming = incomingBits.toByteVector
-    val pkt = Packet.decode(incoming, localNodeId).toOption.orNull
-    if pkt == null then return None
+  ):
+    import SessionStore.{ActiveSession, Challenge}
+    import StaticUDPPeerGroup.SyncResult
 
-    pkt match
-      case msg: Packet.MessagePacket =>
-        handleMessage(
-          sender,
-          msg,
-          incoming,
-          privateKey,
-          localNodeId,
-          handler,
-          sessions,
-          challenges,
-          outboundSenderRef
-        )
+    /** The packet to send back, if any, or why the incoming one was dropped. */
+    private type Outcome = Either[DropReason, Option[ByteVector]]
 
-      case hs: Packet.HandshakePacket =>
-        handleHandshake(
-          sender,
-          hs,
-          incoming,
-          privateKey,
-          localNodeId,
-          handler,
-          sessions,
-          challenges,
-          bystanders,
-          outboundSenderRef
-        )
+    def handle(sender: InetSocketAddress, incoming: ByteVector): SyncResult =
+      Packet.decode(incoming, localNodeId) match
+        case Attempt.Failure(_: Packet.NotDiscv5) => SyncResult.Pass
+        case Attempt.Failure(err)                 => claim(sender, malformed(err.messageWithContext))
+        case Attempt.Successful(packet) =>
+          val outcome =
+            try respond(sender, packet)
+            catch case NonFatal(ex) => malformed(s"${ex.getClass.getSimpleName}: ${ex.getMessage}")
+          claim(sender, outcome)
 
-      case _: Packet.WhoareyouPacket =>
-        // The peer is challenging us — they don't know our node id. The
-        // proper response is to initiate a handshake (sign their idNonce,
-        // generate ephemeral keys, send a handshake packet). That requires
-        // outbound logic which lives in the async DiscoveryNetwork. The
-        // sync path falls through and lets the async pipeline handle it.
-        None
+    /** The packet is discv5: whatever the outcome, the discv4 decoder must not see it. */
+    private def claim(sender: InetSocketAddress, outcome: Outcome): SyncResult = outcome match
+      case Right(Some(reply)) => SyncResult.ClaimedReply(reply.bits)
+      case Right(None)        => SyncResult.Stop
+      case Left(reason) =>
+        counters.recordDrop(reason)
+        logger.debug(s"discv5 packet dropped: peer=$sender reason=${reason.label}")
+        SyncResult.Stop
 
-  // ---- MessagePacket: with-session decrypt+respond, no-session WHOAREYOU --
+    private def malformed(detail: String): Outcome =
+      logger.debug(s"discv5 packet does not parse: $detail")
+      Left(DropReason.Malformed)
 
-  private def handleMessage(
-      sender: InetSocketAddress,
-      msg: Packet.MessagePacket,
-      @annotation.unused rawIncoming: ByteVector,
-      @annotation.unused privateKey: PrivateKey,
-      localNodeId: ByteVector,
-      handler: Handler,
-      sessions: Session.SessionCache,
-      challenges: ChallengeCache,
-      outboundSenderRef: AtomicReference[Option[OutboundSender]]
-  )(implicit
-      payloadCodec: Codec[Payload],
-      @annotation.unused sigalg: SigAlg
-  ): Option[BitVector] =
-    val sid = Session.SessionId(msg.header.srcId, sender)
-    sessions.get(sid) match
-      case Some(session) =>
-        // AAD per discv5-wire.md is the UNMASKED `masking-iv || static-header
-        // || authdata`. Geth unmasks in place before passing to AES-GCM; we
-        // never mutate the rawIncoming, so we reconstruct the unmasked region
-        // from the decoded header instead.
-        val aad = unmaskedHeaderRegion(msg.header.iv, Packet.Flag.Message, msg.header.nonce, msg.header.authData)
+    private def respond(sender: InetSocketAddress, packet: Packet): Outcome = packet match
+      case msg: Packet.MessagePacket   => handleMessage(Session.SessionId(msg.header.srcId, sender), msg)
+      case hs: Packet.HandshakePacket  => handleHandshake(Session.SessionId(hs.header.srcId, sender), hs)
+      case who: Packet.WhoareyouPacket => answerChallenge(sender, who.header)
 
-        Session.decrypt(session.keys.readKey, msg.header.nonce, msg.messageCiphertext, aad).toOption.flatMap {
-          plaintext =>
-            payloadCodec.decode(plaintext.bits).toOption.map(_.value).flatMap { payload =>
-              val responses = dispatchRequest(payload, sender, msg.header.srcId, handler)
-              sendReplies(responses, sender, msg.header.srcId, localNodeId, session, outboundSenderRef)
-            }
-        }
+    // ---- Ordinary messages ------------------------------------------------
 
-      case None =>
-        // No session — respond with WHOAREYOU. The peer's follow-up
-        // handshake packet will echo `msg.header.nonce`, so we key the
-        // pending-challenge table on that nonce.
-        sendWhoareyou(sender, msg.header.srcId, msg.header.nonce, localNodeId, challenges)
+    private def handleMessage(peer: Session.SessionId, msg: Packet.MessagePacket): Outcome =
+      val readable = for
+        session <- sessions.session(peer)
+        plaintext <- decrypt(session.keys, msg)
+      yield (session, plaintext)
 
-  private def sendWhoareyou(
-      sender: InetSocketAddress,
-      destNodeId: ByteVector,
-      triggerNonce: ByteVector,
-      @annotation.unused localNodeId: ByteVector,
-      challenges: ChallengeCache
-  ): Option[BitVector] =
-    val sid = Session.SessionId(destNodeId, sender)
-    // If we already have a pending challenge for this peer, resend it
-    // verbatim. Geth does this so the peer can complete handshake under the
-    // challenge they already saw — even if they re-sent (a different) Ping
-    // before the handshake finished. The peer signs over the challenge bytes,
-    // not the trigger nonce, so the trigger field of the resent WHOAREYOU is
-    // intentionally the original ping's nonce. This is the behavior hive's
-    // PingHandshakeInterrupted (a.k.a. HandshakeResend) test asserts.
-    val (idNonce, challengeData, wireBytes) = challenges.get(sid) match
-      case Some(existing) =>
-        (existing.idNonce, existing.challengeBytes, existing.wireBytes)
-      case None =>
-        val newIdNonce = Session.randomIdNonce
-        val iv = Packet.randomIv
-        val whoPkt = Packet.WhoareyouPacket(
-          Packet.Header.Whoareyou(
-            iv = iv,
-            nonce = triggerNonce,
-            idNonce = newIdNonce,
-            recordSeq = 0L
-          )
-        )
-        // The spec defines `challenge-data = masking-iv || static-header || authdata`
-        // — i.e. the UNMASKED form of the static header + auth-data, not the
-        // wire-form (which has them masked). The peer recomputes this same
-        // unmasked form by unmasking the WHOAREYOU it received. We need to
-        // sign / HKDF-salt over the same bytes for the handshake to verify.
-        val staticHeader =
-          Packet.ProtocolId ++
-            ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-            ByteVector(Packet.Flag.Whoareyou) ++
-            triggerNonce ++
-            ByteVector.fromInt(whoPkt.header.authData.size.toInt, Packet.AuthSizeSize)
-        val cdata = iv ++ staticHeader ++ whoPkt.header.authData
-        Packet.encode(whoPkt, destNodeId).toOption match
-          case Some(encoded) => (newIdNonce, cdata, encoded)
-          case None          => return None
-    challenges.put(
-      sid,
-      PendingChallenge(idNonce, challengeData, wireBytes, triggerNonce, System.currentTimeMillis())
-    )
-    Some(wireBytes.bits)
+      readable match
+        case None => challenge(peer, msg.header.nonce)
+        case Some((session, plaintext)) =>
+          decodePayload(plaintext).flatMap {
+            case response: Payload.Response =>
+              handleResponse(peer, session, response)
+            case request: Payload.Request => handleRequest(peer, session, request)
+          }
 
-  // ---- HandshakePacket: verify, derive session, respond -------------------
+    /** Our requests are the [[ActiveCalls]] and the PINGs of [[checkLiveness]]. */
+    private def handleResponse(peer: Session.SessionId, session: ActiveSession, response: Payload.Response): Outcome =
+      if calls.answered(peer, response) then Right(None)
+      else
+        response match
+          case pong: Payload.Pong if sessions.pongArrived(session, pong.requestId) =>
+            session.record.foreach(bystanders.markLive(peer.nodeId, _, peer.addr))
+            Right(None)
+          case _: Payload.Pong | _: Payload.Nodes | _: Payload.TalkResponse => Left(DropReason.UnexpectedAnswer)
 
-  private def handleHandshake(
-      sender: InetSocketAddress,
-      hs: Packet.HandshakePacket,
-      @annotation.unused rawIncoming: ByteVector,
-      privateKey: PrivateKey,
-      localNodeId: ByteVector,
-      handler: Handler,
-      sessions: Session.SessionCache,
-      challenges: ChallengeCache,
-      bystanders: BystanderEnrTable,
-      outboundSenderRef: AtomicReference[Option[OutboundSender]]
-  )(implicit
-      payloadCodec: Codec[Payload],
-      enrCodec: Codec[EthereumNodeRecord],
-      sigalg: SigAlg
-  ): Option[BitVector] =
-    // Look up the WHOAREYOU we sent. The handshake packet's `header.nonce`
-    // is a fresh GCM nonce for the handshake's own encrypted payload — it
-    // does NOT echo the trigger nonce. So we key on `(srcId, peerAddr)`,
-    // mirroring how the session cache itself is keyed. The handshake proves
-    // knowledge of the challenge implicitly by signing a hash that includes
-    // the WHOAREYOU bytes (`Session.idNonceHash`).
-    val sid = Session.SessionId(hs.header.srcId, sender)
-    val challenge = challenges.get(sid).orNull
-    if challenge == null then
-      logger.debug(s"discv5 sync-fastpath: handshake from $sender with no matching challenge")
-      return None
-    val _ = challenges.remove(sid)
+    private def handleRequest(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Outcome =
+      if !limits.requests.tryAcquire(peer.addr.getAddress) then Left(DropReason.RequestLimit)
+      else
+        checkLiveness(peer, session, request)
+        Right(reply(peer, session, request))
 
-    // Verify the ID signature: sigalg.verify(peerPubkey, idNonceHash, signature).
-    // The peer's pubkey is derived from the ENR record they included
-    // (handshake auth-data optionally carries it) — if no record, we'd
-    // need it from a prior interaction. Hive's tests always include the
-    // ENR on the first handshake, so the simple case suffices here.
-    val ephPubkey = hs.header.ephemeralPubkey
-    val expectedHash = Session.idNonceHash(challenge.challengeBytes, ephPubkey, localNodeId)
+    /** Ask the sender of a packet we cannot read to shake hands. */
+    private def challenge(peer: Session.SessionId, triggerNonce: ByteVector): Outcome =
+      if !limits.challenges.tryAcquire(peer.addr.getAddress) then Left(DropReason.ChallengeLimit)
+      else
+        // While a challenge is open, send that one again, unchanged. Geth does this so the peer can complete the
+        // handshake under the challenge it already saw, even if it sent a different packet before finishing; the nonce
+        // in it is the one of the first packet. Hive's HandshakeResend asserts this.
+        val wire = sessions.challenge(peer).map(_.wire).orElse(newChallenge(peer, triggerNonce))
+        wire.foreach(_ => counters.recordChallenge())
+        Right(wire)
 
-    // Recover the peer's pubkey from the ID-signature. Discv5 signatures
-    // are 64 bytes (recovery ID stripped). We try both possible recovery IDs
-    // (0x00 and 0x01) and pick the one that yields a pubkey whose nodeID
-    // matches the handshake's srcId. We use the hash-already-computed variant
-    // since the discv5 signing input is already `sha256(...)` per spec —
-    // the keccak step in [[SigAlg.recoverPublicKey]] would double-hash.
-    val sig64 = hs.header.idSignature.toArray
-    val candidates: List[PublicKey] = List(0.toByte, 1.toByte).flatMap { recId =>
-      val sig65 = sig64 :+ recId
-      sigalg.recoverPublicKeyFromHash(Signature(BitVector(sig65)), expectedHash.bits).toOption
-    }
-    val peerPubkeyOpt = candidates.find { pk =>
-      Session.nodeIdFromPublicKey(pk.value.bytes) == hs.header.srcId
-    }
-    if peerPubkeyOpt.isEmpty then
-      logger.debug(s"discv5 sync-fastpath: handshake from $sender failed pubkey recovery / srcId mismatch")
-      return None
-    val _ =
-      peerPubkeyOpt.get // MIGRATION: peerPubkey unused — recovered key not yet threaded into deriveKeys; TODO when completing handshake path
-
-    // Derive session keys: we are the recipient, so flip the result.
-    val keys = Session
-      .deriveKeys(
-        ephemeralPrivate = privateKey.value.bytes,
-        peerPublic = ephPubkey,
-        initiatorNodeId = hs.header.srcId,
-        recipientNodeId = localNodeId,
-        challengeBytes = challenge.challengeBytes
+    private def newChallenge(peer: Session.SessionId, triggerNonce: ByteVector): Option[ByteVector] =
+      val held = bystanders.held(peer.nodeId)
+      val header = Packet.Header.Whoareyou(
+        iv = Packet.randomIv,
+        nonce = triggerNonce,
+        idNonce = Session.randomIdNonce,
+        recordSeq = held.fold(0L)(_.content.seq)
       )
-      .flip
-
-    val session = Session.Session(keys, lastSeenMillis = System.currentTimeMillis())
-    sessions.put(sid, session)
-
-    // Decrypt the embedded message under the new session. AAD is the unmasked
-    // `iv || static-header || authdata` (geth unmasks in place; we
-    // reconstruct from the decoded header).
-    val aad = unmaskedHeaderRegion(hs.header.iv, Packet.Flag.Handshake, hs.header.nonce, hs.header.authData)
-    val plaintext = Session.decrypt(keys.readKey, hs.header.nonce, hs.messageCiphertext, aad).toOption.orNull
-    if plaintext == null then
-      logger.debug(s"discv5 sync-fastpath: handshake message decrypt failed for $sender")
-      return None
-
-    val payload = payloadCodec.decode(plaintext.bits).toOption.map(_.value).orNull
-    if payload == null then return None
-
-    // If the peer included an ENR record in the handshake auth, decode it and
-    // stash in the bystander table. The findNode handler reads from this table
-    // for non-zero distances, so populating it makes future FINDNODE responses
-    // include the bonded peer (hive's `FindnodeResults`).
-    hs.header.record.foreach { recordBytes =>
-      enrCodec.decode(recordBytes.bits).toOption.map(_.value) match
-        case Some(enr) => bystanders.add(hs.header.srcId, enr)
-        case None =>
-          logger.debug(s"discv5 sync-fastpath: handshake from $sender included an ENR we couldn't decode")
-    }
-
-    // PING the peer back so they know we recognise them as a fully-bonded
-    // peer. Hive's `FindnodeResults` uses this signal to mark a bystander as
-    // "added to remote table". Only do this when the inbound was a Ping —
-    // for TalkRequest / Findnode handshakes the peer doesn't expect (and
-    // doesn't tolerate) an unsolicited Ping interleaved with the response.
-    // Fire-and-forget; we don't track the response (the async pipeline does,
-    // when wired up).
-    if payload.isInstanceOf[Payload.Ping] then
-      outboundSenderRef.get.foreach { send =>
-        val pingPayload = Payload.Ping(
-          requestId = Payload.randomRequestId(),
-          enrSeq = handler.localEnrSeq
-        )
-        buildEncryptedReply(
-          destNodeId = hs.header.srcId,
-          srcNodeId = localNodeId,
-          session = session,
-          payload = pingPayload
-        ).foreach { pingBits =>
-          try send(sender, pingBits.toByteVector, PingBackDelayMillis)
-          catch
-            case NonFatal(ex) =>
-              logger.debug(s"discv5 sync-fastpath: ping-back to $sender failed: ${ex.getClass.getSimpleName}")
-        }
+      Packet.encode(Packet.WhoareyouPacket(header), peer.nodeId).toOption.map { wire =>
+        sessions.openChallenge(peer, Challenge(data = Packet.headerData(header), wire = wire, record = held))
+        wire
       }
 
-    val responses = dispatchRequest(payload, sender, hs.header.srcId, handler)
-    sendReplies(responses, sender, hs.header.srcId, localNodeId, session, outboundSenderRef)
+    // ---- Challenges to our own requests -----------------------------------
 
-  // ---- Reply dispatch -----------------------------------------------------
+    /** Shake hands with a node that could not read our request, and send the request again in the handshake. A
+      * challenge that belongs to no request of ours costs a map lookup.
+      *
+      * go-ethereum stores the session at this point too. The keys can only be known to the node we asked, whoever sent
+      * the challenge.
+      */
+    private def answerChallenge(sender: InetSocketAddress, challenge: Packet.Header.Whoareyou): Outcome =
+      for
+        call <- calls.takeChallenge(challenge.nonce, sender).toRight(DropReason.UnexpectedChallenge)
+        peer = Session.SessionId(call.peer.id, sender)
+        (packet, session) <- handshakeFor(call, challenge).toRight(DropReason.Malformed)
+        _ = sessions.useSession(peer, session)
+        _ = call.offer(CallEvent.HandshakeSent)
+      yield Some(packet)
 
-  /** Build encrypted bytes for each response payload and dispatch them: the first goes back via the synchronous Reply
-    * (returned as `Some(bits)`), any additional payloads are sent fire-and-forget via the outbound sender. This is how
-    * a multi-packet NODES response gets delivered when the result set wouldn't fit in one wire packet.
-    */
-  private def sendReplies(
-      responses: List[Payload],
-      peerAddr: InetSocketAddress,
-      peerNodeId: ByteVector,
-      localNodeId: ByteVector,
-      session: Session.Session,
-      outboundSenderRef: AtomicReference[Option[OutboundSender]]
-  )(implicit payloadCodec: Codec[Payload]): Option[BitVector] = responses match
-    case Nil => None
-    case head :: tail =>
-      val firstReply = buildEncryptedReply(peerNodeId, localNodeId, session, head)
-      // Send tail (if any) via outbound sender. If the sender ref isn't set
-      // yet (peer group not initialised), the extra packets are silently
-      // dropped — same fate as the ping-back when wiring is incomplete.
-      if tail.nonEmpty then
-        outboundSenderRef.get.foreach { send =>
-          tail.foreach { p =>
-            buildEncryptedReply(peerNodeId, localNodeId, session, p).foreach { bits =>
-              try send(peerAddr, bits.toByteVector, 0L)
-              catch
-                case NonFatal(ex) =>
-                  logger.debug(s"discv5 sync-fastpath: extra reply to $peerAddr failed: ${ex.getClass.getSimpleName}")
-            }
-          }
-        }
-      firstReply
-
-  // ---- Request dispatch ---------------------------------------------------
-
-  /** Per-message ENR cap for NODES responses. Discv5 lets the responder split a NODES reply across multiple packets
-    * (the `total` field carries the count); each packet must fit under the 1280-byte wire-form limit after encryption.
-    * ENRs are roughly ~150-300 bytes RLP-encoded, so 3 per packet matches geth's choice and keeps us comfortably under
-    * the cap.
-    */
-  private val MaxEnrsPerNodes: Int = 3
-
-  /** Build the response payloads for an incoming decrypted request. Returns the empty list if the message type isn't a
-    * request (e.g. we received a Pong; the async pipeline correlates those by request id). For FINDNODE, returns
-    * multiple NODES payloads when the result set wouldn't fit in a single packet. The caller sends the head via the
-    * synchronous Reply and the tail via the outbound sender.
-    */
-  private def dispatchRequest(
-      payload: Payload,
-      sender: InetSocketAddress,
-      @annotation.unused peerNodeId: ByteVector,
-      handler: Handler
-  ): List[Payload] = payload match
-
-    case ping: Payload.Ping =>
-      val recipientIp =
-        ByteVector.view(sender.getAddress.getAddress) // 4 or 16 bytes raw
-      List(
-        Payload.Pong(
-          requestId = ping.requestId,
-          enrSeq = handler.localEnrSeq,
-          recipientIp = recipientIp,
-          recipientPort = sender.getPort
-        )
+    private def handshakeFor(call: Call, challenge: Packet.Header.Whoareyou): Option[(ByteVector, ActiveSession)] =
+      val peerId = call.peer.id
+      val challengeData = Packet.headerData(challenge)
+      val (ephemeralPublic, ephemeralPrivate) = sigalg.newKeyPair
+      val ephemeral = sigalg.compressPublicKey(ephemeralPublic).value.bytes
+      val keys = Session.deriveKeys(
+        ephemeralPrivate = ephemeralPrivate.value.bytes,
+        peerPublic = call.peer.publicKey.value.bytes,
+        initiatorNodeId = localNodeId,
+        recipientNodeId = peerId,
+        challengeBytes = challengeData
       )
+      val idHash = Session.idNonceHash(challengeData, ephemeral, peerId)
+      val record = handler.localEnr
+      val peerHasOurRecord = java.lang.Long.compareUnsigned(challenge.recordSeq, record.content.seq) >= 0
+      // A node we contact first has no record here, so it is not PINGed back or passed on while this session lasts. The
+      // table of spec 041 (T022, T030) will check and pass on nodes without regard to sessions.
+      val session = sessions.newSession(keys, bystanders.held(peerId))
+      val header = Packet.Header.Handshake(
+        iv = Packet.randomIv,
+        // From the session: the messages that follow are encrypted with the same key.
+        nonce = session.nextNonce(),
+        srcId = localNodeId,
+        idSignature = sigalg.removeRecoveryId(sigalg.signHash(privateKey, idHash.bits)).value.bytes,
+        ephemeralPubkey = ephemeral,
+        record = Option.unless(peerHasOurRecord)(enrCodec.encode(record).require.bytes)
+      )
+      for
+        ciphertext <- MessageCipher.encrypt(keys, header, call.request)
+        packet <- Packet.encode(Packet.HandshakePacket(header, ciphertext), peerId).toOption
+      yield (packet, session)
 
-    case fn: Payload.FindNode =>
-      val nodes = handler.findNodes(fn.distances)
-      // Spec: split into multiple NODES messages when needed; each carries
-      // the same `total` so the peer knows how many to wait for. An empty
-      // result is still a single NODES message with `total=1` and no enrs.
-      val chunks = if nodes.isEmpty then List(List.empty[EthereumNodeRecord]) else nodes.grouped(MaxEnrsPerNodes).toList
-      val total = chunks.size
-      chunks.map(chunk => Payload.Nodes(requestId = fn.requestId, total = total, enrs = chunk))
+    // ---- Handshakes -------------------------------------------------------
 
-    case tq: Payload.TalkRequest =>
-      // Per spec, an empty message is the valid "I don't support this
-      // protocol" reply. Hive's TalkRequest test expects exactly that.
-      List(Payload.TalkResponse(requestId = tq.requestId, message = ByteVector.empty))
+    /** The handshake packet's own nonce does not echo the one of our challenge, so the challenge is found by node and
+      * address. The peer proves that it saw it by signing it.
+      *
+      * A handshake that fails a check leaves the challenge open: otherwise anyone could spoil a handshake under way by
+      * sending a bad one from the peer's address.
+      *
+      * Until the id signature is checked, the sender may be anyone, at a made-up address. So that check comes before
+      * the other expensive ones.
+      */
+    private def handleHandshake(peer: Session.SessionId, hs: Packet.HandshakePacket): Outcome =
+      for
+        challenge <- sessions.challenge(peer).toRight(DropReason.NoChallenge)
+        _ <- Either.cond(limits.handshakes.tryAcquire(peer.addr.getAddress), (), DropReason.HandshakeLimit)
+        candidate <- acceptRecord(peer, HandshakeRecord.candidate(hs.header.record, challenge.record, peer.nodeId))
+        _ <- Either.cond(signedBy(candidate.publicKey, hs.header, challenge), (), DropReason.Signature)
+        checked <- acceptRecord(peer, candidate.verified)
+        keys <- deriveKeys(peer, hs.header, challenge).toRight(DropReason.Undecryptable)
+        plaintext <- decrypt(keys, hs).toRight(DropReason.Undecryptable)
+        session = sessions.startSession(peer, keys, Some(checked.record))
+        _ = bystanders.hold(peer.nodeId, checked.record)
+        _ = counters.recordHandshake()
+        payload <- decodePayload(plaintext)
+        reply <- payload match
+          case request: Payload.Request => handleRequest(peer, session, request)
+          case _: Payload.Response      => Right(None)
+      yield reply
 
-    case _: Payload.Pong         => Nil // responses are correlated by the async pipeline
-    case _: Payload.Nodes        => Nil
-    case _: Payload.TalkResponse => Nil
+    private def acceptRecord[A](peer: Session.SessionId, result: Either[String, A]): Either[DropReason, A] =
+      result.left.map { why =>
+        logger.debug(s"discv5 handshake record refused: peer=${peer.addr} why=$why")
+        DropReason.Record
+      }
 
-  /** Reconstruct the unmasked `iv || static-header || authdata` region used as AES-GCM AAD per discv5-wire.md.
-    * `Packet.decode` already unmasks these fields into the [[Packet.Header]] structure, so we re-serialize from the
-    * decoded values rather than touching the raw incoming buffer.
-    */
-  private def unmaskedHeaderRegion(
-      iv: ByteVector,
-      flag: Byte,
-      nonce: ByteVector,
-      authData: ByteVector
-  ): ByteVector =
-    val staticHeader =
-      Packet.ProtocolId ++
-        ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-        ByteVector(flag) ++
-        nonce ++
-        ByteVector.fromInt(authData.size.toInt, Packet.AuthSizeSize)
-    iv ++ staticHeader ++ authData
+    /** Whether the id signature is by this key. It is 64 bytes, without recovery id, over a hash made with SHA-256, so
+      * we recover the key for both ids instead of using [[SigAlg.verify]], which hashes once more.
+      */
+    private def signedBy(publicKey: PublicKey, header: Packet.Header.Handshake, challenge: Challenge): Boolean =
+      val signature = header.idSignature
+      val hash = Session.idNonceHash(challenge.data, header.ephemeralPubkey, localNodeId).bits
+      signature.size == 64L && List[Byte](0, 1).exists { recoveryId =>
+        Try(sigalg.recoverPublicKeyFromHash(Signature((signature :+ recoveryId).bits), hash)).toOption
+          .flatMap(_.toOption)
+          .contains(publicKey)
+      }
 
-  // ---- Encrypted reply construction ---------------------------------------
+    /** The keys as we use them: we are the recipient, so read and write are swapped. None if the ephemeral key is not a
+      * point of the curve.
+      */
+    private def deriveKeys(
+        peer: Session.SessionId,
+        header: Packet.Header.Handshake,
+        challenge: Challenge
+    ): Option[Session.Keys] = Try(
+      Session.deriveKeys(
+        ephemeralPrivate = privateKey.value.bytes,
+        peerPublic = header.ephemeralPubkey,
+        initiatorNodeId = peer.nodeId,
+        recipientNodeId = localNodeId,
+        challengeBytes = challenge.data
+      )
+    ).toOption.map(_.flip)
 
-  private def buildEncryptedReply(
-      destNodeId: ByteVector,
-      srcNodeId: ByteVector,
-      session: Session.Session,
-      payload: Payload
-  )(implicit
-      payloadCodec: Codec[Payload]
-  ): Option[BitVector] =
-    val plaintext = payloadCodec.encode(payload).toOption.map(_.toByteVector).orNull
-    if plaintext == null then return None
+    /** PING a peer whose record we could give to others, and which did not answer a PING lately; its PONG gets the
+      * record there. Hive's `FindnodeResults` also takes this PING as the sign that we took a bystander into our table.
+      * Only do this when the inbound was a Ping: for TalkRequest / Findnode the peer doesn't expect (and hive doesn't
+      * tolerate) an unsolicited Ping interleaved with the response.
+      */
+    private def checkLiveness(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Unit =
+      request match
+        case _: Payload.Ping =>
+          val worthIt = session.record.exists(bystanders.needsCheck(peer.nodeId, _, peer.addr))
+          if worthIt && !sessions.isAwaitingPong(session) then
+            val ping = Payload.Ping(requestId = Payload.randomRequestId(), enrSeq = handler.localEnrSeq)
+            sessions.awaitPong(session, ping.requestId)
+            sendLater(peer, encrypt(peer, session, ping), PingBackDelayMillis)
+        case _: Payload.FindNode | _: Payload.TalkRequest => ()
 
-    val nonce = Packet.randomNonce
-    val iv = Packet.randomIv
+    // ---- Answers ----------------------------------------------------------
 
-    // AAD per spec is the UNMASKED `iv || static-header || authdata`. The
-    // wire form has the static-header + authdata masked, but both peers feed
-    // the unmasked form into AES-GCM. We compute the AAD first, then build
-    // the wire form by masking the static-header+authdata portion.
-    val authData = srcNodeId
-    val staticHeader =
-      Packet.ProtocolId ++
-        ByteVector.fromInt(Packet.Version, Packet.VersionSize) ++
-        ByteVector(Packet.Flag.Message) ++
-        nonce ++
-        ByteVector.fromInt(authData.size.toInt, Packet.AuthSizeSize)
-    val aad = iv ++ staticHeader ++ authData
+    /** Answer a request. The first packet is returned, to go out on this thread; further ones, of a NODES answer that
+      * does not fit into one, go through the outbound sender.
+      */
+    private def reply(peer: Session.SessionId, session: ActiveSession, request: Payload.Request): Option[ByteVector] =
+      answers(peer.addr, request).flatMap(encrypt(peer, session, _)) match
+        case Nil => None
+        case first :: rest =>
+          rest.foreach(packet => sendLater(peer, Some(packet), delayMillis = 0L))
+          Some(first)
 
-    val ct = Session.encrypt(session.keys.writeKey, nonce, plaintext, aad).toOption.orNull
-    if ct == null then return None
+    private def answers(sender: InetSocketAddress, request: Payload.Request): List[Payload] = request match
+      case ping: Payload.Ping =>
+        List(
+          Payload.Pong(
+            requestId = ping.requestId,
+            enrSeq = handler.localEnrSeq,
+            recipientIp = ByteVector.view(sender.getAddress.getAddress), // 4 or 16 bytes raw
+            recipientPort = sender.getPort
+          )
+        )
 
-    val masked = Packet.aesCtrMask(destNodeId, iv, staticHeader ++ authData)
-    Some((iv ++ masked ++ ct).bits)
+      case fn: Payload.FindNode =>
+        // Distance 0 is the local node, whose own record goes to anyone.
+        val local = if fn.distances.contains(0) then List(handler.localEnr) else Nil
+        val others = bystanders.atDistances(fn.distances.toSet - 0, MaxFindNodeRecords - local.size, sender.getAddress)
+        // Each NODES message carries the same `total` so the peer knows how many to wait for.
+        val packets = packRecords(local ++ others)
+        packets.map(enrs => Payload.Nodes(requestId = fn.requestId, total = packets.size, enrs = enrs))
 
-  // Lazy bridge for ConcurrentHashMap.values iteration.
-  extension [A](it: java.util.Iterator[A])
-    private def asScala: Iterator[A] = new Iterator[A]:
-      def hasNext: Boolean = it.hasNext
-      def next(): A = it.next()
+      case tq: Payload.TalkRequest =>
+        // Per spec, an empty message is the valid "I don't support this
+        // protocol" reply. Hive's TalkRequest test expects exactly that.
+        List(Payload.TalkResponse(requestId = tq.requestId, message = ByteVector.empty))
+
+    /** Fire and forget. If the sender isn't set yet (peer group not initialised) the packet is dropped. */
+    private def sendLater(peer: Session.SessionId, packet: Option[ByteVector], delayMillis: Long): Unit =
+      for
+        send <- outboundSenderRef.get
+        bytes <- packet
+      do
+        try send(peer.addr, bytes, delayMillis)
+        catch
+          case NonFatal(ex) =>
+            logger.debug(s"discv5 send failed: peer=${peer.addr} error=${ex.getClass.getSimpleName}")
+
+    // ---- Message encryption -----------------------------------------------
+
+    private def encrypt(peer: Session.SessionId, session: ActiveSession, payload: Payload): Option[ByteVector] =
+      MessageCipher.packet(from = localNodeId, to = peer.nodeId, session.keys, session.nextNonce(), payload)
+
+    private def decrypt(keys: Session.Keys, packet: Packet): Option[ByteVector] =
+      Session
+        .decrypt(keys.readKey, packet.header.nonce, packet.messageCiphertext, Packet.headerData(packet.header))
+        .toOption
+
+    private def decodePayload(plaintext: ByteVector): Either[DropReason, Payload] =
+      payloadCodec.decodeValue(plaintext.bits).toOption.toRight(DropReason.Malformed)

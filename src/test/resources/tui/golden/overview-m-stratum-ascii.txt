@@ -12,8 +12,8 @@
  etc              |   Stratum  4 sessions . pool 1.2 GH/s . 48 shares/min . stale 1.0% . found 21,884,090 3m 0s ago     
  PoW . id 61      |-----------------------------------------------------------------------------------------------------
  main network     | Forks (block)                                                                                       
-                  |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> ETC Fork 1 not scheduled    
- [1] Overview     |   block 21,884,102 . Spiral since 19,250,000 . ETC Fork 1 not scheduled on this network             
+                  |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> Wasp not scheduled          
+ [1] Overview     |   block 21,884,102 . Spiral since 19,250,000 . Wasp not scheduled on this network                   
  [2] Chain        |-----------------------------------------------------------------------------------------------------
  [3] Peers        | Node    /var/lib/fukuii/etc . SNAP sync . archive pruning . 50 peers max . mining on                
  [4] Mempool      | Health  P2P ####- . Chain ##### . Mining ###-- . Disk #----                                         

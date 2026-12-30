@@ -16,8 +16,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
@@ -131,11 +129,11 @@ class TxPoolEcdsaDisabledSenderSpec
     * block's, as an import does before the head reset that follows it.
     */
   class Pool(val cfg: BlockchainConfig, val head: BlockHeader, state: Map[Address, Account]):
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private def blockOver(s: Map[Address, Account], number: BigInt): Block =
       val root = s
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+          MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
             Account.accountSerializer
           )
@@ -144,7 +142,7 @@ class TxPoolEcdsaDisabledSenderSpec
       Block(head.copy(number = BlockNumber(number), stateRoot = TrieRoot(ByteString(root))), BlockBody.empty)
 
     @volatile private var best: Block = blockOver(state, head.number.value)
-    private val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
 
@@ -156,7 +154,7 @@ class TxPoolEcdsaDisabledSenderSpec
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
-        stateStorage = stateStorage,
+        readsState = true,
         chainConfig = cfg,
         metrics = new TxPoolMetrics,
         codeByHash = codeByHash
@@ -236,9 +234,9 @@ class TxPoolEcdsaDisabledSenderSpec
 
   // --- EIP-3607 at admission, every chain (B-859) -----------------------------------------------------------------
 
-  /** Mordor with ETC Fork 1 (EIP-7702) at `block`, built in memory: no shipped config schedules it. */
-  private def mordorWithFork1(block: BigInt): BlockchainConfig =
-    mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(fork1 = Some(ForkActivation.AtBlock(block))))
+  /** Mordor with Wasp (EIP-7702) at `block`, built in memory: no shipped config schedules it. */
+  private def mordorWithWasp(block: BigInt): BlockchainConfig =
+    mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(wasp = Some(ForkActivation.AtBlock(block))))
 
   private def local(stx: SignedTransaction, head: BlockHeader, accounts: Map[Address, Account])(using
       BlockchainConfig
@@ -253,7 +251,7 @@ class TxPoolEcdsaDisabledSenderSpec
       Left(s"sender not an eoa: address $sender")
   }
 
-  it should "refuse a sender whose code is 0xef0100 || address on Mordor without ETC Fork 1: no delegation exists there" taggedAs UnitTest in {
+  it should "refuse a sender whose code is 0xef0100 || address on Mordor without Wasp: no delegation exists there" taggedAs UnitTest in {
     given BlockchainConfig = mordor
     val k = newKey()
     val sender = Address(k)
@@ -261,14 +259,14 @@ class TxPoolEcdsaDisabledSenderSpec
       Left(s"sender not an eoa: address $sender")
   }
 
-  it should "admit a delegated sender once ETC Fork 1 is active in the pending block, and not one block earlier" taggedAs UnitTest in {
-    val fork1At = mordorHead.number.value + 1
+  it should "admit a delegated sender once Wasp is active in the pending block, and not one block earlier" taggedAs UnitTest in {
+    val waspAt = mordorHead.number.value + 1
     val k = newKey()
     val sender = Address(k)
     val accounts = Map(sender -> account(Some(enabledCode)))
     locally {
       // the head is the last block before the fork: the pending block is the fork's first
-      given BlockchainConfig = mordorWithFork1(fork1At)
+      given BlockchainConfig = mordorWithWasp(waspAt)
       local(signed(legacy(), k), mordorHead, accounts) shouldBe Right(sender)
       // other code is refused after the fork as before it
       local(signed(legacy(), k), mordorHead, Map(sender -> account(Some(contractCode)))) shouldBe
@@ -276,7 +274,7 @@ class TxPoolEcdsaDisabledSenderSpec
     }
     locally {
       // one block earlier: the pending block is still before the fork
-      given BlockchainConfig = mordorWithFork1(fork1At + 1)
+      given BlockchainConfig = mordorWithWasp(waspAt + 1)
       local(signed(legacy(), k), mordorHead, accounts) shouldBe Left(s"sender not an eoa: address $sender")
     }
   }

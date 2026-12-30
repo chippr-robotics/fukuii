@@ -136,7 +136,7 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
     sweep.lastRun should include("3 chunk(s)")
   }
 
-  // spec 022 T050a (beacon F4): the sweep runs on a one-thread dispatcher shared with flat-batch writes, so it can wait
+  // spec 022 T050a (beacon F4): the sweep runs on a one-thread dispatcher shared with the marker writes, so it can wait
   // longer than the watchdog's look. Not begun is not hung, and nor is one that began just before a look.
   it should "give no verdict until a whole look has passed since the work began" taggedAs UnitTest in {
     val ec = new com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.ManualExecutionContext

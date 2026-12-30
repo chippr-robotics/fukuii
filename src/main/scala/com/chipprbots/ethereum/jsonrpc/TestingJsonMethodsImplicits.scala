@@ -7,7 +7,6 @@ import org.json4s.JsonAST.*
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
 import com.chipprbots.ethereum.consensus.engine.EngineApiController
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
-import com.chipprbots.ethereum.domain.Withdrawal
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams
 import com.chipprbots.ethereum.jsonrpc.TestingService.*
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
@@ -31,6 +30,8 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def decodeJson(params: Option[JArray]): Either[JsonRpcError, BuildBlockRequest] =
         params match
+          // a parameter past extraData, a null one too, is refused as engine_* refuses it (B-1212)
+          case Some(JArray(all)) if all.length > 4 => Left(InvalidParams("too many arguments, want at most 4"))
           case Some(JArray(parentHashJson :: attrsJson :: txsJson :: rest)) =>
             for
               parentHash <- parentHashJson match
@@ -70,6 +71,7 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def decodeJson(params: Option[JArray]): Either[JsonRpcError, CommitBlockRequest] =
         params match
+          case Some(JArray(all)) if all.length > 3 => Left(InvalidParams("too many arguments, want at most 3"))
           case Some(JArray(attrsJson :: txsJson :: rest)) =>
             for
               attrs <- decodePayloadAttributes(attrsJson)
@@ -117,80 +119,19 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
       case Some(JString(s))                    => extractBytes(s).map(Some(_))
       case Some(_)                             => Left(InvalidParams("extraData must be a hex string or null"))
 
+  /** The attributes, read as `engine_forkchoiceUpdatedV4` reads them (B-1193): go-ethereum's testing API takes the same
+    * `engine.PayloadAttributes` (eth/catalyst/api_testing.go), whose JSON decoding refuses a QUANTITY that is not a
+    * canonical hex string or does not fit its type. The two PayloadAttributesV4 fields are read whatever the timestamp:
+    * the builder reads the slot only for an Amsterdam block and the service applies the target only there, so earlier
+    * forks build as before.
+    *
+    * The older reader here took a JSON number (a negative one too) and leading zeros, and a timestamp from 2^63 on
+    * wrapped negative. Refusing such a timestamp is this node's bound (the timestamp is held as a signed 64-bit value);
+    * go-ethereum takes any uint64.
+    */
   private def decodePayloadAttributes(json: JValue): Either[JsonRpcError, PayloadAttributes] =
     json match
       case JObject(fieldList) =>
-        val fields = fieldList.toMap
-        for
-          timestamp <- fields.get("timestamp") match
-            case Some(v) => extractQuantity(v)
-            case None    => Left(InvalidParams("payloadAttributes.timestamp is required"))
-          prevRandao <- fields.get("prevRandao") match
-            case Some(JString(s)) => extractHash(s)
-            case _                => Left(InvalidParams("payloadAttributes.prevRandao is required"))
-          feeRecipient <- fields.get("suggestedFeeRecipient") match
-            case Some(JString(s)) => extractAddress(s)
-            case _                => Left(InvalidParams("payloadAttributes.suggestedFeeRecipient is required"))
-          withdrawals <- fields.get("withdrawals") match
-            case None | Some(JNull) | Some(JNothing) => Right(None)
-            case Some(JArray(items)) =>
-              items
-                .foldLeft[Either[JsonRpcError, List[Withdrawal]]](Right(Nil)) {
-                  case (Left(err), _)           => Left(err)
-                  case (Right(acc), o: JObject) => decodeWithdrawal(o).map(acc :+ _)
-                  case (Right(_), _)            => Left(InvalidParams("withdrawals entries must be objects"))
-                }
-                .map(Some(_))
-            case Some(_) => Left(InvalidParams("withdrawals must be an array"))
-          beaconRoot <- fields.get("parentBeaconBlockRoot") match
-            case None | Some(JNull) | Some(JNothing) => Right(None)
-            case Some(JString(s))                    => extractHash(s).map(Some(_))
-            case Some(_) => Left(InvalidParams("parentBeaconBlockRoot must be a 32-byte hex string"))
-          // PayloadAttributesV4 (Amsterdam). go-ethereum's testing API takes the same engine.PayloadAttributes and hands
-          // both to the miner (eth/catalyst/api_testing.go). Decoded whatever the timestamp: the builder reads the slot
-          // only for an Amsterdam block and the service applies the target only there, so earlier forks build as before.
-          slotNumber <- decodeOptionalUint64(fields, "slotNumber")
-          targetGasLimit <- decodeOptionalUint64(fields, "targetGasLimit")
-        yield PayloadAttributes(
-          // Timestamp is a uint64 QUANTITY. `.toLong` is the representation PayloadAttributes
-          // already uses; comparisons against it elsewhere go through Timestamp() so that values
-          // at or above 2^63 stay unsigned.
-          timestamp = timestamp.toLong,
-          prevRandao = prevRandao,
-          suggestedFeeRecipient = feeRecipient,
-          withdrawals = withdrawals,
-          parentBeaconBlockRoot = beaconRoot,
-          slotNumber = slotNumber,
-          targetGasLimit = targetGasLimit
-        )
+        try Right(EngineApiController.strictPayloadAttributes(fieldList.toMap, amsterdamFields = true))
+        catch case e: IllegalArgumentException => Left(InvalidParams(s"payloadAttributes.${e.getMessage}"))
       case _ => Left(InvalidParams("payloadAttributes must be an object"))
-
-  private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
-
-  /** An optional uint64 QUANTITY: None when absent or null; -32602 when present but not a quantity or wider than 64
-    * bits.
-    */
-  private def decodeOptionalUint64(fields: Map[String, JValue], key: String): Either[JsonRpcError, Option[BigInt]] =
-    fields.get(key) match
-      case None | Some(JNull) | Some(JNothing) => Right(None)
-      case Some(v) =>
-        extractQuantity(v).left
-          .map(_ => InvalidParams(s"payloadAttributes.$key must be a QUANTITY"))
-          .flatMap { n =>
-            if n >= 0 && n <= MaxUint64 then Right(Some(n))
-            else Left(InvalidParams(s"payloadAttributes.$key does not fit 64 bits"))
-          }
-
-  private def decodeWithdrawal(json: JObject): Either[JsonRpcError, Withdrawal] =
-    val fields = json.obj.toMap
-    for
-      index <- fields.get("index").toRight(InvalidParams("withdrawal.index is required")).flatMap(extractQuantity)
-      validatorIndex <- fields
-        .get("validatorIndex")
-        .toRight(InvalidParams("withdrawal.validatorIndex is required"))
-        .flatMap(extractQuantity)
-      address <- fields.get("address") match
-        case Some(JString(s)) => extractAddress(s)
-        case _                => Left(InvalidParams("withdrawal.address is required"))
-      amount <- fields.get("amount").toRight(InvalidParams("withdrawal.amount is required")).flatMap(extractQuantity)
-    yield Withdrawal(index, validatorIndex, address, amount)

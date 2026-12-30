@@ -12,6 +12,7 @@ import org.json4s.native.JsonMethods.render
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.console.MinerRow
+import com.chipprbots.ethereum.console.Sanitize
 import com.chipprbots.ethereum.console.StratumReader
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
@@ -42,7 +43,7 @@ import com.chipprbots.ethereum.stratum.miners.MinerWrite
   * @param minerWrites
   *   `fukuii.network.rpc.mcp.miner-writes`: the miner write tools refuse, sending nothing, unless it is true
   * @param writeDeadline
-  *   the whole of one write, its lock wait included ([[McpStratumTools.WriteDeadline]]; shorter in tests)
+  *   the whole of one write, its lock wait included ([[McpStratum.WriteDeadline]]; shorter in tests)
   */
 final case class McpStratum(
     pool: Option[StratumPool] = None,
@@ -50,7 +51,7 @@ final case class McpStratum(
     refusal: Option[String] = None,
     coinbase: () => Option[Address] = () => None,
     minerWrites: Boolean = false,
-    writeDeadline: FiniteDuration = McpStratumTools.WriteDeadline
+    writeDeadline: FiniteDuration = McpStratum.WriteDeadline
 ):
   /** The `pool` namespace's service over the same pool: `pool_*`'s reads, its checks and its answers. */
   lazy val service: PoolService = new PoolService(if refusal.isEmpty then pool else None)
@@ -66,6 +67,16 @@ final case class McpStratum(
     running.flatMap(_ => miners.toRight(McpStratum.NoMiners))
 
 object McpStratum:
+
+  /** The whole of a write, its wait for the miner's lock included: below the HTTP server's 20 s request timeout, so the
+    * caller hears how it ended.
+    *
+    * Here and not in [[McpStratumTools]], whose own initialiser reads this object ([[MinerWritesKey]]): with either
+    * object's initialiser in need of the other's, the one that came second was read before its values were set, and the
+    * write tools were described as "off unless null = true" (B-1279). Nothing in this object may use that one while it
+    * is initialised.
+    */
+  val WriteDeadline: FiniteDuration = 15.seconds
 
   val Off: McpStratum = McpStratum()
 
@@ -109,7 +120,10 @@ object McpStratum:
       "each miner also needs write = true in fukuii.mining.stratum.managed-miners."
 
 /** A tool's refusal or failure: `tools/call` answers it with `isError: true` and this message. */
-final class McpToolError(message: String) extends Exception(message)
+class McpToolError(message: String) extends Exception(message)
+
+/** The caller's argument is at fault, not the node. */
+final class McpArgumentError(message: String) extends McpToolError(message)
 
 /** The stratum tools (B-896). The reads answer what the `pool` RPC answers, through [[PoolService]] and its encoders,
   * and what the TUI's Miners panel shows, through [[StratumReader.minerRow]]. The writes call the functions the TUI's
@@ -304,30 +318,30 @@ object McpStratumTools:
 
   val names: Set[String] = definitions.map(_.name).toSet
 
-  /** Each tool's arguments, from its input schema: any other is refused, never ignored. */
-  private val accepted: Map[String, Set[String]] =
-    definitions.map { d =>
-      d.name -> d.inputSchema.fold(Set.empty[String])(sch =>
-        (sch \ "properties") match
-          case JObject(fields) => fields.map(_._1).toSet
-          case _               => Set.empty[String]
-      )
-    }.toMap
+  /** Each tool's arguments, from its input schema. */
+  private val accepted: Map[String, Set[String]] = definitions.map(d => d.name -> d.argumentNames).toMap
 
   /** Why `args` are not what tool `name` takes: Left, the refusal. */
   private def checked(name: String, args: Option[JValue]): Either[String, Option[JValue]] =
+    checkArguments(name, accepted.getOrElse(name, Set.empty), args)
+
+  /** `args` for a tool that takes `accepted`: any other argument is refused, never ignored, as an answer that ignored
+    * it would be to another question.
+    */
+  private[mcp] def checkArguments(
+      name: String,
+      accepted: Set[String],
+      args: Option[JValue]
+  ): Either[String, Option[JValue]] =
     args match
       case None | Some(JNothing) | Some(JNull) => Right(None)
       case Some(o: JObject) =>
-        val unknown = o.obj.map(_._1).filterNot(accepted.getOrElse(name, Set.empty).contains)
+        val unknown = o.obj.map(_._1).filterNot(accepted.contains)
         Either.cond(
           unknown.isEmpty,
           Some(o),
           s"$name takes no argument ${unknown.map(clean(_, 64)).mkString(", ")}: it takes " +
-            s"${
-                if accepted.getOrElse(name, Set.empty).isEmpty then "none"
-                else accepted(name).toSeq.sorted.mkString(", ")
-              }"
+            (if accepted.isEmpty then "none" else accepted.toSeq.sorted.mkString(", "))
         )
       case Some(_) => Left(s"$name: arguments must be an object")
 
@@ -363,7 +377,7 @@ object McpStratumTools:
       case Left(why) => IO.pure(why)
       case Right(pool) =>
         s.service.status(PoolStatusRequest()).flatMap {
-          case Left(e) => IO.raiseError(new McpToolError(e.message))
+          case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
           case Right(r) =>
             IO.blocking {
               val workers = pool.stats.snapshot
@@ -392,10 +406,15 @@ object McpStratumTools:
           case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
           case Right(req) =>
             call(req).flatMap {
-              case Right(res) => IO.pure(json(codec.encodeJson(res)))
+              case Right(res) =>
+                IO.pure(json(codec.encodeJson(res).map {
+                  case JString(text) =>
+                    JString(clean(text, AnswerChars)) // a login or a worker's name is its owner's text
+                  case other => other
+                }))
               // -32052: stratum, or its events, are off, starting or stopping: an answer, not a failure
               case Left(e) if e.code == StratumDisabled.code => IO.pure(s"Not available: ${e.message}.")
-              case Left(e)                                   => IO.raiseError(new McpToolError(e.message))
+              case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
             }
 
   /** A pool URL as the tools show it: any `user:password@` written into it is never shown. The userinfo is everything
@@ -422,17 +441,26 @@ object McpStratumTools:
   /** The most characters of a write's answer, and of its log line. */
   val AnswerChars: Int = StratumConnection.LoggedLineChars
 
-  /** `text` cut to `max` characters, then each control character `?` (`StratumConnection.sanitize`): text from the
-    * caller cannot forge a log line or drive a terminal, here or in the client that shows it. Miner text is sanitised
-    * where `CgminerClient` reads it (B-897); a write's answer mixes both, so it is cleaned whole.
+  /** `text` as one line of at most `max` characters, without escape sequences, control characters and characters that
+    * are not drawn (`Sanitize.joined`): text from the caller, a peer, a miner or a contract cannot forge a line, drive
+    * a terminal, or hide words from who reads it.
     */
-  def clean(text: String, max: Int = FieldChars): String =
-    StratumConnection.sanitize(if text.length > max then text.take(max) + "..." else text)
+  def clean(text: String, max: Int = FieldChars): String = Sanitize.joined(text, max, mark = "...")
+
+  /** Why `e` was thrown, [[clean]]ed. */
+  def reason(e: Throwable): String = clean(Option(e.getMessage).getOrElse(e.getClass.getSimpleName), AnswerChars)
+
+  /** A write's answer: stripped before the pool URLs are looked for, so that no character splits one, then cut. */
+  private def answered(text: String): String = clean(scrubbed(clean(text, 8 * AnswerChars)), AnswerChars)
+
+  /** A pool's URL as the tools show it. `CgminerClient` keeps what the miner said, which a write compares. */
+  private def poolUrl(url: String): String = clean(shown(url)).trim
+  private def poolUser(user: String): String = clean(user).trim
 
   private def state(m: MinerRow): String = m.reachable match
     case None        => "not polled yet"
     case Some(true)  => "up"
-    case Some(false) => s"down (${scrubbed(m.error.getOrElse("no answer"))})"
+    case Some(false) => s"down (${answered(m.error.getOrElse("no answer"))})"
 
   private def rate(h: Option[Long]): String = h.fold("not reported")(v => s"$v H/s")
 
@@ -444,9 +472,9 @@ object McpStratumTools:
           val rows = StratumReader.minerRows(managed)
           val lines = rows.map { m =>
             val pool = m.activePool.fold("none active")(p =>
-              s"pool ${p.index} ${shown(p.url)} as ${p.user}${if p.ours then " (this node)" else ""}"
+              s"pool ${p.index} ${poolUrl(p.url)} as ${poolUser(p.user)}${if p.ours then " (this node)" else ""}"
             )
-            val point = m.point.fold("")(r => s"; point-here recorded, restore goes back to ${shown(r.beforeUrl)}")
+            val point = m.point.fold("")(r => s"; point-here recorded, restore goes back to ${poolUrl(r.beforeUrl)}")
             s"  ${m.name} (${m.address}, ${if m.write then "writes allowed" else "read-only"}): ${state(m)}; " +
               s"hashrate 5m ${rate(m.hashrate)}; accepted ${m.accepted}, rejected ${m.rejected}, " +
               s"hardware errors ${m.hardwareErrors}; active $pool$point"
@@ -471,17 +499,17 @@ object McpStratumTools:
                 if m.pools.isEmpty then Vector("    none read")
                 else
                   m.pools.map(p =>
-                    s"    ${p.index}: ${shown(p.url)} as ${p.user}, ${p.status}, priority ${p.priority}" +
+                    s"    ${p.index}: ${poolUrl(p.url)} as ${poolUser(p.user)}, ${clean(p.status)}, priority ${p.priority}" +
                       s"${if p.active then ", ACTIVE" else ""}${if p.ours then ", this node" else ""}" +
                       s", accepted ${p.accepted}, rejected ${p.rejected}"
                   )
               val devices = m.devices.map(d =>
-                s"    ${d.index}: ${d.name}, ${d.status}, " +
+                s"    ${d.index}: ${clean(d.name)}, ${clean(d.status)}, " +
                   s"${d.temperature.fold("temperature not reported")(t => s"$t C")}" +
                   s", hashrate 5m ${rate(d.hashrate)}"
               )
               val point = m.point.fold("none")(r =>
-                s"back to ${shown(r.beforeUrl)} as ${r.beforeUser}; this node's pool ${shown(r.ourUrl)} as " +
+                s"back to ${poolUrl(r.beforeUrl)} as ${poolUser(r.beforeUser)}; this node's pool ${shown(r.ourUrl)} as " +
                   s"${r.ourUser}" +
                   s"${if r.added then " (added by point-here)" else " (listed before point-here)"}"
               )
@@ -491,7 +519,7 @@ object McpStratumTools:
                 s"  Writes: ${if m.write then "allowed (write = true)" else "read-only (write = false)"}",
                 s"  State: ${state(m)}",
                 s"  Polled at: ${m.polledAt.fold("never")(_.toString)}",
-                s"  Version: ${m.version.getOrElse("not known")}",
+                s"  Version: ${m.version.fold("not known")(clean(_))}",
                 s"  Hashrate 5m: ${rate(m.hashrate)}",
                 s"  Shares: accepted ${m.accepted}, rejected ${m.rejected}, stale ${m.stale}, " +
                   s"hardware errors ${m.hardwareErrors}",
@@ -504,11 +532,6 @@ object McpStratumTools:
         }
 
   // ---- writes -----------------------------------------------------------------------------------------------------
-
-  /** The whole of a write, its wait for the miner's lock included: below the HTTP server's 20 s request timeout, so the
-    * caller hears how it ended.
-    */
-  val WriteDeadline: FiniteDuration = 15.seconds
 
   private val LateSlack: FiniteDuration = 50.millis
 
@@ -536,9 +559,11 @@ object McpStratumTools:
     val url = string(args, "expect_url")
     val user = string(args, "expect_user")
     val listed = managed.status(name).toVector.flatMap(_.pools)
-    // the forms stratum_miner may have shown: raw, or without userinfo
+    // the forms stratum_miner may have shown: raw, without userinfo, or cleaned
     listed
-      .find(p => (p.url == url || shown(p.url) == url) && p.user == user)
+      .find(p =>
+        (p.url == url || shown(p.url) == url || poolUrl(p.url) == url) && (p.user == user || poolUser(p.user) == user)
+      )
       .fold((url, user))(p => (p.url, p.user))
 
   /** Point-here to this node's own listener as `<coinbase>.<name>`, always: MCP takes no URL or user (B-896 S1). */
@@ -574,10 +599,10 @@ object McpStratumTools:
     managed.command(name, write(n), Some(seen(managed, name, args)), Some(until))
 
   /** A miner write: refused, with nothing sent, where stratum or the miners are off or the MCP opt-in is false; then
-    * `run`, on a blocking thread, with a deadline [[WriteDeadline]] away that its lock wait and every cgminer call
-    * share. Where a write fails past that deadline its outcome is not known, and the answer says so. A refusal is an
-    * error answer. The answer and its log line carry no `user:password@` of a pool URL, no control character, and at
-    * most [[AnswerChars]] characters.
+    * `run`, on a blocking thread, with a deadline [[McpStratum.WriteDeadline]] away that its lock wait and every
+    * cgminer call share. Where a write fails past that deadline its outcome is not known, and the answer says so. A
+    * refusal is an error answer. The answer and its log line carry no `user:password@` of a pool URL, no control
+    * character, and at most [[AnswerChars]] characters.
     */
   private def write(s: McpStratum, tool: String, args: Option[JValue])(
       run: (ManagedMiners, Long) => Either[String, String]
@@ -599,7 +624,7 @@ object McpStratumTools:
             case _          => "(none)"
           // both sides are scrubbed: a refusal names the pools as cgminer reports them, and so does a success
           // ("restore switches back to <url>"); each then is cleaned for the log and the caller
-          val answer = result.left.map(w => clean(scrubbed(w), AnswerChars)).map(w => clean(scrubbed(w), AnswerChars))
+          val answer = result.left.map(answered).map(answered)
           answer match
             case Right(said) =>
               log.info("MCP miner write: tool={} miner={} outcome=done: {}", tool, miner, said)
@@ -616,4 +641,4 @@ object McpStratumTools:
             case Left(why) =>
               log.warn("MCP miner write: tool={} miner={} outcome=refused: {}", tool, miner, why)
               IO.raiseError(new McpToolError(why))
-        }
+        }.uncancelable // a caller that is gone, or a batch out of time, must not lose the log line of a write that ran

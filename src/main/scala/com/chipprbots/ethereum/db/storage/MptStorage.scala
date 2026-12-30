@@ -59,10 +59,8 @@ trait MptStorage:
     *
     * '''One atomic write per call''' (spec 022 D3): healing passes complete chains (a node with every ancestor its
     * subtree completes) and relies on all of them landing together or none. [[SerializingMptStorage]] makes one
-    * `NodesKeyValueStorage.update` call, which under archive pruning (`ArchiveNodeStorage`) and basic pruning
-    * (`ReferenceCountNodeStorage`, `FastSyncNodeStorage`) is one `NodeStorage.update`, i.e. one data-source write
-    * batch. Under in-memory pruning (`CachedReferenceCountedStorage`) the nodes go to the node cache, not to disk; the
-    * cache reaches disk in one batch when persisted, or node by node as entries are evicted.
+    * `NodesKeyValueStorage.update` call, which over a [[NodeStorage]] (`ArchiveNodeStorage`) is one data-source write
+    * batch.
     */
   def storeRawNodes(nodes: Seq[(ByteString, Array[Byte])]): Unit =
     throw new UnsupportedOperationException("Raw node storage not supported by this implementation")
@@ -124,28 +122,17 @@ trait MptStorage:
       case Seq(raw)                => !NodeFault.provablyBad(hash, raw)
       case _                       => false
 
-class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: Option[DecodedNodeCache] = None)
-    extends MptStorage:
-
-  /** The node store this one serializes onto, for tests that look at what an instance retains. */
-  private[storage] def backing: NodesKeyValueStorage = storage
-
-  /** This storage with its state storage's decoded-node cache in front, for BLOCK EXECUTION only. Everything else
-    * (SNAP, healing, recovery, presence checks) keeps using the storage itself, which never consults the cache.
-    */
-  def cachedForExecution: MptStorage =
-    executionCache.fold[MptStorage](this)(cache => new CachingMptStorage(this, cache))
+class SerializingMptStorage(storage: NodesKeyValueStorage) extends MptStorage:
 
   /** The node stored under `nodeId`. An entry that is not that node (spec 022 T062) throws [[CorruptNodeException]], a
     * missing node, instead of whatever decoding it threw: what is wrong is this store, never the block being executed.
-    * The read and the unwrap of the store's own format (basic pruning's reference-count wrapper) are inside the check;
-    * a failing database is not, and goes through as it is, since a disk error called corrupt could end as a delete.
+    * The read, and what a store does to unwrap its own format, are inside the check; a failing database is not, and
+    * goes through as it is, since a disk error called corrupt could end as a delete.
     *
     * Keccak first (H3), judged by [[NodeFault]] as the walks and the deletes judge it: bytes that do not hash to their
     * key are never decoded. Only a junk value that is no list was caught before; a list under the wrong hash decoded,
     * and execution read a wrong account or slot from it, so an honest block failed its state root and its peer was
-    * blamed. Every read that reaches the store pays for one hash: block execution reads through the decoded-node cache
-    * ([[cachedForExecution]]), so only its misses do.
+    * blamed. Every read that reaches the store pays for one hash.
     */
   override def get(nodeId: Array[Byte]): MptNode =
     val key = ByteString(nodeId)

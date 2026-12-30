@@ -7,18 +7,16 @@ import com.chipprbots.ethereum.ephemery.StrictJson.*
 /** Re-encodes a release's `genesis.json` into the file `GenesisDataLoader` reads (rules R9, R10, R11 and the alloc
   * rules of spec 028), and refuses what the loader would silently misread.
   *
-  * The loader reads `timestamp`, `gasLimit`, `difficulty`, `baseFeePerGas`, `blobGasUsed` and `excessBlobGas` as hex
-  * whether or not they carry `0x`, while go-ethereum's `genesis.json` writes them in decimal (Ephemery writes the
-  * timestamp as the decimal string "1790276400"). Loaded verbatim that is a different timestamp and a genesis hash no
-  * peer accepts, with no error. So every such field is converted to `0x`-hex here, and the other header fields are
-  * checked for shape and width before they reach the loader's width-blind hex decoder.
+  * go-ethereum's `genesis.json` may write a header quantity in decimal (Ephemery writes the timestamp as the decimal
+  * string "1790276400"). Every such field is written here as `0x`-hex, so the written file has one form, and the other
+  * header fields are checked for shape and width before they reach the loader's width-blind hex decoder.
   *
   * Pure: no `Config`, no clock, no file.
   */
 object GenesisJsonEncoder:
 
-  /** The ceiling of every header quantity. The loader reads the timestamp with `.toLong`, which wraps silently above
-    * 2^63-1, and go-ethereum holds these fields in 64 bits: so no quantity above it is read.
+  /** The ceiling of every header quantity. fukuii holds the timestamp in a signed 64-bit `Long`, and go-ethereum holds
+    * these fields in 64 bits: so no quantity above 2^63-1 is read.
     */
   val MaxQuantity: BigInt = (BigInt(1) << 63) - 1
 
@@ -108,14 +106,14 @@ object GenesisJsonEncoder:
   def hex(n: BigInt): String = "0x" + n.toString(16)
 
   /** A uint256 as the loader reads one (hex with `0x`, or decimal), and strictly: digits only, below 2^256. */
-  private val PrefixedHex = Pattern.compile("0[xX][0-9a-fA-F]+")
+  private val PrefixedHex = Pattern.compile("0x([0-9a-fA-F]{2}){1,32}")
 
-  /** A storage key or value: go-ethereum reads both as hex, so one without the `0x` prefix is refused rather than read
-    * as decimal (the loader would, and the genesis hash would come out wrong).
+  /** A storage key or value: go-ethereum reads both as hex, whole bytes, at most 32. One without the `0x` prefix is
+    * refused here.
     */
   private def storageWord(what: String, value: Js): Either[ReleaseRefusal, BigInt] = value match
     case JStr(s) if PrefixedHex.matcher(s).matches() => uint256(what, value)
-    case other => cannot("an alloc value", s"$what must be 0x-prefixed hex, as go-ethereum reads it: '${show(other)}'")
+    case other => cannot("an alloc value", s"$what must be 0x-prefixed hex of 1 to 32 whole bytes: '${show(other)}'")
 
   private def uint256(what: String, value: Js): Either[ReleaseRefusal, BigInt] = value match
     case JStr(s) if UInt256Hex.matcher(s).matches() => bounded(what, s, BigInt(s.substring(2), 16))

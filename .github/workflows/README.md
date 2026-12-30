@@ -79,12 +79,10 @@ job checks out the resolved staging SHA) and:
    the pre-release wait for Tier 3: a red Tier 3 publishes nothing (B-944). It also runs scapegoat on every module
    (`scripts/ci/sast/run_scapegoat.sh`) and counts the findings against `.github/scapegoat-budget.txt`: more than the
    budget is red, fewer prints the lower budget to commit (B-952);
-4. runs the hostile-input probes (spec 037 S8, B-956): `probe-nightly.yml`, called four times ({etc, eth} × {rpc,
-   devp2p}), starts a throwaway probe node from the night's JAR and runs `scripts/probe/nightly_cell.sh` for 30 minutes
-   with the run number as the seed. Each cell uploads its reports only (counts, and reproducers encrypted to
-   `.github/security/probe-recipients.txt`); triage is private (`docs/development/ci-cd.md`, "Hostile-input probes");
+4. runs no hostile-input probes since B-1053 (2026-12-19, to keep runners free): `probe-nightly.yml` is no longer
+   called, and a cell runs locally with `scripts/probe/nightly_cell.sh` (spec 037 S8, B-956);
 5. writes one verdict for the night (B-946): every suite in `.github/nightly-suites.yml` with its result for that
-   commit, the PR gate and EEST runs on it, the latest weekly hive-full pass, the probe cells with their counts, every
+   commit, the PR gate and SAST runs on it, every
    exclusion with its reason, and the suites red two nights running. The run is red when a gating suite is.
 
 ---
@@ -116,7 +114,8 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 - Pull request number (e.g., `pr-123`)
 - Semantic version (e.g., `1.0.0`, `1.0`) - from tags
 - Git SHA (e.g., `sha-abc123`)
-- `latest` (default branch only)
+- `latest` (default branch only; `-dev`, `-base`, `-mainnet`, `-mordor` and `-bootnode` images only. The main
+  image's `latest` is the signed release image, moved by `release.yml`)
 
 **Note:** Development images built by this workflow are **not signed** and do **not include provenance attestations**. For production deployments, use release images from `ghcr.io/chippr-robotics/fukuii` which are built by `release.yml` with full security features.
 
@@ -128,10 +127,17 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 
 **Purpose:** Creates GitHub releases with full traceability, builds artifacts, writes the release notes, and publishes signed container images
 
+**Jobs:** a published release is immutable, so every asset is built and checked before the release exists.
+`build-distribution` builds the archives, the JAR, the SBOM and the `.deb`; `windows-installer` builds the `.msi` on a
+Windows runner; `create-release` collects both, checks that every asset is present, writes `SHA256SUMS.txt`, creates
+the draft and publishes it. A failed installer build or install test stops the release before anything is public.
+
 **Steps:**
 1. Builds optimized production distribution (ZIP)
 2. Builds assembly JAR (standalone executable)
-3. Extracts version from tag
+3. Builds the installers (B-1112) and installs, runs and removes each (the `.deb` in clean Ubuntu containers, the
+   `.msi` on its Windows runner): `fukuii_<version>_all.deb` (`packaging/deb/`, the PPA's package) and `fukuii-<version>-windows-x64.msi` (`packaging/windows/`, WiX, with a
+   Temurin 25 JRE inside)
 4. Generates the SBOM from the resolved build (`sbt makeBom`, sbt-sbom: CycloneDX 1.7 JSON, every library the
    distribution ships, with hashes and licences), on every tier (spec 037 S9, B-957)
 5. Writes the release notes from the commits since the last tag (it does not touch `CHANGELOG.md`)
@@ -148,6 +154,8 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 **Release Artifacts:**
 - ✅ **Distribution ZIP:** Complete package with scripts, configs, and dependencies
 - ✅ **Assembly JAR:** Standalone executable JAR file
+- ✅ **Installers:** `fukuii_<version>_all.deb` for Ubuntu (`sudo apt install ./fukuii_<version>_all.deb`) and
+  `fukuii-<version>-windows-x64.msi` for Windows (bundles its Java 25 runtime; not code-signed)
 - ✅ **SBOM and CBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier, with
   fukuii's cryptographic assets rendered into it (`security/cbom/crypto-assets.yaml`; see
   `docs/development/cbom.md`)
@@ -185,6 +193,28 @@ cosign verify \
 git tag -a v1.0.0 -m "Release 1.0.0"
 git push origin v1.0.0
 ```
+
+---
+
+### 💿 Installers Workflow (`installers.yml`)
+
+**Triggers:** Pull requests that touch `packaging/deb/**`, `packaging/windows/**`, `debian/**` or the workflow; manual
+dispatch (optionally with a release version)
+
+**Purpose:** The check on a change to the installers' packaging. It publishes nothing: the installers that ship are
+built by `release.yml` with the same scripts.
+
+**Steps:**
+1. Takes the archives of the newest full release (or of the version given) and checks them against `SHA256SUMS.txt`
+2. Ubuntu: `packaging/deb/build.sh` builds the `.deb` from the tarball and this ref's `debian/`;
+   `packaging/deb/test.sh` installs it with `apt`, runs `fukuii`, checks that it starts on a Java 25 when an older
+   Java is `JAVA_HOME` and first on the PATH, and removes it. It runs on the runner (several JDKs, an older default)
+   and, through `packaging/deb/test-in-containers.sh`, in clean Ubuntu 22.04, 24.04 and 26.04 containers, where
+   `apt` must bring OpenJDK 25 itself
+3. Windows: `packaging/windows/build.ps1` builds the `.msi` (WiX 5, pinned) from the zip and a Temurin 25 JRE;
+   `packaging/windows/test.ps1` installs it silently, checks the PATH entry, the Start menu entry and that `fukuii`
+   starts on the bundled runtime, and uninstalls it
+4. Keeps both installers as artifacts of the run for three days
 
 ---
 
@@ -418,6 +448,7 @@ Fukuii uses an automated release process with full traceability:
 Each release automatically includes:
 - ✅ **Distribution ZIP** - Full package with scripts and configs
 - ✅ **Assembly JAR** - Standalone executable JAR
+- ✅ **Installers** - `.deb` for Ubuntu and `.msi` for Windows
 - ✅ **Release notes** - generated from the commits since the last tag
 - ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON, generated from the build)
 - ✅ **Image scan** - Trivy report of the Docker image (full tier)

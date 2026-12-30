@@ -26,14 +26,19 @@ object ReadScope:
 
   /** What one scope holds: for each store and block it was handed a state of, how that is given back. */
   final class Scope private[ReadScope] ():
+    /** When the scope was opened (`System.nanoTime`): what its reader looked up by a block's number may have been
+      * replaced since, when the head left blocks after it.
+      */
+    private[pathstate] val openedAt: Long = System.nanoTime()
+
     private val held = mutable.LinkedHashMap.empty[(AnyRef, ByteString), () => Unit]
+
+    /** How many leaves of `pool` this scope holds. */
+    private[pathstate] def holds(pool: AnyRef): Int = held.keysIterator.count(_._1 eq pool)
 
     /** Whether this scope holds a leave of `pool` for `block`: the one it has, or one `acquire` gives it now. `acquire`
       * returns how the leave is given back, or `None` when there is none to have.
       */
-    /** How many leaves of `pool` this scope holds. */
-    private[pathstate] def holds(pool: AnyRef): Int = held.keysIterator.count(_._1 eq pool)
-
     private[pathstate] def leave(pool: AnyRef, block: ByteString)(acquire: => Option[() => Unit]): Boolean =
       held.contains((pool, block)) || acquire.exists { giveBack =>
         held.update((pool, block), giveBack)
@@ -76,6 +81,25 @@ object ReadScope:
             failed match
               case Some(first) => first.addSuppressed(e)
               case None        => throw e
+
+  /** The scope the calling thread reads in, if it is in one, for a thread that runs work for it while it waits
+    * ([[carrying]]).
+    */
+  def carried: Option[Scope] = Option(current.get)
+
+  /** `body`, on a thread that runs it for another thread while that one waits for it, in that thread's scope, as if
+    * `body` ran there (`EvmThreads`, B-1054): what it reads behind the head is counted against that scope, and given
+    * back when that scope ends. The other thread does nothing while `body` runs, so the scope is used by one thread at
+    * a time. This thread's own scope, if it had one, is its scope again when `body` returns.
+    */
+  def carrying[A](scope: Option[Scope])(body: => A): A =
+    scope match
+      case None => body
+      case Some(carriedScope) =>
+        val own = current.get
+        current.set(carriedScope)
+        try body
+        finally if own == null then current.remove() else current.set(own)
 
   /** The scope the calling thread reads in, if it is in one. */
   private[pathstate] def ambient: Option[Scope] = Option(current.get)

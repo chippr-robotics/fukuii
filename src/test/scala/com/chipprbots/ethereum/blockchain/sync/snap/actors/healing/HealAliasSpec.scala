@@ -19,7 +19,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.Trie
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.readAtPath
@@ -29,7 +28,6 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 1, T006 and T007 (FR-007, Path scheme): when one node is needed at more than one position, every
   * position is recorded, filled when the node arrives, and re-discovered after a pivot move.
@@ -70,11 +68,9 @@ class HealAliasSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike wit
       stateRoot = root,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )

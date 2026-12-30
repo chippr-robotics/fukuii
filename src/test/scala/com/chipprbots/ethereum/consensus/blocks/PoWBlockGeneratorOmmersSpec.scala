@@ -9,7 +9,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.difficulty.DifficultyCalculator
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
@@ -38,7 +37,7 @@ import com.chipprbots.ethereum.utils.*
   *
   * The ommers check is the one import makes (`StdOmmersValidator`), on the chain this node holds; only the ommers'
   * seals are not checked, since they carry none. Both block generators (the plain one and the restricted one, which
-  * signs its blocks), on both state layouts.
+  * signs its blocks).
   */
 class PoWBlockGeneratorOmmersSpec extends AnyFlatSpec with Matchers:
 
@@ -50,7 +49,7 @@ class PoWBlockGeneratorOmmersSpec extends AnyFlatSpec with Matchers:
     @volatile var now: Long = 0L
     override def getEpochSecond: Long = now
 
-  final private class Node(guard: Boolean, restricted: Boolean) extends EphemBlockchainTestSetup:
+  final private class Node(restricted: Boolean) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = ForkBlockNumbers.Empty.copy(
         homesteadBlockNumber = 1150000,
@@ -77,7 +76,7 @@ class PoWBlockGeneratorOmmersSpec extends AnyFlatSpec with Matchers:
     override lazy val storagesInstance
         : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
       new Shared with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = guard
+        override protected def statePathLive: Boolean = true
 
     /** Import's ommers check, but for the ommers' seals: the ommers here carry none. */
     val ommersValidator: OmmersValidator = new StdOmmersValidator(MockValidatorsAlwaysSucceed.blockHeaderValidator)
@@ -87,7 +86,7 @@ class PoWBlockGeneratorOmmersSpec extends AnyFlatSpec with Matchers:
       override def blockHeaderValidator: BlockHeaderValidator = powValidators.blockHeaderValidator
       override def signedTransactionValidator: SignedTransactionValidator = powValidators.signedTransactionValidator
 
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    loadGenesisWith(_.loadGenesisData())
 
     val clock = new Clock
     lazy val generator: TestBlockGenerator =
@@ -138,18 +137,14 @@ class PoWBlockGeneratorOmmersSpec extends AnyFlatSpec with Matchers:
   private def ommerOf(of: BlockHeader, salt: Int): BlockHeader =
     of.copy(beneficiary = ByteString(Array.fill[Byte](20)(salt.toByte)), extraData = ByteString(s"ommer $salt"))
 
-  for
-    restricted <- Seq(false, true)
-    guard <- Seq(false, true)
-  do
+  for restricted <- Seq(false, true) do
     val generatorName = if restricted then "the restricted generator" else "the generator"
-    val layout = if guard then "the unified layout" else "the hash store"
-    s"A block $generatorName builds on $layout" should
+    s"A block $generatorName builds" should
       "carry the valid ommer of a set where the other was already included (B-500)" taggedAs (
         UnitTest,
         ConsensusTest
       ) in {
-        val node = new Node(guard, restricted)
+        val node = new Node(restricted)
 
         // block 1, and block 2 with an ommer U beside block 1
         val first = node.prepare(Nil)

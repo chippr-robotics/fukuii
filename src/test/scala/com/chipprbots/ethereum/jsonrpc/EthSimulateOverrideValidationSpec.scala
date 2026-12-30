@@ -27,11 +27,12 @@ class EthSimulateOverrideValidationSpec extends AnyWordSpec with Matchers:
         difficulty = Difficulty(0),
         gasLimit = GasAmount(30_000_000),
         gasUsed = GasAmount.Zero,
+        stateRoot = TrieRoot(BlockHeader.EmptyMpt),
         extraFields = BlockHeader.HeaderExtraFields.HefPostShanghai(7, EmptyWithdrawalsRoot)
       ),
       BlockBody.empty
     )
-    blockchainWriter.save(base, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(base)
     lazy val service = new EthSimulateService(
       blockchain,
       blockchainReader,

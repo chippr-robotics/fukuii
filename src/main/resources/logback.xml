@@ -126,6 +126,8 @@
     <!-- Application lifecycle -->
     <logger name="com.chipprbots.ethereum.App" level="INFO" />
     <logger name="com.chipprbots.ethereum.Fukuii" level="INFO" />
+    <!-- A key the node ignores or an entry that shadows another: said on the shipped level too -->
+    <logger name="com.chipprbots.ethereum.ConfigValidator$" level="WARN" />
 
     <!-- Node startup: StdNode logs the 8551 and 8545 binds as it awaits each of them, but only
          the 8551 line was ever visible because EngineApiHttpServer sits under the consensus.engine
@@ -133,6 +135,10 @@
          distinguishes "the RPC port was not up yet" from every other cause of a connection-refused
          at startup, and their absence is why that race has been misdiagnosed twice. -->
     <logger name="com.chipprbots.ethereum.nodebuilder" level="INFO" />
+
+    <!-- Spec 036: the fork banner, the catch-up lines and the countdown. A hard fork crossed live is the line an operator
+         points at, so it is kept at the default ERROR root (one banner a fork, a few countdown lines before it). -->
+    <logger name="com.chipprbots.ethereum.forkbanner" level="INFO" />
 
     <!-- Engine API (CL-driver): log every newPayload / forkchoice outcome for post-mortem -->
     <logger name="com.chipprbots.ethereum.consensus.engine" level="INFO" />
@@ -148,7 +154,6 @@
     <!-- Sync status and lifecycle (high-level status only) -->
     <logger name="com.chipprbots.ethereum.blockchain.sync.SyncController" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.BytecodeRecoveryActor" level="INFO" />
-    <logger name="com.chipprbots.ethereum.blockchain.sync.StorageRecoveryActor" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.regular.RegularSync" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController" level="INFO" />
     <!-- The Typed migration renamed the actor's runtime class to SNAPSyncControllerImpl (SNAPSyncController.scala
@@ -175,6 +180,12 @@
          a successful export said nothing at all (B-620). -->
     <logger name="com.chipprbots.ethereum.blockchain.data.ChainExporter$" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.data.ChainImporter" level="INFO" />
+    <!-- The import's write-back buffer (B-1128): one line a flush, which says the block the disk now holds. -->
+    <logger name="com.chipprbots.ethereum.db.dataSource.WriteBackDataSource" level="INFO" />
+    <!-- Private key files (B-1126): "restricted to its owner", "could not be restricted", "is a symbolic link", and the
+         one warning on a filesystem without POSIX permissions. Under the ERROR root an operator whose key file stayed
+         readable by others was told nothing. The `$` is the object's class name, which is what Logger names. -->
+    <logger name="com.chipprbots.ethereum.utils.PrivateFile$" level="INFO" />
 
     <!-- A precompile failure with no go-ethereum reason (B-176): fukuii rejected an input go-ethereum runs. A divergence
          signal, at WARN with json.rpc.precompile.unexplained.counter; under ROOT=ERROR it would never show. -->
@@ -192,7 +203,6 @@
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryService" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryNetwork" level="ERROR" />
-    <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryRPC" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.Session" level="ERROR" />
     
     <!-- Network - peer connections and communication -->
@@ -280,7 +290,6 @@
     <!-- Set to DEBUG for database operation troubleshooting -->
     <logger name="com.chipprbots.ethereum.db" level="ERROR" />
     <logger name="com.chipprbots.ethereum.db.dataSource.RocksDbDataSource" level="ERROR" />
-    <logger name="com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage" level="ERROR" />
     
     <!-- =================================================================== -->
     <!-- MPT - Merkle Patricia Trie                                          -->

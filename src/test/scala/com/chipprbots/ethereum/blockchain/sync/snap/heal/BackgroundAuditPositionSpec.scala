@@ -18,9 +18,7 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit.Command
 import com.chipprbots.ethereum.blockchain.sync.regular.StateNodeFetcher
-import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairFixture
 import com.chipprbots.ethereum.testing.Tags.*
@@ -51,12 +49,11 @@ class BackgroundAuditPositionSpec
         BackgroundAudit.Deps(
           f.appState,
           progress,
-          new ArchiveStateStorage(new NodeStorage(f.source)),
+          f.state,
           code,
           new BackgroundAudit.PositionReader(_ => Some(now.get / 1000), f.state, code),
           // a hole is asked of nobody: the request goes to a fetcher that never answers
           ctx => ctx.spawn(Behaviors.ignore[StateNodeFetcher.StateNodeFetcherCommand], "silent-fetcher"),
-          positions = Some(f.state),
           nowMillis = () => now.addAndGet(1500),
           readEc = Some(ExecutionContext.parasitic),
           settings = BackgroundAudit.Settings(readFactor = 0)

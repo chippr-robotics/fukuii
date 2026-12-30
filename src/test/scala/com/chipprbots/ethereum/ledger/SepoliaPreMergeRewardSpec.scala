@@ -13,9 +13,18 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.snap.PosHeaderFixtures
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.mpt.BranchNode
+import com.chipprbots.ethereum.mpt.ExtensionNode
+import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.mpt.MptTraversals
+import com.chipprbots.ethereum.mpt.PositionTestKit.Rows
+import com.chipprbots.ethereum.mpt.PositionTestKit.rowKey
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -93,24 +102,48 @@ class SepoliaPreMergeRewardSpec extends AnyFlatSpec with Matchers:
     val JArray(nodes) = p \ "accountProof": @unchecked
     nodes.map(n => Hex.decode(str(n).stripPrefix("0x")))
 
+  /** The nodes of the proof of `key`, root first, each at the position the path to `key` gives it. */
+  private def proofRows(key: Array[Byte], nodes: Seq[Array[Byte]]): Rows =
+    val nibbles = HexPrefix.bytesToNibbles(key)
+    val depths = nodes.scanLeft(0) { (depth, encoded) =>
+      MptTraversals.decodeNode(encoded) match
+        case _: BranchNode      => depth + 1
+        case ext: ExtensionNode => depth + ext.sharedKey.length
+        case _                  => depth
+    }
+    nodes.zip(depths).map((encoded, depth) => rowKey(nibbles.take(depth).map(_.toInt)*) -> ByteString(encoded)).toMap
+
   private trait Setup extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = sepolia
     lazy val exec: BlockExecution = mkBlockExecution()
 
-    /** Stores `parent`, and of its state the trie path `p` proves: every node the reward to that account rewrites. */
-    def holdParent(parent: BlockHeader, p: JValue): Unit =
+    /** The rows and the anchor [[holdParent]] was given; the storages are built over them. */
+    private var parentState: Option[(Rows, BlockRef)] = None
+    override protected def seedDatabase(dataSource: EphemDataSource): Unit =
+      parentState.foreach((rows, parent) => PathStateTestKit.seedPositions(dataSource, Map(None -> rows), parent))
+
+    /** Stores `parent`, and of its state the trie path `p` proves: every node the reward to that account rewrites, each
+      * at its position in the account trie. Called before anything else touches the node's storages.
+      */
+    def holdParent(parent: BlockHeader, address: Address, p: JValue): Unit =
       val nodes = proofNodes(p)
       ByteString(kec256(nodes.head)) shouldBe parent.stateRoot.value
-      storagesInstance.storages.nodeStorage.update(Nil, nodes.map(n => ByteString(kec256(n)) -> n))
+      parentState = Some(
+        (
+          proofRows(kec256(address.bytes.toArray), nodes),
+          BlockRef(parent.hash.value, parent.number.value, parent.stateRoot.value)
+        )
+      )
       blockchainWriter.save(Block(parent, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
 
-    def balanceAt(root: TrieRoot, address: Address): BigInt =
+    /** The balance in the state the node holds after `block`. */
+    def balanceAt(block: BlockHeader, address: Address): BigInt =
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        blockchainReader.stateAt(block),
         (_: BigInt) => None,
         sepolia.accountStartNonce,
-        root.value,
+        block.stateRoot.value,
         noEmptyAccounts = true,
         ethCompatibleStorage = sepolia.ethCompatibleStorage
       ).getAccount(address).map(_.balance.toBigInt).getOrElse(BigInt(0))
@@ -151,31 +184,31 @@ class SepoliaPreMergeRewardSpec extends AnyFlatSpec with Matchers:
     ConsensusTest
   ) in new Setup:
     val before: JValue = proof("block1", "before")
-    holdParent(genesis, before)
+    holdParent(genesis, Address(block1.beneficiary), before)
     exec.executeAndValidateBlock(Block(block1, BlockBody.empty)) shouldBe Right(Nil)
 
     val miner: Address = Address(block1.beneficiary)
     quantity(before \ "balance") shouldBe 0
-    balanceAt(block1.stateRoot, miner) shouldBe TwoEth
-    balanceAt(block1.stateRoot, miner) shouldBe quantity(proof("block1", "after") \ "balance")
+    balanceAt(block1, miner) shouldBe TwoEth
+    balanceAt(block1, miner) shouldBe quantity(proof("block1", "after") \ "balance")
 
   it should "pay the terminal proof-of-work block 1,450,408's miner 2 ETH and reach its state root" taggedAs (
     UnitTest,
     ConsensusTest
   ) in new Setup:
     val before: JValue = proof("block1450408", "before")
-    holdParent(block1450407, before)
+    holdParent(block1450407, Address(block1450408.beneficiary), before)
     exec.executeAndValidateBlock(Block(block1450408, BlockBody.empty)) shouldBe Right(Nil)
 
     val miner: Address = Address(block1450408.beneficiary)
-    balanceAt(block1450408.stateRoot, miner) shouldBe quantity(before \ "balance") + TwoEth
-    balanceAt(block1450408.stateRoot, miner) shouldBe quantity(proof("block1450408", "after") \ "balance")
+    balanceAt(block1450408, miner) shouldBe quantity(before \ "balance") + TwoEth
+    balanceAt(block1450408, miner) shouldBe quantity(proof("block1450408", "after") \ "balance")
 
   it should "pay nothing for the first proof-of-stake block 1,450,409: its state root is its parent's" taggedAs (
     UnitTest,
     ConsensusTest
   ) in new Setup:
-    holdParent(block1450407, proof("block1450408", "before"))
+    holdParent(block1450407, Address(block1450408.beneficiary), proof("block1450408", "before"))
     exec.executeAndValidateBlock(Block(block1450408, BlockBody.empty)) shouldBe Right(Nil)
     blockchainWriter.save(Block(block1450408, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
 

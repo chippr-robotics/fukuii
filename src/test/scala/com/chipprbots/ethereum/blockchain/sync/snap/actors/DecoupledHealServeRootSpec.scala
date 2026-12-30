@@ -16,7 +16,6 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** spec 004 (Decoupled Heal Serve-Root), US1 — fetch-root decoupling.
   *
@@ -65,7 +64,6 @@ class DecoupledHealServeRootSpec extends ScalaTestWithActorTestKit() with AnyFla
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -87,7 +85,7 @@ class DecoupledHealServeRootSpec extends ScalaTestWithActorTestKit() with AnyFla
       // Advance the serve root, then queue a missing node and make a peer available so a fetch dispatches.
       coordinator ! TrieNodeHealingCoordinator.HealingServeRootRefresh(serveRoot)
       val nodeHash = kec256(ByteString("decoupled-t1-missing-node"))
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
+      coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
       coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
 
       val send = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
@@ -108,7 +106,8 @@ class DecoupledHealServeRootSpec extends ScalaTestWithActorTestKit() with AnyFla
     // Queue two missing nodes BEFORE the refresh — the persisted/in-memory frontier under test.
     val h1 = kec256(ByteString("decoupled-t2-node-1"))
     val h2 = kec256(ByteString("decoupled-t2-node-2"))
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    coordinator ! HealingTrieFixtures.missing(
+      stateRoot,
       Seq(
         (Seq(ByteString(Array[Byte](0x00))), h1),
         (Seq(ByteString(Array[Byte](0x01))), h2)
@@ -149,7 +148,7 @@ class DecoupledHealServeRootSpec extends ScalaTestWithActorTestKit() with AnyFla
       // A serve-root refresh must be a no-op when the feature is disabled.
       coordinator ! TrieNodeHealingCoordinator.HealingServeRootRefresh(serveRoot)
       val nodeHash = kec256(ByteString("coupled-t6-missing-node"))
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
+      coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
       coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
 
       val send = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]

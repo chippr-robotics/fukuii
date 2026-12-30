@@ -57,7 +57,6 @@ conf/
 ├── sepolia.conf
 ├── hoodi.conf
 ├── plataberget.conf
-├── hegota-devnet-0.conf
 ├── ephemery.conf
 ├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
 ├── enterprise-template.conf   # A commented starting point for private networks
@@ -74,7 +73,6 @@ conf/
     └── chains/
         ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
         ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
-        ├── hegota-devnet-0-chain.conf
         └── *-genesis.json # Genesis files of the chains that are not built in
 ```
 
@@ -95,7 +93,7 @@ Later sources override earlier ones:
 
 1. **`conf/base/*.conf`** — every default, pulled in by `application.conf` / `conf/app.conf`
 2. **Network preset** (`conf/<network>.conf`) — includes `application.conf`, sets `fukuii.blockchains.network` and
-   the network's own overrides (the ETH-family presets turn the Engine API on and SNAP off, for example)
+   the network's own overrides (the ETH-family presets turn the Engine API on, for example)
 3. **Your file** — the file named by `-Dconfig.file`, when it includes a preset and sets keys after it
 4. **JVM system properties** — `-Dfukuii.<key>=<value>`, highest priority
 
@@ -145,7 +143,6 @@ at its directory (see [Custom Networks](custom-networks.md)) instead of editing 
 | `sepolia-chain.conf` | Sepolia (ETH testnet) | 11155111 | 0xaa36a7 (11155111) |
 | `hoodi-chain.conf` | Hoodi (ETH testnet) | 560048 | 0x88bb0 (560048) |
 | `plataberget-chain.conf` | Platåberget (Glamsterdam testnet) | 7091047534 | 0x1a6a8cc6e (7091047534) |
-| `hegota-devnet-0-chain.conf` | hegota-devnet-0 (short-lived Hegotá devnet) | 705632405 | 0x2a0f1895 (705632405) |
 | `test-chain.conf` | Test mode | 1 | 0x3d (61) |
 
 Ephemery's chain is resolved at start-up from its current iteration ([Ephemery](ephemery.md)).
@@ -187,8 +184,8 @@ ETC chain files activate forks by block number:
   mystique-block-number = "14525000" # London without EIP-1559 (EIP-3529)
   spiral-block-number = "19250000"  # Shanghai subset (EIP-3855, EIP-3651, EIP-3860)
 
-  # The forks after Spiral (B-760: etc-fork-1, etc-fork-2; each <name>-block-number or <name>-timestamp;
-  # etc-fork-2-* is refused at load until it matches the ECIPs PR #592 Fork 2 draft, B-925)
+  # The forks after Spiral (B-760: wasp, stinger; each <name>-block-number or <name>-timestamp;
+  # stinger-* is refused at load until it matches the ECIPs PR #592 Stinger draft, B-925)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
   # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 }
@@ -479,10 +476,9 @@ fukuii {
 }
 ```
 
-#### Engine API (Ethereum networks, Ephemery, Platåberget, hegota-devnet-0)
+#### Engine API (Ethereum networks, Ephemery, Platåberget)
 
-The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`,
-`hegota-devnet-0`) have the Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true`
+The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`) have the Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true`
 in their confs). The ETC chains (`etc`, `mordor`, `gorgoroth`) leave it off.
 
 The JWT secret is `<datadir>/jwt.hex` unless `fukuii.network.engine-api.jwt-secret-path` is set. Fukuii loads the file
@@ -574,8 +570,8 @@ The [Mining Operations](mining-operations.md) runbook covers external miners and
 fukuii {
   sync {
     # SNAP sync when true; otherwise import every block from genesis
-    # (fast sync was removed; do-fast-sync is ignored with a warning). The ETH-family presets set false:
-    # those chains follow the consensus client.
+    # (fast sync was removed; do-fast-sync is ignored with a warning). True on every live network;
+    # false on ephemery, gorgoroth and hive, whose chains a node may have to build from block 1.
     do-snap-sync = true
 
     # How often to refresh the list of peers to sync from
@@ -589,7 +585,7 @@ fukuii {
     snap-sync.pivot-block-offset = 64
   }
 
-  # State pruning: basic (default), archive, inmemory. Changing it needs a fresh database.
+  # State kept: basic (default, the last blocks) or archive (every block from where its history begins).
   pruning.mode = "basic"
 
   # History expiry: which bodies and receipts to keep ("none" keeps everything). A prune is one-way.
@@ -632,7 +628,6 @@ Fukuii provides several command line options for launching the node with differe
 | `sepolia` | Sepolia, ETH testnet (needs a consensus client) |
 | `hoodi` | Hoodi, ETH testnet (needs a consensus client) |
 | `plataberget` | Platåberget, the public Glamsterdam testnet (needs a consensus client) |
-| `hegota-devnet-0` | hegota-devnet-0, a short-lived ethPandaOps devnet for Hegotá (needs a consensus client; [runbook](hegota-devnet-0.md)) |
 | `ephemery` | Ephemery, ETH testnet that resets every 28 days ([Ephemery](ephemery.md)) |
 | `bootnode` | A discovery-only bootnode |
 
@@ -685,7 +680,7 @@ preset of the network you run, from the classpath, so the include works wherever
 
 ```hocon
 # The network preset: conf/base defaults plus that network's settings
-include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget, hegota-devnet-0
+include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
 
 # Then only the settings you change
 fukuii {
@@ -790,15 +785,27 @@ Fukuii includes CLI utilities accessible via the `cli` subcommand. For help on a
 ```
 Generates a new random private key for use with Ethereum accounts.
 
+**Secrets: from a file or standard input, not the command line.** A private key or a passphrase typed as an
+argument stays in the shell's history, and every user of the machine can read it in the process list while the command
+runs. `derive-address` and `encrypt-key` read the key from `--key-file <path>`, and `encrypt-key` reads the passphrase
+from `--passphrase-file <path>`; in both, the path `-` means standard input, and the first line of the file is the
+secret. An empty first line is refused: leave `--passphrase-file` out for a key with no passphrase. The argument forms (`<private-key-hex>`, `--passphrase`, `generate-allocs --key`) still work and print a
+warning on standard error.
+
+Every command prints its result on standard output and nothing else, so it can be redirected to a file or piped. A
+usage error goes to standard error with exit code 2.
+
 **Derive Address from Private Key**:
 ```bash
-./bin/fukuii cli derive-address <private-key-hex>
+./bin/fukuii cli derive-address --key-file <path>
 ```
-Derives the Ethereum address from a given private key (without 0x prefix).
+Derives the Ethereum address from a private key (hex, without 0x prefix).
 
 Example:
 ```bash
-./bin/fukuii cli derive-address 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0
+./bin/fukuii cli derive-address --key-file ./account.key
+# or, with the key from another program:
+some-secret-store get account-key | ./bin/fukuii cli derive-address --key-file -
 ```
 
 **Generate Key Pairs**:
@@ -814,13 +821,14 @@ Example:
 
 **Encrypt Private Key**:
 ```bash
-./bin/fukuii cli encrypt-key <private-key-hex> [--passphrase <passphrase>]
+./bin/fukuii cli encrypt-key --key-file <path> [--passphrase-file <path>]
 ```
-Encrypts a private key with an optional passphrase, producing JSON keystore format.
+Encrypts a private key with an optional passphrase, producing JSON keystore format (Web3 Secret Storage version 3,
+the only version the keystore reads).
 
 Example:
 ```bash
-./bin/fukuii cli encrypt-key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --passphrase mypassword
+(umask 077 && ./bin/fukuii cli encrypt-key --key-file ./account.key --passphrase-file ./account.pass > ./account.json)
 ```
 
 **Generate Genesis Allocs**:
@@ -828,10 +836,11 @@ Example:
 ./bin/fukuii cli generate-allocs [--key <private-key>]... [--address <address>]... --balance <amount>
 ```
 Generates genesis allocation JSON for creating private networks. You can specify multiple keys and addresses.
+Prefer `--address`: an allocation needs only the address, and `--key` puts a private key on the command line.
 
 Example:
 ```bash
-./bin/fukuii cli generate-allocs --key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --balance 1000000000000000000000
+./bin/fukuii cli generate-allocs --address c28e15ebdcbb0bdcb281d9d5084182c9c66d5d12 --balance 1000000000000000000000
 ```
 
 **State Fault Injection** (test nodes only, node stopped):
@@ -890,6 +899,8 @@ A few shipped defaults read an environment variable when it is set. A value in y
 | `FUKUII_DATADIR` | `fukuii.datadir` | The Docker images set `/app/data` |
 | `FUKUII_RPC_INTERFACE` | `fukuii.network.rpc.http.interface`, `ws.interface` | e.g. `0.0.0.0` in a container; still needs TLS or `allow-insecure-bind` |
 | `FUKUII_BLS12381_BACKEND` | `fukuii.vm.bls12-381-backend` | `auto`, `eth-pairings` or `blst` |
+| `FUKUII_SECP256K1_BACKEND` | JVM property `fukuii.secp256k1.backend` (not a config key) | `native` (libsecp256k1 where fukuii has a build for the platform, else BouncyCastle; the default) or `jvm` (BouncyCastle); the startup log names the one in use |
+| `FUKUII_BN254_BACKEND` | JVM property `fukuii.bn254.backend` (not a config key) | `native` (arkworks where fukuii has a build for the platform, else its JVM code; the default) or `jvm`; the startup log names the one in use |
 | `FUKUII_CONF_DIR` | where the launcher looks for `<network>.conf` | Used with a network argument |
 | `PEKKO_LOGLEVEL` | `pekko.loglevel` | Actor-system log level |
 | `FUKUII_TUI_GLYPHS`, `FUKUII_TUI_READ_ONLY`, `FUKUII_TUI_NO_SPLASH`, `NO_COLOR` | terminal UI | See `conf/base/tui.conf` |
@@ -1070,8 +1081,8 @@ validators and consensus (`conf/testmode.conf`).
 | Engine API | `fukuii.network.engine-api.enabled` / `.port` | ETH presets: `true` / `8551` | Consensus client endpoint |
 | Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum outgoing peers |
 | Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum outgoing peers |
-| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (ETH presets: `false`) | Initial sync strategy |
-| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive`, `inmemory` |
+| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (Ephemery, Gorgoroth: `false`) | Initial sync strategy |
+| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive` |
 | Metrics | `fukuii.metrics.enabled` / `.port` | `false` / `13798` | Prometheus endpoint |
 | Log Level | `logging.logs-level` | `ERROR` | `ERROR`, `WARN`, `INFO`, `DEBUG` |
 | Mining Enabled | `fukuii.mining.mining-enabled` | `false` | Enable mining (ETC) |

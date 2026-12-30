@@ -9,6 +9,7 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.implicits.global
 
+import org.bouncycastle.util.encoders.Hex
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
@@ -25,6 +26,7 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
@@ -32,6 +34,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.Block
@@ -134,7 +137,6 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
           s.blockHeadersStorage,
           s.blockBodiesStorage,
           s.blockNumberMappingStorage,
-          s.stateStorage,
           s.receiptStorage,
           s.appStateStorage,
           s.chainWeightStorage,
@@ -195,6 +197,12 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       case (key, value) if key.array().head != Namespaces.CodeNamespace.head =>
         ByteString(key.array()) -> ByteString(value)
     }
+
+    /** The one row a fork choice to the head the node is on writes: that a fork choice set that head (B-1177). */
+    def setByForkChoice(head: BlockHeader): (ByteString, ByteString) =
+      ByteString(Namespaces.AppStateNamespace.toArray ++ AppStateStorage.Keys.StateFollowedHead.getBytes) ->
+        ByteString(Hex.toHexString(head.hash.value.toArray))
+
     def code: Map[ByteString, ByteString] = source.storage.collect {
       case (key, value) if key.array().head == Namespaces.CodeNamespace.head =>
         ByteString(key.array().drop(1)) -> ByteString(value)
@@ -282,7 +290,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
             rig.allButCode shouldBe before
             rig.pathState.clock.epoch shouldBe epoch
             rig.pathState.anchor shouldBe anchor
-            new ChangesetStorage(rig.source).get(block.header.hash.value) shouldBe None
+            new ChangesetStorage(rig.source).undoOf(block.header.hash.value) shouldBe None
             PathStateTestKit.hashStoreRows(rig.source) shouldBe empty
             // but for contract code, which is kept by its hash
             (rig.code -- codeBefore.keys).foreach((hash, bytes) => ByteString(kec256(bytes)) shouldBe hash)
@@ -372,7 +380,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       payload.header.parentHash shouldBe head.hash
       payload.header.number.value shouldBe head.number.value + 1
       // nothing was written by the build, and the head is where it was
-      rig.allButCode shouldBe before
+      rig.allButCode shouldBe before + rig.setByForkChoice(head)
       rig.head.hash shouldBe head.hash
       // the payload is a block import executes to the header the builder gave it
       rig.importBlock(payload) shouldBe None
@@ -403,7 +411,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     // the head is set and stays set, nothing is on disk, and no sealed-over-its-parent block was kept
     rig.head.hash shouldBe head.hash
     rig.pathState.anchor shouldBe Some(rig.refOf(head))
-    rig.allButCode shouldBe before
+    rig.allButCode shouldBe before + rig.setByForkChoice(head)
 
     // and with the state back, the same attributes get their payload
     rig.execution.faults = Nil
@@ -580,7 +588,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       now.hash.value shouldBe committed
       now.parentHash shouldBe head.hash
       rig.pathState.anchor shouldBe Some(rig.refOf(now))
-      new ChangesetStorage(rig.source).get(committed).flatMap(_.toOption).map(_.parentHash) shouldBe
+      new ChangesetStorage(rig.source).undoOf(committed).flatMap(_.toOption).map(_.parentHash) shouldBe
         Some(head.hash.value)
       PathStateTestKit.hashStoreRows(rig.source) shouldBe empty
     }

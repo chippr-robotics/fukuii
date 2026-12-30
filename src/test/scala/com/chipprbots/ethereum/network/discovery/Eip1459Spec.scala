@@ -110,6 +110,7 @@ class Eip1459Spec extends AnyFlatSpec with Matchers:
     keyOf("all.classic.blockd.info") shouldBe DnsTrustAnchors.EtcKey
     keyOf("all.mordor.etcdisco.net") shouldBe DnsTrustAnchors.EtcKey
     keyOf("all.mordor.blockd.info") shouldBe DnsTrustAnchors.EtcKey
+    keyOf("all.mainnet.ethdisco.net") shouldBe DnsTrustAnchors.EthKey
     keyOf("all.sepolia.ethdisco.net") shouldBe DnsTrustAnchors.EthKey
     keyOf("all.hoodi.ethdisco.net") shouldBe DnsTrustAnchors.EthKey
   }

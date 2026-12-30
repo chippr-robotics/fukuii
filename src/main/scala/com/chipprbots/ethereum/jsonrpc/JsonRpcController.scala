@@ -9,6 +9,7 @@ import cats.effect.IO
 import scala.concurrent.ExecutionContext
 
 import org.json4s.JNull
+import org.json4s.JObject
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.jsonrpc.AdminService.*
@@ -32,6 +33,8 @@ import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofResponse
 import com.chipprbots.ethereum.jsonrpc.TestService.*
 import com.chipprbots.ethereum.jsonrpc.TxPoolService.*
 import com.chipprbots.ethereum.jsonrpc.Web3Service.*
+import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
@@ -639,38 +642,68 @@ case class JsonRpcController(
       handle[GetAccountTransactionsRequest, GetAccountTransactionsResponse](fukuiiService.getAccountTransactions, req)
   }
 
+  /** The two eras of MCP on one endpoint, told apart by each request: one of the stateless revision ([[McpStateless]])
+    * is checked, run by the same handlers, and answered in that revision's form.
+    */
   private def handleMcpRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
-    case req @ JsonRpcRequest(_, "mcp_initialize", _, _) =>
+    case req if !req.isNotification && McpStateless.applies(req) && McpStateless.serves(req) =>
+      McpStateless.check(req) match
+        case Left(error) => IO.pure(errorResponse(req, error))
+        case Right(_) =>
+          handleMcpMethod(req)
+            .map(McpStateless.complete(req.method, mcpServerInfoEncoder.encodeJson(McpService.ServerInfo), _))
+    case req if (req.isNotification || !McpStateless.applies(req)) && handleMcpMethod.isDefinedAt(req) =>
+      handleMcpMethod(req)
+  }
+
+  private def handleMcpMethod: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req @ JsonRpcRequest(_, McpProtocol.Discover, _, _) =>
+      handle[McpDiscoverRequest, McpDiscoverResponse](mcpService.discover, req)(using
+        mcpDiscoverCodec,
+        mcpDiscoverCodec
+      )
+    case req @ JsonRpcRequest(_, "mcp_initialize" | McpProtocol.Initialize, _, _) =>
       handle[McpInitializeRequest, McpInitializeResponse](mcpService.initialize, req)(using
         mcpInitializeCodec,
         mcpInitializeCodec
       )
-    case req @ JsonRpcRequest(_, "tools/list", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.Ping, _, _) =>
+      IO.pure(JsonRpcResponse(JsonRpcRequest.Version, Some(JObject()), None, req.id.getOrElse(JNull)))
+    // Taken and never answered: the node keeps no session, and runs no call a `notifications/cancelled` could stop.
+    case req if req.isNotification && McpProtocol.ClientNotifications.contains(req.method) =>
+      IO.pure(JsonRpcResponse(JsonRpcRequest.Version, None, None, JNull))
+    case req @ JsonRpcRequest(_, McpProtocol.ToolsList, _, _) =>
       handle[McpToolsListRequest, McpToolsListResponse](mcpService.toolsList, req)(using
         mcpToolsListCodec,
         mcpToolsListCodec
       )
-    case req @ JsonRpcRequest(_, "tools/call", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.ToolsCall, _, _) =>
       handle[McpToolsCallRequest, McpToolsCallResponse](mcpService.toolsCall, req)(using
         mcpToolsCallCodec,
         mcpToolsCallCodec
       )
-    case req @ JsonRpcRequest(_, "resources/list", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.ResourcesList, _, _) =>
       handle[McpResourcesListRequest, McpResourcesListResponse](mcpService.resourcesList, req)(using
         mcpResourcesListCodec,
         mcpResourcesListCodec
       )
-    case req @ JsonRpcRequest(_, "resources/read", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.ResourceTemplatesList, _, _) =>
+      handle[McpResourceTemplatesListRequest, McpResourceTemplatesListResponse](mcpService.resourceTemplatesList, req)(
+        using
+        mcpResourceTemplatesListCodec,
+        mcpResourceTemplatesListCodec
+      )
+    case req @ JsonRpcRequest(_, McpProtocol.ResourcesRead, _, _) =>
       handle[McpResourcesReadRequest, McpResourcesReadResponse](mcpService.resourcesRead, req)(using
         mcpResourcesReadCodec,
         mcpResourcesReadCodec
       )
-    case req @ JsonRpcRequest(_, "prompts/list", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.PromptsList, _, _) =>
       handle[McpPromptsListRequest, McpPromptsListResponse](mcpService.promptsList, req)(using
         mcpPromptsListCodec,
         mcpPromptsListCodec
       )
-    case req @ JsonRpcRequest(_, "prompts/get", _, _) =>
+    case req @ JsonRpcRequest(_, McpProtocol.PromptsGet, _, _) =>
       handle[McpPromptsGetRequest, McpPromptsGetResponse](mcpService.promptsGet, req)(using
         mcpPromptsGetCodec,
         mcpPromptsGetCodec

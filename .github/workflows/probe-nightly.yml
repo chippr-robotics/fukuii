@@ -6,6 +6,8 @@ name: Probe (nightly cell)
 # budget (S6 or S7, and in the rpc cells the exposure probe against the probe profile and the shipped defaults), and
 # writes each probe's report.
 #
+# Not called since B-1053 (2026-12-19): the nightly runs no probes, to keep runners free. Kept for when they return.
+#
 # What leaves the runner is the reports only: probe-report.json (counts) and, when .github/security/probe-recipients.txt
 # lists a key and a probe has something to reproduce, reproducers.age (ciphertext). Never the node's log, which holds
 # the hostile input, and never a reproducer in clear (research R12). A cell is red when a report's verdict is fail.

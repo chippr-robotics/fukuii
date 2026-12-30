@@ -49,12 +49,12 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     // The forks after Spiral (spec 032, B-760), none scheduled; the retired Olympia bundle is no longer listed (slice 6).
-    TuiFixtures.chainEtc.notScheduled shouldBe Seq("ETC Fork 1", "ETC Fork 2")
+    TuiFixtures.chainEtc.notScheduled shouldBe Seq("Wasp", "Stinger")
     // The shipped configs' far-future placeholder (10^18, as etc-chain.conf's berlin-block-number) is not scheduled
     // either.
     val placeholder = EtcForkSchedule(Some(ForkActivation.AtBlock(BigInt("1000000000000000000"))))
     ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", placeholder).notScheduled shouldBe
-      Seq("ETC Fork 1", "ETC Fork 2")
+      Seq("Wasp", "Stinger")
     (TuiFixtures.chainEtc.forks.map(_.name) should contain).noneOf("Byzantium", "Berlin", "Muir Glacier", "Olympia")
   }
 
@@ -64,23 +64,23 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val schedule =
       EtcForkSchedule(Some(ForkActivation.AtBlock(25_000_000)), Some(ForkActivation.AtTimestamp(1_900_000_000L)))
     val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
-    facts.forks.lastOption shouldBe Some(ForkPoint("ETC Fork 1", 25_000_000L))
-    facts.forks.map(_.name) should not contain "ETC Fork 2"
-    facts.byTimestamp shouldBe Seq(ForkPoint("ETC Fork 2", 1_900_000_000L))
+    facts.forks.lastOption shouldBe Some(ForkPoint("Wasp", 25_000_000L))
+    facts.forks.map(_.name) should not contain "Stinger"
+    facts.byTimestamp shouldBe Seq(ForkPoint("Stinger", 1_900_000_000L))
     facts.notScheduled shouldBe empty
   }
 
-  it should "report an unscheduled fork after Spiral that comes after a scheduled one (Fork 1 at 100, Fork 2 none)" taggedAs (
+  it should "report an unscheduled fork after Spiral that comes after a scheduled one (Wasp at 100, Stinger none)" taggedAs (
     UnitTest
   ) in {
     val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(100)))
     val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
-    facts.forks.map(_.name) should contain("ETC Fork 1")
-    facts.notScheduled shouldBe Seq("ETC Fork 2")
+    facts.forks.map(_.name) should contain("Wasp")
+    facts.notScheduled shouldBe Seq("Stinger")
     facts.byTimestamp shouldBe empty
     // Every fork after Spiral is in exactly one place.
     val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
-    reported.filter(Set("ETC Fork 1", "ETC Fork 2")) should contain theSameElementsAs Seq("ETC Fork 1", "ETC Fork 2")
+    reported.filter(Set("Wasp", "Stinger")) should contain theSameElementsAs Seq("Wasp", "Stinger")
   }
 
   it should "report every fork after Spiral, whatever the mix of block, timestamp and none" taggedAs (UnitTest) in {
@@ -98,10 +98,10 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     do
       val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", EtcForkSchedule(f1, f2))
       val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
-      withClue(s"etc-fork-1 $f1, etc-fork-2 $f2: ") {
-        reported.filter(Set("ETC Fork 1", "ETC Fork 2")) should contain theSameElementsAs Seq(
-          "ETC Fork 1",
-          "ETC Fork 2"
+      withClue(s"wasp $f1, stinger $f2: ") {
+        reported.filter(Set("Wasp", "Stinger")) should contain theSameElementsAs Seq(
+          "Wasp",
+          "Stinger"
         )
       }
   }
@@ -113,7 +113,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val unscheduledSpiral =
       TuiFixtures.etcForks.copy(spiralBlockNumber = Long.MaxValue, mystiqueBlockNumber = Long.MaxValue)
     val facts = ChainFacts.byBlock(BigInt(61), unscheduledSpiral)
-    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "ETC Fork 1")
+    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "Wasp")
     facts.notScheduled should not contain "London"
     facts.forks.map(_.name) should not contain "London"
     ChainFacts
@@ -131,6 +131,10 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     etc.when(next) shouldBe "19,250,000"
     etc.distance(next, 15_234_567L) shouldBe "4.0M away"
     etc.distance(next, 19_249_677L) shouldBe "323 away"
+    // with the chain's mean block time, an estimate (spec 036 T018, B-1044)
+    etc.distance(next, 19_249_677L, Some(13.0)) shouldBe "323 away, ~1h 9m"
+    etc.distance(next, 15_234_567L, Some(13.0)) shouldBe "4.0M away, ~604d 4h"
+    etc.distance(next, 19_249_677L, Some(0.0)) shouldBe "323 away"
     etc.next(21_884_102L) shouldBe None
     etc.last(21_884_102L).map(_.name) shouldBe Some("Spiral")
     etc.last(-1L) shouldBe None
@@ -140,7 +144,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val etc = ChainFacts.from(chain("etc"), "v")
     (etc.chainId, etc.family, etc.version) shouldBe ((BigInt(61), ChainFamily.PoW, "v"))
     (etc.forks.map(_.name) should contain).allOf("Atlantis", "Mystique", "Spiral")
-    etc.notScheduled shouldBe Seq("ETC Fork 1", "ETC Fork 2")
+    etc.notScheduled shouldBe Seq("Wasp", "Stinger")
     ChainFacts.from(chain("mordor")).chainId shouldBe BigInt(63)
     ChainFacts.from(chain("mordor")).family shouldBe ChainFamily.PoW
   }

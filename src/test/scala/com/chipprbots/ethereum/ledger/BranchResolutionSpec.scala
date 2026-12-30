@@ -131,10 +131,9 @@ class BranchResolutionSpec
         val headers: NonEmptyList[BlockHeader] = getChainHeadersNel(1, 10)
         val oldBlocks: List[Block] = getChain(1, 10, headers.head.parentHash.value, headers.head.difficulty.value)
         setChainWeightByHash(headers.head.parentHash.value, ChainWeight.zero)
-        tieExpected(headers, oldBlocks, resolutions = 2)
+        tieExpected(headers, oldBlocks, resolutions = 1)
 
         branchResolution.resolveBranchByTheRule(headers) shouldEqual NoChainSwitch
-        branchResolution.discardsFor(headers) shouldBe false
       )
 
     "by the rule alone, report new better branch found for a tie the rule gives it: its tip is this node's miner's" in
@@ -142,7 +141,7 @@ class BranchResolutionSpec
         val headers: NonEmptyList[BlockHeader] = getChainHeadersNel(1, 10)
         val oldBlocks: List[Block] = getChain(1, 10, headers.head.parentHash.value, headers.head.difficulty.value)
         setChainWeightByHash(headers.head.parentHash.value, ChainWeight.zero)
-        tieExpected(headers, oldBlocks, resolutions = 2)
+        tieExpected(headers, oldBlocks, resolutions = 1)
         // only the peer's tip is the miner's: this node's own head at 10 is another block
         val own = oldBlocks.last.header.hash
         val preserved = new BranchResolution(
@@ -151,7 +150,6 @@ class BranchResolutionSpec
         )
 
         preserved.resolveBranchByTheRule(headers) shouldEqual NewBetterBranch(oldBlocks)
-        preserved.discardsFor(headers) shouldBe true
       )
 
     // forge W4: a chain that declares a terminal total difficulty breaks no tie here, whatever fork choice is given, as

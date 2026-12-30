@@ -43,7 +43,7 @@ and starts no actor. RocksDB's own lock is the "node is stopped" check: a second
 - `--network etc` or `eth` without `--allow-mainnet`; and a datadir whose genesis is the hash ETH and ETC mainnet share
   (`d4e56740…b1cb8fa3`) without `--allow-mainnet`, whatever `--network` says;
 - no `<datadir>/rocksdb`, or RocksDB open elsewhere (a running node);
-- a datadir with no live unified layout (`state.layout = path-live-1`) and anchor;
+- a datadir with no live unified layout (`state.layout = path-live-2`) and anchor;
 - `--owe-audit` on a datadir that finished no SNAP sync or checkpoint import;
 - a manifest file that already exists (it is the record of an earlier run and is never overwritten).
 
@@ -88,7 +88,8 @@ For Mordor, a fresh datadir: `run-eg12.sh --network mordor` style start, or the 
 (`-Dfukuii.datadir=D -Dfukuii.state.path-live=true`, SNAP on). Let it SNAP sync, hand off, and follow the head for at
 least an hour, so the audit's first (fault-free) pass has run clean. Record from the log:
 
-- `grep -c '\[PATH-PUBLISH\]' node.log` is 0 (no copy at the hand-off);
+- `grep -c '\[HANDOFF\] sample done' node.log` is 1 or more (the hand-off sampled the state in place; the copy, and its
+  `[PATH-PUBLISH]` line, went with C8a);
 - the `[HANDOFF]` line's time;
 - `Pass 1 ended clean` and its elapsed time: the fault-free baseline of the audit's first pass.
 

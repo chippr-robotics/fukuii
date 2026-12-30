@@ -67,11 +67,10 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "encode a Node to the expected RLP structure" taggedAs (UnitTest, NetworkTest) in {
-    // Construct a Node which should give us the same results.
-    // Unfortunately there's no option to omit the TCP port from it :(
+    // Construct a Node which should give us the same results: the example has no TCP port.
     val node = Node(
       id = publicKey,
-      address = Node.Address(localhost, udpPort = 30303, tcpPort = 0)
+      address = Node.Address(localhost, udpPort = 30303, tcpPort = None)
     )
 
     val enr = EthereumNodeRecord.fromNode(node, privateKey, seq = 1).require
@@ -86,21 +85,9 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
           val expected = b.map(_.toString).toList
           (encoded should contain).theSameElementsInOrderAs(expected)
 
-        // Ignoring the signature, taking items up to where "tcp" would be.
-        compare(list.items.drop(1).take(7), enrRLP.items.drop(1).take(7))
-
-        // Ports are now encoded with RLP minimal length (no leading zero bytes),
-        // matching the ENR reference example and standard RLP encoding rules.
-        // tcp=0 → empty byte array; udp=30303 → 2-byte minimal (0x765f).
-        compare(
-          list.items.drop(8),
-          RLPList(
-            "tcp",
-            hex"",
-            "udp",
-            hex"765f"
-          ).items
-        )
+        // Ignoring the signature. Ports are encoded with RLP minimal length (no leading zero bytes): udp=30303 is
+        // 2 bytes (0x765f).
+        compare(list.items.drop(1), enrRLP.items.drop(1))
 
       case other =>
         fail(s"Unexpected RLP structure $other")
@@ -115,9 +102,31 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
       case Some(address) =>
         address.ip shouldBe localhost
         address.udpPort shouldBe 30303
-        address.tcpPort shouldBe 30304
+        address.tcpPort shouldBe Some(30304)
       case None =>
         fail("Couldn't extract the node address")
+  }
+
+  it should "decode the address of a record without a TCP port" taggedAs (UnitTest, NetworkTest) in {
+    val enr = RLPDecoder.decode[EthereumNodeRecord](enrRLP)
+    Node.Address.fromEnr(enr) shouldBe Some(Node.Address(localhost, udpPort = 30303, tcpPort = None))
+  }
+
+  it should "take the IPv4 address before the IPv6 one, and never mix them" taggedAs (UnitTest, NetworkTest) in {
+    import EthereumNodeRecord.Keys
+    val ip6 = InetAddress.getByName("2001:db8::1")
+    val v4 = List(Keys.ip -> hex"01020304", Keys.udp -> hex"765f", Keys.tcp -> hex"7660")
+    val v6 = List(Keys.ip6 -> ByteVector(ip6.getAddress), Keys.udp6 -> hex"7661", Keys.tcp6 -> hex"7662")
+
+    def address(attrs: (ByteVector, ByteVector)*): Option[Node.Address] =
+      Node.Address.fromEnr(EthereumNodeRecord(privateKey, seq = 1, attrs*).require)
+
+    address((v4 ++ v6)*) shouldBe Some(Node.Address(InetAddress.getByName("1.2.3.4"), 30303, 30304))
+    address(v6*) shouldBe Some(Node.Address(ip6, 30305, 30306))
+    // EIP-778: without a port of its own, the IPv6 address uses the general one.
+    address(v6.head, Keys.udp -> hex"765f") shouldBe Some(Node.Address(ip6, udpPort = 30303, tcpPort = None))
+    // The other way round there is no such rule: this IPv4 address has no port.
+    address(v4.head, Keys.udp6 -> hex"7661") shouldBe None
   }
 
   it should "verify the signature of the example ENR" taggedAs (UnitTest, NetworkTest) in {
@@ -126,7 +135,7 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
     EthereumNodeRecord.validateSignature(enr, publicKey).require shouldBe true
   }
 
-  it should "verify that the node ID taggedAs (UnitTest, NetworkTest) in the example is the hash of the public key" in {
+  it should "verify that the node ID in the example is the hash of the public key" taggedAs (UnitTest, NetworkTest) in {
     // This is what we use in Kademlia, but the node ID in the wire protocol
     // should be the 64 byte public key, at least I thought so based on the spec.
     Keccak256(publicKey.value) shouldBe nodeId
@@ -172,6 +181,6 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
     EthereumNodeRecord.validateSignature(enr, publicKey).require shouldBe true
 
     val address = Node.Address.fromEnr(enr).get
-    address.tcpPort should be > 0
+    address.tcpPort.getOrElse(0) should be > 0
     address.udpPort should be > 0
   }

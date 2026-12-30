@@ -58,6 +58,14 @@ anything is not acceptable on any path that computes state roots, hashes, gas or
 4. **Test and sbt JVMs tolerate JDK 21** with `-XX:+IgnoreUnrecognizedVMOptions` in front, so a developer on 21 can
    still build. The production launchers do not: with this ADR, JDK 21 is unsupported at runtime, and a JVM that does
    not know the flag fails at startup with an explicit error.
+5. **The images follow the latest LTS, and the build enforces it** (user decision 2026-12-22, B-1132). A grouped
+   Dependabot update (#2395, 2026-12-17) moved the Docker images to JDK 26, a non-LTS line that no gate runs on, and
+   the 0.16.0 images shipped on it. Two guards:
+   - `scripts/ci/check_image_jdk.sh`, in CI's build job, fails when a JDK base image (the Dockerfiles, `build.sbt`,
+     the Hive images) or a workflow's `java-version` is off the LTS major. Its `LTS_MAJOR` changes in the same change
+     as this ADR, the images and CI.
+   - `.github/dependabot.yml` ignores major updates of `eclipse-temurin`. Dependabot reads that file from the default
+     branch, so the rule takes effect at the promotion that carries it; until then the CI check is the guard.
 
 ## Consequences
 
