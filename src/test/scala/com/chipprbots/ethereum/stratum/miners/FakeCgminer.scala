@@ -1,8 +1,10 @@
 package com.chipprbots.ethereum.stratum.miners
 
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.StandardSocketOptions
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -26,14 +28,23 @@ import org.json4s.native.JsonMethods
 final class FakeCgminer(answer: FakeCgminer.Request => FakeCgminer.Answer) extends AutoCloseable:
   import FakeCgminer.*
 
-  private val server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress)
+  /** The port may be held by [[held]] too, which never listens: no other suite gets it while nothing answers there. */
+  private def listen(port: Int): ServerSocket =
+    val s = new ServerSocket()
+    s.setOption(StandardSocketOptions.SO_REUSEPORT, java.lang.Boolean.TRUE)
+    s.bind(new InetSocketAddress(InetAddress.getLoopbackAddress, port), 50)
+    s
+  @volatile private var server = listen(0)
+  private val held = new Socket()
   private val seen = new ConcurrentLinkedQueue[Request]()
   private val open = new ConcurrentLinkedQueue[Socket]()
 
   /** Released by [[close]]: a stalled answer waits on it, never on a clock. */
   private val closing = new CountDownLatch(1)
 
-  def port: Int = server.getLocalPort
+  val port: Int = server.getLocalPort
+  held.setOption(StandardSocketOptions.SO_REUSEPORT, java.lang.Boolean.TRUE)
+  held.bind(new InetSocketAddress(InetAddress.getLoopbackAddress, port))
 
   /** The commands received, in order. */
   def requests: Vector[Request] = seen.asScala.toVector
@@ -42,13 +53,24 @@ final class FakeCgminer(answer: FakeCgminer.Request => FakeCgminer.Answer) exten
   /** Forgets the commands received so far: a test's first poll is not what it checks. */
   def forget(): Unit = seen.clear()
 
-  private val acceptor = new Thread(() => serve(), "fake-cgminer")
-  acceptor.setDaemon(true)
-  acceptor.start()
+  accepting(server)
 
-  private def serve(): Unit =
-    while !server.isClosed do
-      Try(server.accept()).toOption.foreach { socket =>
+  /** Refuses every connection from now on; one that is open still gets its answer. */
+  def hangUp(): Unit = server.close()
+
+  /** Answers again, on the same port. */
+  def pickUp(): Unit =
+    server = listen(port)
+    accepting(server)
+
+  private def accepting(on: ServerSocket): Unit =
+    val acceptor = new Thread(() => serve(on), "fake-cgminer")
+    acceptor.setDaemon(true)
+    acceptor.start()
+
+  private def serve(on: ServerSocket): Unit =
+    while !on.isClosed do
+      Try(on.accept()).toOption.foreach { socket =>
         open.add(socket)
         val t = new Thread(() => handle(socket), "fake-cgminer-conn")
         t.setDaemon(true)
@@ -85,6 +107,7 @@ final class FakeCgminer(answer: FakeCgminer.Request => FakeCgminer.Answer) exten
   override def close(): Unit =
     closing.countDown()
     Try(server.close()): Unit
+    Try(held.close()): Unit
     open.asScala.foreach(s => Try(s.close()): Unit)
 
 object FakeCgminer:

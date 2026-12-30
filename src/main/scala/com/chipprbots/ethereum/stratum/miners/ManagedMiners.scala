@@ -324,7 +324,8 @@ final class ManagedMiners(
           )
           existing = pools.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
           // recorded before anything is sent: a pool addpool may have added is never left without a record, whatever
-          // follows (restore removes ours where it is listed, and copes where it is gone; forget drops the record)
+          // follows (restore removes ours where it is listed, and copes where it is gone; forget drops the record). It
+          // is taken back only where this call ends with nothing sent: a retry would be refused for it
           _ = records.put(
             m.name,
             PointRecord(active.url, active.user, url, user, added = existing.isEmpty, clock.instant())
@@ -332,42 +333,60 @@ final class ManagedMiners(
           ours <- existing match
             case Some(p) => Right(p)
             case None =>
-              val sent = c.addPool(url, user, PointPassword)
-              // whatever addpool answered, the pools are read again: a lost reply is never followed by a second add
-              // what is known of it where the pool is not seen in the list: only an add the miner took changed anything
-              val kind = sent.fold(MinerWriteFailure.kindOf(_, changed = false), _ => MinerWriteFailure.Kind.Partial)
-              c.pools()
-                .left
-                .map(f =>
-                  s"addpool ${sent.fold(outcome("addpool", _), _ => "was sent")}; then its pools could not be read: " +
-                    f.message
-                )
-                .flatMap(
-                  _.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
-                    .toRight(
-                      s"${sent.fold(outcome("addpool", _), _ => "addpool answered")}: the pool is not in its list"
-                    )
-                )
-                .left
-                .map(why =>
-                  MinerWriteFailure(kind, s"$why; the point-here record is kept: restore removes ours if it is there")
-                )
-          _ <- c
-            .switchPool(ours.index)
-            .left
-            .map(f =>
+              addedPool(m, c, url, user)
+          _ <- c.switchPool(ours.index).left.map { f =>
+            if existing.isDefined && !f.sent then unrecorded(m, "switchpool", f)
+            else
               MinerWriteFailure(
                 MinerWriteFailure.kindOf(f, changed = existing.isEmpty),
                 s"pool ${ours.index} (this node) is ${if existing.isEmpty then "added" else "listed"}, but " +
                   s"${outcome("switchpool", f)}; restore switches back"
               )
-            )
+          }
         yield s"${m.name}: pointed at this node (pool ${ours.index}, $url as $user" +
           s"${if existing.isEmpty then ", added" else ", listed already"}); restore switches back to ${active.url}"
         pollAfter(m, until)
         result.left.map(_.of(m.name))
       }
     }
+
+  /** Adds this node's pool, and finds it in the miner's list. */
+  private def addedPool(
+      m: ManagedMiner,
+      c: CgminerClient,
+      url: String,
+      user: String
+  ): Either[MinerWriteFailure, CgPool] =
+    c.addPool(url, user, PointPassword) match
+      case Left(f) if !f.sent => Left(unrecorded(m, "addpool", f))
+      case sent               =>
+        // whatever addpool answered, the pools are read again: a lost reply is never followed by a second add
+        // what is known of it where the pool is not seen in the list: only an add the miner took changed anything
+        val kind = sent.fold(MinerWriteFailure.kindOf(_, changed = false), _ => MinerWriteFailure.Kind.Partial)
+        c.pools()
+          .left
+          .map(f =>
+            s"addpool ${sent.fold(outcome("addpool", _), _ => "was sent")}; then its pools could not be read: " +
+              f.message
+          )
+          .flatMap(
+            _.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
+              .toRight(
+                s"${sent.fold(outcome("addpool", _), _ => "addpool answered")}: the pool is not in its list"
+              )
+          )
+          .left
+          .map(why =>
+            MinerWriteFailure(kind, s"$why; the point-here record is kept: restore removes ours if it is there")
+          )
+
+  /** The failure of a `point-here` that ended in `f` with nothing sent: its record is taken back. */
+  private def unrecorded(m: ManagedMiner, word: String, f: CgminerFailure): MinerWriteFailure =
+    records.remove(m.name): Unit
+    MinerWriteFailure(
+      MinerWriteFailure.kindOf(f, changed = false),
+      s"${outcome(word, f)}: nothing was sent, and no point-here record is kept"
+    )
 
   /** Switches `name` back to the pool `point-here` recorded, then removes ours where `point-here` added it and the
     * miner no longer works for it. The record is kept until both are done, so a restore that stopped half-way can be

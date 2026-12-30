@@ -432,6 +432,54 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  /** A miner with `listed`, that is not to be reached after its `n`-th answer to pools. */
+  private def lostAfter[A](listed: Pools, n: Int)(body: (FakeCgminer, ManagedMiners) => A): A =
+    val fake = new java.util.concurrent.atomic.AtomicReference[FakeCgminer]
+    val asked = new java.util.concurrent.atomic.AtomicInteger
+    managed(listed) {
+      case r if r.command == "pools" && fake.get() != null && asked.incrementAndGet() == n =>
+        fake.get().hangUp()
+        Answer.Reply(listed.json)
+    } { (miner, m) =>
+      fake.set(miner)
+      body(miner, m)
+    }
+
+  it should "leave no record where nothing was sent, so that the same call works later" taggedAs UnitTest in {
+    // the add, and the switch to a pool that was listed before: either finds the miner gone
+    for listed <- Seq(Seq(Theirs -> TheirUser), Seq(Theirs -> TheirUser, Ours -> OurUser)) do
+      val pools = new Pools(listed)
+      lostAfter(pools, 1) { (miner, m) =>
+        def point() = m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser)
+        val failed = point().left.toOption.get
+        failed.kind shouldBe MinerWriteFailure.Kind.OutOfTime
+        failed.message should include("nothing was sent, and no point-here record is kept")
+        miner.commands shouldBe Vector("pools")
+        m.pointed("rig1") shouldBe None
+        miner.pickUp()
+        m.pollOnce("rig1")
+        point().isRight shouldBe true
+        pools.active shouldBe 1
+        pools.list shouldBe Vector(Theirs -> TheirUser, Ours -> OurUser)
+        m.pointed("rig1").map(r => (r.beforeUrl, r.added)) shouldBe Some((Theirs, listed.size == 1))
+      }
+  }
+
+  it should "keep the record where the pool was added and the switch not sent" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    lostAfter(pools, 2) { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.map(_.kind) shouldBe
+        Left(MinerWriteFailure.Kind.Partial)
+      miner.commands shouldBe Vector("pools", "addpool", "pools")
+      m.pointed("rig1").map(_.added) shouldBe Some(true)
+      miner.pickUp()
+      m.pollOnce("rig1")
+      m.restore("rig1").isRight shouldBe true
+      pools.list shouldBe Vector(Theirs -> TheirUser)
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
   it should "refuse a second point-here while one is recorded, sending nothing" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
