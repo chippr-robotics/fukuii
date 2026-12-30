@@ -7639,9 +7639,8 @@ itself. <code>.github/dependabot.yml</code> keeps the GitHub Actions and Docker 
 <li><strong>Pull Requests:</strong> Create PRs with appropriate labels (feature, bug, security, etc.)</li>
 <li><strong>Auto-Draft:</strong> Release Drafter automatically updates draft releases as PRs are merged</li>
 <li><strong>Ready to Release:</strong> When ready to publish:
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># Version is managed in version.sbt</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>git<span class="w"> </span>tag<span class="w"> </span>-a<span class="w"> </span>v1.0.0<span class="w"> </span>-m<span class="w"> </span><span class="s2">"Release 1.0.0"</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span>v1.0.0
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># The version is counted from git; the dispatch tags it (.github/VERSIONING.md)</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span>auto-version.yml<span class="w"> </span>--ref<span class="w"> </span>staging<span class="w"> </span>-f<span class="w"> </span><span class="nv">increment_type</span><span class="o">=</span>patch<span class="w">   </span><span class="c1"># or minor, major</span>
 </span></code></pre></div></li>
 <li><strong>Automatic Build:</strong> Release workflow automatically:</li>
 <li>Builds distribution ZIP and assembly JAR</li>
@@ -7695,11 +7694,10 @@ itself. <code>.github/dependabot.yml</code> keeps the GitHub Actions and Docker 
 <ol>
 <li>Ensure all milestone issues/PRs are closed</li>
 <li>Review the draft release created by Release Drafter</li>
-<li>Update version in <code>version.sbt</code> if needed, and assemble <code>CHANGELOG.md</code>: <code>python3 -I scripts/changelog/assemble.py --version X.Y.Z</code></li>
-<li>Commit and push changes</li>
-<li>Create and push a version tag:
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>git<span class="w"> </span>tag<span class="w"> </span>-a<span class="w"> </span>v1.0.0<span class="w"> </span>-m<span class="w"> </span><span class="s2">"Release version 1.0.0"</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span>v1.0.0
+<li>Assemble <code>CHANGELOG.md</code>: <code>python3 -I scripts/changelog/assemble.py --version X.Y.Z</code></li>
+<li>Merge that to staging through a pull request</li>
+<li>Dispatch the release on staging (<code>.github/VERSIONING.md</code>); it sets the version and the tag:
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span>auto-version.yml<span class="w"> </span>--ref<span class="w"> </span>staging<span class="w"> </span>-f<span class="w"> </span><span class="nv">increment_type</span><span class="o">=</span>minor<span class="w">   </span><span class="c1"># or patch, major</span>
 </span></code></pre></div></li>
 <li>The release workflow will automatically:</li>
 <li>Build the distribution ZIP</li>

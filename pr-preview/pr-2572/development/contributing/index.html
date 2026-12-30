@@ -7844,9 +7844,8 @@ Each release includes:
 - SBOM (Software Bill of Materials)
 - Signed Docker images with provenance</p>
 <p><strong>Making a Release:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="c1"># Ensure version.sbt is updated</span>
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>git<span class="w"> </span>tag<span class="w"> </span>-a<span class="w"> </span>v1.0.0<span class="w"> </span>-m<span class="w"> </span><span class="s2">"Release 1.0.0"</span>
-</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span>v1.0.0
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="c1"># The version is counted from git; the dispatch tags it (.github/VERSIONING.md)</span>
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span>auto-version.yml<span class="w"> </span>--ref<span class="w"> </span>staging<span class="w"> </span>-f<span class="w"> </span><span class="nv">increment_type</span><span class="o">=</span>minor<span class="w">   </span><span class="c1"># or patch, major</span>
 </span></code></pre></div></p>
 <p><strong>Verify Release Images:</strong>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>cosign<span class="w"> </span>verify<span class="w"> </span><span class="se">\</span>
