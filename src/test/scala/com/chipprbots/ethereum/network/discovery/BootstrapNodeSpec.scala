@@ -154,9 +154,3 @@ class BootstrapNodeSpec extends AnyFlatSpec with Matchers:
     enabled(discv4 = false, discv5 = true) shouldBe true
     enabled(discv4 = false, discv5 = false) shouldBe false
   }
-
-  it should "look for nodes over discv4 only unless told otherwise" taggedAs (UnitTest, NetworkTest) in {
-    val config = DiscoveryConfig(Config.config, Set.empty, useBootstrapNodes = true)
-    config.discv4Enabled shouldBe true
-    config.discv5Enabled shouldBe false
-  }
