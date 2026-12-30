@@ -119,12 +119,6 @@ object McpStratum:
     s"MCP miner writes are off ($MinerWritesKey = false): nothing was sent. Set it to true and restart to allow them; " +
       "each miner also needs write = true in fukuii.mining.stratum.managed-miners."
 
-/** A tool's refusal or failure: `tools/call` answers it with `isError: true` and this message. */
-class McpToolError(message: String) extends Exception(message)
-
-/** The caller's argument is at fault, not the node. */
-final class McpArgumentError(message: String) extends McpToolError(message)
-
 /** The stratum tools (B-896). The reads answer what the `pool` RPC answers, through [[PoolService]] and its encoders,
   * and what the TUI's Miners panel shows, through [[StratumReader.minerRow]]. The writes call the functions the TUI's
   * `miner` action calls ([[ManagedMiners]]), each sent once, on a blocking thread.
@@ -349,7 +343,7 @@ object McpStratumTools:
   def execute(name: String, rawArgs: Option[JValue], deps: McpDependencies): IO[String] =
     val s = deps.stratum
     checked(name, rawArgs) match
-      case Left(why) if names.contains(name) => IO.raiseError(new McpToolError(why))
+      case Left(why) if names.contains(name) => IO.raiseError(new McpArgumentError(why))
       case other                             => run(name, other.getOrElse(None), s)
 
   private def run(name: String, args: Option[JValue], s: McpStratum): IO[String] =
@@ -377,7 +371,7 @@ object McpStratumTools:
       case Left(why) => IO.pure(why)
       case Right(pool) =>
         s.service.status(PoolStatusRequest()).flatMap {
-          case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
+          case Left(e) => IO.raiseError(McpToolError.of(e))
           case Right(r) =>
             IO.blocking {
               val workers = pool.stats.snapshot
@@ -403,7 +397,7 @@ object McpStratumTools:
           case Some(o: JObject) => Some(JArray(List(o)))
           case _                => None
         codec.decodeJson(params) match
-          case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
+          case Left(e) => IO.raiseError(new McpArgumentError(clean(e.message, AnswerChars)))
           case Right(req) =>
             call(req).flatMap {
               case Right(res) =>
@@ -414,7 +408,7 @@ object McpStratumTools:
                 }))
               // -32052: stratum, or its events, are off, starting or stopping: an answer, not a failure
               case Left(e) if e.code == StratumDisabled.code => IO.pure(s"Not available: ${e.message}.")
-              case Left(e) => IO.raiseError(new McpToolError(clean(e.message, AnswerChars)))
+              case Left(e) => IO.raiseError(McpToolError.of(e))
             }
 
   /** A pool URL as the tools show it: any `user:password@` written into it is never shown. The userinfo is everything
@@ -493,7 +487,7 @@ object McpStratumTools:
         IO {
           val name = string(args, "name")
           managed.status(name).map(StratumReader.minerRow(managed, _)) match
-            case None => throw new McpToolError(s"no managed miner is named ${clean(name, 64)}")
+            case None => throw notManaged(s"no managed miner is named ${clean(name, 64)}")
             case Some(m) =>
               val pools =
                 if m.pools.isEmpty then Vector("    none read")
@@ -535,6 +529,35 @@ object McpStratumTools:
 
   private val LateSlack: FiniteDuration = 50.millis
 
+  private def notManaged(why: String): McpToolError =
+    new McpToolError(McpErrorCode.NotFound, why, Some("Call stratum_miners for the names, and use one of them."))
+
+  /** What a write that did not succeed is, of whose outcome is known.
+    *
+    * @param miner
+    *   the registered name, where `known`
+    * @param late
+    *   whether it ended at its deadline
+    */
+  private def refused(why: String, miner: String, known: Boolean, late: Boolean): McpToolError =
+    if !known then notManaged(why)
+    else if why == answered(ManagedMiners.InFlight(miner)) then
+      // not to be repeated blindly: the write under way may be the caller's own, given up on
+      new McpToolError(
+        McpErrorCode.Busy,
+        why,
+        Some("Read stratum_miner once that write has ended, and decide then whether another is wanted."),
+        repeat = Some(false)
+      )
+    else if why == answered(ManagedMiners.NotPolled(miner)) then new McpToolError(McpErrorCode.Busy, why)
+    else if late then new McpToolError(McpErrorCode.Timeout, why) // and nothing was sent, or it would be unknown
+    else
+      new McpToolError(
+        McpErrorCode.Refused,
+        why,
+        Some("Read stratum_miner to see what the miner does now, and tell the user why it was refused.")
+      )
+
   private def nothingSent(why: String): Boolean = why.contains("nothing was sent") || why.contains("nothing is sent")
 
   private def field(args: Option[JValue], key: String): JValue = args.fold(JNothing: JValue)(_ \ key)
@@ -542,15 +565,15 @@ object McpStratumTools:
   private def string(args: Option[JValue], key: String): String =
     field(args, key) match
       case JString(v) if v.trim.nonEmpty => v.trim
-      case JString(_)                    => throw new McpToolError(s"$key must be a non-empty string")
-      case JNothing | JNull              => throw new McpToolError(s"$key is required: a string")
-      case _                             => throw new McpToolError(s"$key must be a string")
+      case JString(_)                    => throw new McpArgumentError(s"$key must be a non-empty string")
+      case JNothing | JNull              => throw new McpArgumentError(s"$key is required: a string")
+      case _                             => throw new McpArgumentError(s"$key must be a string")
 
   private def int(args: Option[JValue], key: String): Int =
     field(args, key) match
       case JInt(n) if n >= 0 && n <= Int.MaxValue => n.toInt
-      case JNothing | JNull                       => throw new McpToolError(s"$key is required: a non-negative integer")
-      case _                                      => throw new McpToolError(s"$key must be a non-negative integer")
+      case JNothing | JNull                       => throw new McpArgumentError(s"$key is required: a non-negative integer")
+      case _                                      => throw new McpArgumentError(s"$key must be a non-negative integer")
 
   /** The pool the caller saw, as the miner's last poll lists it: its URL as cgminer reports it (the caller saw it as
     * [[shown]]) and its user. `ManagedMiners` reads `pools` again and sends nothing where it is another pool by then.
@@ -608,8 +631,8 @@ object McpStratumTools:
       run: (ManagedMiners, Long) => Either[String, String]
   ): IO[String] =
     s.managed match
-      case Left(why)                  => IO.raiseError(new McpToolError(s"$why Nothing was sent."))
-      case Right(_) if !s.minerWrites => IO.raiseError(new McpToolError(McpStratum.WritesOff))
+      case Left(why)                  => IO.raiseError(new McpToolError(McpErrorCode.NotServed, s"$why Nothing was sent."))
+      case Right(_) if !s.minerWrites => IO.raiseError(new McpToolError(McpErrorCode.Refused, McpStratum.WritesOff))
       case Right(managed) =>
         IO.blocking {
           val until = System.nanoTime() + s.writeDeadline.toNanos
@@ -635,10 +658,11 @@ object McpStratumTools:
               log.warn("MCP miner write: tool={} miner={} outcome=unknown: {}", tool, miner, why)
               IO.raiseError(
                 new McpToolError(
+                  McpErrorCode.OutcomeUnknown,
                   s"outcome unknown: read stratum_miner before any retry ($why)"
                 )
               )
             case Left(why) =>
               log.warn("MCP miner write: tool={} miner={} outcome=refused: {}", tool, miner, why)
-              IO.raiseError(new McpToolError(why))
+              IO.raiseError(refused(why, miner, known = managed.find(miner).isDefined, late))
         }.uncancelable // a caller that is gone, or a batch out of time, must not lose the log line of a write that ran

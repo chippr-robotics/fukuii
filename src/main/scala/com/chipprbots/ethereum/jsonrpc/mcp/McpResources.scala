@@ -183,7 +183,7 @@ object LatestBlockResource
     extends McpFixedResource("fukuii://blockchain/latest", "Latest Block", "The node's best block"):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     HeaderJson(
-      deps.blockchainReader.getBestBlockHeader.getOrElse(throw new McpToolError("the node has no block yet")),
+      deps.blockchainReader.getBestBlockHeader.getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the node has no block yet")),
       deps
     )
   }
@@ -225,7 +225,7 @@ object BlockResource
     McpNodeReads
       .header(deps, value)
       .map(HeaderJson(_, deps))
-      .getOrElse(throw new McpNotFound(s"Block not found: $value"))
+      .getOrElse(throw new McpNotFound(s"Block not found: ${McpStratumTools.clean(value, 80)}"))
   }
 
 object TransactionByHashResource
@@ -272,7 +272,7 @@ object AccountByAddressResource
     val view = McpNodeReads.account(deps, value)
     val account = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
     ("address" -> view.address.toString) ~
-      ("block" -> view.block) ~
+      ("block" -> view.head.number) ~
       ("exists" -> view.account.isDefined) ~
       ("nonce" -> account.nonce.toBigInt) ~
       ("balanceWei" -> account.balance.toBigInt.toString) ~

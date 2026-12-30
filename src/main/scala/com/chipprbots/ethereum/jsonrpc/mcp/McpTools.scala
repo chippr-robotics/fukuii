@@ -560,7 +560,7 @@ object GetAccountTool:
           |  Storage Root: ${McpNodeReads.hex(a.storageRoot.value)}
           |  Code Hash: ${McpNodeReads.hex(a.codeHash.value)}""".stripMargin
       case None => "  Status: Empty (never used, or no balance, nonce or code)"
-    s"Account: ${view.address}\n  Block: ${view.block}\n$lines"
+    s"Account: ${view.address}\n  Block: ${view.head.number}\n$lines"
   }
 
 object CheckChainLinksTool:
@@ -631,10 +631,10 @@ object ConvertUnitsTool:
     ).trim
     def unit(key: String): (String, Int) =
       val u = McpNodeReads.required(args, key).trim.toLowerCase
-      u -> Units.getOrElse(u, throw new McpToolError(s"$key must be $UnitNames"))
+      u -> Units.getOrElse(u, throw new McpArgumentError(s"$key must be $UnitNames"))
     val (from, fromDecimals) = unit("from_unit")
     val (to, toDecimals) = unit("to_unit")
-    if !Amount.matches(value) then throw new McpToolError("value must be a decimal number in plain digits")
+    if !Amount.matches(value) then throw new McpArgumentError("value must be a decimal number in plain digits")
     val result = new java.math.BigDecimal(value).movePointRight(fromDecimals).movePointLeft(toDecimals)
     s"$value $from = ${McpNodeReads.plain(result)} $to"
   }

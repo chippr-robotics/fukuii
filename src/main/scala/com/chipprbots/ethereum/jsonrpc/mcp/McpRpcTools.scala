@@ -36,23 +36,23 @@ private[mcp] object RpcReads:
 
   /** Refuses, before any work, a method the node's role does not serve. */
   def served(deps: McpDependencies, method: String): IO[Unit] =
-    deps.rpc.refusal(method).fold(IO.unit)(e => IO.raiseError(new McpToolError(e.message)))
+    deps.rpc.refusal(method).fold(IO.unit)(e => IO.raiseError(McpToolError.of(e, McpErrorCode.NotServed)))
 
-  def answer[A](response: ServiceResponse[A], deadline: FiniteDuration = Deadline): IO[A] =
+  /** The result of `response`, or its error as `failed` reads it. */
+  def answer[A](
+      response: ServiceResponse[A],
+      deadline: FiniteDuration = Deadline,
+      failed: JsonRpcError => McpToolError = McpToolError.of(_)
+  ): IO[A] =
     // the work runs on where it cannot be interrupted: the caller is not kept waiting for it
     response
       .timeoutAndForget(deadline)
       .handleErrorWith {
         case _: java.util.concurrent.TimeoutException =>
-          IO.raiseError(new McpToolError(s"it did not finish within ${deadline.toSeconds} s"))
+          IO.raiseError(new McpToolError(McpErrorCode.Timeout, s"it did not finish within ${deadline.toSeconds} s"))
         case e => IO.raiseError(e)
       }
-      .flatMap(_.fold(e => IO.raiseError(new McpToolError(text(e))), IO.pure))
-
-  /** An error's message, and the data of a revert. Both may be a contract's own text. */
-  private def text(error: JsonRpcError): String =
-    val data = error.data.collect { case JString(d) if d.length > 2 => s" (data ${cut(d)})" }
-    McpStratumTools.clean(error.message, 1000) + data.getOrElse("")
+      .flatMap(_.fold(e => IO.raiseError(failed(e)), IO.pure))
 
   private val MaxHexChars = 2050
 
@@ -389,6 +389,17 @@ private object CallArguments:
     case BlockParam.WithHash(h, _) => s"block ${McpNodeReads.hex(h)}"
     case other                     => other.toString.toLowerCase
 
+  /** What the methods answer for a message that did not end well. They have one code for a call that ran and failed and
+    * for one that was never run: go-ethereum's words for the second begin with `err: `, or name the funds.
+    */
+  def failed(m: Message)(error: JsonRpcError): McpToolError =
+    val neverRun = error.message.startsWith("err: ") || error.message.contains("insufficient funds")
+    McpToolError.of(
+      error,
+      otherwise = if neverRun then McpErrorCode.InvalidInput else McpErrorCode.Reverted,
+      atHead = m.request.block == BlockParam.Latest
+    )
+
   def read(args: Option[JValue]): Message =
     val to = McpNodeReads.address(McpNodeReads.required(args, "to"))
     val function = McpNodeReads.text(args, "function").filter(_.trim.nonEmpty).map(McpAbi.signature)
@@ -430,7 +441,7 @@ object CallContractTool:
     for
       _ <- RpcReads.served(deps, "eth_call")
       m <- IO(CallArguments.read(args))
-      returned <- RpcReads.answer(deps.rpc.call(m.request))
+      returned <- RpcReads.answer(deps.rpc.call(m.request), failed = CallArguments.failed(m))
     yield
       val outputs = m.function.flatMap(_.outputs)
       val decoded =
@@ -460,7 +471,7 @@ object EstimateGasTool:
     for
       _ <- RpcReads.served(deps, "eth_estimateGas")
       m <- IO(CallArguments.read(args))
-      gas <- RpcReads.answer(deps.rpc.estimateGas(m.request))
+      gas <- RpcReads.answer(deps.rpc.estimateGas(m.request), failed = CallArguments.failed(m))
       price <- RpcReads.answer(deps.rpc.gasPrice)
     yield s"""Gas Estimate for ${m.to}${m.function.fold("")(f => s" ${f.canonical}")}:
         |  State: ${CallArguments.state(m, deps)}

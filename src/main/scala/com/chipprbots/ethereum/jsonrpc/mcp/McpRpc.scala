@@ -67,7 +67,7 @@ object McpRpc:
     private val error = JsonRpcError.LogicError("this node does not serve it")
     private val refused = IO.pure(Left(error))
     def refusal(method: String): Option[JsonRpcError] = Some(error)
-    def pool: IO[Seq[PendingTransaction]] = IO.raiseError(new McpToolError(error.message))
+    def pool: IO[Seq[PendingTransaction]] = IO.raiseError(new McpToolError(McpErrorCode.NotServed, error.message))
     def gasPrice: ServiceResponse[BigInt] = refused
     def priorityFee: ServiceResponse[BigInt] = refused
     def nextBaseFee: ServiceResponse[BigInt] = refused

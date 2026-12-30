@@ -127,7 +127,7 @@ object MiningStatusTool:
 
   /** The node's mining; `blocks` recent headers are read for its share. */
   def view(deps: McpDependencies, blocks: Int = DefaultBlocks): MiningView =
-    val facts = deps.facts.mining().getOrElse(throw new McpToolError("this node's miner cannot be read"))
+    val facts = deps.facts.mining().getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node's miner cannot be read"))
     val best = deps.blockchainReader.getBestBlockNumber
     val next = (best + 1).toLong
     val ecip1099 = deps.blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
@@ -352,7 +352,7 @@ object RecentLogsTool:
       case Some(_)             => throw new McpArgumentError("level must be warn or error")
     val logger = McpNodeReads.text(args, "logger").map(_.trim.toLowerCase).filter(_.nonEmpty)
     val limit = McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit)
-    val logs = deps.facts.logs.getOrElse(throw new McpToolError("this node keeps no recent log lines"))
+    val logs = deps.facts.logs.getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node keeps no recent log lines"))
     val found =
       logs.lines.filter(l => (!errorsOnly || l.level == "ERROR") && logger.forall(l.logger.toLowerCase.contains))
     val lines = found.take(limit).map { l =>
