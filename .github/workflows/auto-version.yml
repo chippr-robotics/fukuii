@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       increment_type:
-        description: 'Version increment type. Major bumps must be chosen explicitly.'
+        description: 'patch: release this staging commit under the number it has. minor/major: set X.Y.0.'
         required: true
         type: choice
         # patch (B-942): a dispatch is now the only way to cut a release, so the default must be
@@ -64,10 +64,10 @@ jobs:
       # integration`, leaving v0.2.x tags created but no release built.
       actions: write
     outputs:
-      version: ${{ steps.new-version.outputs.version }}
+      version: ${{ steps.plan.outputs.version }}
       increment_type: ${{ steps.version-type.outputs.increment_type }}
       release_tier: ${{ steps.version-type.outputs.release_tier }}
-      version_changed: ${{ steps.commit-version.outputs.version_changed }}
+      action: ${{ steps.plan.outputs.action }}
 
     steps:
       - name: Checkout code
@@ -114,91 +114,65 @@ jobs:
           echo "release_tier=$TIER"   >> "$GITHUB_OUTPUT"
           echo "Branch ref: $REF / event: $EVENT_NAME → increment=$INC, release_tier=$TIER"
 
-      - name: Read current version
-        id: current-version
-        run: |
-          VERSION=$(grep 'ThisBuild / version' version.sbt | grep -oP '\d+\.\d+\.\d+')
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Current version: $VERSION"
-
-      - name: Calculate new version
-        id: new-version
+      # The rule is scripts/version/version.sh's (tested by scripts/version/test_version.sh). A patch release tags the
+      # dispatched staging commit with the number it already has, without a commit. A minor or major one sets
+      # version.sbt first, so its tag is on the bump commit. `none`: the commit is released already (a double dispatch).
+      # A dispatch elsewhere than staging, or without the history to count, fails here.
+      - name: Plan the release
+        id: plan
         env:
-          CURRENT: ${{ steps.current-version.outputs.version }}
           INCREMENT_TYPE: ${{ steps.version-type.outputs.increment_type }}
         run: |
-          IFS='.' read -ra VERSION_PARTS <<< "$CURRENT"
-          MAJOR=${VERSION_PARTS[0]}
-          MINOR=${VERSION_PARTS[1]}
-          PATCH=${VERSION_PARTS[2]}
+          set -euo pipefail
+          PLAN=$(scripts/version/version.sh plan "$INCREMENT_TYPE")
+          echo "$PLAN"
+          echo "$PLAN" >> "$GITHUB_OUTPUT"
 
-          case "$INCREMENT_TYPE" in
-            major)
-              MAJOR=$((MAJOR + 1))
-              MINOR=0
-              PATCH=0
-              ;;
-            minor)
-              MINOR=$((MINOR + 1))
-              PATCH=0
-              ;;
-            patch)
-              PATCH=$((PATCH + 1))
-              ;;
-          esac
-
-          NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-          echo "New version: $NEW_VERSION (was $CURRENT, increment=$INCREMENT_TYPE)"
-
-      - name: Update version.sbt
+      - name: Nothing to release
+        if: steps.plan.outputs.action == 'none'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          NEW_VERSION="${{ steps.new-version.outputs.version }}"
-          sed -i "s/(ThisBuild \/ version) := \"[^\"]*\"/(ThisBuild \/ version) := \"$NEW_VERSION\"/" version.sbt
+          echo "::notice::v$VERSION is tagged on this commit already. If its release was never built, dispatch release.yml: gh workflow run release.yml --ref staging -f version=$VERSION -f release_tier=$([ "${VERSION##*.}" = 0 ] && echo full || echo patch)"
 
-          echo "Updated version.sbt:"
-          cat version.sbt
-
-      - name: Commit and push version update
-        id: commit-version
+      - name: Commit and push the new release line
+        if: steps.plan.outputs.action == 'bump'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          NEW_VERSION="${{ steps.new-version.outputs.version }}"
-
+          set -euo pipefail
+          sed -i "s/^(ThisBuild \/ version) := \"[^\"]*\"/(ThisBuild \/ version) := \"$VERSION\"/" version.sbt
           git add version.sbt
-
-          # Check if there are changes to commit
-          if git diff --staged --quiet; then
-            echo "No version changes to commit"
-            echo "version_changed=false" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
           # No [skip ci]: it poisons the branch HEAD for pull_request-event workflows (see job
           # guard above). The duplicate-CI cost is avoided by the bump-commit guards in ci.yml /
           # autofix.yml / this workflow instead.
-          git commit -m "chore: bump version to $NEW_VERSION"
+          git commit -m "chore: bump version to $VERSION"
+          # Rejected if staging moved since the dispatch, a second dispatch included: nothing is tagged then.
           git push
+          echo "Version bumped to $VERSION and pushed"
 
-          echo "version_changed=true" >> $GITHUB_OUTPUT
-          echo "Version bumped to $NEW_VERSION and pushed"
-
+      # If this step fails after a bump was pushed, dispatch the same type again: it tags that bump commit.
       - name: Create version tag
-        if: steps.commit-version.outputs.version_changed == 'true'
+        if: steps.plan.outputs.action != 'none'
+        env:
+          NEW_VERSION: ${{ steps.plan.outputs.version }}
+          PLANNED: ${{ steps.plan.outputs.commit }}
         run: |
-          NEW_VERSION="${{ steps.new-version.outputs.version }}"
+          # After a bump the commit is the one just pushed
+          COMMIT="${PLANNED:-$(git rev-parse HEAD)}"
 
           # Create annotated tag
-          git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
+          git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION" "$COMMIT"
           # B-1085: GitHub's workflow-file check on a pushed ref can time out and reject the push (run 50839752696), so
           # retry. A push reported as failed may still have landed: that counts only if the tag names this commit.
           for attempt in 1 2 3 4 5; do
             if git push origin "v$NEW_VERSION"; then break; fi
-            if [ "$(git ls-remote --tags origin "refs/tags/v$NEW_VERSION^{}" | cut -f1)" = "$(git rev-parse HEAD)" ]; then break; fi
+            if [ "$(git ls-remote --tags origin "refs/tags/v$NEW_VERSION^{}" | cut -f1)" = "$COMMIT" ]; then break; fi
             if [ "$attempt" = 5 ]; then echo "::error::could not push tag v$NEW_VERSION"; exit 1; fi
             sleep $((attempt * 30))
           done
 
-          echo "Created and pushed tag v$NEW_VERSION"
+          echo "Created and pushed tag v$NEW_VERSION on $COMMIT"
 
       # Dispatch release.yml via the workflows API. We dispatch instead of
       # chaining release.yml as a reusable workflow (`uses:`) because that
@@ -217,10 +191,10 @@ jobs:
       # the default branch, leaving it stuck on stale `startup_failure`
       # entries from before the SLSA fix.
       - name: Dispatch release workflow
-        if: steps.commit-version.outputs.version_changed == 'true'
+        if: steps.plan.outputs.action != 'none'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NEW_VERSION: ${{ steps.new-version.outputs.version }}
+          NEW_VERSION: ${{ steps.plan.outputs.version }}
           RELEASE_TIER: ${{ steps.version-type.outputs.release_tier }}
           SOURCE_REF: ${{ github.ref_name }}
         run: |
@@ -231,9 +205,9 @@ jobs:
           echo "Dispatched release.yml on ${SOURCE_REF} for v${NEW_VERSION} (tier=${RELEASE_TIER})"
 
   # Releases from main/master. Changes reach main only through pull requests (Main_Protection
-  # ruleset), so this job never commits: it tags the version.sbt that the promotion merged and
-  # dispatches release.yml, once per version. A push whose version is already tagged (a later
-  # merge without a version change) does nothing. A workflow_dispatch on main re-runs the same
+  # ruleset), so this job never commits: if the version.sbt that the promotion merged names a
+  # release that has no tag, it tags it and dispatches release.yml, once per version. A push whose
+  # version is already tagged (the normal case: the dispatch on staging tagged it) does nothing. A workflow_dispatch on main re-runs the same
   # check, which makes it the retry path if the tag or the dispatch failed.
   tag-release:
     name: Tag and release main
@@ -251,42 +225,39 @@ jobs:
         with:
           fetch-depth: 0
 
+      # `none` when version.sbt's X.Y.0 is tagged, which it is after a dispatched release. A line that a pull request
+      # set is tagged on the staging commit that set it, which main has merged: staging counts from that tag.
       - name: Read version and check its tag
         id: version
         run: |
-          VERSION=$(grep 'ThisBuild / version' version.sbt | grep -oP '\d+\.\d+\.\d+')
-          if [ -z "$VERSION" ]; then echo "::error::could not read a version from version.sbt"; exit 1; fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
-            echo "v$VERSION is already tagged; nothing to release."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "v$VERSION is not tagged yet; releasing it."
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          PLAN=$(scripts/version/version.sh plan main)
+          echo "$PLAN"
+          echo "$PLAN" >> "$GITHUB_OUTPUT"
 
       - name: Create version tag
-        if: steps.version.outputs.release == 'true'
+        if: steps.version.outputs.action == 'tag'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$VERSION" -m "Release v$VERSION" "$GITHUB_SHA"
+          git tag -a "v$VERSION" -m "Release v$VERSION" "$COMMIT"
           # B-1085: GitHub's workflow-file check on a pushed ref can time out and reject the push (run 50839752696), so
           # retry. A push reported as failed may still have landed: that counts only if the tag names this commit.
           for attempt in 1 2 3 4 5; do
             if git push origin "v$VERSION"; then break; fi
-            if [ "$(git ls-remote --tags origin "refs/tags/v$VERSION^{}" | cut -f1)" = "$GITHUB_SHA" ]; then break; fi
+            if [ "$(git ls-remote --tags origin "refs/tags/v$VERSION^{}" | cut -f1)" = "$COMMIT" ]; then break; fi
             if [ "$attempt" = 5 ]; then echo "::error::could not push tag v$VERSION"; exit 1; fi
             sleep $((attempt * 30))
           done
-          echo "Created and pushed tag v$VERSION on $GITHUB_SHA"
+          echo "Created and pushed tag v$VERSION on $COMMIT"
 
       # Same dispatch as the auto-version job (see the comment there); main releases are always
       # the full tier (Docker, signing, SBOM).
       - name: Dispatch release workflow
-        if: steps.version.outputs.release == 'true'
+        if: steps.version.outputs.action == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
