@@ -65,6 +65,8 @@ object DiscoveryStats:
     *   those of them whose record names a chain, which the fork filter has accepted
     * @param withoutTcp
     *   those of them that cannot be dialled, as their record has no TCP port
+    * @param remembered
+    *   how much the service remembers, for each of [[RememberedByV4]] or [[RememberedByV5]]
     */
   final case class Table(
       bootnodes: Int,
@@ -72,8 +74,21 @@ object DiscoveryStats:
       nodes: Int,
       live: Int,
       withEth: Int,
-      withoutTcp: Int
+      withoutTcp: Int,
+      remembered: Map[String, Int] = Map.empty
   )
+
+  /** What discv4 remembers: when each node answered our PING, the PINGs and record requests under way, where nodes
+    * answered if their record says otherwise, and which nodes contacted us first.
+    */
+  val RememberedByV4: List[String] = List("bonds", "bonding", "record-requests", "elsewhere", "callers")
+
+  /** What discv5 remembers: the nodes of the table with the replacements, those of our own chain and those that wait to
+    * be one, the nodes to ask and those asked, those to return with the next lookup, those we connected to, and those
+    * that contacted us first.
+    */
+  val RememberedByV5: List[String] =
+    List("table", "ours", "waiting", "offers", "offered", "unreported", "connected", "callers")
 
   object Table:
     val Empty: Table = Table(0, 0, 0, 0, 0, 0)

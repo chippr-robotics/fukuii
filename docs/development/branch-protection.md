@@ -134,14 +134,12 @@ You can also manually add labels like:
 
 To create a new release:
 
-1. **Update version** in `version.sbt` (if applicable)
-2. **Commit and push** changes
-3. **Create and push a tag**:
+1. **Merge** everything that belongs in it to `staging`
+2. **Dispatch it on staging** (`.github/VERSIONING.md`); this sets the version and the tag:
    ```bash
-   git tag -a v1.0.0 -m "Release version 1.0.0"
-   git push origin v1.0.0
+   gh workflow run auto-version.yml --ref staging -f increment_type=minor   # or patch, major
    ```
-4. **Release workflow** will automatically:
+3. **Release workflow** will automatically:
    - Build the distribution
    - Create GitHub release with notes
    - Attach build artifacts

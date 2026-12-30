@@ -336,7 +336,10 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
         .expects(*, *, *, *)
         .anyNumberOfTimes()
         .returning(null.asInstanceOf[InMemoryWorldStateProxy])
-      ledger.replayTransaction.expects(*, *, *, *).anyNumberOfTimes().returning(null.asInstanceOf[TxResult])
+      ledger.replayTransaction
+        .expects(*, *, *, *)
+        .anyNumberOfTimes()
+        .returning(TxResult(null, 0, Nil, ByteString.empty, None))
 
     def traceFilter(from: BlockParam, to: BlockParam): Either[JsonRpcError, TraceFilterResponse] =
       traceService.traceFilter(TraceFilterRequest(from, to)).unsafeRunSync()

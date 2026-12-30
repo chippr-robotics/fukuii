@@ -121,6 +121,7 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
       ("name" -> tool.name) ~
         ("description" -> tool.description) ~
         ("inputSchema" -> tool.inputSchema) ~
+        ("outputSchema" -> tool.outputSchema) ~
         ("annotations" -> tool.annotations.fold[JValue](JNothing)(mcpToolAnnotationsEncoder.encodeJson))
 
   given mcpToolsListResponseEncoder: JsonEncoder[McpToolsListResponse] = new JsonEncoder[McpToolsListResponse]:
@@ -134,6 +135,7 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
   given mcpToolsCallResponseEncoder: JsonEncoder[McpToolsCallResponse] = new JsonEncoder[McpToolsCallResponse]:
     def encodeJson(response: McpToolsCallResponse): JValue =
       ("content" -> response.content.map(mcpTextContentEncoder.encodeJson)) ~
+        ("structuredContent" -> response.structured) ~
         ("isError" -> response.isError)
 
   given mcpResourceEncoder: JsonEncoder[McpResource] = new JsonEncoder[McpResource]:

@@ -83,6 +83,18 @@ class SessionStoreSpec extends AnyFlatSpec with Matchers:
     store.startSession(id(1), keys(1))
     store.challenge(id(1)) shouldBe empty
 
+  it should "use no session from before a renewal for a request, but still read and answer with it" in new Fixture:
+    (1 to 2).foreach(n => store.startSession(id(n), keys(n)))
+    store.sessionForRequest(id(1)).map(_.keys) shouldBe Some(keys(1))
+    store.renewSessions()
+    (1 to 2).foreach { n =>
+      store.sessionForRequest(id(n)) shouldBe empty
+      store.session(id(n)).map(_.keys) shouldBe Some(keys(n))
+    }
+    // One that starts after it is not affected.
+    store.useSession(id(1), store.newSession(keys(3), None))
+    store.sessionForRequest(id(1)).map(_.keys) shouldBe Some(keys(3))
+
   it should "never repeat a nonce under a key, nor pass its cap, while sessions are replaced" in {
     // The random part is constant, so only the counter can tell two nonces apart.
     val store = new SessionStore(maxSessions = 2, randomBytes = size => ByteVector.low(size.toLong))

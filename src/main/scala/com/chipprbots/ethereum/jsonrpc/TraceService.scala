@@ -346,12 +346,12 @@ class TraceService(
           parentHeader <- blockchainReader
             .getBlockHeaderByHash(block.header.parentHash)
             .toRight(JsonRpcError.InvalidParams("Parent block not found"))
-          stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-          results = stxs.zipWithIndex.map { case (stx, txIndex) =>
-            val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-            buildReplayResult(block, stx.tx.hash.value, txIndex, req.options, isFrameTx(stx))(tracer =>
-              stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+          results = BlockReplay(stxLedger, block, parentHeader) { (stx, txIndex, world) =>
+            var after = world // where a frame transaction does not run again, the world stays as it was
+            val entry = buildReplayResult(block, stx.tx.hash.value, txIndex, req.options, isFrameTx(stx))(tracer =>
+              after = stxLedger.replayTransaction(stx, block.header, world, Some(tracer)).worldState
             ).fold(invalidEntry(stx.tx.hash.value, txIndex, _), identity)
+            (entry, after)
           }
         yield TraceReplayBlockTransactionsResponse(results)
       }
@@ -406,15 +406,15 @@ class TraceService(
 
   // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-  /** Traces all txs in a block and returns flat trace objects for all of them concatenated. */
+  /** Traces all txs in a block, each run once ([[BlockReplay]]), and returns flat trace objects for all of them
+    * concatenated.
+    */
   private def traceAllTxsFlat(block: Block, parentHeader: BlockHeader): Seq[JValue] =
-    val stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
-    stxs.zipWithIndex.flatMap { case (stx, txIndex) =>
-      val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
+    BlockReplay(stxLedger, block, parentHeader) { (stx, txIndex, world) =>
       val tracer = new CallTracer(onlyTopCall = false)
       replayOrInvalid(stx, block.header, world, tracer) match
-        case Right(_) =>
-          flattenCallTree(
+        case Right(txResult) =>
+          val flat = flattenCallTree(
             tracer.getResult,
             stx.tx.hash.value,
             txIndex,
@@ -422,9 +422,10 @@ class TraceService(
             block.header.number.value,
             isFrameTx(stx)
           )
+          (flat, txResult.worldState)
         // a frame transaction that no longer runs has no trace: its entry is the error (execution-apis PR-909)
-        case Left(error) => Seq(invalidEntry(stx.tx.hash.value, txIndex, error))
-    }
+        case Left(error) => (Seq(invalidEntry(stx.tx.hash.value, txIndex, error)), world)
+    }.flatten
 
   private def isFrameTx(stx: SignedTransactionWithSender): Boolean =
     stx.tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction]
@@ -437,10 +438,8 @@ class TraceService(
       header: BlockHeader,
       world: com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy,
       tracer: ExecutionTracer
-  ): Either[JsonRpcError, Unit] =
-    try
-      stxLedger.replayTransaction(stx, header, world, Some(tracer))
-      Right(())
+  ): Either[JsonRpcError, com.chipprbots.ethereum.ledger.TxResult] =
+    try Right(stxLedger.replayTransaction(stx, header, world, Some(tracer)))
     catch
       case e: com.chipprbots.ethereum.ledger.InvalidFrameTransaction =>
         log.error(
@@ -456,7 +455,7 @@ class TraceService(
     *
     * `execute` runs the transaction once per tracer, on the same pre-state each time: a stored block's transaction
     * through `StxLedger.replayTransaction`, a synthetic call (trace_call, trace_callMany) through
-    * `StxLedger.simulateTransactionWithTracer`.
+    * `StxLedger.simulateCall`.
     */
   private def buildReplayResult(
       block: Block,

@@ -32,7 +32,7 @@ status current.
 
 | Area | Files |
 | --- | --- |
-| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml`, `installers.yml` and the release installers (`debian/`, `packaging/deb/`, `packaging/windows/`) |
+| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `scripts/version/`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml`, `installers.yml` and the release installers (`debian/`, `packaging/deb/`, `packaging/windows/`) |
 | Changelog | `changelog.d/` fragments, `scripts/changelog/assemble.py`, `changelog-fragments.yml` |
 | CI workflows | `.github/workflows/*.yml`, `scripts/ci/` (`sbt-retry.sh`, `check_gate_integrity.py`, `hive_skip_regex.py`, `hive_launch_failures.py`) and their tests |
 | Gates | `.github/gates.yml` (spec 008), `gate-integrity.yml`, `_hive-sim.yml`, `hive-*.yml`, `eest-amsterdam.yml`, `hive-upstream-definition.yml`, `hive/` (must match `chippr-robotics/hive@add-fukuii-client`) |
@@ -43,10 +43,11 @@ status current.
 
 Read `.github/VERSIONING.md` before any release step. These facts decide the order:
 
-- **The release is cut on staging, at the bump.** Every bump is a dispatch of `auto-version.yml` on staging (since B-942
-  a push releases nothing; staging's development build is `nightly.yml`). It tags `vX.Y.Z` and dispatches
-  `release.yml` from that commit: a patch bump at the patch tier (JAR/zip, pre-release), a minor or major bump at
-  the full tier (Docker, signing, SBOM).
+- **The release is cut on staging, by a dispatch** of `auto-version.yml` (since B-942 a push releases nothing;
+  staging's development build is `nightly.yml`). The patch number counts staging's merges since `vX.Y.0`
+  (`scripts/version/version.sh`), so a patch release tags the commit with the number it has, without a bump commit, at
+  the patch tier (JAR/zip, pre-release). A minor or major one commits `X.Y.0` to `version.sbt`, tags that commit and
+  runs the full tier (Docker, signing, SBOM).
 - **The promotion to main ships nothing new.** `tag-release` on main skips any version that is already tagged. A
   conflict resolution or a fix made on a promotion branch reaches main but not the release.
 - **Back-merge before the bump.** Before a release bump, bring every main-only commit to staging and check

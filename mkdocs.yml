@@ -153,6 +153,7 @@ nav:
     - Backup & Restore: runbooks/backup-restore.md
     - TLS Operations: runbooks/tls-operations.md
     - Stratum: runbooks/stratum.md
+    - Connect an AI Agent: for-node-operators/connect-an-agent.md
     - Troubleshooting: runbooks/known-issues.md
   
   - For Operators/SRE:

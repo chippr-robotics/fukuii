@@ -20,8 +20,8 @@ import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
+import com.chipprbots.scalanet.discovery.ethereum.Node
 import com.chipprbots.scalanet.discovery.ethereum.v5.ActiveCalls
-import com.chipprbots.scalanet.discovery.ethereum.v5.BystanderEnrTable
 import com.chipprbots.scalanet.discovery.ethereum.v5.CallResult
 import com.chipprbots.scalanet.discovery.ethereum.v5.CheckedNode
 import com.chipprbots.scalanet.discovery.ethereum.v5.Contact
@@ -121,23 +121,22 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
           case SyncResult.ClaimedReply(reply) => send(to, from, reply.bytes)
           case SyncResult.Stop                => IO.unit
           case other => IO.raiseError(new AssertionError(s"a discv5 packet was not claimed: $other"))
-        _ <- to.takeSentLater().traverse_ { case (receiver, bytes, after) =>
-          (IO.sleep(after.millis) *> send(to, receiver, bytes)).start
-        }
+        _ <- to.takeSentLater().traverse_(send(to, _, _))
       yield ()
 
   private class Endpoint(wire: Wire, n: Int, host: String, seq: Long = 5L):
     val at: InetSocketAddress = address(host)
     private val (publicKey, privateKey) = keyPair(n)
     val contact: Contact = Contact(publicKey, at)
-    val record: EthereumNodeRecord = signedRecord(n, seq, endpoint(at)*)
+    var record: EthereumNodeRecord = signedRecord(n, seq, endpoint(at)*)
+    def renewRecord(): Unit = record = signedRecord(n, record.content.seq + 1, endpoint(at)*)
     val counters = new Discv5Counters
-    private val sentLater = ListBuffer.empty[(InetSocketAddress, ByteVector, Long)]
+    private val sentLater = ListBuffer.empty[(InetSocketAddress, ByteVector)]
 
     // What a restart loses.
     var sessions: SessionStore = null
     var calls: ActiveCalls = null
-    var records: BystanderEnrTable = null
+    var known: List[EthereumNodeRecord] = Nil
     var responder: SyncResponder = null
     var network: DiscoveryNetwork = null
 
@@ -146,17 +145,17 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       IO {
         sessions = new SessionStore(nanoTime = nanoTime)
         calls = new ActiveCalls
-        records = new BystanderEnrTable(contact.id, nanoTime = nanoTime)
         val handler = new Discv5SyncResponder.Handler:
           def localEnr: EthereumNodeRecord = record
           def localEnrSeq: Long = record.content.seq
+          def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
+            known.take(limit)
         responder = Discv5SyncResponder(
           privateKey,
           contact.id,
           handler,
           sessions,
-          records,
-          new AtomicReference(Some((to, packet, delay) => sentLater += ((to, packet, delay)))),
+          new AtomicReference(Some((to, packet) => sentLater += ((to, packet)))),
           Discv5Limits.default(nanoTime),
           counters,
           calls
@@ -167,7 +166,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
         }
         .map(created => network = created)
 
-    def takeSentLater(): List[(InetSocketAddress, ByteVector, Long)] =
+    def takeSentLater(): List[(InetSocketAddress, ByteVector)] =
       val taken = sentLater.toList
       sentLater.clear()
       taken
@@ -195,7 +194,7 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       sentForFirst shouldBe 4 // unreadable, challenge, handshake, PONG
       wire.packets.size shouldBe 6
       b.counters.handshakesFinished shouldBe 1
-      b.records.held(a.contact.id) shouldBe Some(a.record)
+      b.sessions.session(a.contact.sessionId).flatMap(_.record) shouldBe Some(a.record)
       a.calls.size shouldBe 0
   }
 
@@ -220,7 +219,9 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       found <- a.network.requestEnr(b.contact)
     yield
       found.map(_.map(_.record)) shouldBe CallResult.Answered(Some(b.record))
-      found.map(_.map(_.contact)) shouldBe CallResult.Answered(Some(b.contact))
+      found.map(_.map(_.contact)) shouldBe CallResult.Answered(
+        Some(Contact(Node(b.contact.publicKey, b.contact.address), Some(b.record)))
+      )
   }
 
   they should "bring back an answer of several packets, whatever their order" taggedAs (
@@ -232,10 +233,9 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       (a, b) <- endpoints(new Wire(delay = () => (10 + random.nextInt(300)).millis))
       known = (10 until 26).map { n =>
         val at = address(s"81.4.$n.1")
-        val record = largeRecord(n, at)
-        b.records.markLive(nodeId(n), record, at) shouldBe true
-        record
+        largeRecord(n, at)
       }
+      _ = b.known = known.toList
       found <- a.network.findNode(b.contact, (0 to 256).toList)
     yield
       // Sixteen records, the node's own among them.
@@ -244,6 +244,31 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       records should contain(b.record)
       records.toSet.diff(known.toSet) shouldBe Set(b.record)
       records.size should be > 12
+      a.counters.dropped(DropReason.UnexpectedAnswer) shouldBe 0
+  }
+
+  they should "finish the open requests when our record changes, and give the new one with the next request" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    for
+      (a, b) <- endpoints(new Wire(delay = () => 300.millis))
+      _ <- a.network.ping(b.contact)
+      _ <- b.network.ping(a.contact)
+      _ = b.known = (10 until 26).map(n => largeRecord(n, address(s"81.4.$n.1"))).toList
+      announceAt = IO.sleep(100.millis) >> IO(a.renewRecord()) >> DiscoveryServiceBuilder.announce(None, a.sessions)
+      (found, _) <- a.network.findNode(b.contact, (0 to 256).toList).both(announceAt)
+      // Those of others are answered as before.
+      theirs <- b.network.ping(a.contact)
+      before = b.sessions.session(a.contact.sessionId).flatMap(_.record).map(_.content.seq)
+      next <- a.network.ping(b.contact)
+    yield
+      found.map(_.complete) shouldBe CallResult.Answered(true)
+      theirs.map(_.enrSeq) shouldBe CallResult.Answered(6L)
+      before shouldBe Some(5L)
+      next.toOption should not be empty
+      b.sessions.session(a.contact.sessionId).flatMap(_.record) shouldBe Some(a.record)
+      b.counters.handshakesFinished shouldBe 2
       a.counters.dropped(DropReason.UnexpectedAnswer) shouldBe 0
   }
 
@@ -367,6 +392,32 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       result shouldBe ((700.millis, CallResult.NoAnswer))
       late shouldBe false
       f.calls.size shouldBe 0
+  }
+
+  it should "leave a node alone for more than a second after it did not answer" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    val f = new Scripted
+    val other = Contact(keyPair(3)._1, address("81.5.1.1"))
+    for
+      network <- f.create
+      _ <- network.ping(f.node)
+      again <- network.ping(f.node).start
+      beside <- network.ping(other).start
+      _ <- IO.sleep(1.second)
+      during = f.sent.size
+      openDuring = f.calls.size
+      _ <- IO.sleep(101.millis) *> f.pong
+      result <- again.joinWithNever
+      // It answered, so there is nothing to wait for.
+      _ <- (IO.sleep(1.milli) *> f.pong).start
+      next <- network.ping(f.node).timed
+      _ <- beside.join
+    yield
+      (during, openDuring) shouldBe ((1, 0))
+      result.toOption should not be empty
+      next._1 shouldBe 1.milli
   }
 
   it should "start the timeout again with every packet" taggedAs (UnitTest, NetworkTest) in onVirtualTime {

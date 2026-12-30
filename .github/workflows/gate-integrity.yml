@@ -63,3 +63,8 @@ jobs:
 
       - name: Self-test the hive full-pass aggregator
         run: python3 scripts/hive/test_aggregate_full.py
+
+      # The version rule (.github/VERSIONING.md) on throwaway repositories: merges, releases, promotion, devnets,
+      # missing history. A few seconds, no network.
+      - name: Self-test the version script
+        run: scripts/version/test_version.sh

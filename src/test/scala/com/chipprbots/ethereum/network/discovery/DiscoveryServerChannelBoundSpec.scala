@@ -168,7 +168,7 @@ class DiscoveryServerChannelBoundSpec extends AnyFlatSpec with Matchers:
     DiscoveryNetwork[InetMultiAddress](
       peerGroup,
       privateKey,
-      localAddress,
+      () => localAddress,
       _ => localAddress,
       v4.DiscoveryConfig.default
     )

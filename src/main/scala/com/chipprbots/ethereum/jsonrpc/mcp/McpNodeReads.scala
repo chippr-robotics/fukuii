@@ -41,6 +41,7 @@ import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.forkbanner.ForkBanner
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam
@@ -159,6 +160,7 @@ object McpNodeReads:
       IO(log.debug("MCP read: the {} did not answer", who, e)) *>
         IO.raiseError(
           new McpToolError(
+            McpErrorCode.Timeout,
             s"the $who did not answer within ${timeout.duration.toSeconds} s: the node is busy or stopping"
           )
         )
@@ -282,14 +284,21 @@ object McpNodeReads:
       header(deps, block)
         .filter(h => deps.blockchainReader.getBlockHeaderByNumber(h.number.value).exists(_.hash == h.hash))
         .map(_.number.value)
-        .getOrElse(throw new McpArgumentError(s"no such block in the chain: ${McpStratumTools.clean(block, 80)}"))
+        .getOrElse(throw noSuchBlock(block))
+
+  def noSuchBlock(block: String): McpToolError =
+    new McpToolError(McpErrorCode.NotFound, s"no such block in the chain: ${McpStratumTools.clean(block, 80)}")
 
   private val Hash32 = "(?:0x)?([0-9a-f]{64})".r
   private val HexNumber = "0x([0-9a-f]{1,16})".r
   private val DecimalNumber = "([0-9]{1,20})".r
   private val Address20 = "(?:0x)?([0-9a-fA-F]{40})".r
 
-  /** A transaction in a canonical block, with what its receipt says where the node holds it. */
+  /** A transaction in a canonical block, with what its receipt says where the node holds it.
+    *
+    * @param logsBefore
+    *   how many logs the block's earlier transactions made: the first of `logs` has that number in the block
+    */
   final case class TxView(
       hash: ByteString,
       header: BlockHeader,
@@ -303,7 +312,8 @@ object McpNodeReads:
       inputBytes: Int,
       gasUsed: Option[BigInt],
       succeeded: Option[Boolean],
-      logs: Option[Int],
+      logs: Option[Seq[TxLogEntry]],
+      logsBefore: Int,
       payment: TxPayment,
       created: Option[Address],
       input: ByteString,
@@ -427,7 +437,8 @@ object McpNodeReads:
           case HashOutcome(_) => None
         // before EIP-658 a receipt carries a state root, not a status
       ),
-      logs = receipt.map(_.logs.size),
+      logs = receipt.map(_.logs),
+      logsBefore = receipts.fold(0)(_.iterator.take(index).map(_.logs.size).sum),
       payment = payment(stx.tx, header, gasUsed, receipt),
       created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
       input = stx.tx.payload,
@@ -443,7 +454,7 @@ object McpNodeReads:
     )
 
   /** An account at the best block: `account` is None for an address the state has nothing at. */
-  final case class AccountView(address: Address, block: BigInt, account: Option[Account])
+  final case class AccountView(address: Address, head: HeadView, account: Option[Account])
 
   /** The 20-byte address, or a refusal. */
   def address(text: String): Address = text.trim match
@@ -451,20 +462,23 @@ object McpNodeReads:
     case _ =>
       throw new McpArgumentError(s"not an address: ${McpStratumTools.clean(text, 80)} (expected 20 bytes of hex)")
 
+  /** Reads it. A state that cannot be read now is thrown as its own fault: the resource leaves it to the controller,
+    * whose JSON-RPC code it is, and the tool makes an error of its own of it.
+    */
   def account(deps: McpDependencies, text: String): AccountView =
     val address = McpNodeReads.address(text)
     try
-      // in a scope of reads (spec 018, B-238): the disk may have moved past the best block read here
-      StateRead.scoped {
-        val number = deps.blockchainReader.getBestBlockNumber
-        val account = deps.blockchainReader.getBlockHeaderByNumber(number) match
-          case Some(head) => deps.blockchainReader.accountAt(head, address)
-          case None       => throw new McpToolError(s"the header of the best block $number is not available")
-        AccountView(address, number, account)
-      }
+      // in a scope of reads (spec 018, B-238), and with the best block read again where the state moved under it
+      StateRead
+        .attemptingOrThrow {
+          val head = HeadView(deps)
+          head.header.map(h => AccountView(address, head, deps.blockchainReader.accountAt(h, address)))
+        }
+        .getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the header of the best block is not available"))
     catch
       case _: MissingNodeException =>
         throw new McpToolError(
+          McpErrorCode.NotSynced,
           s"the state of $address is not available at the best block: the node is still syncing it"
         )
 

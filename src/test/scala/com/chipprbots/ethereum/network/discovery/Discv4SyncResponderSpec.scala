@@ -2,7 +2,7 @@ package com.chipprbots.ethereum.network.discovery
 
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicLong
 
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.Node
@@ -46,10 +46,10 @@ class Discv4SyncResponderSpec extends AnyFlatSpec with Matchers:
 
   private def buildResponder(
       privateKey: com.chipprbots.scalanet.discovery.crypto.PrivateKey,
-      enrSeqRef: AtomicReference[Option[Long]] = new AtomicReference(None),
+      enrSeq: () => Long = () => 1L,
       dedup: Discv4SyncResponder.PingDedup = new Discv4SyncResponder.PingDedup
   ) =
-    Discv4SyncResponder(privateKey, expirationSeconds, maxClockDriftSeconds, enrSeqRef, dedup)
+    Discv4SyncResponder(privateKey, expirationSeconds, maxClockDriftSeconds, enrSeq, dedup)
 
   behavior.of("Discv4SyncResponder")
 
@@ -81,13 +81,14 @@ class Discv4SyncResponderSpec extends AnyFlatSpec with Matchers:
     pong.to.udpPort shouldBe sender.getPort
     pong.to.tcpPort shouldBe None
     pong.expiration should be > (System.currentTimeMillis() / 1000)
-    pong.enrSeq shouldBe None
+    pong.enrSeq shouldBe Some(1L)
   }
 
-  it should "include the local ENR seq from the AtomicReference" taggedAs (UnitTest, NetworkTest) in {
+  it should "name the sequence number that our record has now" taggedAs (UnitTest, NetworkTest) in {
     val (_, privateKey) = freshKeyPair
-    val enrSeqRef = new AtomicReference[Option[Long]](Some(42L))
-    val responder = buildResponder(privateKey, enrSeqRef)
+    val seq = new AtomicLong(41L)
+    val responder = buildResponder(privateKey, () => seq.get)
+    seq.set(42L)
 
     val ping = Payload.Ping(
       version = 4,
@@ -165,7 +166,7 @@ class Discv4SyncResponderSpec extends AnyFlatSpec with Matchers:
       privateKey = privateKey,
       expirationSeconds = expirationSeconds,
       maxClockDriftSeconds = maxClockDriftSeconds,
-      localEnrSeqRef = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None),
+      localEnrSeq = () => 1L,
       dedup = new Discv4SyncResponder.PingDedup,
       rateLimiter = limiter
     )
@@ -226,7 +227,7 @@ class Discv4SyncResponderSpec extends AnyFlatSpec with Matchers:
       privateKey = privateKey,
       expirationSeconds = expirationSeconds,
       maxClockDriftSeconds = maxClockDriftSeconds,
-      localEnrSeqRef = new AtomicReference[Option[Long]](None),
+      localEnrSeq = () => 1L,
       dedup = new Discv4SyncResponder.PingDedup,
       rateLimiter = new Discv4SyncResponder.RateLimiter(tokensPerSecond = 1, maxBurst = 1)
     )

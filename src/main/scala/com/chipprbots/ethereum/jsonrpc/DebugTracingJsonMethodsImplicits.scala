@@ -142,7 +142,8 @@ object DebugTracingJsonMethodsImplicits extends JsonMethodsImplicits:
           JObject(
             "block" -> JString("0x" + r.block.toString(16)),
             "blockHash" -> JString("0x" + org.bouncycastle.util.encoders.Hex.toHexString(r.blockHash.toArray)),
-            "traces" -> JArray(r.traces.toList)
+            // each trace is the bare result, and an error the entry debug_traceBlockBy* gives for it
+            "traces" -> JArray(r.traces.map(t => if t.error.isEmpty then t.result else encodeTxTraceResult(t)).toList)
           )
         }.toList)
 

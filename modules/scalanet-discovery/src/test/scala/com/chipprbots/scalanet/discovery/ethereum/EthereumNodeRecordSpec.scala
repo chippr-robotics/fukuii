@@ -24,10 +24,11 @@ class EthereumNodeRecordSpec extends AnyFlatSpec with Matchers:
     val node = Node(publicKey, Node.Address(addr, 30000, 40000))
 
     val enr = EthereumNodeRecord.fromNode(node, privateKey, seq = 1).require
-    Inspectors.forAll(List(Keys.ip6, Keys.tcp6, Keys.udp6)) { k =>
+    // One TCP port counts for both kinds of address.
+    Inspectors.forAll(List(Keys.ip6, Keys.udp6, Keys.tcp)) { k =>
       (enr.content.attrs should contain).key(k)
     }
-    Inspectors.forAll(List(Keys.ip, Keys.tcp, Keys.udp)) { k =>
+    Inspectors.forAll(List(Keys.ip, Keys.udp, Keys.tcp6)) { k =>
       enr.content.attrs should not contain key(k)
     }
 

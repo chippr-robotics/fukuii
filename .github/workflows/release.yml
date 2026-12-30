@@ -162,6 +162,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile
+          build-args: EXPECTED_VERSION=${{ inputs.version }}
           load: true
           push: false
           tags: fukuii-release-scan:${{ inputs.version }}
@@ -186,6 +187,11 @@ jobs:
         run: |
           VERSION="${{ inputs.version }}"
           mkdir -p release-artifacts
+
+          # The build takes its version from the tag it is on (scripts/version/version.sh); another one must not ship.
+          for f in "target/universal/fukuii-${VERSION}.zip" "target/universal/fukuii-${VERSION}.tgz"; do
+            [ -f "$f" ] || { echo "::error::the build of v${VERSION} left no $f"; ls target/universal; exit 1; }
+          done
 
           # Copy distribution zip
           cp target/universal/*.zip release-artifacts/ || echo "Warning: No dist zip found"
@@ -521,6 +527,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+          fetch-depth: 0
           ref: v${{ inputs.version }}
 
       - name: Install Cosign
@@ -551,6 +558,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile
+          build-args: EXPECTED_VERSION=${{ inputs.version }}
           load: true
           push: false
           tags: fukuii-release-scan:${{ inputs.version }}
@@ -611,6 +619,7 @@ jobs:
         with:
           context: .
           file: ./docker/Dockerfile
+          build-args: EXPECTED_VERSION=${{ inputs.version }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

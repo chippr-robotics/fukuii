@@ -33,6 +33,7 @@ From a release archive the launcher is `./bin/fukuii`. The launcher applies the 
 | [Mining Operations](../runbooks/mining-operations.md) | ETC Ethash mining |
 | [Checkpoint Service](../runbooks/checkpoint-service.md) | Fast ETC/Mordor bootstrap from a trusted checkpoint |
 | [Hoodi](../runbooks/hoodi.md) and [Ephemery](../runbooks/ephemery.md) | The built-in Ethereum testnets |
+| [Connect an AI Agent](connect-an-agent.md) | Claude Code, Claude Desktop, Codex, Cursor or VS Code on your node |
 | [Known Issues](../runbooks/known-issues.md) | Current problems and workarounds |
 
 ## Network Information

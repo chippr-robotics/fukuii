@@ -63,9 +63,9 @@ class ActiveCallsSpec extends AnyFlatSpec with Matchers:
     val calls = new ActiveCalls
     val call = ping(1, contact(1))
     calls.register(call)
-    calls.takeChallenge(nonce(2), call.peer.address) shouldBe None
-    calls.takeChallenge(nonce(1), call.peer.address) shouldBe Some(call)
-    calls.takeChallenge(nonce(1), call.peer.address) shouldBe None
+    calls.takeChallenge(nonce(2), call.peer.udpAddress) shouldBe None
+    calls.takeChallenge(nonce(1), call.peer.udpAddress) shouldBe Some(call)
+    calls.takeChallenge(nonce(1), call.peer.udpAddress) shouldBe None
     // It still waits for its answer.
     calls.answered(call.peer.sessionId, pong(1)) shouldBe true
   }
@@ -84,7 +84,7 @@ class ActiveCallsSpec extends AnyFlatSpec with Matchers:
     val call = ping(1, contact(1))
     calls.register(call)
     calls.remove(call)
-    calls.takeChallenge(nonce(1), call.peer.address) shouldBe None
+    calls.takeChallenge(nonce(1), call.peer.udpAddress) shouldBe None
     calls.answered(call.peer.sessionId, pong(1)) shouldBe false
     nothingWaits(call)
   }

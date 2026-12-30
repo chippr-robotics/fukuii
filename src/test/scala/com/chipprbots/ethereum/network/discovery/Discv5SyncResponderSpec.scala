@@ -17,7 +17,6 @@ import com.chipprbots.scalanet.discovery.crypto.Signature
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
 import com.chipprbots.scalanet.discovery.ethereum.v5.ActiveCalls
-import com.chipprbots.scalanet.discovery.ethereum.v5.BystanderEnrTable
 import com.chipprbots.scalanet.discovery.ethereum.v5.Call
 import com.chipprbots.scalanet.discovery.ethereum.v5.CallEvent
 import com.chipprbots.scalanet.discovery.ethereum.v5.Contact
@@ -89,23 +88,27 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     val sessions: SessionStore =
       if defaults then new SessionStore(nanoTime = nanoTime)
       else new SessionStore(maxSessions = 16, maxChallenges = 16, nanoTime = nanoTime)
-    val records = new BystanderEnrTable(localId, maxRecords = 64, maxAge = 1.hour, nanoTime)
+    // What we could give to others, and what the responder asked for.
+    var known: List[EthereumNodeRecord] = Nil
+    val asked: ListBuffer[(List[Int], Int, InetAddress)] = ListBuffer.empty
     val counters = new Discv5Counters
     val calls = new ActiveCalls
-    // What went out other than as the direct reply: receiver, packet, delay in milliseconds.
-    val sentLater: ListBuffer[(InetSocketAddress, ByteVector, Long)] = ListBuffer.empty
+    // What went out other than as the direct reply: receiver and packet.
+    val sentLater: ListBuffer[(InetSocketAddress, ByteVector)] = ListBuffer.empty
 
     private val handler = new Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = localRecord
       def localEnrSeq: Long = localRecord.content.seq
+      def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
+        asked += ((distances, limit, asker))
+        known.take(limit)
 
     private val responder = Discv5SyncResponder(
       privateKey = localPrivate,
       localNodeId = localId,
       handler = handler,
       sessions = sessions,
-      bystanders = records,
-      outboundSenderRef = new AtomicReference(Some((to, packet, delay) => sentLater += ((to, packet, delay)))),
+      outboundSenderRef = new AtomicReference(Some((to, packet) => sentLater += ((to, packet)))),
       limits =
         if defaults then Discv5Limits.default(nanoTime)
         else
@@ -228,22 +231,12 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
         read(keys, replyTo(from, packet)) shouldBe a[Payload.Pong]
         keys
 
-      /** The request ids of the PINGs sent to this node. */
-      def pings(keys: Session.Keys): List[ByteVector] =
-        sentLater.toList.collect { case (`addr`, packet, _) => read(keys, packet) }.collect { case p: Payload.Ping =>
-          p.requestId
-        }
-
       def pong(keys: Session.Keys, requestId: ByteVector): Unit =
         val payload = Payload.Pong(requestId, 1L, ByteVector.view(addr.getAddress.getAddress), addr.getPort)
         receive(addr, message(keys, payload)) shouldBe SyncResult.Stop
 
-      /** Shake hands and answer the PING that follows. */
-      def join(): Session.Keys =
-        val keys = connect()
-        pings(keys) should have size 1
-        pong(keys, pings(keys).head)
-        keys
+      /** The record of the session with this node. */
+      def held: Option[EthereumNodeRecord] = sessions.session(sessionId).flatMap(_.record)
 
       def findNode(keys: Session.Keys, distances: List[Int]): List[Payload.Nodes] =
         sentLater.clear()
@@ -340,7 +333,8 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     import f.*
     val peer = new Peer()
     val keys = peer.connect()
-    records.held(peer.id) shouldBe Some(peer.record)
+    peer.held shouldBe Some(peer.record)
+    sentLater shouldBe empty
 
     peer.read(keys, replyTo(peer.addr, peer.message(keys, ping))) match
       case pong: Payload.Pong =>
@@ -349,18 +343,6 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
         pong.recipientIp shouldBe bytes("51024501")
         pong.recipientPort shouldBe 30303
       case other => fail(s"expected PONG, got $other")
-  }
-
-  it should "ping back after a handshake with a PING, not at once" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val peer = reachable(f, "81.2.69.1")
-    val keys = peer.connect()
-    sentLater should have size 1
-    val (to, packet, delay) = sentLater.head
-    to shouldBe peer.addr
-    delay shouldBe 1000L
-    peer.read(keys, packet) shouldBe a[Payload.Ping]
   }
 
   it should "let a peer that lost its session shake hands again" taggedAs (UnitTest, NetworkTest) in {
@@ -424,7 +406,7 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
       val (packet, _) =
         peer.handshake(peer.challenge(), record = Some(encoded(signedRecord(peer.privateKey, seq))))
       replyTo(peer.addr, packet)
-      records.held(peer.id).map(_.content.seq) shouldBe Some(expected)
+      peer.held.map(_.content.seq) shouldBe Some(expected)
   }
 
   it should "accept a record with entries it does not know, lists among them" taggedAs (UnitTest, NetworkTest) in {
@@ -435,7 +417,7 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     val record = signedRecord(peer.privateKey, 2L, text("eth") -> bytes("c7c684deadbeef80"))
     val (packet, _) = peer.handshake(peer.challenge(), record = Some(encoded(record)))
     replyTo(peer.addr, packet)
-    records.held(peer.id) shouldBe Some(record)
+    peer.held shouldBe Some(record)
   }
 
   it should "refuse a handshake that fails a check, store nothing and leave the challenge open" taggedAs (
@@ -466,7 +448,6 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
       receive(peer.addr, packet) shouldBe SyncResult.Stop
       counters.dropped(reason) shouldBe before + 1
       sessions.sessionCount shouldBe 0
-      records.heldCount shouldBe 0
 
     val (packet, keys) = peer.handshake(challenge)
     peer.read(keys, replyTo(peer.addr, packet)) shouldBe a[Payload.Pong]
@@ -623,16 +604,6 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     List.fill(2)(call.next.unsafeRunSync()) shouldBe List(CallEvent.HandshakeSent, CallEvent.Answer(pong))
   }
 
-  it should "not pass on a record because its node answered a request of ours" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val peer = reachable(f, "81.3.1.1")
-    val keys = peer.connect()
-    peer.called()
-    peer.pong(keys, requestId)
-    records.liveCount shouldBe 0
-  }
-
   // ---- FINDNODE -----------------------------------------------------------
 
   it should "return its own record alone for distance 0" taggedAs (UnitTest, NetworkTest) in {
@@ -655,15 +626,18 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     answer.flatMap(_.enrs) shouldBe empty
   }
 
-  it should "return at most 16 records" taggedAs (UnitTest, NetworkTest) in {
+  it should "return at most 16 records, its own included" taggedAs (UnitTest, NetworkTest) in {
     val f = new Fixture
     import f.*
-    (1 to 20).foreach(n => reachable(f, s"81.3.$n.1").join())
+    known = (1 to 20).map(n => reachable(f, s"81.3.$n.1").record).toList
     val asker = new Peer()
     val keys = asker.connect()
-    val returned = asker.findNode(keys, everywhere ++ everywhere).flatMap(_.enrs)
-    returned.distinct should have size 16
-    returned should have size 16
+    asker.findNode(keys, List(256, 255)).flatMap(_.enrs) shouldBe known.take(16)
+    asker.findNode(keys, List(256, 0)).flatMap(_.enrs) shouldBe localRecord :: known.take(15)
+    asked.toList shouldBe List(
+      (List(256, 255), 16, asker.addr.getAddress),
+      (List(256, 0), 15, asker.addr.getAddress)
+    )
   }
 
   it should "leave out records that do not fit into 5 packets, and announce the packets it sends" taggedAs (
@@ -674,9 +648,9 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     import f.*
     val asker = new Peer()
     val keys = asker.connect()
-    (1 to 16).foreach { n =>
+    known = (1 to 16).map { n =>
       val at = address(s"81.3.$n.1")
-      val (publicKey, privateKey) = sigalg.newKeyPair
+      val (_, privateKey) = sigalg.newKeyPair
       def record(filler: Int): EthereumNodeRecord =
         signedRecord(
           privateKey,
@@ -686,109 +660,12 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
         )
       val largest = (60 to 160).map(record).takeWhile(encoded(_).size <= HandshakeRecord.MaxSize).last
       encoded(largest).size should be > 290L
-      records.markLive(NodeId.fromPublicKey(publicKey.value.bytes), largest, at) shouldBe true
-    }
+      largest
+    }.toList
     val answer = asker.findNode(keys, everywhere)
     answer.map(_.total) shouldBe List.fill(5)(5)
     answer.map(_.enrs.size) shouldBe List.fill(5)(3)
     answer.flatMap(_.enrs).distinct should have size 15
-  }
-
-  // ---- Which records are passed on ----------------------------------------
-
-  it should "pass on a record once its node answered our PING, and not before" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val asker = new Peer()
-    val askerKeys = asker.connect()
-    def served = asker.findNode(askerKeys, everywhere).flatMap(_.enrs)
-
-    val peer = reachable(f, "81.3.1.1")
-    val keys = peer.connect()
-    val sent = peer.pings(keys)
-    sent should have size 1
-    served shouldBe empty
-    peer.pong(keys, bytes("ffff"))
-    served shouldBe empty
-    peer.pong(keys, sent.head)
-    served shouldBe List(peer.record)
-  }
-
-  it should "not count a PONG that is late, or from another session or address" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val late = reachable(f, "81.3.1.1")
-    val lateKeys = late.connect()
-    val lateId = late.pings(lateKeys).head
-    advance(SessionStore.PongTimeout)
-    late.pong(lateKeys, lateId)
-    records.liveCount shouldBe 0
-
-    val again = reachable(f, "81.3.2.1")
-    val firstId = again.pings(again.connect()).head
-    sentLater.clear()
-    val newKeys = again.connect()
-    again.pong(newKeys, firstId)
-    records.liveCount shouldBe 0
-    val newId = again.pings(newKeys).head
-    val pong = again.message(newKeys, Payload.Pong(newId, 1L, bytes("51030201"), 30303))
-    receive(address("81.3.9.1"), pong) // cannot be read there, so it is challenged
-    records.liveCount shouldBe 0
-    again.pong(newKeys, newId)
-    records.liveCount shouldBe 1
-  }
-
-  it should "not ping or pass on a node whose record names another address" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val here = address("81.3.1.1")
-    for advertised <- List(None, Some(address("81.3.1.2")), Some(address("81.3.1.1", 30304))) do
-      val peer = new Peer(here, advertised = advertised)
-      peer.connect()
-    sentLater shouldBe empty
-    records.liveCount shouldBe 0
-  }
-
-  it should "check a node again while it stays in its session" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val peer = reachable(f, "81.3.1.1")
-    val keys = peer.join()
-    def pingUs(): Unit =
-      sentLater.clear()
-      replyTo(peer.addr, peer.message(keys, ping))
-      ()
-    pingUs()
-    sentLater shouldBe empty
-    advance(40.minutes)
-    pingUs()
-    peer.pong(keys, peer.pings(keys).head)
-    advance(40.minutes)
-    records.liveCount shouldBe 1
-  }
-
-  it should "pass on local addresses to local nodes only" taggedAs (UnitTest, NetworkTest) in {
-    val f = new Fixture
-    import f.*
-    val local = reachable(f, "192.168.1.5")
-    local.join()
-    for (host, expected) <- List("81.2.69.1" -> Nil, "192.168.1.6" -> List(local.record)) do
-      val asker = new Peer(address(host))
-      asker.findNode(asker.connect(), everywhere).flatMap(_.enrs) shouldBe expected
-  }
-
-  // As hive's FindnodeResults: the nodes share one local address, and the asker's record names none.
-  it should "pass on several nodes behind one local address, with the default limits" taggedAs (
-    UnitTest,
-    NetworkTest
-  ) in {
-    val f = new Fixture(defaults = true)
-    import f.*
-    val nodes = (1 to 5).map(n => reachable(f, "172.17.0.3", 40000 + n))
-    nodes.foreach(_.join())
-    val asker = new Peer(address("172.17.0.3", 50000))
-    val distances = nodes.map(n => NodeId.logDistance(localId, n.id)).distinct.toList
-    asker.findNode(asker.connect(), distances).flatMap(_.enrs).toSet shouldBe nodes.map(_.record).toSet
   }
 
   // ---- Limits -------------------------------------------------------------
@@ -821,8 +698,6 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     }
     sessions.sessionCount shouldBe 16
     sessions.challengeCount shouldBe 16
-    records.heldCount shouldBe 64
-    records.liveCount shouldBe 0
   }
 
   it should "limit handshakes and requests on their own" taggedAs (UnitTest, NetworkTest) in {

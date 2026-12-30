@@ -129,7 +129,7 @@ object McpNodeFacts:
   /** For a server that is given none. */
   val Off: McpNodeFacts = McpNodeFacts()
 
-  private def notRead[A]: IO[A] = IO.raiseError(new McpToolError("not known"))
+  private def notRead[A]: IO[A] = IO.raiseError(new McpToolError(McpErrorCode.NotServed, "not known"))
 
   /** `read`, on a blocking thread and given up on after `deadline`. A file system that hangs holds the thread for as
     * long as it hangs (B-192), so there is one read at a time: a caller that comes while one is out waits for that one,
@@ -150,7 +150,7 @@ object McpNodeFacts:
     }.flatMap(_.get.rethrow)
       .timeoutTo(
         deadline,
-        IO.raiseError(new McpToolError(s"$what did not answer within ${deadline.toSeconds} s"))
+        IO.raiseError(new McpToolError(McpErrorCode.Timeout, s"$what did not answer within ${deadline.toSeconds} s"))
       )
 
   /** The memory figures of a Linux `/proc`; elsewhere there are none. */
@@ -181,7 +181,7 @@ object McpNodeFacts:
       }
       Option(DagFiles(sizes.size, sizes.sum))
     }.adaptError { case _: java.io.IOException =>
-      new McpToolError("the DAG directory could not be read")
+      new McpToolError(McpErrorCode.Internal, "the DAG directory could not be read")
     }
 
   def diskOf(datadir: Path): IO[DiskFacts] =
@@ -190,5 +190,5 @@ object McpNodeFacts:
       DiskFacts(total = store.getTotalSpace, free = store.getUsableSpace)
     }.adaptError { case _: java.io.IOException =>
       // its message is the path
-      new McpToolError("the file system could not be read")
+      new McpToolError(McpErrorCode.Internal, "the file system could not be read")
     }

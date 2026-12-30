@@ -84,7 +84,7 @@ final class ActiveCalls(maxCalls: Int = ActiveCalls.DefaultMaxCalls):
     * answers the challenge: there is no second time. A challenge from elsewhere changes nothing.
     */
   def takeChallenge(nonce: ByteVector, source: InetSocketAddress): Option[Call] = synchronized {
-    val call = byNonce.get(nonce).filter(_.peer.address == source)
+    val call = byNonce.get(nonce).filter(_.peer.udpAddress == source)
     call.foreach(_ => byNonce.remove(nonce))
     call
   }
@@ -94,7 +94,7 @@ final class ActiveCalls(maxCalls: Int = ActiveCalls.DefaultMaxCalls):
     */
   def answered(from: Session.SessionId, response: Payload.Response): Boolean =
     synchronized(byNode.get(from.nodeId))
-      .filter(call => call.peer.address == from.addr && call.isAnsweredBy(response))
+      .filter(call => call.peer.udpAddress == from.addr && call.isAnsweredBy(response))
       .exists(_.offer(CallEvent.Answer(response)))
 
   def size: Int = synchronized(byNode.size)

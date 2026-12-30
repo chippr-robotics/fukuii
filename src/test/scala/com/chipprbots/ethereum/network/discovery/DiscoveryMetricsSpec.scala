@@ -17,8 +17,9 @@ class DiscoveryMetricsSpec extends AnyFlatSpec with Matchers:
     DiscoveryMetrics.metrics.registry.getMeters.asScala.toList
       .filter(_.getId.getName.endsWith(s"network.discovery.$name"))
 
-  private def measured(name: String, reason: Option[String] = None): Double =
+  private def measured(name: String, reason: Option[String] = None, protocol: String = "v4"): Double =
     meters(name)
+      .filter(_.getId.getTag("protocol") == protocol)
       .find(meter => reason.forall(_ == meter.getId.getTag("reason")))
       .getOrElse(fail(s"no meter $name $reason"))
       .measure()
@@ -48,5 +49,18 @@ class DiscoveryMetricsSpec extends AnyFlatSpec with Matchers:
     measured("found") shouldBe 7.0
     measured("rejected", Some("no-tcp")) shouldBe 1.0
     measured("rejected", Some("fork-id")) shouldBe 0.0
+
+    // discv5 has series of its own.
+    status.v5Nodes.publish(DiscoveryStats.Table(6, 1, 2, 2, 1, 0))
+    status.v5Nodes.recordRejection(RejectReason.NoEth)
+    measured("bootnodes", protocol = "v5") shouldBe 6.0
+    measured("lookups", protocol = "v5") shouldBe 0.0
+    status.v5Nodes.publish(DiscoveryStats.Table.Empty.copy(remembered = Map("offers" -> 9)))
+    meters("remembered").map(_.getId.getTag("store")) should contain allElementsOf DiscoveryStats.RememberedByV4
+    meters("remembered")
+      .filter(_.getId.getTag("store") == "offers")
+      .map(_.measure().iterator().next().getValue) shouldBe List(9.0)
+    measured("rejected", Some("no-eth"), protocol = "v5") shouldBe 1.0
+    measured("rejected", Some("no-eth")) shouldBe 0.0
     meters("dropped") should have size DropReason.values.length.toLong
   }

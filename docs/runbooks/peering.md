@@ -40,12 +40,38 @@ Fukuii uses two network protocols:
 1. **Discovery Protocol** (UDP)
    - Port: 30303 (default)
    - Purpose: Find peers on the network
-   - Protocol: Ethereum Node Discovery Protocol v4
+   - Protocols: Ethereum Node Discovery Protocol v4 and v5, on the same port; see
+     [Discovery Protocols](#discovery-protocols)
 
 2. **Ethereum Protocol** (TCP)
    - Port: 30303 (default)
    - Purpose: Exchange blockchain data
    - Protocol: RLPx with ETH/66 capability
+
+### Discovery Protocols
+
+`fukuii.network.discovery` has a switch for each protocol; the
+[settings table](node-configuration.md#quick-reference-common-settings) has the defaults.
+
+| `discv4-enabled` | `discv5-enabled` | The node looks for others over |
+|---|---|---|
+| `true` | `true` | both; each has its own node table, and a node found over either can be dialled |
+| `true` | `false` | discv4. It still answers others over discv5 |
+| `false` | `true` | discv5. discv4 is off, and the node does not answer over it |
+| `false` | `false` | nothing: no discovery, and no UDP port |
+
+With `discovery-enabled = false`, or with the [node allowlist](#consortium-node-allowlist) on, there is no discovery
+and no UDP port, whatever the switches say.
+
+- **discv4** is what the older clients speak, core-geth among them. A node learns the chain of another from its record.
+- **discv5** is one network for all chains, consensus clients included. The node dials only those whose record names its
+  own chain and fork (`eth` entry), so most nodes it sees are not candidates.
+
+Bootstrap nodes (`bootstrap-nodes` of the chain configuration) can be written in two ways:
+
+- `enode://<128 hex>@<ip>:<port>`: used by both protocols, and dialled.
+- `enr:...`, a signed record: used by discv5 only, and not dialled for being listed. While discv5 is off, the log warns
+  `<n> bootstrap node(s) written as enr: are not used, because discv5 is off`.
 
 ### Healthy Peer Count
 
@@ -64,7 +90,7 @@ When Fukuii starts, it follows this discovery sequence:
    - Enabled by default with `reuse-known-nodes = true`
 
 2. **Contact Bootstrap Nodes**
-   - Connects to hardcoded bootstrap nodes in network configuration
+   - Asks the bootstrap nodes of the network configuration, over each protocol that is on
    - Bootstrap nodes are maintained by the ETC community
 
 3. **Perform Kademlia Lookup**
@@ -75,6 +101,14 @@ When Fukuii starts, it follows this discovery sequence:
    - Attempts TCP connections to discovered peers
    - Performs RLPx handshake
    - Exchanges status and capabilities
+
+   - Of its own choice, the node holds or makes at most two outgoing connections to one address (IPv4 address, IPv6
+     /64), four to one network (IPv4 /24, IPv6 /48) and 16 to one IPv6 /32 at one time. When one ends, another can take
+     its place. Bootstrap, static, trusted and allowlisted peers, explicit requests, remembered snap peers and
+     addresses of the local network are exempt
+   - The searches offer only nodes that have answered, and at most as many new ones of one address and network within
+     half an hour. A node offered before can be dialled again
+   - Local addresses in a DNS list are left out, unless `network.discovery.host` is a local address too
 
 5. **Persist Known Nodes**
    - Periodically saves discovered peers to disk
@@ -94,7 +128,7 @@ fukuii.network {
     request-timeout = 3.seconds      # More tolerant of latency
     kademlia-timeout = 10.seconds    # More time for responses
     kademlia-bucket-size = 16
-  }
+  }                                  # discv4-enabled and discv5-enabled: see "Discovery Protocols" above
   
   peer {
     min-outgoing-peers = 20
@@ -178,6 +212,32 @@ WARN  [PeerManagerActor] - Disconnected from peer: reason=...
 WARN  [PeerActor] - Handshake timeout with peer
 ERROR [ServerActor] - Failed to bind to port 30303
 ```
+
+### Check Discovery
+
+For each protocol, the log says once that a bootstrap node answered (`Discovery enrolled: protocol=v5 ...`), and while the
+node wants peers, what it has found (`Discovery status: protocol=v5 nodes=... live=... withEth=... lookups=...`).
+
+If no bootstrap node answers over a protocol within a minute, there is one warning for that protocol:
+
+```
+No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
+```
+
+If the other protocol did reach one, it ends with `Over v4 one did, so these may not speak this protocol` instead. The
+node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.
+
+The same as metrics, each with the label `protocol` (`v4`, `v5`); the
+[metrics reference](../operations/metrics-reference.md) has all of them:
+
+| Metric | Look at it when |
+|---|---|
+| `app_network_discovery_bootnodes_answered` | it is 0 a minute after the start: there is nobody to ask |
+| `app_network_discovery_nodes_live` | it stays low: UDP answers do not arrive |
+| `app_network_discovery_nodes_eth` | it is 0 while `nodes_live` is not: the nodes are of other chains |
+| `app_network_discovery_rejected_total` | by `reason`, why nodes were not used |
+| `app_network_discovery_dropped_total` | by `reason`, discv5 packets that were dropped |
+| `app_network_discovery_remembered` | by `store`, how much discovery holds in memory |
 
 ### Check Network Connectivity
 
@@ -277,8 +337,7 @@ If behind NAT/router:
 
 **D. Configure external IP detection**
 
-The address Fukuii advertises to peers (in its enode URL) is controlled by
-`fukuii.network.server-address.external-ip-detection`:
+The address in the node's enode URL is controlled by `fukuii.network.server-address.external-ip-detection`:
 
 - `upnp` (default) — asks the local gateway router for its WAN address, then falls back to a local
   network interface address. No traffic leaves the LAN.
@@ -287,13 +346,56 @@ The address Fukuii advertises to peers (in its enode URL) is controlled by
 - `none` — no detection at all; you must set `advertised-address` yourself.
 
 Every detected candidate is validated as a public IPv4 address before it is advertised. If detection
-fails entirely (or the mode is `none`), Fukuii advertises loopback and logs a warning. In containers or
+fails entirely (or the mode is `none`), the enode names loopback and Fukuii logs a warning. In containers or
 enterprise deployments where outbound STUN/HTTPS probing is undesirable, set the address explicitly and
 skip detection:
 
 ```hocon
 fukuii.network.server-address.advertised-address = "203.0.113.10"
 ```
+
+Discovery gives others a signed record of this node, the same over discv4 and discv5. Its address is the first of
+these that is known:
+
+1. `fukuii.network.discovery.host`, or else `advertised-address`; nothing else counts then. A name is looked up at the
+   start. One that has no address is left out with a warning
+2. a public address that was detected as above, or that the node listens on
+3. the address and UDP port at which other nodes see this one
+4. a private address that the node listens on
+5. the private address of this host at which a node of the local network sees it, until a public node answers. If there
+   are several, the first one stays
+
+For the third, at least five networks (IPv4 /24, IPv6 /24) must agree, and three quarters of those that answered in the
+last 30 minutes. Only nodes that this one asked before they contacted it count. At the start it asks all its bootstrap
+nodes at once and then those they name. The address is known at most 15 seconds after five networks have answered, as
+that is how often the record is renewed. Mordor has ten bootstrap nodes in ten networks, and about 19 public nodes: half
+of the bootstrap nodes are enough. If fewer than five networks answer within 30 minutes, the record names no address.
+
+Another address takes over once it has been ahead like that for 15 minutes. No address does if for as long at least five
+networks answer and none of them sees the old one, as behind a router that shows each node another port. With discv4
+alone, the node may notice a change of address only after about 12 hours, as that is how often it asks its nodes.
+
+What the record holds without `discovery.host` and `advertised-address`:
+
+| Between the node and the internet | Address | UDP port | TCP port |
+|---|---|---|---|
+| nothing (the node listens on a public address, or others see it) | public | own | own |
+| 1:1 NAT | public | own | own |
+| a router that forwards both ports, as they are | public | own | own |
+| a router with UPnP | public | own | own |
+| a router that maps the UDP port to another one, the same for all nodes | public | the mapped one | own |
+| symmetric NAT: a router that shows each node another port | none | none | own |
+| symmetric NAT, and the address is detected (`external-ip-detection`) | public | own | own |
+| private network without public nodes | private | own | own |
+
+The TCP port is always the one the node listens on, so a router must forward that same port number for others to
+connect, also if it maps the UDP port. Behind symmetric NAT with a forwarded TCP port, set `discovery.host`, and forward
+the UDP port too. The node does not name an address without a UDP port, because go-ethereum and core-geth then drop it
+from their discv4 table, while they keep a node whose record names no address.
+
+If the record names no address, the node still finds others and connects to them. Over discv4 they keep it at the address
+where it answered them, and name it to others. Over discv5 they cannot name it to others. The log says
+`New node record: ...` for each change.
 
 **E. Manually add peers**
 
@@ -626,6 +728,29 @@ fukuii.network {
 }
 ```
 
+### Running Without a Public Address
+
+A node behind a router that forwards nothing needs no setting. It finds others over each protocol that is on and
+connects to them; others cannot connect to it. What its record says is in the table of
+[section D](#problem-zero-or-very-few-peers). To let others connect, forward the TCP and the UDP port, or use UPnP.
+
+On a private network without public nodes, the record names the private address, and nodes of that network find each
+other. Give them at least one bootstrap node of their own.
+
+### Running a discv5 Bootnode
+
+`conf/bootnode.conf` ([boot node mode](operating-modes.md#starting-a-boot-node)) works for both protocols. For discv5:
+
+1. Set `fukuii.network.discovery.discv5-enabled = true`, so that the node looks for others too. If discv5 is off, it
+   names only the nodes that contacted it.
+2. Set `discovery.host` to its public address, so that its record names it from the start.
+3. Open the UDP port and keep the source address of the packets (next section).
+4. Keep `<datadir>/node.key`: with another key it is another node.
+5. Give others its [`enode://` URL](operating-modes.md#getting-boot-node-address) as a `bootstrap-nodes` entry. discv5
+   takes it as well as `enr:`, and it stays valid when the record changes.
+
+A node with `discv4-enabled = false` that knows only this bootnode then finds the others through it.
+
 ### Source NAT and UDP Proxies
 
 Discovery tells peers apart by the source address of their packets. A router that replaces that address (source NAT),
@@ -718,7 +843,8 @@ Example Prometheus alert:
 
 ## Further Reading
 
-- [Ethereum Node Discovery Protocol](https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md)
+- [Node Discovery Protocol v4](https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md)
+- [Node Discovery Protocol v5](https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5.md)
 - [RLPx Transport Protocol](https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md)
 - [ETH Wire Protocol](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
 

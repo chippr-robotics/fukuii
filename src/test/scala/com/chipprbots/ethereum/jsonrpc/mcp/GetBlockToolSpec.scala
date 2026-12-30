@@ -36,7 +36,7 @@ class GetBlockToolSpec extends AnyFlatSpec with Matchers:
     )
 
     def answer(block: Option[String]): String =
-      GetBlockTool.execute(block.map(b => JObject("block" -> JString(b))), deps).unsafeRunSync()
+      GetBlockTool.execute(block.map(b => JObject("block" -> JString(b))), deps).map(_.text).unsafeRunSync()
 
   "get_block" should "answer latest from the best header while the best block has no body (SNAP pivot)" taggedAs (
     UnitTest,

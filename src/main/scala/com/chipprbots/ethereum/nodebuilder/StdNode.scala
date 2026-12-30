@@ -67,6 +67,7 @@ import com.chipprbots.ethereum.metrics.MetricsConfig
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.ServerActor
 import com.chipprbots.ethereum.network.StaticNodesLoader
+import com.chipprbots.ethereum.network.discovery.LocalEndpoints
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.nodebuilder.tooling.PeriodicConsistencyCheck
 import com.chipprbots.ethereum.nodebuilder.tooling.StorageConsistencyChecker
@@ -636,7 +637,7 @@ abstract class BaseNode extends Node:
     )
     server ! ServerActor.StartServer(
       networkConfig.Server.listenAddress,
-      networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
+      LocalEndpoints.resolve(networkConfig.Server.advertisedAddress.toList),
       networkConfig.Server.externalIpDetectionMode
     )
 

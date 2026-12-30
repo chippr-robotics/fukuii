@@ -48,18 +48,17 @@ class StxLedger(
   import configBuilder.*
 
   /** Runs `stx` on the bare VM: the upfront charge at `gasPrice`, the intrinsic cost, and the top-level frame, with no
-    * transaction-level settlement after it. What eth_call, eth_createAccessList, GraphQL `call`, the eth_estimateGas
-    * pre-check, debug_traceCall and trace_call/_callMany run. At an Amsterdam block that frame already carries
-    * EIP-2780's recipient-creation and delegation-access charges and EIP-8037's state-gas reservoir (`ProgramContext`),
-    * and EIP-7708's transfer logs (`VM`). What it does not do, and block execution
-    * (`BlockPreparator.executeTransaction`) does:
-    *   - apply and charge an EIP-7702 authorization list (the calls built from RPC arguments carry none);
+    * transaction-level settlement after it. No RPC method calls it: they run [[simulateCall]], which is held to it for
+    * a plain message (`TypedCallPathSpec`). A mined transaction is never run here: see [[replayTransaction]].
+    *
+    * At an Amsterdam block that frame already carries EIP-2780's recipient-creation and delegation-access charges and
+    * EIP-8037's state-gas reservoir (`ProgramContext`), and EIP-7708's transfer logs (`VM`). What it does not do, and
+    * block execution (`BlockPreparator.executeTransaction`) does:
+    *   - apply and charge an EIP-7702 authorization list;
     *   - charge the calldata floor (EIP-7623 from Prague, EIP-7976 / EIP-7981 at Amsterdam): `gasUsed` is the gas
     *     execution took, never raised to the floor, and a gas limit below the floor is run rather than refused;
-    *   - refund the sender, pay the coinbase, delete self-destructed (EIP-8246 at Amsterdam) and empty touched
-    *     accounts.
-    *
-    * Mined transactions are replayed by [[replayTransaction]] instead, which at Amsterdam does all of that.
+    *   - charge blob gas, refund the sender, pay the coinbase, delete self-destructed (EIP-8246 at Amsterdam) and empty
+    *     touched accounts.
     */
   def simulateTransaction(
       stx: SignedTransactionWithSender,
@@ -67,58 +66,23 @@ class StxLedger(
       world: InMemoryWorldStateProxy
   ): TxResult = simulateTransactionWithTracer(stx, blockHeader, world, tracer = None)
 
-  /** Re-executes a transaction that a stored block carries, for the trace and debug RPCs (debug_traceTransaction,
-    * debug_traceBlockBy*, debug_intermediateRoots, debug_traceChain, trace_transaction, trace_block, trace_replay*), on
-    * `world`, the state just before it in that block ([[advanceWorldToTx]]).
+  /** Runs a transaction that a stored block carries again, as block import ran it, on every fork of both chain
+    * families: `BlockPreparator.executeTransaction`, import's own code, on `world`, the state just before it in that
+    * block ([[advanceWorldToTx]]). Every trace of a mined transaction comes from here (debug_traceTransaction,
+    * debug_traceBlockBy*, debug_intermediateRoots, debug_traceChain, trace_transaction, trace_block, trace_filter,
+    * trace_replay*), and so does the lookup of why one failed (B-1279).
     *
-    * In an Amsterdam block it runs as block import ran it, through `BlockPreparator.executeTransaction`, with the
-    * tracer on the top-level frame. So the replay applies and charges the EIP-7702 authorization list with EIP-2780's
-    * execution and EIP-8037's state gas (and keeps delegations through an in-frame failure), charges the calldata floor
-    * (EIP-7976 / EIP-7981), settles EIP-8037 / EIP-7778's accounting, refunds the sender, pays the coinbase, and
-    * applies EIP-8246's balance-keeping SELFDESTRUCT and EIP-161's deletions. The world it hands on is the block's own,
-    * and the gas the tracer is told at the end is the receipt's, as go-ethereum's tracers report `receipt.GasUsed`.
+    * So the authorization list is applied and charged, the calldata floor and the blob gas are charged, the sender gets
+    * its unused gas back, the coinbase is paid, and self-destructed and empty accounts go. The world it hands on is the
+    * one the block's next transaction ran on, and the gas and the error, which the tracer is told too, are the
+    * receipt's: go-ethereum (`traceTx` -> `ApplyTransactionWithEVM`) and core-geth (`traceTx` -> `ApplyMessage`) trace
+    * the same way. Before B-1271 a block before Amsterdam, and every ETC block, was replayed on the bare VM of
+    * [[simulateTransaction]], which does none of it.
     *
-    * A block before Amsterdam, and every ETC block, replays exactly as every replay did before WI-14: the bare VM of
-    * [[simulateTransaction]] / [[simulateTransactionWithTracer]], so that output does not move. That path does none of
-    * the settlement above (see [[simulateTransaction]]), which docs/specifications/GLAMSTERDAM.md sets out.
-    */
-  def replayTransaction(
-      stx: SignedTransactionWithSender,
-      blockHeader: BlockHeader,
-      world: InMemoryWorldStateProxy,
-      tracer: Option[ExecutionTracer]
-  ): TxResult =
-    if !blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp) then
-      tracer match
-        case Some(t) => simulateTransactionWithTracer(stx, blockHeader, world, t)
-        case None    => simulateTransaction(stx, blockHeader, world)
-    else
-      val tx = stx.tx.tx
-      val sender = stx.senderAddress
-      // What block execution does before each transaction (BlockPreparator.executeTransactions): the sender exists.
-      val worldWithSender =
-        world.saveAccount(sender, world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce)))
-      // A frame transaction has no top-level call: its frame loop starts and ends the trace itself (PR-909).
-      val framed = tx.isInstanceOf[FrameTransaction]
-      if !framed then tracer.foreach(_.onTxStart(sender, tx.receivingAddress, tx.gasLimit.value, tx.value, tx.payload))
-      val result = blockPreparator.executeTransaction(stx.tx, sender, blockHeader, worldWithSender, tracer = tracer)
-      if !framed then
-        tracer.foreach(
-          _.onTxEnd(result.gasUsed, result.vmReturnData, result.vmError.map(ProgramErrorText.vmErrorMessage))
-        )
-      result
-
-  /** Re-executes a transaction that a stored block carries as block import executed it, on every fork of both chain
-    * families, where [[replayTransaction]] does so from Amsterdam only: the authorization list, the refund of unused
-    * gas, the fee to the coinbase, the calldata floor and the deletions are all done. So the world it hands on is the
-    * one the block's next transaction ran on, and its gas and error are the receipt's (B-1279).
-    *
-    * @param world
-    *   the state just before it: [[advanceWorldToTx]] to index 0, then this for each earlier transaction
     * @throws InvalidFrameTransaction
     *   where a frame transaction is invalid here, which no imported block's is
     */
-  def replayAsImported(
+  def replayTransaction(
       stx: SignedTransactionWithSender,
       blockHeader: BlockHeader,
       world: InMemoryWorldStateProxy,
@@ -135,9 +99,8 @@ class StxLedger(
         )
     blockPreparator.executeTransaction(stx.tx, sender, blockHeader, start, tracer = tracer)
 
-  /** Like `simulateTransaction` but threads an optional EVM tracer into the run. Used by `debug_traceTransaction` /
-    * `debug_traceCall` to capture per-opcode structLog entries. The sim still honors world / blockHeader so the trace
-    * reflects post-block state (historical replay requires archive mode).
+  /** Like `simulateTransaction` but threads an optional EVM tracer into the run, for the steps alone: the hooks of the
+    * transaction's start and end do not fire.
     */
   def simulateTransactionWithTracer(
       stx: SignedTransactionWithSender,
@@ -195,19 +158,6 @@ class StxLedger(
       blockHeader: BlockHeader,
       world: InMemoryWorldStateProxy,
       tracer: ExecutionTracer
-  ): TxResult = stx.tx.tx match
-    // EIP-8141: a frame transaction (only ever one replayed from a block; no RPC builds one) runs the block's frame loop,
-    // so the world the replay hands on is the one import produced. The tracer sees every frame (execution-apis PR-909):
-    // the frame loop tells it the transaction's start and end itself, with the receipt's figures.
-    case _: FrameTransaction =>
-      blockPreparator.executeTransaction(stx.tx, stx.senderAddress, blockHeader, world, tracer = Some(tracer))
-    case _ => simulateSingleCallWithTracer(stx, blockHeader, world, tracer)
-
-  private def simulateSingleCallWithTracer(
-      stx: SignedTransactionWithSender,
-      blockHeader: BlockHeader,
-      world: InMemoryWorldStateProxy,
-      tracer: ExecutionTracer
   ): TxResult =
     val tx = stx.tx
 
@@ -231,31 +181,30 @@ class StxLedger(
 
     TxResult(result.world, gasUsed, result.logs, result.returnData, result.error)
 
-  /** Advances a world state through prior transactions in a block to reach the state just before transaction at
-    * [[txIndex]]. Used by [[DebugTracingService]] and [[TraceService]] for historical trace replay.
+  /** The state just before transaction `txIndex` of a stored block, as block import had it: the parent's state with the
+    * block's preamble applied, then each earlier transaction run as import ran it ([[replayTransaction]]).
     *
-    * Besu reference: BlockReplay.beforeTransactionInBlock() — replays all transactions up to target index core-geth
-    * reference: eth/tracers/api.go computeTxEnv() — builds state via ApplyMessage for each prior tx
+    * The preamble is import's ([[BlockExecution.applyBlockPreamble]]): the DAO fork block's drain, then EIP-4788 and
+    * EIP-2935 (direct storage writes before Amsterdam for the canonical contracts, system calls otherwise and from
+    * Amsterdam; nothing where the contract has no code, B-528). Before B-180 only an Amsterdam replay ran it. ETC
+    * declares no DAO refund contract, so on ETC the drain moves nothing. BLOCKHASH walks the block's own ancestry, as
+    * in `BlockExecution.buildInitialWorld`, not the canonical index, which names another chain above the fork point of
+    * a traced side-chain block.
+    *
+    * It runs every earlier transaction each time it is asked, so whoever traces a whole block asks for index 0 and
+    * carries on from the world each [[replayTransaction]] hands back.
+    *
+    * go-ethereum reference: eth/state_accessor.go `stateAtTransaction`; Besu: BlockReplay.beforeTransactionInBlock().
     *
     * @param blockHeader
-    *   block header containing the transactions
+    *   the block's header
     * @param txs
-    *   all transactions in the block with recovered sender addresses Every block, on every fork and both chains, starts
-    *   from the parent's state with the block's preamble applied, by the code block import runs
-    *   ([[BlockExecution.applyBlockPreamble]]): the DAO fork block's drain, then EIP-4788 and EIP-2935 (direct storage
-    *   writes before Amsterdam for the canonical contracts, system calls otherwise and from Amsterdam; ETC ran EIP-2935
-    *   the same way under the retired Olympia bundle until T042, and nothing where the contract has no code, B-528).
-    *   Before B-180 only an Amsterdam replay ran it, so a traced transaction of a Cancun, Prague or Osaka block, of
-    *   ETH's DAO fork block or of an ETC Olympia-bundle block saw the parent's beacon-root and history slots (and
-    *   balances), not the block's. ETC declares no DAO refund contract, so on ETC the drain moves nothing.
-    *
+    *   the block's transactions with their senders
     * @param txIndex
     *   index of the target transaction (0-based); 0 gives the parent's state with the block's preamble applied
     * @param parentHeader
     *   the parent block: the replay starts from its state, taken as a scratch state of that block (not of
     *   `blockHeader`, whose state is the one the replay arrives at)
-    * @return
-    *   world state at the point just before txs(txIndex) executes
     */
   def advanceWorldToTx(
       blockHeader: BlockHeader,
@@ -263,55 +212,32 @@ class StxLedger(
       txIndex: Int,
       parentHeader: BlockHeader
   ): InMemoryWorldStateProxy =
+    val world0 = InMemoryWorldStateProxy(
+      evmCodeStorage = evmCodeStorage,
+      mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
+      getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
+      accountStartNonce = blockchainConfig.accountStartNonce,
+      stateRootHash = parentHeader.stateRoot.value,
+      noEmptyAccounts =
+        EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
+      ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
+    )
     val preambleBlock = Block(blockHeader, BlockBody.empty) // the preamble reads the header alone
-    if !blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp) then
-      val world0 = InMemoryWorldStateProxy(
-        evmCodeStorage = evmCodeStorage,
-        mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
-        // BLOCKHASH walks the block's own ancestry, as block import does (BlockExecution.buildInitialWorld), not the
-        // canonical index, which names another chain above the fork point of a traced side-chain block.
-        getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
-        accountStartNonce = blockchainConfig.accountStartNonce,
-        stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts =
-          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
-        ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
-      )
-      val afterPreamble =
-        BlockExecution.applyBlockPreamble(preambleBlock, blockHeader.number.value, world0, accessList = None)
-      (0 until txIndex).foldLeft(afterPreamble) { (world, i) =>
-        simulateTransaction(txs(i), blockHeader, world).worldState
-      }
-    else
-      // Amsterdam: the state block execution had before `txs(txIndex)`. The parent's state, then the block's preamble
-      // (the EIP-4788 / EIP-2935 system calls from Amsterdam, as BlockExecution runs them), then each earlier transaction
-      // replayed as block import executed it. BLOCKHASH walks the block's own ancestry, as in block execution
-      // (BlockExecution.buildInitialWorld), which matters when the block being traced is not canonical.
-      val world0 = InMemoryWorldStateProxy(
-        evmCodeStorage = evmCodeStorage,
-        mptStorage = new StxLedger.ReplayMptStorage(blockchainReader.scratchStateAt(parentHeader)),
-        getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
-        accountStartNonce = blockchainConfig.accountStartNonce,
-        stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts =
-          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
-        ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
-      )
-      val afterPreamble =
-        BlockExecution.applyBlockPreamble(preambleBlock, blockHeader.number.value, world0, accessList = None)
-      (0 until txIndex).foldLeft(afterPreamble) { (world, i) =>
-        try replayTransaction(txs(i), blockHeader, world, tracer = None).worldState
-        catch
-          // A stored block cannot hold an invalid frame transaction (import rejects it), so this replay has diverged
-          // from import. The transaction has no receipt and changed nothing: the world carries on, so the transactions
-          // after it still trace (execution-apis PR-909), and the divergence is said here.
-          case e: InvalidFrameTransaction =>
-            log.error(
-              s"Replay diverged from import: frame transaction ${e.txHash} of block ${blockHeader.number} " +
-                s"(${blockHeader.hashAsHexString}) is invalid on replay (${e.reason}); the world is carried forward unchanged"
-            )
-            world
-      }
+    val afterPreamble =
+      BlockExecution.applyBlockPreamble(preambleBlock, blockHeader.number.value, world0, accessList = None)
+    txs.take(txIndex).foldLeft(afterPreamble) { (world, stx) =>
+      try replayTransaction(stx, blockHeader, world, tracer = None).worldState
+      catch
+        // A stored block cannot hold an invalid frame transaction (import rejects it), so this replay has diverged
+        // from import. The transaction has no receipt and changed nothing: the world carries on, so the transactions
+        // after it still trace (execution-apis PR-909), and the divergence is said here.
+        case e: InvalidFrameTransaction =>
+          log.error(
+            s"Replay diverged from import: frame transaction ${e.txHash} of block ${blockHeader.number} " +
+              s"(${blockHeader.hashAsHexString}) is invalid on replay (${e.reason}); the world is carried forward unchanged"
+          )
+          world
+    }
 
   // ─── Message calls (eth_call, eth_estimateGas, eth_createAccessList, debug_traceCall, trace_call, GraphQL) ───────
 
@@ -869,16 +795,18 @@ object StxLedger:
       .map { case (c, h) => if c.isLetter && Character.digit(h, 16) >= 8 then c.toUpper else c }
       .mkString
 
-  /** The node store an Amsterdam replay runs on (`advanceWorldToTx`): the read-only store, whose reads fall through to
-    * the node database and whose writes stay in memory, except that it drops the nodes an update would remove.
+  /** The node store a replay of a mined block runs on (`advanceWorldToTx`): the read-only store, whose reads fall
+    * through to the node database and whose writes stay in memory, except that it drops the nodes an update would
+    * remove.
     *
-    * An Amsterdam replay persists every world it produces, the preamble's and each transaction's, as block execution
-    * does, and each persist names the nodes it replaces for removal. In the read-only store's buffer a removal deletes
-    * the node for good, and a node the replay itself wrote exists nowhere else. The world a transaction was replayed ON
-    * would then lose its own root, and every reader that comes back to it would fail with a missing node:
-    * `prestateTracer`, which reads the pre-state after the run, and trace_replay*'s second tracer (vmTrace), which runs
-    * the transaction again on the same pre-state. Keeping every node keeps every world of the replay readable. The
-    * buffer is dropped with the request, and nothing is written to the database either way.
+    * A replay persists every world block execution persists (before Byzantium and Atlantis one after each transaction,
+    * whose receipt carries the root), and debug_intermediateRoots persists them all, and each persist names the nodes
+    * it replaces for removal. In the read-only store's buffer a removal deletes the node for good, and a node the
+    * replay itself wrote exists nowhere else. The world a transaction was replayed ON would then lose its own root, and
+    * every reader that comes back to it would fail with a missing node: `prestateTracer`, which reads the pre-state
+    * after the run, and trace_replay*'s second tracer (vmTrace), which runs the transaction again on the same
+    * pre-state. Keeping every node keeps every world of the replay readable. The buffer is dropped with the request,
+    * and nothing is written to the database either way.
     */
   final private[ledger] class ReplayMptStorage(protected val underlying: MptStorage) extends MptStorageDecorator:
     override protected def decorate(scoped: MptStorage): MptStorage = new ReplayMptStorage(scoped)
