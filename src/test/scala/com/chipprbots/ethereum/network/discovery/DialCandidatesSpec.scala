@@ -199,7 +199,11 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
     val millions = (1 to 3_000_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
       // Half of them with a newer record at another port.
       val node = few(n % few.size)
-      state.learn(if n % 2 == 0 then node else found(1 + n % few.size, Some(n.toLong), port = 1 + n % 60000), 0L)._1
+      val next =
+        state.learn(if n % 2 == 0 then node else found(1 + n % few.size, Some(n.toLong), port = 1 + n % 60000), 0L)._1
+      // On the way too, as a state that grows makes this slower and slower.
+      if n % 1000 == 0 then checkSizes(next, few.size)
+      next
     }
     checkSizes(millions, few.size)
 
