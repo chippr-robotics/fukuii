@@ -113,6 +113,7 @@ exec java \
   -XX:+ExitOnOutOfMemoryError \
   -XX:+UnlockDiagnosticVMOptions \
   -XX:-ReduceAllocationMerges \
+  -XX:TrimNativeHeapInterval=300000 \
   -Dconfig.file="$CONFIG_FILE" \
   -jar "$JAR" \
   "$NETWORK"

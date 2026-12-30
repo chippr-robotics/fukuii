@@ -886,6 +886,9 @@ java -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -jar fukuii-asse
 export JDK_JAVA_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges"
 ```
 
+On Linux, also add `-XX:TrimNativeHeapInterval=300000`: the JVM then gives memory that native code has freed back to
+the system every 5 minutes (B-1291). The images and the launcher set it.
+
 `JDK_JAVA_OPTIONS` makes `java` print `NOTE: Picked up JDK_JAVA_OPTIONS: ...` on stderr; that is
 expected. To confirm a running JVM: `jcmd <pid> VM.flags -all | grep ReduceAllocationMerges` should
 show `false`, and the startup ERROR above must be absent.

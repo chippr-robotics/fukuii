@@ -131,6 +131,7 @@ exec java \
   ${UNSAFE_ACCESS_ARG[@]+"${UNSAFE_ACCESS_ARG[@]}"} \
   -XX:+UnlockDiagnosticVMOptions \
   -XX:-ReduceAllocationMerges \
+  -XX:TrimNativeHeapInterval=300000 \
   "$HEAP_ARG" \
   "$INIT_ARG" \
   -Xss1M \

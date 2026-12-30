@@ -394,7 +394,7 @@ services:
       resources:
         limits:
           cpus: '2'
-          memory: 4G
+          memory: 6G # the image's 3 GB heap, 1 GB RocksDB, 0.5 GB direct memory, 0.5 GB for the JVM itself, and room
         reservations:
           cpus: '1'
           memory: 2G
@@ -479,13 +479,15 @@ docker run -d \
 Every runtime image sets
 
 ```dockerfile
-ENV JDK_JAVA_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
+ENV JDK_JAVA_OPTIONS="-XX:TrimNativeHeapInterval=300000 -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
 ```
 
 to disable a HotSpot C2 optimisation that can silently miscompile field reads on JDK 23+
 (JDK-8385993, fixed in JDK 28). The `java` launcher reads `JDK_JAVA_OPTIONS` on every start, so it also
 covers composes that override the entrypoint to `java -jar ...`, and it leaves `JAVA_TOOL_OPTIONS` free
-for your own tuning. Two things to know:
+for your own tuning. Also in there:
+`TrimNativeHeapInterval` gives memory that native code has freed back to the system every 5 minutes; glibc keeps it
+otherwise, and the container grows towards its memory limit (B-1291). Three things to know:
 
 - `java` prints `NOTE: Picked up JDK_JAVA_OPTIONS: ...` on stderr at startup. That is expected.
 - If you set `JDK_JAVA_OPTIONS` yourself (`-e` or compose `environment:`), you replace the image's value:
