@@ -768,7 +768,7 @@ A property overrides the network preset too, so it works with or without a netwo
 ### JVM Options
 
 The launcher's defaults are in `conf/application.ini` (3 GiB heap, G1, a 512 MiB direct-memory cap, heap dump and
-exit on out-of-memory). Pass more with `-J` (or `JAVA_OPTS`); a later option wins:
+exit on out-of-memory). `JAVA_OPTS` wins over them, and a `-J` argument wins over both:
 
 ```bash
 # Set heap size

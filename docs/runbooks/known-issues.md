@@ -522,8 +522,9 @@ the file you edit is **`/etc/fukuii/application.ini`** (a dpkg conffile: your ed
 upgrades, dpkg asks before replacing a modified file). Defaults are `-Xmx3g -Xms1g` with the
 heap dump written to `/var/lib/fukuii/heapdump.hprof`; the directory must be writable by the
 user running the node. Packages before this fix did not install the symlink, so those
-installs ran with plain JVM defaults. Precedence (last wins): `JAVA_OPTS` environment, then
-`application.ini`, then flags passed on the command line (`-J-Xmx6g`, `-Dfoo=bar`).
+installs ran with plain JVM defaults. Precedence (last wins): `application.ini`, then the `JAVA_OPTS`
+environment, then flags passed on the command line (`-J-Xmx6g`, `-Dfoo=bar`). In 1.0.0 and before,
+`application.ini` won over `JAVA_OPTS`, so `JAVA_OPTS=-Xmx8g` had no effect (B-1293).
 
 ### Issue 6: Heap Size Configuration
 
