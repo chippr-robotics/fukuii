@@ -371,17 +371,17 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     val f = new Fixture(Vector(node(1)))
     val others = (100 until 126).map(n => node(n)).toVector
     val ours = node(20, Some(OurChain))
-    f.network.join(node(1), others)
-    (others :+ ours).foreach(f.network.join(_))
-    def searchFor(minutes: Int)(service: DiscoveryService) =
-      (service.lookup >> IO.sleep(1.minute)).replicateA_(minutes) >> IO(f.stats.table)
+    // Useful nodes, whatever they are asked for, so that none loses its place.
+    (node(1) +: others :+ ours).foreach(f.network.joinWith(_)(_ => others))
+    def search(lookups: Int)(service: DiscoveryService) =
+      (service.lookup >> IO.sleep(5.minutes)).replicateA_(lookups) >> IO(f.stats.table)
     f.use { service =>
       for
         _ <- service.offer(others, NodeTable.Source.Configured)
         _ <- IO.sleep(2.hours)
         _ <- service.offer(Vector(ours), NodeTable.Source.Configured)
-        early <- searchFor(25)(service)
-        late <- searchFor(10)(service)
+        early <- search(5)(service)
+        late <- search(2)(service)
       yield
         (early.nodes, early.withEth) shouldBe (NodeTable.BucketSize, 0)
         (late.nodes, late.withEth) shouldBe (NodeTable.BucketSize, 1)
