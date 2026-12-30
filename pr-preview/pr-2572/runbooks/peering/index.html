@@ -7683,8 +7683,7 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 </span></code></pre></div></li>
 </ol>
 <p><strong>D. Configure external IP detection</strong></p>
-<p>The address Fukuii advertises to peers (in its enode URL) is controlled by
-<code>fukuii.network.server-address.external-ip-detection</code>:</p>
+<p>The address in the node's enode URL is controlled by <code>fukuii.network.server-address.external-ip-detection</code>:</p>
 <ul>
 <li><code>upnp</code> (default) — asks the local gateway router for its WAN address, then falls back to a local
   network interface address. No traffic leaves the LAN.</li>
@@ -7693,11 +7692,98 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 <li><code>none</code> — no detection at all; you must set <code>advertised-address</code> yourself.</li>
 </ul>
 <p>Every detected candidate is validated as a public IPv4 address before it is advertised. If detection
-fails entirely (or the mode is <code>none</code>), Fukuii advertises loopback and logs a warning. In containers or
+fails entirely (or the mode is <code>none</code>), the enode names loopback and Fukuii logs a warning. In containers or
 enterprise deployments where outbound STUN/HTTPS probing is undesirable, set the address explicitly and
 skip detection:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>fukuii.network.server-address.advertised-address = "203.0.113.10"
 </span></code></pre></div>
+<p>Discovery gives others a signed record of this node, the same over discv4 and discv5. Its address is the first of
+these that is known:</p>
+<ol>
+<li><code>fukuii.network.discovery.host</code>, or else <code>advertised-address</code>; nothing else counts then. A name is looked up at the
+   start. One that has no address is left out with a warning</li>
+<li>a public address that was detected as above, or that the node listens on</li>
+<li>the address and UDP port at which other nodes see this one</li>
+<li>a private address that the node listens on</li>
+<li>the private address of this host at which a node of the local network sees it, until a public node answers. If there
+   are several, the first one stays</li>
+</ol>
+<p>For the third, at least five networks (IPv4 /24, IPv6 /24) must agree, and three quarters of those that answered in the
+last 30 minutes. Only nodes that this one asked before they contacted it count. At the start it asks all its bootstrap
+nodes at once and then those they name. The address is known at most 15 seconds after five networks have answered, as
+that is how often the record is renewed. Mordor has ten bootstrap nodes in ten networks, and about 19 public nodes: half
+of the bootstrap nodes are enough. If fewer than five networks answer within 30 minutes, the record names no address.</p>
+<p>Another address takes over once it has been ahead like that for 15 minutes. No address does if for as long at least five
+networks answer and none of them sees the old one, as behind a router that shows each node another port. With discv4
+alone, the node may notice a change of address only after about 12 hours, as that is how often it asks its nodes.</p>
+<p>What the record holds without <code>discovery.host</code> and <code>advertised-address</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Between the node and the internet</th>
+<th>Address</th>
+<th>UDP port</th>
+<th>TCP port</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nothing (the node listens on a public address, or others see it)</td>
+<td>public</td>
+<td>own</td>
+<td>own</td>
+</tr>
+<tr>
+<td>1:1 NAT</td>
+<td>public</td>
+<td>own</td>
+<td>own</td>
+</tr>
+<tr>
+<td>a router that forwards both ports, as they are</td>
+<td>public</td>
+<td>own</td>
+<td>own</td>
+</tr>
+<tr>
+<td>a router with UPnP</td>
+<td>public</td>
+<td>own</td>
+<td>own</td>
+</tr>
+<tr>
+<td>a router that maps the UDP port to another one, the same for all nodes</td>
+<td>public</td>
+<td>the mapped one</td>
+<td>own</td>
+</tr>
+<tr>
+<td>symmetric NAT: a router that shows each node another port</td>
+<td>none</td>
+<td>none</td>
+<td>own</td>
+</tr>
+<tr>
+<td>symmetric NAT, and the address is detected (<code>external-ip-detection</code>)</td>
+<td>public</td>
+<td>own</td>
+<td>own</td>
+</tr>
+<tr>
+<td>private network without public nodes</td>
+<td>private</td>
+<td>own</td>
+<td>own</td>
+</tr>
+</tbody>
+</table>
+<p>The TCP port is always the one the node listens on, so a router must forward that same port number for others to
+connect, also if it maps the UDP port. Behind symmetric NAT with a forwarded TCP port, set <code>discovery.host</code>, and forward
+the UDP port too. The node does not name an address without a UDP port, because go-ethereum and core-geth then drop it
+from their discv4 table, while they keep a node whose record names no address.</p>
+<p>If the record names no address, the node still finds others and connects to them. Over discv4 they keep it at the address
+where it answered them, and name it to others. Over discv5 they cannot name it to others. The log says
+<code>New node record: ...</code> for each change.</p>
 <p><strong>E. Manually add peers</strong></p>
 <p>If discovery fails, list peers in <code>&lt;datadir&gt;/static-nodes.json</code> (dialled at every start and kept connected):</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="p">[</span>
