@@ -1508,6 +1508,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#discovery-protocols" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Discovery Protocols
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#healthy-peer-count" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1601,6 +1612,17 @@
     <span class="md-ellipsis">
       
         Monitor Logs for Peer Activity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-discovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check Discovery
       
     </span>
   </a>
@@ -1756,6 +1778,28 @@
     <span class="md-ellipsis">
       
         Setting External Address
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#running-without-a-public-address" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running Without a Public Address
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#running-a-discv5-bootnode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a discv5 Bootnode
       
     </span>
   </a>
@@ -6960,6 +7004,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#discovery-protocols" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Discovery Protocols
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#healthy-peer-count" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7053,6 +7108,17 @@
     <span class="md-ellipsis">
       
         Monitor Logs for Peer Activity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-discovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check Discovery
       
     </span>
   </a>
@@ -7208,6 +7274,28 @@
     <span class="md-ellipsis">
       
         Setting External Address
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#running-without-a-public-address" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running Without a Public Address
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#running-a-discv5-bootnode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a discv5 Bootnode
       
     </span>
   </a>
@@ -7464,7 +7552,8 @@
 <li>Port: 30303 (default)</li>
 <li>Purpose: Find peers on the network</li>
 <li>
-<p>Protocol: Ethereum Node Discovery Protocol v4</p>
+<p>Protocols: Ethereum Node Discovery Protocol v4 and v5, on the same port; see
+     <a href="#discovery-protocols">Discovery Protocols</a></p>
 </li>
 <li>
 <p><strong>Ethereum Protocol</strong> (TCP)</p>
@@ -7473,6 +7562,53 @@
 <li>Purpose: Exchange blockchain data</li>
 <li>Protocol: RLPx with ETH/66 capability</li>
 </ol>
+<h3 id="discovery-protocols">Discovery Protocols<a class="headerlink" href="#discovery-protocols" title="Permanent link">&para;</a></h3>
+<p><code>fukuii.network.discovery</code> has a switch for each protocol; the
+<a href="../node-configuration/#quick-reference-common-settings">settings table</a> has the defaults.</p>
+<table>
+<thead>
+<tr>
+<th><code>discv4-enabled</code></th>
+<th><code>discv5-enabled</code></th>
+<th>The node looks for others over</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>true</code></td>
+<td><code>true</code></td>
+<td>both; each has its own node table, and a node found over either can be dialled</td>
+</tr>
+<tr>
+<td><code>true</code></td>
+<td><code>false</code></td>
+<td>discv4. It still answers others over discv5</td>
+</tr>
+<tr>
+<td><code>false</code></td>
+<td><code>true</code></td>
+<td>discv5. discv4 is off, and the node does not answer over it</td>
+</tr>
+<tr>
+<td><code>false</code></td>
+<td><code>false</code></td>
+<td>nothing: no discovery, and no UDP port</td>
+</tr>
+</tbody>
+</table>
+<p>With <code>discovery-enabled = false</code>, or with the <a href="#consortium-node-allowlist">node allowlist</a> on, there is no discovery
+and no UDP port, whatever the switches say.</p>
+<ul>
+<li><strong>discv4</strong> is what the older clients speak, core-geth among them. A node learns the chain of another from its record.</li>
+<li><strong>discv5</strong> is one network for all chains, consensus clients included. The node dials only those whose record names its
+  own chain and fork (<code>eth</code> entry), so most nodes it sees are not candidates.</li>
+</ul>
+<p>Bootstrap nodes (<code>bootstrap-nodes</code> of the chain configuration) can be written in two ways:</p>
+<ul>
+<li><code>enode://&lt;128 hex&gt;@&lt;ip&gt;:&lt;port&gt;</code>: used by both protocols, and dialled.</li>
+<li><code>enr:...</code>, a signed record: used by discv5 only, and not dialled for being listed. While discv5 is off, the log warns
+  <code>&lt;n&gt; bootstrap node(s) written as enr: are not used, because discv5 is off</code>.</li>
+</ul>
 <h3 id="healthy-peer-count">Healthy Peer Count<a class="headerlink" href="#healthy-peer-count" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Minimum</strong>: 5-10 peers for basic operation</li>
@@ -7491,7 +7627,7 @@
 <li>
 <p><strong>Contact Bootstrap Nodes</strong></p>
 </li>
-<li>Connects to hardcoded bootstrap nodes in network configuration</li>
+<li>Asks the bootstrap nodes of the network configuration, over each protocol that is on</li>
 <li>
 <p>Bootstrap nodes are maintained by the ETC community</p>
 </li>
@@ -7533,40 +7669,38 @@
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>fukuii.network {
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  discovery {
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    discovery-enabled = true
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    discv4-enabled = true            # Look for nodes over discv4
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    discv5-enabled = false           # Look for nodes over discv5 too; needed for enr: bootstrap nodes
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    reuse-known-nodes = true
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    scan-interval = 2.minutes        # Reduced network overhead
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    request-timeout = 3.seconds      # More tolerant of latency
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    kademlia-timeout = 10.seconds    # More time for responses
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    kademlia-bucket-size = 16
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>  }
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>  peer {
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    min-outgoing-peers = 20
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    max-outgoing-peers = 50
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    max-incoming-peers = 30
-</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>    connect-retry-delay = 15.seconds  # Reduced connection churn
-</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    connect-max-retries = 2           # Fail faster, try new peers
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>    wait-for-handshake-timeout = 10.seconds  # More tolerant of latency
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    wait-for-tcp-ack-timeout = 15.seconds    # Prevent premature failures
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    update-nodes-interval = 60.seconds       # Reduced reconnection attempts
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>    short-blacklist-duration = 3.minutes     # Faster retry for TooManyPeers
-</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>    long-blacklist-duration = 60.minutes     # Reasonable recovery time
-</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>  }
-</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>
-</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>  known-nodes {
-</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>    persist-interval = 20.seconds
-</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>    max-persisted-nodes = 200
-</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>  }
-</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>}
-</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>
-</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>fukuii.sync {
-</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>  peers-scan-interval = 5.seconds        # Reduced overhead
-</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>  blacklist-duration = 120.seconds       # Faster retry for transient issues
-</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>  critical-blacklist-duration = 60.minutes  # Still a penalty but allows recovery
-</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>  peer-response-timeout = 45.seconds     # More tolerant of peer load
-</span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>}
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    reuse-known-nodes = true
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    scan-interval = 2.minutes        # Reduced network overhead
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    request-timeout = 3.seconds      # More tolerant of latency
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    kademlia-timeout = 10.seconds    # More time for responses
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    kademlia-bucket-size = 16
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>  }                                  # discv4-enabled and discv5-enabled: see "Discovery Protocols" above
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>  peer {
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    min-outgoing-peers = 20
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    max-outgoing-peers = 50
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>    max-incoming-peers = 30
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>    connect-retry-delay = 15.seconds  # Reduced connection churn
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    connect-max-retries = 2           # Fail faster, try new peers
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>    wait-for-handshake-timeout = 10.seconds  # More tolerant of latency
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    wait-for-tcp-ack-timeout = 15.seconds    # Prevent premature failures
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>    update-nodes-interval = 60.seconds       # Reduced reconnection attempts
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    short-blacklist-duration = 3.minutes     # Faster retry for TooManyPeers
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    long-blacklist-duration = 60.minutes     # Reasonable recovery time
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>  }
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>  known-nodes {
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>    persist-interval = 20.seconds
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>    max-persisted-nodes = 200
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>  }
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>}
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>fukuii.sync {
+</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>  peers-scan-interval = 5.seconds        # Reduced overhead
+</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>  blacklist-duration = 120.seconds       # Faster retry for transient issues
+</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>  critical-blacklist-duration = 60.minutes  # Still a penalty but allows recovery
+</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>  peer-response-timeout = 45.seconds     # More tolerant of peer load
+</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>}
 </span></code></pre></div>
 <h2 id="monitoring-peer-health">Monitoring Peer Health<a class="headerlink" href="#monitoring-peer-health" title="Permanent link">&para;</a></h2>
 <h3 id="check-current-peer-count">Check Current Peer Count<a class="headerlink" href="#check-current-peer-count" title="Permanent link">&para;</a></h3>
@@ -7605,14 +7739,58 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>WARN  [PeerActor] - Handshake timeout with peer
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>ERROR [ServerActor] - Failed to bind to port 30303
 </span></code></pre></div></p>
+<h3 id="check-discovery">Check Discovery<a class="headerlink" href="#check-discovery" title="Permanent link">&para;</a></h3>
+<p>For each protocol, the log says once that a bootstrap node answered (<code>Discovery enrolled: protocol=v5 ...</code>), and while the
+node wants peers, what it has found (<code>Discovery status: protocol=v5 nodes=... live=... withEth=... lookups=...</code>).</p>
+<p>If no bootstrap node answers over a protocol within a minute, there is one warning for that protocol:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
+</span></code></pre></div>
+<p>If the other protocol did reach one, it ends with <code>Over v4 one did, so these may not speak this protocol</code> instead. The
+node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.</p>
+<p>The same as metrics, each with the label <code>protocol</code> (<code>v4</code>, <code>v5</code>); the
+<a href="../../operations/metrics-reference/">metrics reference</a> has all of them:</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Look at it when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>app_network_discovery_bootnodes_answered</code></td>
+<td>it is 0 a minute after the start: there is nobody to ask</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes_live</code></td>
+<td>it stays low: UDP answers do not arrive</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_nodes_eth</code></td>
+<td>it is 0 while <code>nodes_live</code> is not: the nodes are of other chains</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_rejected_total</code></td>
+<td>by <code>reason</code>, why nodes were not used</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_dropped_total</code></td>
+<td>by <code>reason</code>, discv5 packets that were dropped</td>
+</tr>
+<tr>
+<td><code>app_network_discovery_remembered</code></td>
+<td>by <code>store</code>, how much discovery holds in memory</td>
+</tr>
+</tbody>
+</table>
 <h3 id="check-network-connectivity">Check Network Connectivity<a class="headerlink" href="#check-network-connectivity" title="Permanent link">&para;</a></h3>
 <p>Verify your node is reachable from the internet:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Check if discovery port is open (requires external tool)</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="c1"># From another machine or online port checker:</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>nc<span class="w"> </span>-zvu<span class="w"> </span>&lt;your-public-ip&gt;<span class="w"> </span><span class="m">30303</span>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="c1"># Check if P2P port is open</span>
-</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>nc<span class="w"> </span>-zv<span class="w"> </span>&lt;your-public-ip&gt;<span class="w"> </span><span class="m">30303</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># Check if discovery port is open (requires external tool)</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="c1"># From another machine or online port checker:</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>nc<span class="w"> </span>-zvu<span class="w"> </span>&lt;your-public-ip&gt;<span class="w"> </span><span class="m">30303</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="c1"># Check if P2P port is open</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>nc<span class="w"> </span>-zv<span class="w"> </span>&lt;your-public-ip&gt;<span class="w"> </span><span class="m">30303</span>
 </span></code></pre></div>
 <p>Online port checkers:
 - https://canyouseeme.org/
@@ -7627,8 +7805,8 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 <ol>
 <li>
 <p><strong>Verify network connectivity</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>ping<span class="w"> </span><span class="m">8</span>.8.8.8
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>curl<span class="w"> </span>-I<span class="w"> </span>https://www.google.com
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>ping<span class="w"> </span><span class="m">8</span>.8.8.8
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>curl<span class="w"> </span>-I<span class="w"> </span>https://www.google.com
 </span></code></pre></div></p>
 </li>
 <li>
@@ -7636,41 +7814,41 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 </li>
 </ol>
 <p>Verify in your configuration or logs:
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>grep<span class="w"> </span><span class="s2">"discovery-enabled"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>grep<span class="w"> </span><span class="s2">"discovery-enabled"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
 </span></code></pre></div></p>
 <ol>
 <li><strong>Check ports are not blocked</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># Check locally if ports are listening</span>
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>sudo<span class="w"> </span>netstat<span class="w"> </span>-tulpn<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"30303|30303"</span>
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Check locally if ports are listening</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>sudo<span class="w"> </span>netstat<span class="w"> </span>-tulpn<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"30303|30303"</span>
 </span></code></pre></div></li>
 </ol>
 <p>Expected output:
-   <div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>udp6       0      0 :::30303              :::*                  &lt;pid&gt;/java
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>tcp6       0      0 :::30303               :::*                  &lt;pid&gt;/java
+   <div class="language-text highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>udp6       0      0 :::30303              :::*                  &lt;pid&gt;/java
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>tcp6       0      0 :::30303               :::*                  &lt;pid&gt;/java
 </span></code></pre></div></p>
 <ol>
 <li><strong>Check firewall rules</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Ubuntu/Debian</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>status
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>
-</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># RHEL/CentOS</span>
-</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--list-all
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># Ubuntu/Debian</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>status
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="c1"># RHEL/CentOS</span>
+</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--list-all
 </span></code></pre></div></li>
 </ol>
 <p><strong>Solutions:</strong></p>
 <p><strong>A. Enable discovery if disabled</strong></p>
 <p>Edit your configuration to ensure:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>fukuii.network.discovery.discovery-enabled = true
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>fukuii.network.discovery.discovery-enabled = true
 </span></code></pre></div></p>
 <p><strong>B. Open firewall ports</strong></p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># Ubuntu/Debian with ufw</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/tcp
-</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>
-</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="c1"># RHEL/CentOS with firewalld</span>
-</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--permanent<span class="w"> </span>--add-port<span class="o">=</span><span class="m">30303</span>/udp
-</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--permanent<span class="w"> </span>--add-port<span class="o">=</span><span class="m">30303</span>/tcp
-</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--reload
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Ubuntu/Debian with ufw</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/tcp
+</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>
+</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="c1"># RHEL/CentOS with firewalld</span>
+</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--permanent<span class="w"> </span>--add-port<span class="o">=</span><span class="m">30303</span>/udp
+</span><span id="__span-15-7"><a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--permanent<span class="w"> </span>--add-port<span class="o">=</span><span class="m">30303</span>/tcp
+</span><span id="__span-15-8"><a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a>sudo<span class="w"> </span>firewall-cmd<span class="w"> </span>--reload
 </span></code></pre></div>
 <p><strong>C. Configure port forwarding</strong></p>
 <p>If behind NAT/router:</p>
@@ -7679,7 +7857,7 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 <li>Forward port 30303 (UDP) to your node's internal IP</li>
 <li>Forward port 30303 (TCP) to your node's internal IP</li>
 <li>Or enable UPnP in Fukuii config:
-   <div class="language-text highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>fukuii.network.automatic-port-forwarding = true
+   <div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>fukuii.network.automatic-port-forwarding = true
 </span></code></pre></div></li>
 </ol>
 <p><strong>D. Configure external IP detection</strong></p>
@@ -7695,7 +7873,7 @@ listener (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Opera
 fails entirely (or the mode is <code>none</code>), the enode names loopback and Fukuii logs a warning. In containers or
 enterprise deployments where outbound STUN/HTTPS probing is undesirable, set the address explicitly and
 skip detection:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>fukuii.network.server-address.advertised-address = "203.0.113.10"
+<div class="language-text highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>fukuii.network.server-address.advertised-address = "203.0.113.10"
 </span></code></pre></div>
 <p>Discovery gives others a signed record of this node, the same over discv4 and discv5. Its address is the first of
 these that is known:</p>
@@ -7786,10 +7964,10 @@ where it answered them, and name it to others. Over discv5 they cannot name it t
 <code>New node record: ...</code> for each change.</p>
 <p><strong>E. Manually add peers</strong></p>
 <p>If discovery fails, list peers in <code>&lt;datadir&gt;/static-nodes.json</code> (dialled at every start and kept connected):</p>
-<div class="language-json highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="p">[</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="s2">"enode://pubkey@ip:port"</span><span class="p">,</span>
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span><span class="s2">"enode://pubkey@ip:port"</span>
-</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="p">]</span>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="p">[</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span><span class="s2">"enode://pubkey@ip:port"</span><span class="p">,</span>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span><span class="s2">"enode://pubkey@ip:port"</span>
+</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="p">]</span>
 </span></code></pre></div>
 <p>or add one at runtime with <code>admin_addPeer</code> (needs the <code>admin</code> namespace). <code>bootstrap-nodes</code> is a key of the chain
 configuration (<code>conf/base/chains/&lt;network&gt;-chain.conf</code>), not of <code>fukuii.network</code>.</p>
@@ -7799,10 +7977,10 @@ configuration (<code>conf/base/chains/&lt;network&gt;-chain.conf</code>), not of
 - Other node operators</p>
 <p><strong>F. Reset known nodes</strong></p>
 <p>If <code>knownNodes.json</code> is corrupted:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="c1"># Stop Fukuii</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="c1"># Backup and remove known nodes</span>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>mv<span class="w"> </span>~/.fukuii/etc/knownNodes.json<span class="w"> </span>~/.fukuii/etc/knownNodes.json.bak
-</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="c1"># Restart Fukuii</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Stop Fukuii</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="c1"># Backup and remove known nodes</span>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>mv<span class="w"> </span>~/.fukuii/etc/knownNodes.json<span class="w"> </span>~/.fukuii/etc/knownNodes.json.bak
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="c1"># Restart Fukuii</span>
 </span></code></pre></div>
 <h3 id="problem-peers-connecting-but-quickly-disconnecting">Problem: Peers Connecting but Quickly Disconnecting<a class="headerlink" href="#problem-peers-connecting-but-quickly-disconnecting" title="Permanent link">&para;</a></h3>
 <p><strong>Symptoms:</strong>
@@ -7819,48 +7997,48 @@ configuration (<code>conf/base/chains/&lt;network&gt;-chain.conf</code>), not of
 <p><strong>Diagnostic Steps:</strong></p>
 <ol>
 <li><strong>Check system time</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>date
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="c1"># Should be accurate to within a few seconds</span>
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>date
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="c1"># Should be accurate to within a few seconds</span>
 </span></code></pre></div></li>
 </ol>
 <p>Sync time if needed:
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>sudo<span class="w"> </span>ntpdate<span class="w"> </span>pool.ntp.org
-</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="c1"># Or</span>
-</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>systemd-timesyncd
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>sudo<span class="w"> </span>ntpdate<span class="w"> </span>pool.ntp.org
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="c1"># Or</span>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>systemd-timesyncd
 </span></code></pre></div></p>
 <ol>
 <li><strong>Check for network mismatch</strong></li>
 </ol>
 <p>Verify you're running the correct network:
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="c1"># Check logs for network ID</span>
-</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>grep<span class="w"> </span><span class="s2">"network"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-5
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="c1"># Check logs for network ID</span>
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>grep<span class="w"> </span><span class="s2">"network"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-5
 </span></code></pre></div></p>
 <ol>
 <li><strong>Monitor resource usage</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="c1"># Check CPU, memory, disk I/O</span>
-</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>top
-</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>iostat<span class="w"> </span>-x<span class="w"> </span><span class="m">1</span>
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># Check CPU, memory, disk I/O</span>
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>top
+</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>iostat<span class="w"> </span>-x<span class="w"> </span><span class="m">1</span>
 </span></code></pre></div></li>
 </ol>
 <p><strong>Solutions:</strong></p>
 <p><strong>A. Fix system time</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># Install NTP</span>
-</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>ntp<span class="w">  </span><span class="c1"># Ubuntu/Debian</span>
-</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>ntp
-</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>ntp
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="c1"># Install NTP</span>
+</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>ntp<span class="w">  </span><span class="c1"># Ubuntu/Debian</span>
+</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>ntp
+</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>ntp
 </span></code></pre></div></p>
 <p><strong>B. Verify network configuration</strong></p>
 <p>Ensure you're running the correct network:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>./bin/fukuii<span class="w"> </span>etc<span class="w">  </span><span class="c1"># For ETC mainnet</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>./bin/fukuii<span class="w"> </span>etc<span class="w">  </span><span class="c1"># For ETC mainnet</span>
 </span></code></pre></div></p>
 <p><strong>C. Increase timeouts (if network latency is high)</strong></p>
 <p>In your configuration (values shown are examples of increased timeouts):
-<div class="language-text highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>fukuii.network.peer {
-</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>  wait-for-hello-timeout = 10.seconds     # increase from default 5s
-</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>  wait-for-status-timeout = 45.seconds    # increase from default 30s
-</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>  wait-for-handshake-timeout = 15.seconds # increase from default 10s
-</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a>  wait-for-tcp-ack-timeout = 20.seconds   # increase from default 15s
-</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>fukuii.network.peer {
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>  wait-for-hello-timeout = 10.seconds     # increase from default 5s
+</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>  wait-for-status-timeout = 45.seconds    # increase from default 30s
+</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>  wait-for-handshake-timeout = 15.seconds # increase from default 10s
+</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a>  wait-for-tcp-ack-timeout = 20.seconds   # increase from default 15s
+</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a>}
 </span></code></pre></div></p>
 <h3 id="problem-only-outgoing-peers-no-incoming">Problem: Only Outgoing Peers (No Incoming)<a class="headerlink" href="#problem-only-outgoing-peers-no-incoming" title="Permanent link">&para;</a></h3>
 <p><strong>Symptoms:</strong>
@@ -7880,8 +8058,8 @@ configuration (<code>conf/base/chains/&lt;network&gt;-chain.conf</code>), not of
 - Peer count is unstable
 - Frequent "blacklisted peer" messages</p>
 <p><strong>Diagnostic Steps:</strong></p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="c1"># Check for blacklist activity in logs</span>
-</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>grep<span class="w"> </span>-i<span class="w"> </span>blacklist<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-20
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="c1"># Check for blacklist activity in logs</span>
+</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>grep<span class="w"> </span>-i<span class="w"> </span>blacklist<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-20
 </span></code></pre></div>
 <p><strong>Causes:</strong>
 - Incompatible peers (wrong network, old version)
@@ -7892,38 +8070,38 @@ configuration (<code>conf/base/chains/&lt;network&gt;-chain.conf</code>), not of
 <ol>
 <li><strong>Update to latest version</strong> - May have better peer filtering</li>
 <li><strong>Adjust peer limits</strong> - Temporarily increase max peers to compensate:
-   <div class="language-text highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>fukuii.network.peer.max-outgoing-peers = 60
+   <div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>fukuii.network.peer.max-outgoing-peers = 60
 </span></code></pre></div></li>
 </ol>
 <h2 id="advanced-configuration">Advanced Configuration<a class="headerlink" href="#advanced-configuration" title="Permanent link">&para;</a></h2>
 <h3 id="optimizing-for-initial-sync">Optimizing for Initial Sync<a class="headerlink" href="#optimizing-for-initial-sync" title="Permanent link">&para;</a></h3>
 <p>For initial synchronization, maximize peers:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>fukuii.network.peer {
-</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>  min-outgoing-peers = 30
-</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>  max-outgoing-peers = 60
-</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>fukuii.network.peer {
+</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>  min-outgoing-peers = 30
+</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>  max-outgoing-peers = 60
+</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a>}
 </span></code></pre></div>
 <p>After sync completes, reduce to stable values.</p>
 <h3 id="optimizing-for-bandwidth-conservation">Optimizing for Bandwidth Conservation<a class="headerlink" href="#optimizing-for-bandwidth-conservation" title="Permanent link">&para;</a></h3>
 <p>For limited bandwidth scenarios:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>fukuii.network.peer {
-</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>  min-outgoing-peers = 10
-</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>  max-outgoing-peers = 15
-</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a>  max-incoming-peers = 10
-</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>fukuii.network.peer {
+</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>  min-outgoing-peers = 10
+</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>  max-outgoing-peers = 15
+</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a>  max-incoming-peers = 10
+</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a>}
 </span></code></pre></div>
 <h3 id="disabling-discovery-static-peers-only">Disabling Discovery (Static Peers Only)<a class="headerlink" href="#disabling-discovery-static-peers-only" title="Permanent link">&para;</a></h3>
 <p>For private networks or when you have a fixed set of peers:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>fukuii.network {
-</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>  discovery.discovery-enabled = false
-</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>  discovery.reuse-known-nodes = false
-</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>fukuii.network {
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>  discovery.discovery-enabled = false
+</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>  discovery.reuse-known-nodes = false
+</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a>}
 </span></code></pre></div>
 <p>and list the peers in <code>&lt;datadir&gt;/static-nodes.json</code>:</p>
-<div class="language-json highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="p">[</span>
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="w">  </span><span class="s2">"enode://pubkey1@ip1:port1"</span><span class="p">,</span>
-</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a><span class="w">  </span><span class="s2">"enode://pubkey2@ip2:port2"</span>
-</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a><span class="p">]</span>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="p">[</span>
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span><span class="s2">"enode://pubkey1@ip1:port1"</span><span class="p">,</span>
+</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">  </span><span class="s2">"enode://pubkey2@ip2:port2"</span>
+</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a><span class="p">]</span>
 </span></code></pre></div>
 <p>(<code>bootstrap-nodes</code> is a key of the chain configuration, <code>conf/base/chains/&lt;network&gt;-chain.conf</code>, not of
 <code>fukuii.network</code>.)</p>
@@ -7934,14 +8112,14 @@ refuse every node that is not a member, use the allowlist below.</p>
 <p>On a private or consortium network, <code>fukuii.network.peer.node-allowlist</code> admits only listed node IDs (spec 030). It
 is the P2P counterpart of mutual TLS: RLPx is not TLS, but its handshake already proves that the remote side holds the
 private key of its node ID, so the node checks that ID against the list.</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>fukuii.network.peer.node-allowlist {
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>  enabled = true                       # default false
-</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>  nodes = [                            # "enode://&lt;128 hex&gt;@host:port" (also dialled) or a bare 128-hex id (inbound only)
-</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a>    "enode://&lt;128 hex&gt;@192.168.1.101:30303"
-</span><span id="__span-32-5"><a id="__codelineno-32-5" name="__codelineno-32-5" href="#__codelineno-32-5"></a>  ]
-</span><span id="__span-32-6"><a id="__codelineno-32-6" name="__codelineno-32-6" href="#__codelineno-32-6"></a>  file = "/etc/fukuii/allowlist.json"  # optional; JSON array in the static-nodes.json format; needed for admin_ edits
-</span><span id="__span-32-7"><a id="__codelineno-32-7" name="__codelineno-32-7" href="#__codelineno-32-7"></a>  reload-interval = 1 minute           # how often the file is checked for changes (SHA-256 of its content)
-</span><span id="__span-32-8"><a id="__codelineno-32-8" name="__codelineno-32-8" href="#__codelineno-32-8"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>fukuii.network.peer.node-allowlist {
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>  enabled = true                       # default false
+</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a>  nodes = [                            # "enode://&lt;128 hex&gt;@host:port" (also dialled) or a bare 128-hex id (inbound only)
+</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a>    "enode://&lt;128 hex&gt;@192.168.1.101:30303"
+</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a>  ]
+</span><span id="__span-33-6"><a id="__codelineno-33-6" name="__codelineno-33-6" href="#__codelineno-33-6"></a>  file = "/etc/fukuii/allowlist.json"  # optional; JSON array in the static-nodes.json format; needed for admin_ edits
+</span><span id="__span-33-7"><a id="__codelineno-33-7" name="__codelineno-33-7" href="#__codelineno-33-7"></a>  reload-interval = 1 minute           # how often the file is checked for changes (SHA-256 of its content)
+</span><span id="__span-33-8"><a id="__codelineno-33-8" name="__codelineno-33-8" href="#__codelineno-33-8"></a>}
 </span></code></pre></div>
 <p>What it does when <code>enabled = true</code>:</p>
 <ul>
@@ -7999,12 +8177,12 @@ default serves <code>admin</code>), or over HTTP/WS for a client certificate who
 (<a href="../tls-operations/#identity-rules-grant-namespaces">TLS Operations</a>). Without <code>admin</code> the caller gets <code>-32601</code>. Each
 edit is logged at INFO with the caller's rule name or transport:
 <code>Allowlist: added &lt;n&gt; node(s) [&lt;id prefix&gt;...] by &lt;rule name | transport&gt;</code>.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="nv">IPC</span><span class="o">=</span><span class="nv">$HOME</span>/.fukuii/&lt;network&gt;/fukuii.ipc<span class="w">      </span><span class="c1"># network.rpc.ipc.enabled = true</span>
-</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":1,"method":"admin_addNodesToAllowlist","params":[["enode://&lt;128 hex&gt;@192.168.1.102:30303"]]}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span>
-</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":2,"method":"admin_getNodesAllowlist","params":[]}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.
-</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":3,"method":"admin_removeNodesFromAllowlist","params":[["&lt;128 hex&gt;"]]}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-33-6"><a id="__codelineno-33-6" name="__codelineno-33-6" href="#__codelineno-33-6"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="nv">IPC</span><span class="o">=</span><span class="nv">$HOME</span>/.fukuii/&lt;network&gt;/fukuii.ipc<span class="w">      </span><span class="c1"># network.rpc.ipc.enabled = true</span>
+</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":1,"method":"admin_addNodesToAllowlist","params":[["enode://&lt;128 hex&gt;@192.168.1.102:30303"]]}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span>
+</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":2,"method":"admin_getNodesAllowlist","params":[]}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.
+</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a><span class="nb">echo</span><span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","id":3,"method":"admin_removeNodesFromAllowlist","params":[["&lt;128 hex&gt;"]]}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-34-6"><a id="__codelineno-34-6" name="__codelineno-34-6" href="#__codelineno-34-6"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>socat<span class="w"> </span>-<span class="w"> </span>UNIX-CONNECT:<span class="nv">$IPC</span>
 </span></code></pre></div>
 <p>Errors (<code>-32000</code> unless noted; the message names the first offending entry):</p>
 <table>
@@ -8093,31 +8271,49 @@ edit is logged at INFO with the caller's rule name or transport:
 log. A sustained inbound rate means a node outside the consortium keeps trying to connect.</p>
 <h3 id="custom-discovery-settings">Custom Discovery Settings<a class="headerlink" href="#custom-discovery-settings" title="Permanent link">&para;</a></h3>
 <p>For specialized network environments:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>fukuii.network.discovery {
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>  # Increase scan frequency for faster peer discovery (not recommended for production)
-</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a>  scan-interval = 1.minute  # default: 2.minutes
-</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a>
-</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a>  # Adjust Kademlia parameters
-</span><span id="__span-34-6"><a id="__codelineno-34-6" name="__codelineno-34-6" href="#__codelineno-34-6"></a>  kademlia-bucket-size = 20  # default: 16
-</span><span id="__span-34-7"><a id="__codelineno-34-7" name="__codelineno-34-7" href="#__codelineno-34-7"></a>  kademlia-alpha = 5  # default: 3 (higher = more aggressive discovery)
-</span><span id="__span-34-8"><a id="__codelineno-34-8" name="__codelineno-34-8" href="#__codelineno-34-8"></a>
-</span><span id="__span-34-9"><a id="__codelineno-34-9" name="__codelineno-34-9" href="#__codelineno-34-9"></a>  # Adjust timeouts for high-latency networks
-</span><span id="__span-34-10"><a id="__codelineno-34-10" name="__codelineno-34-10" href="#__codelineno-34-10"></a>  request-timeout = 5.seconds  # default: 3.seconds
-</span><span id="__span-34-11"><a id="__codelineno-34-11" name="__codelineno-34-11" href="#__codelineno-34-11"></a>  kademlia-timeout = 15.seconds  # default: 10.seconds
-</span><span id="__span-34-12"><a id="__codelineno-34-12" name="__codelineno-34-12" href="#__codelineno-34-12"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>fukuii.network.discovery {
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>  # Increase scan frequency for faster peer discovery (not recommended for production)
+</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a>  scan-interval = 1.minute  # default: 2.minutes
+</span><span id="__span-35-4"><a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>
+</span><span id="__span-35-5"><a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a>  # Adjust Kademlia parameters
+</span><span id="__span-35-6"><a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a>  kademlia-bucket-size = 20  # default: 16
+</span><span id="__span-35-7"><a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a>  kademlia-alpha = 5  # default: 3 (higher = more aggressive discovery)
+</span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>
+</span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a>  # Adjust timeouts for high-latency networks
+</span><span id="__span-35-10"><a id="__codelineno-35-10" name="__codelineno-35-10" href="#__codelineno-35-10"></a>  request-timeout = 5.seconds  # default: 3.seconds
+</span><span id="__span-35-11"><a id="__codelineno-35-11" name="__codelineno-35-11" href="#__codelineno-35-11"></a>  kademlia-timeout = 15.seconds  # default: 10.seconds
+</span><span id="__span-35-12"><a id="__codelineno-35-12" name="__codelineno-35-12" href="#__codelineno-35-12"></a>}
 </span></code></pre></div>
 <h3 id="setting-external-address">Setting External Address<a class="headerlink" href="#setting-external-address" title="Permanent link">&para;</a></h3>
 <p>If your node has a public IP that differs from its local IP:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>fukuii.network {
-</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>  discovery {
-</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a>    host = "your.public.ip.address"
-</span><span id="__span-35-4"><a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>  }
-</span><span id="__span-35-5"><a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a>
-</span><span id="__span-35-6"><a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a>  server-address {
-</span><span id="__span-35-7"><a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a>    interface = "0.0.0.0"  # Listen on all interfaces
-</span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>  }
-</span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>fukuii.network {
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>  discovery {
+</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>    host = "your.public.ip.address"
+</span><span id="__span-36-4"><a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a>  }
+</span><span id="__span-36-5"><a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a>
+</span><span id="__span-36-6"><a id="__codelineno-36-6" name="__codelineno-36-6" href="#__codelineno-36-6"></a>  server-address {
+</span><span id="__span-36-7"><a id="__codelineno-36-7" name="__codelineno-36-7" href="#__codelineno-36-7"></a>    interface = "0.0.0.0"  # Listen on all interfaces
+</span><span id="__span-36-8"><a id="__codelineno-36-8" name="__codelineno-36-8" href="#__codelineno-36-8"></a>  }
+</span><span id="__span-36-9"><a id="__codelineno-36-9" name="__codelineno-36-9" href="#__codelineno-36-9"></a>}
 </span></code></pre></div>
+<h3 id="running-without-a-public-address">Running Without a Public Address<a class="headerlink" href="#running-without-a-public-address" title="Permanent link">&para;</a></h3>
+<p>A node behind a router that forwards nothing needs no setting. It finds others over each protocol that is on and
+connects to them; others cannot connect to it. What its record says is in the table of
+<a href="#problem-zero-or-very-few-peers">section D</a>. To let others connect, forward the TCP and the UDP port, or use UPnP.</p>
+<p>On a private network without public nodes, the record names the private address, and nodes of that network find each
+other. Give them at least one bootstrap node of their own.</p>
+<h3 id="running-a-discv5-bootnode">Running a discv5 Bootnode<a class="headerlink" href="#running-a-discv5-bootnode" title="Permanent link">&para;</a></h3>
+<p><code>conf/bootnode.conf</code> (<a href="../operating-modes/#starting-a-boot-node">boot node mode</a>) works for both protocols. For discv5:</p>
+<ol>
+<li>Set <code>fukuii.network.discovery.discv5-enabled = true</code>, so that the node looks for others too. If discv5 is off, it
+   names only the nodes that contacted it.</li>
+<li>Set <code>discovery.host</code> to its public address, so that its record names it from the start.</li>
+<li>Open the UDP port and keep the source address of the packets (next section).</li>
+<li>Keep <code>&lt;datadir&gt;/node.key</code>: with another key it is another node.</li>
+<li>Give others its <a href="../operating-modes/#getting-boot-node-address"><code>enode://</code> URL</a> as a <code>bootstrap-nodes</code> entry. discv5
+   takes it as well as <code>enr:</code>, and it stays valid when the record changes.</li>
+</ol>
+<p>A node with <code>discv4-enabled = false</code> that knows only this bootnode then finds the others through it.</p>
 <h3 id="source-nat-and-udp-proxies">Source NAT and UDP Proxies<a class="headerlink" href="#source-nat-and-udp-proxies" title="Permanent link">&para;</a></h3>
 <p>Discovery tells peers apart by the source address of their packets. A router that replaces that address (source NAT),
 or a UDP proxy such as Docker's userland proxy, makes every peer look like one on the local network. Then:</p>
@@ -8166,27 +8362,27 @@ for a bootnode.</p>
 <h2 id="monitoring-and-alerting">Monitoring and Alerting<a class="headerlink" href="#monitoring-and-alerting" title="Permanent link">&para;</a></h2>
 <h3 id="metrics-to-monitor">Metrics to Monitor<a class="headerlink" href="#metrics-to-monitor" title="Permanent link">&para;</a></h3>
 <p>Set up alerts for:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="c1"># Peer count below threshold</span>
-</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>net_peerCount<span class="w"> </span>&lt;<span class="w"> </span><span class="m">10</span>
-</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>
-</span><span id="__span-36-4"><a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a><span class="c1"># No peers for extended period</span>
-</span><span id="__span-36-5"><a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a><span class="nv">net_peerCount</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="k">for</span><span class="w"> </span>&gt;<span class="w"> </span><span class="m">5</span><span class="w"> </span>minutes
-</span><span id="__span-36-6"><a id="__codelineno-36-6" name="__codelineno-36-6" href="#__codelineno-36-6"></a>
-</span><span id="__span-36-7"><a id="__codelineno-36-7" name="__codelineno-36-7" href="#__codelineno-36-7"></a><span class="c1"># Excessive peer churn</span>
-</span><span id="__span-36-8"><a id="__codelineno-36-8" name="__codelineno-36-8" href="#__codelineno-36-8"></a>peer_disconnect_rate<span class="w"> </span>&gt;<span class="w"> </span><span class="m">10</span><span class="w"> </span>per<span class="w"> </span>minute
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="c1"># Peer count below threshold</span>
+</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>net_peerCount<span class="w"> </span>&lt;<span class="w"> </span><span class="m">10</span>
+</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a>
+</span><span id="__span-37-4"><a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a><span class="c1"># No peers for extended period</span>
+</span><span id="__span-37-5"><a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a><span class="nv">net_peerCount</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="k">for</span><span class="w"> </span>&gt;<span class="w"> </span><span class="m">5</span><span class="w"> </span>minutes
+</span><span id="__span-37-6"><a id="__codelineno-37-6" name="__codelineno-37-6" href="#__codelineno-37-6"></a>
+</span><span id="__span-37-7"><a id="__codelineno-37-7" name="__codelineno-37-7" href="#__codelineno-37-7"></a><span class="c1"># Excessive peer churn</span>
+</span><span id="__span-37-8"><a id="__codelineno-37-8" name="__codelineno-37-8" href="#__codelineno-37-8"></a>peer_disconnect_rate<span class="w"> </span>&gt;<span class="w"> </span><span class="m">10</span><span class="w"> </span>per<span class="w"> </span>minute
 </span></code></pre></div>
 <h3 id="using-prometheus">Using Prometheus<a class="headerlink" href="#using-prometheus" title="Permanent link">&para;</a></h3>
 <p>If metrics are enabled, query peer metrics:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="c1"># Default port 13798 (fukuii.metrics.port), bound to localhost (fukuii.metrics.interface)</span>
-</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>curl<span class="w"> </span>http://localhost:13798/metrics<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"peer|p2p_allowlist"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="c1"># Default port 13798 (fukuii.metrics.port), bound to localhost (fukuii.metrics.interface)</span>
+</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>curl<span class="w"> </span>http://localhost:13798/metrics<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"peer|p2p_allowlist"</span>
 </span></code></pre></div>
 <p>Example Prometheus alert:
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">alert</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">LowPeerCount</span>
-</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span><span class="nt">expr</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ethereum_peer_count &lt; 10</span>
-</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a><span class="w">  </span><span class="nt">for</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5m</span>
-</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a><span class="w">  </span><span class="nt">annotations</span><span class="p">:</span>
-</span><span id="__span-38-5"><a id="__codelineno-38-5" name="__codelineno-38-5" href="#__codelineno-38-5"></a><span class="w">    </span><span class="nt">summary</span><span class="p">:</span><span class="w"> </span><span class="s">"Fukuii</span><span class="nv"> </span><span class="s">node</span><span class="nv"> </span><span class="s">has</span><span class="nv"> </span><span class="s">low</span><span class="nv"> </span><span class="s">peer</span><span class="nv"> </span><span class="s">count"</span>
-</span><span id="__span-38-6"><a id="__codelineno-38-6" name="__codelineno-38-6" href="#__codelineno-38-6"></a><span class="w">    </span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="s">"Node</span><span class="nv"> </span><span class="s">{{</span><span class="nv"> </span><span class="s">$labels.instance</span><span class="nv"> </span><span class="s">}}</span><span class="nv"> </span><span class="s">has</span><span class="nv"> </span><span class="s">only</span><span class="nv"> </span><span class="s">{{</span><span class="nv"> </span><span class="s">$value</span><span class="nv"> </span><span class="s">}}</span><span class="nv"> </span><span class="s">peers"</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">alert</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">LowPeerCount</span>
+</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a><span class="w">  </span><span class="nt">expr</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ethereum_peer_count &lt; 10</span>
+</span><span id="__span-39-3"><a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a><span class="w">  </span><span class="nt">for</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5m</span>
+</span><span id="__span-39-4"><a id="__codelineno-39-4" name="__codelineno-39-4" href="#__codelineno-39-4"></a><span class="w">  </span><span class="nt">annotations</span><span class="p">:</span>
+</span><span id="__span-39-5"><a id="__codelineno-39-5" name="__codelineno-39-5" href="#__codelineno-39-5"></a><span class="w">    </span><span class="nt">summary</span><span class="p">:</span><span class="w"> </span><span class="s">"Fukuii</span><span class="nv"> </span><span class="s">node</span><span class="nv"> </span><span class="s">has</span><span class="nv"> </span><span class="s">low</span><span class="nv"> </span><span class="s">peer</span><span class="nv"> </span><span class="s">count"</span>
+</span><span id="__span-39-6"><a id="__codelineno-39-6" name="__codelineno-39-6" href="#__codelineno-39-6"></a><span class="w">    </span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="s">"Node</span><span class="nv"> </span><span class="s">{{</span><span class="nv"> </span><span class="s">$labels.instance</span><span class="nv"> </span><span class="s">}}</span><span class="nv"> </span><span class="s">has</span><span class="nv"> </span><span class="s">only</span><span class="nv"> </span><span class="s">{{</span><span class="nv"> </span><span class="s">$value</span><span class="nv"> </span><span class="s">}}</span><span class="nv"> </span><span class="s">peers"</span>
 </span></code></pre></div></p>
 <h2 id="related-runbooks">Related Runbooks<a class="headerlink" href="#related-runbooks" title="Permanent link">&para;</a></h2>
 <ul>
@@ -8196,7 +8392,8 @@ for a bootnode.</p>
 </ul>
 <h2 id="further-reading">Further Reading<a class="headerlink" href="#further-reading" title="Permanent link">&para;</a></h2>
 <ul>
-<li><a href="https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md">Ethereum Node Discovery Protocol</a></li>
+<li><a href="https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md">Node Discovery Protocol v4</a></li>
+<li><a href="https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5.md">Node Discovery Protocol v5</a></li>
 <li><a href="https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md">RLPx Transport Protocol</a></li>
 <li><a href="https://github.com/ethereum/network-specs/blob/master/execution/eth.md">ETH Wire Protocol</a></li>
 </ul>

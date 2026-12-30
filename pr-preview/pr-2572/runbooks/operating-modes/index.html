@@ -8897,9 +8897,8 @@ of them, until those named <a href="#how-deep-a-reorganisation-an-archive-follow
 <p>To use your boot node, others need your enode URL:</p>
 <ol>
 <li>
-<p><strong>Find Node ID:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Node ID is derived from node.key</span>
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="c1"># Location: ~/.fukuii/etc/node.key</span>
+<p><strong>Find Node ID:</strong> the second line of <code>node.key</code> in the data directory; the first is the private key.
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>sed<span class="w"> </span>-n<span class="w"> </span>2p<span class="w"> </span>~/.fukuii/etc/node.key
 </span></code></pre></div></p>
 </li>
 <li>
@@ -8912,7 +8911,7 @@ of them, until those named <a href="#how-deep-a-reorganisation-an-archive-follow
 Others can add your boot node to their configuration:</p>
 </li>
 </ol>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>fukuii.network.discovery.bootstrap-nodes = [
+<div class="language-text highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>fukuii.blockchains.etc.bootstrap-nodes = [
 </span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>  "enode://your-node-id@your-ip:30303",
 </span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>  # ... other boot nodes
 </span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>]

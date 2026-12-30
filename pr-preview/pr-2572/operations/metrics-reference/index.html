@@ -7322,6 +7322,12 @@ raise <code>block-cache-size</code> cautiously.</p>
 <td>—</td>
 </tr>
 <tr>
+<td><code>app_network_discovery_remembered</code></td>
+<td>gauge</td>
+<td>What discovery remembers, by <code>store</code>, as of its last lookup. v4: <code>bonds</code> (when each node answered), <code>bonding</code> and <code>record-requests</code> (under way), <code>elsewhere</code> (nodes that answered at another address than the one in their record), <code>callers</code> (nodes that contacted this one first). v5: <code>table</code> (with replacements), <code>ours</code> and <code>waiting</code> (nodes of the own chain), <code>offers</code> and <code>offered</code> (nodes to ask, and asked in the last hour), <code>unreported</code>, <code>connected</code>, <code>callers</code>.</td>
+<td>—</td>
+</tr>
+<tr>
 <td><code>app_network_discovery_lookups_total</code></td>
 <td>counter</td>
 <td>Lookups finished.</td>
