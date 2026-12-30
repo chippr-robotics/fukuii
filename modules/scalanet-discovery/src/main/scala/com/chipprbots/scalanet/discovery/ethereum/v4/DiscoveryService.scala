@@ -76,7 +76,9 @@ object DiscoveryService extends LazyLogging:
   final class Callers[A]:
     private val peers = ConcurrentHashMap.newKeySet[Peer[A]]()
     def contains(peer: Peer[A]): Boolean = peers.contains(peer)
-    private[DiscoveryService] def add(peer: Peer[A]): Unit =
+    def size: Int = peers.size
+    def contains(id: Node.Id): Boolean = peers.stream.anyMatch(_.id == id)
+    def add(peer: Peer[A]): Unit =
       val _ = peers.add(peer)
     private[DiscoveryService] def remove(isGone: Peer[A] => Boolean): Unit =
       val _ = peers.removeIf(isGone(_))
@@ -945,7 +947,18 @@ object DiscoveryService extends LazyLogging:
                 state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
               ),
               withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
-              withoutTcp = nodes.count(_.address.tcpPort.isEmpty)
+              withoutTcp = nodes.count(_.address.tcpPort.isEmpty),
+              remembered = DiscoveryStats.RememberedByV4
+                .zip(
+                  List(
+                    state.lastPongTimestampMap.size,
+                    state.bondingResultsMap.size,
+                    state.fetchEnrMap.size,
+                    state.elsewhere.size,
+                    callers.size
+                  )
+                )
+                .toMap
             )
           )
         }

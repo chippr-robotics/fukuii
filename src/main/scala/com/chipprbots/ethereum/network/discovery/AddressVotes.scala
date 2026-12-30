@@ -11,7 +11,7 @@ import com.chipprbots.scalanet.peergroup.InetAddressOps.*
 import scodec.bits.ByteVector
 
 /** Where other nodes see us, for a node that has no better way to know. Each PONG says from which address and port the
-  * PING came. Only a node that we chose to ask has a vote, not one that contacted us first.
+  * PING came. Only a node that we chose to ask has a vote, not one that contacted us first over either protocol.
   *
   * The nodes of one network, a /24 as in go-ethereum's rule, have one vote: the last thing one of them said. It counts
   * for [[VoteLifetime]]. A vote is for address and port together, as only both reach us: behind a router the port can

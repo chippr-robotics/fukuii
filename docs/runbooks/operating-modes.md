@@ -646,10 +646,9 @@ docker run -d \
 
 To use your boot node, others need your enode URL:
 
-1. **Find Node ID:**
+1. **Find Node ID:** the second line of `node.key` in the data directory; the first is the private key.
 ```bash
-# Node ID is derived from node.key
-# Location: ~/.fukuii/etc/node.key
+sed -n 2p ~/.fukuii/etc/node.key
 ```
 
 2. **Construct enode URL:**
@@ -661,7 +660,7 @@ enode://<node-id>@<public-ip>:30303
 Others can add your boot node to their configuration:
 
 ```hocon
-fukuii.network.discovery.bootstrap-nodes = [
+fukuii.blockchains.etc.bootstrap-nodes = [
   "enode://your-node-id@your-ip:30303",
   # ... other boot nodes
 ]

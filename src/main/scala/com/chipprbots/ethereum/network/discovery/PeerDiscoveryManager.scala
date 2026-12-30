@@ -203,12 +203,14 @@ object PeerDiscoveryManager:
       val heldRelease = new AtomicReference[Option[IO[Unit]]](None)
       val actorStopped = new AtomicBoolean(false)
 
-      def takeRelease(): IO[Unit] = heldRelease.getAndSet(None).getOrElse(IO.unit)
+      def takeRelease(): Option[IO[Unit]] = heldRelease.getAndSet(None)
 
+      // After a Stop nothing is held, and the runtime may be closed already.
       def releaseAfterStop(): Unit =
-        takeRelease()
-          .handleErrorWith(ex => IO(log.warn("Failed to release peer discovery after the manager stopped", ex)))
-          .unsafeRunAndForget()(using runtime)
+        takeRelease().foreach {
+          _.handleErrorWith(ex => IO(log.warn("Failed to release peer discovery after the manager stopped", ex)))
+            .unsafeRunAndForget()(using runtime)
+        }
 
       def startDiscoveryService(): Unit =
         given IORuntime = runtime
@@ -225,6 +227,7 @@ object PeerDiscoveryManager:
       def stopDiscoveryService(): Unit =
         given IORuntime = runtime
         takeRelease()
+          .getOrElse(IO.unit)
           .unsafeToFuture()
           .onComplete {
             case Failure(ex) => ctx.self ! StopAttempt(Left(ex))

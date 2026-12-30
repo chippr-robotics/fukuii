@@ -5,6 +5,7 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -18,6 +19,7 @@ import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.unsafe.IORuntime
 
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 import scala.util.control.NoStackTrace
 
@@ -82,8 +84,10 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
           discoveryServiceResource = discoveryServiceResource,
           dnsLookup = dnsLookup,
           status = status
-        )
+        )(using nodeRuntime)
       )
+
+    lazy val nodeRuntime: IORuntime = runtime
 
     /** Send GetDiscoveredNodesInfoReq and wait for the response. */
     def getPeers(timeout: FiniteDuration = 3.seconds): PeerDiscoveryManager.DiscoveredNodesInfo =
@@ -557,6 +561,41 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
         eventually(released.get shouldBe true)
   }
 
+  it should "not use the runtime when it ends after a Stop, as that may be closed by then" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val isClosed = new AtomicBoolean(false)
+    val refused = new AtomicInteger(0)
+    val compute = new ExecutionContext:
+      override def execute(task: Runnable): Unit =
+        if isClosed.get then
+          refused.incrementAndGet()
+          throw new RejectedExecutionException("closed")
+        else IORuntime.global.compute.execute(task)
+      override def reportFailure(cause: Throwable): Unit = IORuntime.global.compute.reportFailure(cause)
+    val closing = IORuntime.builder().setCompute(compute, () => ()).build()
+    try
+      test {
+        new Fixture:
+          override lazy val nodeRuntime: IORuntime = closing
+          override lazy val discoveryConfig: DiscoveryConfig =
+            defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
+          (() => discoveryService.getRandomNodes).expects().returning(IO.never).anyNumberOfTimes()
+          (() => discoveryService.getNodes).expects().returning(IO.pure(sampleNodes.map(toENode))).anyNumberOfTimes()
+
+          override def test(): Unit =
+            peerDiscoveryManager ! PeerDiscoveryManager.Start
+            eventually(getPeers(Guard).nodes should not be empty)
+            peerDiscoveryManager ! PeerDiscoveryManager.Stop
+            eventually(getPeers(Guard).nodes shouldBe empty)
+            isClosed.set(true)
+            testKit.stop(peerDiscoveryManager, Guard)
+            refused.get shouldBe 0
+      }
+    finally closing.shutdown()
+  }
+
   it should "never offer a node without a TCP port" taggedAs (UnitTest, NetworkTest) in test {
     new Fixture:
       val discoveryOnly: Set[Node] = sampleNodes.map(_.copy(tcpPort = 0))
@@ -685,6 +724,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       override def nodes: IO[Vector[v5.Contact]] = IO { nodesAsked(); Vector.empty }
       override def offer(nodes: Vector[v5.Contact], source: v5.NodeTable.Source): IO[Unit] = IO.unit
       override def arrived(node: v5.Contact, observed: InetSocketAddress): Boolean = true
+      override def isCaller(node: v5.NodeId): Boolean = false
       override def connected(node: v5.NodeId): IO[Unit] = IO.unit
       override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     override lazy val discoveryServiceResource: Resource[IO, NodeSource] = Resource.pure(

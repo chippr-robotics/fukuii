@@ -852,6 +852,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.table.bootnodesAnswered shouldBe 1
         stats.table.withoutTcp shouldBe 1
         stats.table.live should be > 0
+        stats.table.remembered.keySet shouldBe DiscoveryStats.RememberedByV4.toSet
+        stats.table.remembered("bonds") should be > 0
         stats.lookups shouldBe 3
         stats.nodesFound should be > 0L
   }
@@ -1180,6 +1182,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         _ <- service.ping(caller)(None)
         _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap.contains(caller))
         known = List(remotePeer, earlier, caller).map(callers.contains)
+        _ = callers.contains(caller.id) shouldBe true
         _ <- service.removePeer(caller)
         after = callers.contains(caller)
       yield

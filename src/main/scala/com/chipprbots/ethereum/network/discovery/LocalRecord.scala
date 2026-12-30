@@ -110,7 +110,7 @@ object LocalEndpoints extends Logger:
       configured: Option[InetAddress],
       ofServer: List[InetAddress],
       port: Int,
-      voted: => LocalEndpoints,
+      voted: LocalEndpoints,
       onLan: => List[InetAddress]
   ): LocalEndpoints =
     configured.filterNot(_.isAnyLocalAddress) match
@@ -120,10 +120,9 @@ object LocalEndpoints extends Logger:
         val usable = ofServer.filterNot(a => a.isAnyLocalAddress || a.isLoopbackAddress)
         val (public, others) = usable.partition(isPublic)
         val detected = of(public, port)
-        def best(detected: Option[InetSocketAddress], voted: Option[InetSocketAddress]) =
-          voted.filter(v => detected.forall(_.getAddress == v.getAddress)).orElse(detected)
-        val won = voted
-        val known = LocalEndpoints(best(detected.v4, won.v4), best(detected.v6, won.v6))
+        def best(detected: Option[InetSocketAddress], seen: Option[InetSocketAddress]) =
+          seen.filter(s => detected.forall(_.getAddress == s.getAddress)).orElse(detected)
+        val known = LocalEndpoints(best(detected.v4, voted.v4), best(detected.v6, voted.v6))
         // Whoever knows a public address of ours has no use for a private one.
         if known.toList.nonEmpty then known else of(others ++ onLan, port)
 

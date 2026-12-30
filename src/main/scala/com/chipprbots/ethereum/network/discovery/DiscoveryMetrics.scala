@@ -56,6 +56,20 @@ object DiscoveryMetrics extends MetricsContainer:
         .register(metrics.registry)
     }
 
+  /** How much the services remember. */
+  private def remembered(protocol: String, names: List[String])(stats: DiscoveryStatus => DiscoveryStats): Unit =
+    names.foreach { name =>
+      Gauge
+        .builder(
+          "network.discovery.remembered",
+          observed,
+          ref => stats(ref.get).table.remembered.getOrElse(name, 0).toDouble
+        )
+        .description("Entries that discovery remembers.")
+        .tags("protocol", protocol, "store", name)
+        .register(metrics.registry)
+    }
+
   private def counter(name: String, help: String, tags: String*)(value: DiscoveryStatus => Long): Unit =
     val _ = FunctionCounter
       .builder(s"network.discovery.$name", observed, ref => value(ref.get).toDouble)
@@ -69,6 +83,9 @@ object DiscoveryMetrics extends MetricsContainer:
   gauge("nodes.live", "Nodes that answered recently.")(_.live)
   gauge("nodes.eth", "Nodes whose record names a compatible chain.")(_.withEth)
   gauge("nodes.discovery.only", "Nodes without a TCP port, which are never dialled.")(_.withoutTcp)
+
+  remembered("v4", DiscoveryStats.RememberedByV4)(_.v4)
+  remembered("v5", DiscoveryStats.RememberedByV5)(_.v5Nodes)
 
   protocols.foreach { case (protocol, stats) =>
     counter("lookups", "Lookups finished.", "protocol", protocol)(stats(_).lookups)

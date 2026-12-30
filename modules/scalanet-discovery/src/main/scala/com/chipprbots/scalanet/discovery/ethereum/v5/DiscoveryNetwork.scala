@@ -212,7 +212,7 @@ object DiscoveryNetwork extends LazyLogging:
     private def prepare(node: Contact, payload: ByteVector => Payload.Request): IO[(Call, ByteVector)] =
       IO {
         val request = payload(Payload.randomRequestId())
-        sessions.session(node.sessionId) match
+        sessions.sessionForRequest(node.sessionId) match
           case Some(session) =>
             val nonce = session.nextNonce()
             (request, nonce, MessageCipher.packet(from = localNodeId, to = node.id, session.keys, nonce, request))

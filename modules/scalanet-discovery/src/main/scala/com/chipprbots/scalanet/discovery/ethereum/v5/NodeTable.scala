@@ -188,11 +188,20 @@ final case class NodeTable private (
 
   def contains(id: NodeId): Boolean = buckets(bucketIndex(id)).entries.exists(_.contact.id == id)
 
-  /** Whether we have this node because it contacted us. */
+  /** This node contacted us, over another protocol, before we asked it anything. */
+  def markCaller(id: NodeId): NodeTable =
+    val index = bucketIndex(id)
+    copy(buckets =
+      buckets.updated(index, buckets(index).map(s => if s.contact.id == id then s.copy(isCaller = true) else s))
+    )
+
+  /** Whether this node contacted us before we asked it anything. */
   def isCaller(id: NodeId): Boolean = buckets(bucketIndex(id)).find(id).exists(_.isCaller)
 
   /** Nodes that have a place, replacements not counted. */
   def size: Int = buckets.map(_.entries.size).sum
+
+  def sizeWithReplacements: Int = buckets.map(_.all.size).sum
 
   /** The nodes with a place that [[addOurs]] marked. */
   def ours: Vector[Contact] = entries.filter(_.ours).map(_.contact)
@@ -437,8 +446,12 @@ object NodeTable:
 
   private def networkOf(contact: Contact): ByteVector = SourceNetwork.slash24(contact.address.ip)
 
-  /** The record, if it names the address we check the node at, and none that `asker` may not hear of. If it names an
-    * IPv4 and an IPv6 address, we have checked one of them.
+  /** The record, if it names the address we check the node at, and none that `asker` may not hear of.
+    *
+    * We vouch for one thing: the node answers at the address we check. If the record names an IPv4 and an IPv6 address,
+    * the other one is what the node says of itself, under its signature. We cannot leave it out, as that would break
+    * the signature. go-ethereum (v1.17.12) likewise checks one of the two and passes on the record as it is, but looks
+    * only at that one to decide whether the asker may hear of it.
     */
   private def relayableRecord(contact: Contact, asker: InetAddress): Option[EthereumNodeRecord] =
     import EthereumNodeRecord.Keys

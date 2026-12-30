@@ -188,9 +188,11 @@ trait DiscoveryServiceBuilder extends Logger:
       _ <- Resource.eval(IO(v5OutboundSenderRef.set(Some(outboundSender(sendV5)))))
       // The nodes that contacted us over discv4 before we asked them.
       v4Callers = new v4.DiscoveryService.Callers[InetMultiAddress]
+      // The same over discv5, which runs in any case, but is not there yet.
+      isV5Caller = (id: ENode.Id) => v5ServiceRef.get.exists(_.isCaller(v5.NodeId.fromPublicKey(id.value.bytes)))
       startV4 = Option.when(discoveryConfig.discv4Enabled)(v4Config).map { config =>
         Resource
-          .eval(makeDiscoveryNetwork(privateKey, record, config, peerGroup, pingDedup, votes, v4Callers))
+          .eval(makeDiscoveryNetwork(privateKey, record, config, peerGroup, pingDedup, votes, v4Callers, isV5Caller))
           .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
           .flatMap(makeDiscoveryService(record, localId, config, _, forkIdTag, status.v4, v4Callers))
       }
@@ -203,7 +205,19 @@ trait DiscoveryServiceBuilder extends Logger:
           send = sendV5,
           requestTimeout = discoveryConfig.discv5RequestTimeout
         ).toResource
-          .flatMap(makeV5Service(discoveryConfig, v5NodeId, _, knownNodes, isBlocked, forkIdTag, votes, status.v5Nodes))
+          .flatMap(
+            makeV5Service(
+              discoveryConfig,
+              v5NodeId,
+              _,
+              knownNodes,
+              isBlocked,
+              forkIdTag,
+              votes,
+              v4Callers,
+              status.v5Nodes
+            )
+          )
           .flatTap(source => Resource.make(IO(v5ServiceRef.set(Some(source.service))))(_ => IO(v5ServiceRef.set(None))))
       services <- DiscoveryServiceBuilder.startEach(startV4, Option.when(discoveryConfig.discv5Enabled)(startV5))
       // While discv5 is off, its service only checks the nodes that contact us, to have some to give to others. Nothing
@@ -213,10 +227,9 @@ trait DiscoveryServiceBuilder extends Logger:
         else DiscoveryServiceBuilder.startIfPossible(startV5, "Nodes that ask over discv5 are told of no others")
       (v4Service, v5Service) = services
       _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
-      // discv5 has no way to announce a record: a node may take ours only with a handshake.
-      announce = v4Service.traverse_(_.announce) >> IO(v5Sessions.endSessions())
       _ <- DiscoveryServiceBuilder.keepCurrent(
-        DiscoveryServiceBuilder.refresher(record, forkIdTag, endpoints, announce),
+        DiscoveryServiceBuilder
+          .refresher(record, forkIdTag, endpoints, DiscoveryServiceBuilder.announce(v4Service, v5Sessions)),
         DiscoveryServiceBuilder.RecordRefreshPeriod
       )
       _ <- Resource.eval {
@@ -281,13 +294,15 @@ trait DiscoveryServiceBuilder extends Logger:
       isBlocked: InetAddress => Boolean,
       forkIdTag: Option[ForkIdTag],
       votes: AddressVotes,
+      callers: v4.DiscoveryService.Callers[InetMultiAddress],
       stats: DiscoveryStats
   ): Resource[IO, NodeSource.Discv5] =
     val filter = forkIdTag.map(tag => new DialFilter(tag.rule))
     val environment = v5.DiscoveryService.Environment(
       ofOurChain = nodes => filter.fold(IO.pure(Vector.empty[v5.Contact]))(_.ofOurChain(nodes)),
       isBlocked = isBlocked,
-      onPong = votes.add
+      onPong = votes.add,
+      hasCalled = callers.contains
     )
     val start =
       if config.discv5Enabled then
@@ -306,7 +321,8 @@ trait DiscoveryServiceBuilder extends Logger:
       peerGroup: StaticUDPPeerGroup[v4.Packet],
       pingDedup: v4.Discv4SyncResponder.PingDedup,
       votes: AddressVotes,
-      callers: v4.DiscoveryService.Callers[InetMultiAddress]
+      callers: v4.DiscoveryService.Callers[InetMultiAddress],
+      isV5Caller: ENode.Id => Boolean
   )(implicit
       payloadCodec: Codec[v4.Payload],
       sigalg: SigAlg
@@ -324,6 +340,8 @@ trait DiscoveryServiceBuilder extends Logger:
       config = v4Config,
       pingDedup = pingDedup,
       onPong = (peer, us) =>
+        // Remembered here, as discv5 may forget the node first.
+        if isV5Caller(peer.id) then callers.add(peer)
         votes.add(
           peer.address.inetSocketAddress.getAddress,
           new InetSocketAddress(us.ip, us.udpPort),
@@ -398,6 +416,12 @@ object DiscoveryServiceBuilder extends Logger:
     * head crosses a fork block or timestamp, so the ENR is at most one period stale; the poll is a few CRC lookups.
     */
   val RecordRefreshPeriod: FiniteDuration = 15.seconds
+
+  /** Our record has changed: tell the others. discv5 has no way to announce a record, and a node may take ours only
+    * with a handshake, so there our next request to each node starts with one.
+    */
+  private[discovery] def announce(discv4: Option[v4.DiscoveryService], discv5: v5.SessionStore): IO[Unit] =
+    discv4.traverse_(_.announce) >> IO(discv5.renewSessions())
 
   /** Brings the record up to date and tells others if it has changed. Returns whether it has. If the fork id cannot be
     * read, the last one stays. The first failure of a row is logged as a warning.
