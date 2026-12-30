@@ -12,7 +12,7 @@ fukuii/
 ├── CONTRIBUTING.md              # Contribution guidelines
 ├── .claude/CLAUDE.md            # Claude Code project instructions (sync bugs, test tiers, boundaries)
 ├── build.sbt                    # SBT build definition (Scala 3.9.0, JDK 25)
-├── version.sbt                  # Version: 0.1.240
+├── version.sbt                  # Release line X.Y.0; the patch is counted from git
 │
 ├── src/                         # The node's Scala sources (sbt project `node`)
 ├── modules/                     # Library modules, one sbt project each (see "Modules")
