@@ -287,8 +287,7 @@ If behind NAT/router:
 
 **D. Configure external IP detection**
 
-The address Fukuii advertises to peers (in its enode URL) is controlled by
-`fukuii.network.server-address.external-ip-detection`:
+The address in the node's enode URL is controlled by `fukuii.network.server-address.external-ip-detection`:
 
 - `upnp` (default) — asks the local gateway router for its WAN address, then falls back to a local
   network interface address. No traffic leaves the LAN.
@@ -297,13 +296,28 @@ The address Fukuii advertises to peers (in its enode URL) is controlled by
 - `none` — no detection at all; you must set `advertised-address` yourself.
 
 Every detected candidate is validated as a public IPv4 address before it is advertised. If detection
-fails entirely (or the mode is `none`), Fukuii advertises loopback and logs a warning. In containers or
+fails entirely (or the mode is `none`), the enode names loopback and Fukuii logs a warning. In containers or
 enterprise deployments where outbound STUN/HTTPS probing is undesirable, set the address explicitly and
 skip detection:
 
 ```hocon
 fukuii.network.server-address.advertised-address = "203.0.113.10"
 ```
+
+Discovery gives others a signed record of this node, the same over discv4 and discv5. Its address is the first of
+these that is known:
+
+1. `fukuii.network.discovery.host`, or else `advertised-address`; nothing else counts then
+2. a public address that was detected as above, or that the node listens on
+3. the address and UDP port at which other nodes see this one: at least five networks (IPv4 /24, IPv6 /24) must agree, and
+   three quarters of those that answered in the last 30 minutes. Another address takes over once it has been ahead like
+   that for 15 minutes. With discv4 alone, a change of address may be noticed only after about 12 hours, as that is how
+   often it asks its nodes
+4. a private address that the node listens on or detected
+
+If none is known, the record names no address. The node then finds others and connects to them, but they cannot find it
+by discovery. The log says `New node record: ...` for each change. The TCP port in the record is always the one the node
+listens on: a router must forward that port for others to connect.
 
 **E. Manually add peers**
 
