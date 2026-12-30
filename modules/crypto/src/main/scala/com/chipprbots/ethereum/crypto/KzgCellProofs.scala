@@ -55,10 +55,15 @@ object KzgCellProofs:
     *
     * @throws ethereum.ckzg4844.CKZGException
     *   if the trusted setup is not loaded or an input is malformed.
+    * @throws java.lang.IllegalArgumentException
+    *   if a commitment or a proof is not of its size.
     */
   def verifyCellProofs(blobs: Seq[Array[Byte]], commitments: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): Boolean =
     val flatCommitments = blobs.indices.flatMap(i => Seq.fill(CELLS_PER_EXT_BLOB)(commitments(i))).toArray.flatten
     val indices = blobs.indices.flatMap(_ => (0 until CELLS_PER_EXT_BLOB).map(_.toLong)).toArray
+    // joined below, where a short one and a long one could make up for each other
+    require(proofs.forall(_.length == BYTES_PER_PROOF), s"a cell proof is not $BYTES_PER_PROOF bytes")
+    require(commitments.forall(_.length == CKZG4844JNI.BYTES_PER_COMMITMENT), "a commitment is not 48 bytes")
     val flatCells = blobs.map(computeCells).toArray.flatten
     val flatProofs = proofs.toArray.flatten
     CKZG4844JNI.verifyCellKzgProofBatch(flatCommitments, indices, flatCells, flatProofs)

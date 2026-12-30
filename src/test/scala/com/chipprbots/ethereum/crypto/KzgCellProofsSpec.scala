@@ -67,6 +67,9 @@ class KzgCellProofsSpec extends AnyFunSuite with BeforeAndAfterAll with Matchers
     // two valid proofs in each other's place, the last cell's among them
     KzgCellProofs.verifyCellProofs(blobs, commitments, proofs.updated(0, proofs(255)).updated(255, proofs(0))) shouldBe
       false
+    // the same bytes in all, one proof a byte short and the next a byte long
+    val moved = proofs.updated(0, proofs(0).init).updated(1, proofs(0).last +: proofs(1))
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.verifyCellProofs(blobs, commitments, moved)
     val flipped = blobs(1).clone()
     flipped(CKZG4844JNI.BYTES_PER_BLOB - 1) = (flipped(CKZG4844JNI.BYTES_PER_BLOB - 1) ^ 1).toByte
     KzgCellProofs.verifyCellProofs(Seq(blobs(0), flipped), commitments, proofs) shouldBe false
