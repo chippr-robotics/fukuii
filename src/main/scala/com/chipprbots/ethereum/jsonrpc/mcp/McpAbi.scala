@@ -305,11 +305,46 @@ object McpAbi:
 
   private class Malformed(why: String) extends Exception(why, null, false, false)
 
-  /** The values of `params` in `data`, each as text with its name, or why `data` does not hold them. */
-  def decode(params: List[Param], data: ByteString): Either[String, List[String]] =
+  /** A decoded value, once for the text and the JSON of an answer. */
+  enum Value:
+    case Number(n: BigInt)
+    case Flag(yes: Boolean)
+
+    /** Hex, or what stands for a value that is not there. */
+    case Plain(shown: String)
+
+    /** A contract's string, cleaned; `cut` says how long it was where it is not whole. */
+    case Quoted(shown: String, cut: String)
+    case Many(values: List[Value], open: String, close: String)
+
+    def text: String = this match
+      case Number(n)               => n.toString
+      case Flag(yes)               => yes.toString
+      case Plain(s)                => s
+      case Quoted(s, cut)          => s"\"$s\"$cut"
+      case Many(vs, open, close)   => vs.map(_.text).mkString(open, ", ", close)
+
+    /** Numbers as decimal digits in strings, whatever their type's size: one form for a reader to expect. */
+    def json: JValue = this match
+      case Number(n)      => JString(n.toString)
+      case Flag(yes)      => JBool(yes)
+      case Plain(s)       => JString(s)
+      case Quoted(s, cut) => JString(s + cut)
+      case Many(vs, _, _) => JArray(vs.map(_.json))
+
+  /** A decoded parameter, with its name where the signature gives one. */
+  final case class Decoded(param: Param, value: Value):
+    def text: String = param.name.fold(value.text)(n => s"$n = ${value.text}")
+    def json: JObject = JObject(
+      param.name.map(n => "name" -> JString(n)).toList ++
+        List("type" -> JString(param.kind.canonical), "value" -> value.json)
+    )
+
+  /** The values of `params` in `data`, or why `data` does not hold them. */
+  def decode(params: List[Param], data: ByteString): Either[String, List[Decoded]] =
     try
       val reader = new Reader(data)
-      Right(reader.all(params.map(_.kind), 0).zip(params).map((v, p) => p.name.fold(v)(n => s"$n = $v")))
+      Right(params.zip(reader.all(params.map(_.kind), 0)).map(Decoded(_, _)))
     catch case e: Malformed => Left(e.getMessage)
 
   private class Reader(data: ByteString):
@@ -317,7 +352,7 @@ object McpAbi:
     private var text = MaxText
 
     /** The values of `kinds` laid out from `base`, which offsets count from. */
-    def all(kinds: List[AbiType], base: Int): List[String] =
+    def all(kinds: List[AbiType], base: Int): List[Value] =
       var at = base
       kinds.map { kind =>
         val value = if kind.isDynamic then one(kind, base + length(at, "offset")) else one(kind, at)
@@ -325,30 +360,35 @@ object McpAbi:
         value
       }
 
-    private def one(kind: AbiType, at: Int): String =
+    private def one(kind: AbiType, at: Int): Value =
       values -= 1
       if values < 0 then throw new Malformed(s"it holds more than $MaxValues values")
       kind match
-        case Uint(_)          => BigInt(1, slot(at).toArray).toString
-        case Integer(_)       => BigInt(slot(at).toArray).toString
-        case AddressType      => McpNodeReads.hex(slot(at).drop(12))
-        case Bool             => slot(at).exists(_ != 0).toString
-        case FixedBytes(size) => McpNodeReads.hex(slot(at).take(size))
-        case Bytes            => shown(2, McpNodeReads.hex, bytes(at))
-        case Text             => shown(1, b => "\"" + McpStratumTools.clean(b.utf8String, MaxText) + "\"", bytes(at))
+        case Uint(_)          => Value.Number(BigInt(1, slot(at).toArray))
+        case Integer(_)       => Value.Number(BigInt(slot(at).toArray))
+        case AddressType      => Value.Plain(McpNodeReads.hex(slot(at).drop(12)))
+        case Bool             => Value.Flag(slot(at).exists(_ != 0))
+        case FixedBytes(size) => Value.Plain(McpNodeReads.hex(slot(at).take(size)))
+        case Bytes =>
+          val (fits, cut) = fitting(2, bytes(at))
+          Value.Plain(McpNodeReads.hex(fits) + cut)
+        case Text =>
+          val (fits, cut) = fitting(1, bytes(at))
+          Value.Quoted(McpStratumTools.clean(fits.utf8String, MaxText), cut)
         case Sequence(of, None) =>
           val size = length(at, "array length")
           if size > values then throw new Malformed(s"it holds more than $MaxValues values")
-          all(List.fill(size)(of), at + 32).mkString("[", ", ", "]")
+          Value.Many(all(List.fill(size)(of), at + 32), "[", "]")
         case Sequence(of, Some(size)) =>
           if size > values then throw new Malformed(s"it holds more than $MaxValues values")
-          all(List.fill(size)(of), at).mkString("[", ", ", "]")
-        case Tuple(of) => all(of, at).mkString("(", ", ", ")")
+          Value.Many(all(List.fill(size)(of), at), "[", "]")
+        case Tuple(of) => Value.Many(all(of, at), "(", ")")
 
-    private def shown(width: Int, show: ByteString => String, b: ByteString): String =
+    /** What of `b` there is still room to show, and the words that say it was cut. */
+    private def fitting(width: Int, b: ByteString): (ByteString, String) =
       val fits = b.take(text / width)
       text -= fits.size * width
-      if fits.size == b.size then show(b) else s"${show(fits)}... (${b.size} bytes)"
+      (fits, if fits.size == b.size then "" else s"... (${b.size} bytes)")
 
     private def bytes(at: Int): ByteString =
       val size = length(at, "length")
@@ -365,10 +405,10 @@ object McpAbi:
       if n > data.size then throw new Malformed(s"an $what reaches past the end of the data")
       n.toInt
 
-  /** A log of `event` as text, one line a parameter, or None where its topics and data are not that event's (its
+  /** The parameters of a log of `event`, the indexed ones first, or None where its topics and data are not that event's (its
     * signature may not say which parameters are indexed).
     */
-  def decodeEvent(event: Signature, topics: Seq[ByteString], data: ByteString): Option[List[String]] =
+  def decodeEvent(event: Signature, topics: Seq[ByteString], data: ByteString): Option[List[Decoded]] =
     val (indexed, plain) = event.inputs.partition(_.indexed)
     if !topics.headOption.contains(event.hash) || topics.size - 1 != indexed.size then None
     else
@@ -378,7 +418,7 @@ object McpAbi:
           case Bytes | Text | _: Sequence | _: Tuple => false
           case _                                     => true
         if single then decode(List(p), topic).toOption
-        else Some(List(s"${p.name.getOrElse(p.kind.canonical)} = hash ${McpNodeReads.hex(topic)}"))
+        else Some(List(Decoded(p.copy(name = p.name.orElse(Some(p.kind.canonical))), Value.Plain(s"hash ${McpNodeReads.hex(topic)}"))))
       }
       for
         first <- Option.when(fromTopics.forall(_.isDefined))(fromTopics.flatten.flatten)

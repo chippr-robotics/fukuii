@@ -70,7 +70,7 @@ object NodeStatusTool:
       "Start here"
   )
 
-  def execute(deps: McpDependencies)(implicit timeout: Timeout): IO[String] =
+  def execute(deps: McpDependencies)(implicit timeout: Timeout): IO[McpAnswer] =
     // each half stands without the other: what could not be read is said to be unavailable, never shown as a value
     for
       read <- IO.both(McpNodeReads.syncStatus(deps).attempt, McpNodeReads.peerViews(deps).attempt)
@@ -89,12 +89,26 @@ object NodeStatusTool:
           case Left(e) => s"unavailable (${McpStratumTools.reason(e)})"
           case Right(p) =>
             s"${p.connected.size} connected, ${p.pending.size} being dialled or in the handshake"
-        s"""Node Status:
-        |${verdict(sync.toOption, peers.toOption, disk.toOption, deps).text}
+        val head = HeadView(deps)
+        val judged = verdict(sync.toOption, peers.toOption, disk.toOption, head, deps)
+        val mining = miningView(deps, head)
+        val text = s"""Node Status:
+        |${judged.text}
         |  Network: ${McpNodeReads.networkName(deps)}
         |$syncLines
-        |${HeadLines(deps)}
-        |  Peers: $peerLine${nextEpoch(deps)}""".stripMargin
+        |${HeadLines(head)}
+        |  Peers: $peerLine${mining.fold("")(v => s"\n  Next Mining Epoch: ${MiningStatusTool.nextEpoch(v)}")}""".stripMargin
+        val json = judged.json ~
+          ("network" -> McpNodeReads.networkName(deps)) ~
+          ("chainId" -> Exact.number(deps.blockchainConfig.chainId.value)) ~
+          ("sync" -> sync.toOption.map(SyncJson(_))) ~
+          ("syncUnavailable" -> sync.left.toOption.map(McpStratumTools.reason)) ~
+          ("connectedPeers" -> peers.toOption.map(_.connected.size)) ~
+          ("pendingPeers" -> peers.toOption.map(_.pending.size)) ~
+          ("peersUnavailable" -> peers.left.toOption.map(McpStratumTools.reason)) ~
+          ("nextMiningEpoch" -> mining.map(MiningJson.nextEpoch)) ~
+          ("at" -> head.json)
+        McpAnswer(text, Some(json))
       }
     yield answer
 
@@ -102,13 +116,13 @@ object NodeStatusTool:
       sync: Option[SyncProtocol.Status],
       peers: Option[McpNodeReads.PeersView],
       disk: Option[DiskFacts],
+      head: HeadView,
       deps: McpDependencies
   ): NodeVerdict =
-    val best = deps.blockchainReader.getBestBlockNumber
     NodeVerdict(
       sync = sync,
-      headAge = deps.blockchainReader.getBestBlockHeader.map(McpNodeReads.ageSeconds),
-      behind = peers.flatMap(p => NodeVerdict.behind(best, p.connected.flatMap(_.head))),
+      headAge = head.age,
+      behind = peers.flatMap(p => NodeVerdict.behind(head.number, p.connected.flatMap(_.head))),
       peers = peers.map(_.connected.size),
       minPeers = deps.facts.peerLimits.map(_.minOutgoing),
       freeDisk = disk.map(_.free),
@@ -117,23 +131,20 @@ object NodeStatusTool:
     )
 
   /** For a node that mines: a miner needs the next epoch's DAG by then. */
-  private def nextEpoch(deps: McpDependencies): String =
-    if deps.blockchainConfig.networkType != NetworkType.ETC then ""
+  private def miningView(deps: McpDependencies, head: HeadView): Option[MiningView] =
+    if deps.blockchainConfig.networkType != NetworkType.ETC then None
     else
       deps.facts
         .mining()
-        .map(_ => MiningStatusTool.view(deps))
+        .map(_ => MiningStatusTool.view(deps, head, MiningStatusTool.DefaultBlocks))
         .filter(v => v.facts.enabled || v.by.nonEmpty)
-        .fold("")(v => s"\n  Next Mining Epoch: ${MiningStatusTool.nextEpoch(v)}")
 
 /** The best block, and how long ago it was made: a head that no longer moves is told by its age. */
 private object HeadLines:
-  def apply(deps: McpDependencies): String =
-    val number = deps.blockchainReader.getBestBlockNumber
-    val age = deps.blockchainReader.getBestBlockHeader.fold("unknown") { h =>
-      s"${McpNodeReads.ageSeconds(h)} s ago, ${McpNodeReads.timestamp(h)}"
-    }
-    s"  Best Block: $number\n  Best Block Time: $age"
+  def apply(head: HeadView): String =
+    val hash = head.header.fold("unknown")(h => McpNodeReads.hex(h.hash.value))
+    val age = head.header.fold("unknown")(h => s"${head.age.getOrElse(0)} s ago, ${McpNodeReads.timestamp(h)}")
+    s"  Best Block: ${head.number}\n  Best Block Hash: $hash\n  Best Block Time: $age"
 
 object BlockchainInfoTool:
   val name = "mcp_blockchain_info"
@@ -174,8 +185,8 @@ object SyncStatusTool:
     if p.target > 0 then s"Block ${p.current}/${p.target} (${percent(p)})" else NoTarget
 
   /** The best block's advance over the last ten minutes, and how long the rest takes at that. */
-  private def speed(p: SyncProtocol.Status.Progress, deps: McpDependencies): String =
-    deps.facts.activity.flatMap(_.snapshot.blocksPerMinute(10.minutes)).fold("") { (rate, over) =>
+  private def speed(p: SyncProtocol.Status.Progress, measured: Option[(Double, java.time.Duration)]): String =
+    measured.fold("") { (rate, over) =>
       val left = (p.target - p.current).max(0)
       val eta =
         if rate <= 0 || left == 0 then ""
@@ -183,8 +194,33 @@ object SyncStatusTool:
       s"\n  Speed: ${Show.decimal(rate, "blocks a minute")} over ${Show.span(over)}$eta"
     }
 
-  def execute(deps: McpDependencies)(implicit timeout: Timeout): IO[String] =
+  val outputSchema: JValue = OutputSchema(
+    List("state", "at"),
+    "state" -> OutputSchema.text("syncing, synced, not_syncing (at the head, or no peer is ahead) or stopped"),
+    "reason" -> OutputSchema.text("Why it stopped"),
+    "startingBlock" -> OutputSchema.number("While syncing: where it began"),
+    "currentBlock" -> OutputSchema.number("While syncing: where it is"),
+    "targetBlock" -> OutputSchema.number("While syncing: where it goes; 0 while no peer's head is known"),
+    "remainingBlocks" -> OutputSchema.number("While syncing: how many are left"),
+    "stateNodes" -> OutputSchema.nested(
+      "During SNAP: state nodes downloaded",
+      Nil,
+      "current" -> OutputSchema.number("So far"),
+      "target" -> OutputSchema.number("Known of")
+    ),
+    "speed" -> OutputSchema.nested(
+      "While syncing: the best block's advance",
+      Nil,
+      "blocksPerMinute" -> OutputSchema.text("Decimal"),
+      "overSeconds" -> OutputSchema.number("Measured over")
+    ),
+    "at" -> OutputSchema.at
+  )
+
+  def execute(deps: McpDependencies)(implicit timeout: Timeout): IO[McpAnswer] =
     McpNodeReads.syncStatus(deps).map { status =>
+      val head = HeadView(deps)
+      val measured = deps.facts.activity.flatMap(_.snapshot.blocksPerMinute(10.minutes))
       val lines = status match
         case SyncProtocol.Status.Syncing(start, blocks, stateNodes) =>
           val state =
@@ -198,12 +234,21 @@ object SyncStatusTool:
           s"""  State: Syncing
             |  Starting Block: $start
             |  Current Block: ${blocks.current}
-            |$target${speed(blocks, deps)}$state""".stripMargin
+            |$target${speed(blocks, measured)}$state""".stripMargin
         case SyncProtocol.Status.SyncDone   => "  State: Synced (following the head)"
         case SyncProtocol.Status.NotSyncing => s"  State: $NotSyncing"
         case SyncProtocol.Status.Stopped(reason) =>
           s"  State: Stopped until the node is restarted\n  Reason: ${McpStratumTools.clean(reason)}"
-      s"Sync Status:\n$lines\n${HeadLines(deps)}"
+      val pace = status match
+        case _: SyncProtocol.Status.Syncing =>
+          measured.map { (rate, over) =>
+            ("blocksPerMinute" -> Show.decimal(rate)) ~ ("overSeconds" -> over.toSeconds)
+          }
+        case _ => None
+      McpAnswer(
+        s"Sync Status:\n$lines\n${HeadLines(head)}",
+        Some(SyncJson(status) ~ ("speed" -> pace) ~ ("at" -> head.json))
+      )
     }
 
 object PeerListTool:
@@ -431,7 +476,7 @@ object GetBlockTool:
     "offset" -> Schema.prop("integer", "The index of the first one to list (default 0)")
   )
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO.blocking {
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO.blocking {
     val blockArg = McpNodeReads.text(args, "block").getOrElse("latest")
     val listTransactions = McpNodeReads.flag(args, "transactions")
     val limit = McpNodeReads.int(args, "limit", DefaultTransactions, 1, MaxTransactions)
@@ -439,22 +484,24 @@ object GetBlockTool:
     McpNodeReads.header(deps, blockArg) match
       case Some(h) =>
         // None while only the header is here: SNAP publishes the pivot's header before its body (B-739)
-        val body = deps.blockchainReader.getBlockBodyByHash(h.hash)
-        val transactions = body.fold("unknown (this node does not hold the block's body)") { b =>
-          val count = b.transactionList.size
-          val listed =
-            if !listTransactions then Nil else McpNodeReads.transactions(deps, h, b, offset, limit)
-          val next = offset + listed.size
+        val count = deps.blockchainReader.getBlockBodyByHash(h.hash).map(b => b -> b.transactionList.size)
+        val listed = count
+          .filter(_ => listTransactions)
+          .map((body, _) => McpNodeReads.transactions(deps, h, body, offset, limit))
+          .getOrElse(Nil)
+        val next = offset + listed.size
+        val difficulty = McpNodeReads.totalDifficulty(deps, h)
+        val transactions = count.fold("unknown (this node does not hold the block's body)") { (_, count) =>
           val more = Option.when(listTransactions && next < count)(s"\n    ... ${count - next} more: offset=$next")
           val past = Option.when(listTransactions && count > 0 && offset >= count)(s"\n    none from offset $offset on")
           s"$count${listed.map(t => s"\n    ${McpTxText.line(t, deps)}").mkString}${List(more, past).flatten.mkString}"
         }
-        s"""Block #${h.number}:
+        val text = s"""Block #${h.number}:
           |  Hash: ${McpNodeReads.hex(h.hash.value)}
           |  Parent: ${McpNodeReads.hex(h.parentHash.value)}
           |  Miner: ${McpNodeReads.hex(h.beneficiary)}
           |  Difficulty: ${h.difficulty}
-          |  Total Difficulty: ${McpNodeReads.totalDifficulty(deps, h).fold("unknown")(_.toString)}
+          |  Total Difficulty: ${difficulty.fold("unknown")(_.toString)}
           |  Gas Limit: ${h.gasLimit}
           |  Gas Used: ${h.gasUsed}${h.baseFee.fold("")(f => s"\n  Base Fee: $f wei")}
           |  Timestamp: ${McpNodeReads.timestamp(h)}
@@ -462,7 +509,25 @@ object GetBlockTool:
           |  State Root: ${McpNodeReads.hex(h.stateRoot.value)}
           |  Extra Data: ${McpNodeReads.hex(h.extraData)}
           |  Transactions: $transactions""".stripMargin
-      case None => s"Block not found: ${McpStratumTools.clean(blockArg, 80)}"
+        val json = ("found" -> true) ~ BlockJson.at(h) ~
+          ("parentHash" -> McpNodeReads.hex(h.parentHash.value)) ~
+          ("miner" -> McpNodeReads.hex(h.beneficiary)) ~
+          ("difficulty" -> h.difficulty.toString) ~
+          ("totalDifficulty" -> difficulty.map(_.toString)) ~
+          ("gasLimit" -> Exact.number(h.gasLimit.value)) ~
+          ("gasUsed" -> Exact.number(h.gasUsed.value)) ~
+          ("baseFeePerGasWei" -> h.baseFee.map(Exact.amount)) ~
+          ("timestamp" -> Exact.number(h.unixTimestamp.toUnsignedBigInt)) ~
+          ("transactionsRoot" -> McpNodeReads.hex(h.transactionsRoot.value)) ~
+          ("stateRoot" -> McpNodeReads.hex(h.stateRoot.value)) ~
+          ("extraData" -> McpNodeReads.hex(h.extraData)) ~
+          ("transactionCount" -> count.map(_._2)) ~
+          ("transactions" -> Option.when(listTransactions)(listed.map(McpTxText.lineJson))) ~
+          ("nextOffset" -> count.collect { case (_, n) if listTransactions && next < n => next })
+        McpAnswer(text, Some(json))
+      case None =>
+        val asked = McpStratumTools.clean(blockArg, 80)
+        McpAnswer(s"Block not found: $asked", Some(("found" -> false) ~ ("asked" -> asked)))
   }
 
 object GetTransactionTool:
@@ -484,7 +549,7 @@ object GetTransactionTool:
     )
   )
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO {
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO {
     val hash = McpNodeReads.txHash(McpNodeReads.required(args, "hash"))
     val wholeInput = McpNodeReads.flag(args, "input")
     val wholeLists = McpNodeReads.flag(args, "access_list")
@@ -494,15 +559,16 @@ object GetTransactionTool:
         val failed = t.succeeded.contains(false)
         val to = t.to.fold(if t.creates then "none (creates a contract)" else "none")(_.toString)
         val created = t.created.filterNot(_ => failed).fold("")(a => s"\n  Created Contract: $a")
-        val why = if failed then McpTxText.failure(t, deps) else IO.pure("")
-        why.map(failure => s"""Transaction Found:
+        val why = if failed then McpTxText.failure(t, deps).map(Some(_)) else IO.none
+        why.map { failure =>
+          val text = s"""Transaction Found:
           |  Hash: ${McpNodeReads.hex(t.hash)}
           |  Block Number: ${t.header.number}
           |  Block Hash: ${McpNodeReads.hex(t.header.hash.value)}
           |  Block Time: ${McpNodeReads.timestamp(t.header)}
           |  Transaction Index: ${t.index}
           |  Type: ${t.payment.kind}
-          |  Status: ${McpTxText.status(t)}""".stripMargin + failure + s"""
+          |  Status: ${McpTxText.status(t)}""".stripMargin + failure.fold("")(_.text) + s"""
           |  From: ${t.from.fold("unknown")(_.toString)}
           |  To: $to$created
           |  Value: ${t.value} wei (${McpNodeReads.coins(t.value)} ${McpNodeReads.currency(deps.blockchainConfig)})
@@ -512,7 +578,9 @@ object GetTransactionTool:
           |  Gas Used: ${t.gasUsed.fold("unknown")(_.toString)}
           |${paid(t.payment, deps)}
           |  Input: ${McpTxText.input(t, wholeInput)}${McpTxText.lists(t, wholeLists, deps)}
-          |  Logs: ${t.logs.fold("unknown")(_.toString)}""".stripMargin)
+          |  Logs: ${t.logs.fold("unknown")(_.toString)}""".stripMargin
+          McpAnswer(text, Some(McpTxText.json(t, wholeInput, wholeLists, failure, deps)))
+        }
   }.flatten
 
   private def paid(p: McpNodeReads.TxPayment, deps: McpDependencies): String =
@@ -524,19 +592,43 @@ object GetTransactionTool:
     s"  Effective Gas Price: ${RpcReads.gwei(p.price)}$cap$tip$blobs\n  Fee Paid: $fee${p.payer.fold("")(a => s", by $a")}"
 
   /** A transaction in no block here: in the pool, in neither, or not in a block and the pool not read. */
-  private def waiting(hash: ByteString, deps: McpDependencies): IO[String] =
-    val absent = s"Transaction not found: ${McpNodeReads.hex(hash)}"
+  private def waiting(hash: ByteString, deps: McpDependencies): IO[McpAnswer] =
+    val shown = McpNodeReads.hex(hash)
+    val absent = s"Transaction not found: $shown"
+    def notFound(text: String, poolRead: Boolean): McpAnswer =
+      val json = ("found" -> false) ~ ("state" -> "not_found") ~ ("hash" -> shown) ~ ("poolRead" -> poolRead) ~
+        ("note" -> text)
+      McpAnswer(text, Some(json))
     if deps.rpc.refusal("txpool_status").isDefined then
-      IO.pure(s"$absent. It is in no block here; this node has no transaction pool to look in")
+      IO.pure(
+        notFound(s"$absent. It is in no block here; this node has no transaction pool to look in", poolRead = false)
+      )
     else
       deps.rpc.pool.attempt.map {
         case Right(pool) =>
           pool
             .find(_.stx.tx.hash.value == hash)
-            .fold(absent)(p =>
-              s"Transaction Pending (in this node's pool, in no block yet):\n  ${GetTxPoolTool.line(p)}"
-            )
-        case Left(e) => s"$absent. It is in no block here; its pool could not be read (${McpStratumTools.reason(e)})"
+            .fold(notFound(absent, poolRead = true)) { p =>
+              val tx = p.stx.tx.tx
+              val json = ("found" -> true) ~
+                ("state" -> "pending") ~
+                ("hash" -> shown) ~
+                ("from" -> p.stx.senderAddress.toString) ~
+                ("to" -> tx.receivingAddress.map(_.toString)) ~
+                ("createsContract" -> tx.isContractInit) ~
+                ("valueWei" -> Exact.amount(tx.value)) ~
+                ("nonce" -> Exact.number(tx.nonce)) ~
+                ("gasLimit" -> Exact.number(tx.gasLimit.value)) ~
+                ("offers" -> GetTxPoolTool.offer(tx)) ~
+                ("inputBytes" -> tx.payload.size)
+              McpAnswer(
+                s"Transaction Pending (in this node's pool, in no block yet):\n  ${GetTxPoolTool.line(p)}",
+                Some(json)
+              )
+            }
+        case Left(e) =>
+          val why = McpStratumTools.reason(e)
+          notFound(s"$absent. It is in no block here; its pool could not be read ($why)", poolRead = false)
       }
 
 object GetAccountTool:
@@ -549,8 +641,29 @@ object GetAccountTool:
   val inputSchema: JValue =
     Schema(List("address"), "address" -> Schema.prop("string", "The account's address, 20 bytes of hex"))
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[String] = IO {
+  val outputSchema: JValue = OutputSchema(
+    List("address", "exists", "balanceWei", "nonce", "hasCode", "at"),
+    "address" -> OutputSchema.text("The account"),
+    "exists" -> OutputSchema.flag("False for an address never used, or without balance, nonce and code"),
+    "balanceWei" -> OutputSchema.amount("Its balance"),
+    "nonce" -> OutputSchema.number("Its nonce"),
+    "hasCode" -> OutputSchema.flag("Whether it is a contract, or delegates to one (EIP-7702)"),
+    "storageRoot" -> OutputSchema.text("The root of its storage"),
+    "codeHash" -> OutputSchema.text("The hash of its code"),
+    "at" -> OutputSchema.at
+  )
+
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO {
     val view = McpNodeReads.account(deps, McpNodeReads.required(args, "address"))
+    val held = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
+    val json = ("address" -> view.address.toString) ~
+      ("exists" -> view.account.isDefined) ~
+      ("balanceWei" -> Exact.amount(held.balance.toBigInt)) ~
+      ("nonce" -> Exact.number(held.nonce.toBigInt)) ~
+      ("hasCode" -> (held.codeHash != Account.EmptyCodeHash)) ~
+      ("storageRoot" -> McpNodeReads.hex(held.storageRoot.value)) ~
+      ("codeHash" -> McpNodeReads.hex(held.codeHash.value)) ~
+      ("at" -> view.head.json)
     val lines = view.account match
       case Some(a) =>
         val wei = a.balance.toBigInt
@@ -560,7 +673,12 @@ object GetAccountTool:
           |  Storage Root: ${McpNodeReads.hex(a.storageRoot.value)}
           |  Code Hash: ${McpNodeReads.hex(a.codeHash.value)}""".stripMargin
       case None => "  Status: Empty (never used, or no balance, nonce or code)"
-    s"Account: ${view.address}\n  Block: ${view.head.number}\n$lines"
+    val hash = view.head.header.fold("unknown")(h => McpNodeReads.hex(h.hash.value))
+    val old = if view.head.old then s"\n  Warning: ${view.head.text}" else ""
+    McpAnswer(
+      s"Account: ${view.address}\n  Block: ${view.head.number}\n  Block Hash: $hash\n$lines$old",
+      Some(json)
+    )
   }
 
 object CheckChainLinksTool:
@@ -672,25 +790,30 @@ object McpToolRegistry:
 
   private val readOnly = Some(McpToolAnnotations(readOnlyHint = Some(true), openWorldHint = Some(false)))
 
-  private def read(name: String, description: Some[String], inputSchema: Option[JValue] = None): McpToolDefinition =
-    McpToolDefinition(name, description, inputSchema, readOnly)
+  private def read(
+      name: String,
+      description: Some[String],
+      inputSchema: Option[JValue] = None,
+      outputSchema: Option[JValue] = None
+  ): McpToolDefinition =
+    McpToolDefinition(name, description, inputSchema, readOnly, outputSchema)
 
   /** The tools of every chain. */
   private val common: List[McpToolDefinition] = List(
     read(NodeStatusTool.name, NodeStatusTool.description),
     read(NodeInfoTool.name, NodeInfoTool.description),
-    read(SyncStatusTool.name, SyncStatusTool.description),
+    read(SyncStatusTool.name, SyncStatusTool.description, None, Some(SyncStatusTool.outputSchema)),
     read(PeerListTool.name, PeerListTool.description),
     read(BlockchainInfoTool.name, BlockchainInfoTool.description),
     read(GetChainConfigTool.name, GetChainConfigTool.description),
     read(GetForkScheduleTool.name, GetForkScheduleTool.description),
     read(GetBlockTool.name, GetBlockTool.description, Some(GetBlockTool.inputSchema)),
     read(GetTransactionTool.name, GetTransactionTool.description, Some(GetTransactionTool.inputSchema)),
-    read(GetAccountTool.name, GetAccountTool.description, Some(GetAccountTool.inputSchema)),
-    read(GetGasPriceTool.name, GetGasPriceTool.description),
+    read(GetAccountTool.name, GetAccountTool.description, Some(GetAccountTool.inputSchema), Some(GetAccountTool.outputSchema)),
+    read(GetGasPriceTool.name, GetGasPriceTool.description, None, Some(GetGasPriceTool.outputSchema)),
     read(GetTxPoolTool.name, GetTxPoolTool.description, Some(GetTxPoolTool.inputSchema)),
     read(GetLogsTool.name, GetLogsTool.description, Some(GetLogsTool.inputSchema)),
-    read(CallContractTool.name, CallContractTool.description, Some(CallContractTool.inputSchema)),
+    read(CallContractTool.name, CallContractTool.description, Some(CallContractTool.inputSchema), Some(CallContractTool.outputSchema)),
     read(EstimateGasTool.name, EstimateGasTool.description, Some(EstimateGasTool.inputSchema)),
     read(CheckChainLinksTool.name, CheckChainLinksTool.description, Some(CheckChainLinksTool.inputSchema)),
     read(ConvertUnitsTool.name, ConvertUnitsTool.description, Some(ConvertUnitsTool.inputSchema)),
@@ -717,11 +840,11 @@ object McpToolRegistry:
       toolName: String,
       arguments: Option[JValue],
       deps: McpDependencies
-  )(implicit timeout: Timeout): IO[String] =
+  )(implicit timeout: Timeout): IO[McpAnswer] =
     toolsFor(deps.blockchainConfig.networkType).find(_.name == toolName) match
       case None => IO.raiseError(new McpNotFound(s"Unknown tool: ${McpStratumTools.clean(toolName, 64)}"))
       case Some(_) if McpStratumTools.names.contains(toolName) =>
-        McpStratumTools.execute(toolName, arguments, deps) // stratum (B-896)
+        McpStratumTools.execute(toolName, arguments, deps).map(McpAnswer(_)) // stratum (B-896)
       case Some(tool) =>
         McpStratumTools
           .checkArguments(toolName, tool.argumentNames, arguments)
@@ -729,36 +852,37 @@ object McpToolRegistry:
 
   private def run(toolName: String, arguments: Option[JValue], deps: McpDependencies)(implicit
       timeout: Timeout
-  ): IO[String] =
+  ): IO[McpAnswer] =
     toolName match
       case NodeStatusTool.name      => NodeStatusTool.execute(deps)
-      case NodeInfoTool.name        => NodeInfoTool.execute(deps)
-      case BlockchainInfoTool.name  => BlockchainInfoTool.execute(deps)
+      case NodeInfoTool.name        => NodeInfoTool.execute(deps).map(McpAnswer(_))
+      case BlockchainInfoTool.name  => BlockchainInfoTool.execute(deps).map(McpAnswer(_))
       case SyncStatusTool.name      => SyncStatusTool.execute(deps)
-      case PeerListTool.name        => PeerListTool.execute(deps)
-      case RecentLogsTool.name      => RecentLogsTool.execute(arguments, deps)
-      case ChainActivityTool.name   => ChainActivityTool.execute(arguments, deps)
+      case PeerListTool.name        => PeerListTool.execute(deps).map(McpAnswer(_))
+      case RecentLogsTool.name      => RecentLogsTool.execute(arguments, deps).map(McpAnswer(_))
+      case ChainActivityTool.name   => ChainActivityTool.execute(arguments, deps).map(McpAnswer(_))
       case MiningStatusTool.name    => MiningStatusTool.execute(arguments, deps)
       case GetBlockTool.name        => GetBlockTool.execute(arguments, deps)
       case GetTransactionTool.name  => GetTransactionTool.execute(arguments, deps)
       case GetAccountTool.name      => GetAccountTool.execute(arguments, deps)
       case GetGasPriceTool.name     => GetGasPriceTool.execute(deps)
-      case GetTxPoolTool.name       => GetTxPoolTool.execute(arguments, deps)
+      case GetTxPoolTool.name       => GetTxPoolTool.execute(arguments, deps).map(McpAnswer(_))
       case GetLogsTool.name         => GetLogsTool.execute(arguments, deps)
       case CallContractTool.name    => CallContractTool.execute(arguments, deps)
-      case EstimateGasTool.name     => EstimateGasTool.execute(arguments, deps)
-      case CheckChainLinksTool.name => CheckChainLinksTool.execute(arguments, deps)
-      case ConvertUnitsTool.name    => ConvertUnitsTool.execute(arguments)
-      case GetEtcEmissionTool.name  => GetEtcEmissionTool.execute(deps)
-      case GetForkScheduleTool.name => GetForkScheduleTool.execute(deps)
-      case GetChainConfigTool.name  => GetChainConfigTool.execute(deps)
+      case EstimateGasTool.name     => EstimateGasTool.execute(arguments, deps).map(McpAnswer(_))
+      case CheckChainLinksTool.name => CheckChainLinksTool.execute(arguments, deps).map(McpAnswer(_))
+      case ConvertUnitsTool.name    => ConvertUnitsTool.execute(arguments).map(McpAnswer(_))
+      case GetEtcEmissionTool.name  => GetEtcEmissionTool.execute(deps).map(McpAnswer(_))
+      case GetForkScheduleTool.name => GetForkScheduleTool.execute(deps).map(McpAnswer(_))
+      case GetChainConfigTool.name  => GetChainConfigTool.execute(deps).map(McpAnswer(_))
       case _                        => IO.raiseError(new McpNotFound(s"Unknown tool: $toolName"))
 
 case class McpToolDefinition(
     name: String,
     description: Option[String],
     inputSchema: Option[JValue] = None,
-    annotations: Option[McpToolAnnotations] = None
+    annotations: Option[McpToolAnnotations] = None,
+    outputSchema: Option[JValue] = None
 ):
   /** The arguments the input schema names. */
   def argumentNames: Set[String] = inputSchema

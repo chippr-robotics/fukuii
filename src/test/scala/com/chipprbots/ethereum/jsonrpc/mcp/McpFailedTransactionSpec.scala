@@ -50,6 +50,18 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
   private val Caller = Address(0x1003)
   private val Loop = Address(0x1004)
 
+  private val Bubbler = Address(0x1005)
+  private val OuterBubbler = Address(0x1006)
+  private val CallerOfCaller = Address(0x1007)
+  private val Delegated = Address(0x1008)
+  private val PriceTeller = Address(0x1009)
+
+  /** Calls `to` with its own input and `gas`, then reverts with whatever came back: CALLDATACOPY(0, 0, size), CALL,
+    * RETURNDATACOPY(0, 0, size), REVERT(0, size).
+    */
+  private def bubbling(to: String, gas: String): ByteString =
+    code(s"36 6000 6000 37 6000 6000 36 6000 6000 73${"00" * 18}$to 62$gas f1 3d 6000 6000 3e 3d 6000 fd")
+
   private val contracts = Seq(
     // reverts with its input: CALLDATACOPY(0, 0, size), REVERT(0, size)
     Reverter -> code("36 6000 6000 37 36 6000 fd"),
@@ -57,7 +69,14 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     // CALL(100,000 gas, Invalid, no value, no data), then REVERT without data
     Caller -> code("6000 6000 6000 6000 6000 73" + "00" * 18 + "1002" + "620186a0 f1 6000 6000 fd"),
     // JUMPDEST, PUSH1 0, JUMP
-    Loop -> code("5b 6000 56")
+    Loop -> code("5b 6000 56"),
+    Bubbler -> bubbling("1001", "0186a0"),
+    OuterBubbler -> bubbling("1005", "0493e0"),
+    CallerOfCaller -> bubbling("1003", "0493e0"),
+    // an account that runs Reverter's code (EIP-7702)
+    Delegated -> code("ef0100" + "00" * 18 + "1001"),
+    // reverts with what GASPRICE says: MSTORE(0, GASPRICE), REVERT(0, 32)
+    PriceTeller -> code("3a 6000 52 6020 6000 fd")
   )
 
   /** Error(string) with `text`. */
@@ -99,7 +118,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       txs: Seq[(Transaction, BigInt)],
       stateRoot: Option[ByteString] = None,
       config: BlockchainConfig = mystique,
-      replayClock: () => ReplayClock = () => new ReplayClock(1.minute)
+      replayClock: () => ReplayClock = () => new ReplayClock(1.minute),
+      base: BlockHeader = Fixtures.Blocks.ValidBlock.header
   ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
     private val keys = generateKeyPair(secureRandom)
@@ -124,7 +144,6 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
           .saveCode(address, runtime)
       })
 
-    private val base = Fixtures.Blocks.ValidBlock.header
     private val held = base.copy(number = BlockNumber(9), stateRoot = TrieRoot(world.stateRootHash))
     holdState(Block(held, BlockBody.empty))
     // a parent whose state is not the one the node holds
@@ -177,16 +196,25 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     def transaction(i: Int, args: (String, JValue)*): String =
       GetTransactionTool
         .execute(Some(JObject(("hash" -> JString(hash(i))) :: args.toList)), ingest)
+        .map(_.text)
         .unsafeRunSync()
+
+    def structured(i: Int): JObject =
+      GetTransactionTool
+        .execute(Some(JObject("hash" -> JString(hash(i)))), ingest)
+        .unsafeRunSync()
+        .structured
+        .getOrElse(fail("no structured answer"))
 
     /** The answer where the replay ends in `answer`. */
     def failing(answer: Either[JsonRpcError, TxFailure]): String =
       GetTransactionTool
         .execute(Some(JObject("hash" -> JString(hash()))), ingest.copy(rpc = new Answers(answer)))
+        .map(_.text)
         .unsafeRunSync()
 
     def onReplica: String =
-      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), served(Role.Replica)).unsafeRunSync()
+      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), served(Role.Replica)).map(_.text).unsafeRunSync()
 
     def listed(args: (String, JValue)*): String =
       GetBlockTool
@@ -194,6 +222,7 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
           Some(JObject(("block" -> JString("10")) :: ("transactions" -> JBool(true)) :: args.toList)),
           ingest
         )
+        .map(_.text)
         .unsafeRunSync()
 
   private def legacy(to: Address, input: ByteString, gasLimit: BigInt, nonce: Int = 0): Transaction =
@@ -252,6 +281,88 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
       s"A Call Inside It Failed Too, Which Need Not Be Why: CALL to $Invalid, at depth 1 with 100000 gas: " +
         "invalid opcode: INVALID"
     )
+  }
+
+  /** What a bubbling contract spends beside the call's own gas: 35 to copy 4 words of input, 20 to push, 2,600 for a cold
+    * address, 23 to copy the 4 words back, 5 to revert.
+    */
+  private val BubblingGas = 35 + 20 + 2600 + 23 + 5
+
+  it should "tell the innermost call of a revert that was handed up, at its depth" taggedAs (UnitTest, RPCTest) in {
+    val input = error("deep")
+    // Reverter itself: 40 for four words of input
+    val used = intrinsic(input) + 2 * BubblingGas + 40
+    val node = new Node(Seq(legacy(OuterBubbler, input, 500000) -> used))
+    val out = node.transaction(0)
+    out should include("Failure: the contract reverted with the reason \"deep\"")
+    out should include(s"It Passed On What This Call Reverted With: CALL to $Reverter, at depth 2 with 100000 gas")
+    val failure = node.structured(0) \ "failure"
+    failure \ "revertReason" shouldBe JString("deep")
+    failure \ "innerCall" \ "depth" shouldBe JInt(2)
+    failure \ "innerCall" \ "isTheCause" shouldBe JBool(true)
+  }
+
+  it should "tell a call that failed of its own as itself, not one inside it" taggedAs (UnitTest, RPCTest) in {
+    // without input: 11, 20, 2,600, 11 and 5; Caller, as above: 21, 2,600, 100,000 and 6
+    val used = 21000 + 11 + 20 + 2600 + 11 + 5 + (21 + 2600 + 100000 + 6)
+    val out = new Node(Seq(legacy(CallerOfCaller, ByteString.empty, 500000) -> used)).transaction(0)
+    out should include("Failure: the contract reverted without a reason")
+    out should include(s"Which Need Not Be Why: CALL to $Caller, at depth 1 with 300000 gas: execution reverted")
+    (out should not).include("depth 2")
+  }
+
+  /** Ethereum with every fork to Prague from the start, and a header of its own with a base fee of 10 gwei. */
+  private val prague = McpTestConfigs.eth.copy(
+    forkBlockNumbers = mystique.forkBlockNumbers.copy(
+      byzantiumBlockNumber = 0,
+      constantinopleBlockNumber = 0,
+      petersburgBlockNumber = 0,
+      istanbulBlockNumber = 0,
+      berlinBlockNumber = 0,
+      londonBlockNumber = 0,
+      atlantisBlockNumber = Long.MaxValue,
+      aghartaBlockNumber = Long.MaxValue,
+      phoenixBlockNumber = Long.MaxValue,
+      magnetoBlockNumber = Long.MaxValue,
+      mystiqueBlockNumber = Long.MaxValue
+    ),
+    forkTimestamps = McpTestConfigs.eth.forkTimestamps.copy(
+      shanghaiTimestamp = Some(0),
+      cancunTimestamp = Some(0),
+      pragueTimestamp = Some(0)
+    )
+  )
+  private val Gwei = BigInt(1000000000)
+  private val pragueHeader =
+    val zero = ByteString(new Array[Byte](32))
+    Fixtures.Blocks.ValidBlock.header.copy(
+      difficulty = Difficulty.Zero,
+      extraFields = BlockHeader.HeaderExtraFields.HefPostPrague(Gwei * 10, zero, 0, 0, zero, zero)
+    )
+
+  it should "run the code an account delegates to" taggedAs (UnitTest, RPCTest) in {
+    // the delegate is warm for the account the transaction is sent to: Reverter's 16 is all that is added
+    val tx = legacy(Delegated, ByteString.empty, 100000) match
+      case t: LegacyTransaction => t.copy(gasPrice = GasPrice(Gwei * 10))
+      case other                => fail(s"not legacy: $other")
+    val out = new Node(Seq(tx -> (21000 + 16)), config = prague, base = pragueHeader).transaction(0)
+    // the designator itself as code would be the invalid instruction 0xef
+    out should include("Failure: the contract reverted without a reason")
+  }
+
+  it should "run it at the price it paid, not at its fee cap" taggedAs (UnitTest, RPCTest) in {
+    val tx =
+      TransactionWithDynamicFee(11155111, 0, Gwei, Gwei * 100, GasAmount(100000), Some(PriceTeller), 0, ByteString.empty, Nil)
+    // GASPRICE 2, two pushes and MSTORE with a word of memory 9, two pushes 6
+    val node = new Node(Seq(tx -> (21000 + 2 + 3 + 3 + 3 + 6)), config = prague, base = pragueHeader)
+    val out = node.transaction(0)
+    val paid = f"${(Gwei * 11).bigInteger}%064x"
+    out should include(s"reverted with an error of its own, selector 0x00000000, data 0x$paid")
+    out should include("Effective Gas Price: 11 gwei")
+    out should include("Max Fee: 100 gwei")
+    val json = node.structured(0)
+    json \ "effectiveGasPriceWei" shouldBe JString((Gwei * 11).toString)
+    json \ "feeWei" shouldBe JString((Gwei * 11 * 21017).toString)
   }
 
   it should "say why the failure cannot be told" taggedAs (UnitTest, RPCTest) in {

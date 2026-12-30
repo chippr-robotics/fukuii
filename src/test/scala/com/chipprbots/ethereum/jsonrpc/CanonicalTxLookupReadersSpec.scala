@@ -81,7 +81,7 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     )(using IORuntime.global)
 
     def tool(): String =
-      GetTransactionTool.execute(Some(JObjectHash(hashHex)), mcp).unsafeRunSync()(using IORuntime.global)
+      GetTransactionTool.execute(Some(JObjectHash(hashHex)), mcp).map(_.text).unsafeRunSync()(using IORuntime.global)
     def resource(): JValue = TransactionByHashResource.read(hashHex, mcp).unsafeRunSync()(using IORuntime.global)
     def logHash(): ByteString =
       testService.getLogHash(GetLogHashRequest(txHash)).unsafeRunSync()(using IORuntime.global).toOption.get.logHash

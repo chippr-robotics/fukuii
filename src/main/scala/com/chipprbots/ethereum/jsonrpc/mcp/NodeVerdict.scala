@@ -1,5 +1,8 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonDSL.*
+
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 
 /** Whether the node does well, and by which measures (B-1279). None: that part could not be read, which is said and is
@@ -98,6 +101,22 @@ final case class NodeVerdict(
       Option.when(notes.nonEmpty)("  Notes:").toList ::: notes.map(n => s"    - $n") :::
       Option.when(unknown.nonEmpty)(s"  Not Checked: ${unknown.mkString("; ")}").toList ::: List(thresholds))
       .mkString("\n")
+
+  /** [[text]]'s verdict and thresholds. */
+  def json: JObject =
+    val word =
+      if problems.nonEmpty then "needs_attention"
+      else if syncing then "syncing"
+      else if unknown.nonEmpty then "not_fully_checked"
+      else "healthy"
+    ("verdict" -> word) ~
+      ("headline" -> headline) ~
+      ("problems" -> problems) ~
+      ("notes" -> notes) ~
+      ("notChecked" -> unknown) ~
+      ("thresholds" ->
+        ("maxHeadAgeSeconds" -> MaxHeadAge) ~ ("maxBlocksBehindPeers" -> MaxBehind) ~ ("minPeers" -> FewPeers) ~
+        ("minFreeDiskBytes" -> MinFreeDisk))
 
 object NodeVerdict:
 

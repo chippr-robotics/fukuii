@@ -71,8 +71,10 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
 
   private object Store extends EphemBlockchainTestSetup
   private val best = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(Head))
+  private val older = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(100))
   Store.blockchainWriter
     .storeBlockHeader(best)
+    .and(Store.blockchainWriter.storeBlockHeader(older))
     .and(
       Store.storagesInstance.storages.appStateStorage
         .putBestBlockInfo(BlockInfo(best.hash.value, Head))
@@ -93,7 +95,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       scheduler = system.scheduler,
       rpc = rpc
     )
-    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps)(using Timeout(3.seconds)).unsafeRunSync()
+    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps)(using Timeout(3.seconds)).map(_.text).unsafeRunSync()
 
   private def refused(body: => String): String = the[McpToolError].thrownBy(body).getMessage
   private def str(kv: (String, String)): (String, JValue) = kv._1 -> JString(kv._2)
@@ -182,7 +184,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       val hash = McpNodeReads.hex(pending.stx.tx.hash.value)
       run(rpc)("get_transaction", str("hash" -> hash)) should startWith("Transaction Pending")
       run(rpc)("get_transaction", str("hash" -> ("0x" + "00" * 32))) should startWith("Transaction not found")
-      rpc.waiting = IO.raiseError(new McpToolError("busy"))
+      rpc.waiting = IO.raiseError(new McpToolError(McpErrorCode.Busy, "busy"))
       run(rpc)("get_transaction", str("hash" -> hash)) should include("its pool could not be read (busy)")
     }
   }
@@ -232,7 +234,10 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
       )
       answer should include("balance = 100")
       val sent = rpc.called.loneElementOr
-      sent.block shouldBe BlockParam.WithNumber(100)
+      // by its hash: a reorganisation between the look-up and the call cannot change what the answer is of
+      sent.block shouldBe BlockParam.WithHash(older.hash.value)
+      sent.tx.from shouldBe Some(Address(0))
+      answer should include(s"State: block 100, hash ${McpNodeReads.hex(older.hash.value)}")
       sent.tx.callData shouldBe ByteString(Hex.decode("70a08231")) ++ word("bb" * 20)
       answer should include(McpNodeReads.hex(sent.tx.callData))
     }

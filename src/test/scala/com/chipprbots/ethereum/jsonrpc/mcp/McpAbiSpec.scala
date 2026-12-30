@@ -20,7 +20,7 @@ class McpAbiSpec extends AnyFlatSpec with Matchers:
   private def refused(body: => Any): String = the[McpArgumentError].thrownBy(body).getMessage
   private def ints(ns: Int*): JValue = JArray(ns.map(n => JInt(n)).toList)
   private def decoded(types: String, hex: String): Either[String, List[String]] =
-    McpAbi.decode(McpAbi.signature(s"f($types)").inputs, bytes(hex))
+    McpAbi.decode(McpAbi.signature(s"f($types)").inputs, bytes(hex)).map(_.map(_.text))
 
   "McpAbi" should "encode the specification's examples" taggedAs (UnitTest, RPCTest) in {
     encoded("baz(uint32,bool)", JInt(69), JBool(true)) shouldBe "cdcd77c0" + words("45", "1")
@@ -129,7 +129,7 @@ class McpAbiSpec extends AnyFlatSpec with Matchers:
     Hex.toHexString(event.hash.toArray) shouldBe "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
     val (a, b) = ("11" * 20, "22" * 20)
     val topics = Seq(event.hash, bytes(words(a)), bytes(words(b)))
-    McpAbi.decodeEvent(event, topics, bytes(words("5"))) shouldBe Some(List(s"from = 0x$a", s"to = 0x$b", "value = 5"))
+    McpAbi.decodeEvent(event, topics, bytes(words("5"))).map(_.map(_.text)) shouldBe Some(List(s"from = 0x$a", s"to = 0x$b", "value = 5"))
     McpAbi.decodeEvent(McpAbi.signature("Transfer(address,address,uint256)"), topics, bytes(words("5"))) shouldBe None
     McpAbi.decodeEvent(event, topics, ByteString.empty) shouldBe None
   }

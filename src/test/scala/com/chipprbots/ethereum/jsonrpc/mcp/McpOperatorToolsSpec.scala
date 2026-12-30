@@ -103,7 +103,7 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
   private given Timeout = Timeout(3.seconds)
 
   private def call(deps: McpDependencies, tool: String, args: (String, JValue)*): String =
-    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps).unsafeRunSync()
+    McpToolRegistry.executeTool(tool, Some(JObject(args.toList)), deps).map(_.text).unsafeRunSync()
 
   "mcp_mining_status" should {
     "say who mines, how fast, to whom, and what is ready for this epoch and the next" taggedAs (UnitTest, RPCTest) in {
@@ -287,7 +287,7 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
     }
 
     "say so where the size of the database could not be read" taggedAs (UnitTest, RPCTest) in {
-      val facts = McpNodeFacts(databaseBytes = IO.raiseError(new McpToolError("the database did not answer")))
+      val facts = McpNodeFacts(databaseBytes = IO.raiseError(new McpToolError(McpErrorCode.Timeout, "the database did not answer")))
       call(deps(facts), "mcp_node_info") should include("Database: unavailable (the database did not answer)")
     }
 

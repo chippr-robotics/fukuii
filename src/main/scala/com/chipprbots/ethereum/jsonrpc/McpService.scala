@@ -83,7 +83,8 @@ object McpService:
       name: String,
       description: Option[String],
       inputSchema: JValue,
-      annotations: Option[McpToolAnnotations] = None
+      annotations: Option[McpToolAnnotations] = None,
+      outputSchema: Option[JValue] = None
   )
 
   case class McpToolAnnotations(
@@ -228,7 +229,8 @@ class McpService(
         inputSchema = toolDef.inputSchema.getOrElse(
           ("type" -> "object") ~ ("properties" -> Map.empty[String, JValue])
         ),
-        annotations = toolDef.annotations
+        annotations = toolDef.annotations,
+        outputSchema = toolDef.outputSchema
       )
     }
     Right(McpToolsListResponse(tools))
@@ -240,7 +242,7 @@ class McpService(
   def toolsCall(request: McpToolsCallRequest): ServiceResponse[McpToolsCallResponse] =
     McpToolRegistry
       .executeTool(request.name, request.arguments, deps)
-      .map(text => Right(McpToolsCallResponse(content = List(McpTextContent(text = text)))))
+      .map(a => Right(McpToolsCallResponse(List(McpTextContent(text = a.text)), structured = a.structured)))
       .recover {
         case e: McpNotFound => Left(JsonRpcError.InvalidParams(e.getMessage))
         case e: Exception =>

@@ -121,6 +121,7 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
       ("name" -> tool.name) ~
         ("description" -> tool.description) ~
         ("inputSchema" -> tool.inputSchema) ~
+        ("outputSchema" -> tool.outputSchema) ~
         ("annotations" -> tool.annotations.fold[JValue](JNothing)(mcpToolAnnotationsEncoder.encodeJson))
 
   given mcpToolsListResponseEncoder: JsonEncoder[McpToolsListResponse] = new JsonEncoder[McpToolsListResponse]:
