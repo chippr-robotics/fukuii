@@ -180,7 +180,9 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     UnitTest,
     NetworkTest
   ) in {
-    val quiet = new TestNode(discv4 = true, discv5 = false)
+    // Its bootstrap node is not there, and discv5 must not ask it.
+    val absent = new TestNode(discv4 = true, discv5 = true)
+    val quiet = new TestNode(discv4 = true, discv5 = false, Some(absent))
     val peer =
       new TestNode(discv4 = false, discv5 = true, Some(quiet), host = None, advertised = Some("127.0.0.1"))
     // It knows no address to put into its record, so nobody can be sent to it.
