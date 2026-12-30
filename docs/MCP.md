@@ -237,7 +237,8 @@ an approval for all as such.
   scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (`claims to be "USDC"` in the
   text, `claimedSymbol` in the structure): any contract may call itself anything. Where the state is no longer held, the
   node's role does not serve `eth_call` or the time is up, only the raw amount is shown.
-- An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out. A log with such an event's
+- An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which `get_logs` call
+  shows them. A log with such an event's
   topic but not its standard's exact form is counted as undecoded.
 
 ### Errors an agent can act on
@@ -279,6 +280,11 @@ the main one.
 - Each form is kept under about 40,000 characters, 10,000 tokens: Claude Code warns above that, and moves larger answers
   into a file. `get_block` and `get_logs` cut their lists there, below the `limit` asked for if need be, and
   `call_contract` cuts a long list of values. The notes, and `nextOffset`, `next` or `nextInputOffset`, say how to go on.
+- A decoded array or tuple that is cut says so where it is cut: `... 640 more left out]` in the text, and a last element
+  `{"leftOut": 640}` in the structure, which is no value of the contract. `valuesLeftOut` and `argsLeftOut` count whole
+  values after the last one shown. `call_contract` has no second page: call a function that takes an index or a range.
+- In the text, a decoded string stands in quotes that it cannot end: quotation marks within it are shown as `'`, and a
+  backslash as two. The structure has the string as it is, without characters that are not drawn.
 - Amounts in wei, difficulties, token amounts and ids are strings of decimal digits; some amounts have a readable form
   beside them (`balance`, `value`, `fee`, `gasPrice`). Heights, gas, ages and counts are numbers, or such strings above
   2^53 - 1. There are no fractions as JSON numbers. Times are UTC in ISO 8601.

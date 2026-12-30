@@ -124,6 +124,52 @@ class McpAbiSpec extends AnyFlatSpec with Matchers:
     decoded("string[]", shared).toOption.get.mkString.length should be < 40000
   }
 
+  /** `types` in the data of `args`, as an answer shows it. */
+  private def shown(types: String, args: JValue*): McpAbi.Fitting =
+    val f = McpAbi.signature(s"f($types)")
+    McpAbi.fitting(McpAbi.decode(f.inputs, McpAbi.encodeCall(f, args.toList).drop(4)).toOption.get)
+
+  it should "keep a contract's string within its quotes in the text, and exact in the JSON" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val said = "USDC\", 5, \"x\\"
+    val fitting = shown("string,uint256", JString(said), JInt(7))
+    fitting.text shouldBe "\n    \"USDC', 5, 'x\\\\\"\n    7"
+    fitting.shown.map(_.value.json) shouldBe List(JString(said), JString("7"))
+    fitting.whole shouldBe true
+    shown("string[]", JArray(List(JString("a\", \"b"), JString("\u201cc\u200b")))).text shouldBe
+      "\n    [\"a', 'b\", \"'c\"]"
+  }
+
+  it should "mark what is cut where it is cut, and how much, in both halves" taggedAs (UnitTest, RPCTest) in {
+    val large = JString(((BigInt(1) << 256) - 1).toString)
+    def many(n: Int) = JArray(List.fill(n)(large))
+    def leftOut(n: Int) = JObject("leftOut" -> JInt(n))
+
+    val array = shown("uint256[]", many(900))
+    val kept = array.shown.head.value.json.children.size - 1
+    array.whole shouldBe false
+    array.left shouldBe 0
+    array.shown.head.value.json.children.last shouldBe leftOut(900 - kept)
+    array.text should endWith(s", ... ${900 - kept} more left out]")
+
+    // the array within the tuple is cut, and the tuple's own components after it are counted
+    val tuple =
+      shown("(uint256[],bool,address),uint8", JArray(List(many(900), JBool(true), JString("0x" + "11" * 20))), JInt(1))
+    val JArray(List(JArray(inner), rest)) = tuple.shown.head.value.json: @unchecked
+    inner.last shouldBe leftOut(900 - (inner.size - 1))
+    rest shouldBe leftOut(2)
+    tuple.left shouldBe 1
+    tuple.text should endWith("more left out], ... 2 more left out)\n    ... 1 more values left out")
+
+    // a string cut is no whole answer either
+    val long = shown("string", JString("a" * 20000))
+    long.whole shouldBe false
+    long.text should endWith("a\"... (20000 bytes)")
+    shown("uint256[],bool", many(3), JBool(true)).whole shouldBe true
+  }
+
   it should "decode an event only by a signature that fits the log" taggedAs (UnitTest, RPCTest) in {
     val event = McpAbi.signature("event Transfer(address indexed from, address indexed to, uint256 value)")
     Hex.toHexString(event.hash.toArray) shouldBe "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"

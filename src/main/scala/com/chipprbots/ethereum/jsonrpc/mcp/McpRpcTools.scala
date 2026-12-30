@@ -431,10 +431,13 @@ object GetLogsTool:
       val head = s"\n  Block ${log.blockNumber} ($block), log ${log.logIndex}, transaction $hash, by ${log.address}"
       event.flatMap(McpAbi.decodeEvent(_, log.topics, log.data)) match
         case Some(values) =>
-          val (shown, whole) = McpAbi.fitting(values)
+          val fitting = McpAbi.fitting(values)
           Shown(
-            McpAnswer.Entry(head + shown.map(v => s"\n    ${v.text}").mkString, place ~ ("args" -> named(shown))),
-            Option.unless(whole)(TooLong).toList
+            McpAnswer.Entry(
+              head + fitting.text,
+              place ~ ("args" -> named(fitting.shown)) ~ ("argsLeftOut" -> Some(fitting.left).filter(_ > 0))
+            ),
+            Option.unless(fitting.whole)(TooLong).toList
           )
         case None =>
           val data = RpcReads.cut(log.data)
@@ -446,11 +449,15 @@ object GetLogsTool:
             ),
             List(
               event.map(_ => "A log shown with its topics and data does not have the form of the event given"),
-              Option.when(data != McpNodeReads.hex(log.data))(TooLong)
+              Option.when(data != McpNodeReads.hex(log.data))(
+                s"$TooLong. With its event's declaration in event it is decoded, which shows more"
+              )
             ).flatten
           )
 
-  private val TooLong = "A log too long for the answer is cut: eth_getTransactionReceipt has all of it"
+  private val TooLong =
+    "A log too long for the answer is cut, where it says so. No tool here has the rest of it: " +
+      "eth_getTransactionReceipt has, for a caller of JSON-RPC"
 
 // --- Contract calls ---
 
@@ -561,13 +568,19 @@ object CallContractTool:
         List("type", "value"),
         "name" -> OutputSchema.text("Its name in the signature"),
         "type" -> OutputSchema.text("Its type"),
-        "value" -> JObject("description" -> JString("What it is"))
+        "value" -> JObject("description" -> JString("What it is; {leftOut: n} ends an array or a tuple that is cut"))
       ),
       "What it returned, decoded, where function says the types"
     ),
+    "valuesLeftOut" -> OutputSchema.number("How many values after those are not shown"),
     "undecoded" -> OutputSchema.text("Why it is not what the signature says"),
     "at" -> OutputSchema.at
   )
+
+  private val TooLong =
+    "What it returned is too long for the answer and is cut, where it says so. This tool has no second page: call a " +
+      "function of the contract that takes an index or a range, if it has one. eth_call has all of it, for a caller of " +
+      "JSON-RPC"
 
   private val NoData =
     "It returned no data. An address without code answers so too: get_account says whether it is a contract"
@@ -581,28 +594,27 @@ object CallContractTool:
       val outputs = m.function.flatMap(_.outputs)
       val decoded = outputs.filter(_ => returned.nonEmpty).map(McpAbi.decode(_, returned))
       val fitting = decoded.flatMap(_.toOption).map(McpAbi.fitting)
-      val values = fitting.map(_._1)
       val raw = RpcReads.cut(returned)
       val shown = decoded match
         case _ if returned.isEmpty => "nothing"
         case Some(Left(why))       => s"not what the signature says: $why\n    raw: $raw"
-        case _                     => values.fold(raw)(_.map(v => s"\n    ${v.text}").mkString)
-      val cut = Seq(m.data -> RpcReads.cut(m.data), returned -> raw)
-        .drop(if values.isDefined then 2 else 0)
-        .exists((bytes, hex) => McpNodeReads.hex(bytes) != hex)
+        case _                     => fitting.fold(raw)(_.text)
+      def isCut(bytes: ByteString) = RpcReads.cut(bytes) != McpNodeReads.hex(bytes)
       val notes = List(
         Option.when(returned.isEmpty)(if outputs.exists(_.isEmpty) then "It returned nothing, as declared" else NoData),
         Option.when(returned.nonEmpty && outputs.isEmpty)("Say in function what it returns to have it decoded"),
-        Option.when(cut || fitting.exists(!_._2))("What is too long for the answer is cut: eth_call has all of it"),
+        Option.when(isCut(m.data))("The call data is cut here only: the contract was given all of it"),
+        Option.when(fitting.fold(isCut(returned))(!_.whole))(TooLong),
         Option.when(returned.nonEmpty)(s"What it returned is the contract's own: ${OtherParties.Data}"),
         m.head.flatMap(_.note)
       ).flatten
       val json = ("to" -> m.to.toString) ~
         ("function" -> m.function.map(_.canonical)) ~
         ("data" -> RpcReads.cut(m.data)) ~
-        ("returned" -> Option.when(returned.nonEmpty && values.isEmpty)(raw)) ~
+        ("returned" -> Option.when(returned.nonEmpty && fitting.isEmpty)(raw)) ~
         ("returnedBytes" -> returned.size) ~
-        ("values" -> values.map(_.map(_.json))) ~
+        ("values" -> fitting.map(_.shown.map(_.json))) ~
+        ("valuesLeftOut" -> fitting.map(_.left).filter(_ > 0)) ~
         ("undecoded" -> decoded.flatMap(_.left.toOption)) ~
         ("at" -> m.at)
       val text = s"""Call to ${m.to}${m.function.fold("")(f => s" ${f.canonical}")}:

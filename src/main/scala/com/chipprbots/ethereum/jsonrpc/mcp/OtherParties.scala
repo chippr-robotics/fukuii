@@ -17,8 +17,11 @@ private[mcp] object OtherParties:
     text.codePoints.forEach(c => out.appendCodePoint(if isQuote(c) then '\'' else c): Unit)
     out.toString
 
-  /** `text` cleaned, cut to `max` characters, and in quotes that it cannot end. */
-  def quoted(text: String, max: Int): String = s"\"${unquoted(McpStratumTools.clean(text, max))}\""
+  /** `text` in quotes that it cannot end, nor seem to: a backslash before the last one would look like an escape. */
+  def inQuotes(text: String): String = s"\"${unquoted(text).replace("\\", "\\\\")}\""
+
+  /** `text` cleaned, cut to `max` characters, and [[inQuotes]]. */
+  def quoted(text: String, max: Int): String = inQuotes(McpStratumTools.clean(text, max))
 
   /** What a contract reverted with, as [[quoted]], and whose words they are. */
   def reason(text: String): String = s"${quoted(text, MaxReason)} (the contract's words: $Data)"

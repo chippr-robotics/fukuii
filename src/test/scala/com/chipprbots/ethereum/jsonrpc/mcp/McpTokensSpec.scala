@@ -131,6 +131,9 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
     val shown = text.linesIterator.map(_.trim).count(l => l.startsWith("log ") || l.startsWith("id "))
     shown shouldBe TokenActivity.MaxLines
     TokenActivity.notes(batches, Map.empty).mkString("\n") should include("1 more token events are left out")
+    val whole = TokenActivity.of(Seq(log(batch(ids.take(2), ids.take(2)), Batch, word(token), word(ann), word(bob))), 0)
+    TokenActivity.notes(batches, Map.empty).exists(_.startsWith("A batch has more ids than are shown")) shouldBe true
+    TokenActivity.notes(whole, Map.empty).exists(_.startsWith("A batch has more")) shouldBe false
   }
 
   // ---- symbols and decimals ------------------------------------------------------------------------------------------

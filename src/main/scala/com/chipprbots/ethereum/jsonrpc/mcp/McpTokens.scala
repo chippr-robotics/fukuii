@@ -86,6 +86,10 @@ object TokenActivity:
   private val ForAll = topic("ApprovalForAll(address,address,bool)")
   private val Single = topic("TransferSingle(address,address,address,uint256,uint256)")
   private val Batch = topic("TransferBatch(address,address,address,uint256[],uint256[])")
+
+  /** The same for `get_logs`, which decodes a log by its event's declaration. */
+  private[mcp] val BatchEvent =
+    "TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] values)"
   private val Topics = Set(Transfer, Approval, ForAll, Single, Batch)
 
   /** The activity in `logs`, the first of which is number `first` in the block. */
@@ -192,7 +196,15 @@ object TokenActivity:
         s"A token's symbol is what its contract calls itself, and any contract may take any name: ${OtherParties.Data}"
       ),
       Option.when(a.count > a.shown.size)(
-        s"${a.count - a.shown.size} more token events are left out: eth_getTransactionReceipt has every log"
+        s"${a.count - a.shown.size} more token events are left out: get_logs with this block as from_block and " +
+          "to_block has every log of it"
+      ),
+      Option.when(a.shown.exists(_.event match
+        case e: Erc1155Transfer => e.count > e.items.size
+        case _                  => false
+      ))(
+        "A batch has more ids than are shown: get_logs shows a few hundred of them, with this block as from_block and " +
+          s"to_block, before_log one above the log's index, limit 1 and event $BatchEvent"
       ),
       Option.when(a.undecoded > 0)("An undecoded log has a token event's topic, but not the form of its standard")
     ).flatten

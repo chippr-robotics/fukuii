@@ -312,27 +312,33 @@ object McpAbi:
     case Number(n: BigInt)
     case Flag(yes: Boolean)
 
-    /** Hex, or what stands for a value that is not there. */
-    case Plain(shown: String)
+    /** Hex, or what stands for a value that is not there; `cut` as of [[Quoted]]. */
+    case Plain(shown: String, cut: String = "")
 
     /** A contract's string, cleaned; `cut` says how long it was where it is not whole. */
     case Quoted(shown: String, cut: String)
-    case Many(values: List[Value], open: String, close: String)
+
+    /** An array or a tuple; `left`, how many of its values are not among `values`, which both forms say in place. */
+    case Many(values: List[Value], open: String, close: String, left: Int = 0)
 
     def text: String = this match
-      case Number(n)             => n.toString
-      case Flag(yes)             => yes.toString
-      case Plain(s)              => s
-      case Quoted(s, cut)        => s"\"$s\"$cut"
-      case Many(vs, open, close) => vs.map(_.text).mkString(open, ", ", close)
+      case Number(n)      => n.toString
+      case Flag(yes)      => yes.toString
+      case Plain(s, cut)  => s + cut
+      case Quoted(s, cut) => OtherParties.inQuotes(s) + cut
+      case Many(vs, open, close, left) =>
+        (vs.map(_.text) ++ Option.when(left > 0)(s"... $left more left out")).mkString(open, ", ", close)
 
-    /** Numbers as decimal digits in strings, whatever their type's size: one form for a reader to expect. */
+    /** Numbers as decimal digits in strings, whatever their type's size: one form for a reader to expect. What is left
+      * out of an array is counted in an object at its end, which no value of a contract is.
+      */
     def json: JValue = this match
       case Number(n)      => JString(n.toString)
       case Flag(yes)      => JBool(yes)
-      case Plain(s)       => JString(s)
+      case Plain(s, cut)  => JString(s + cut)
       case Quoted(s, cut) => JString(s + cut)
-      case Many(vs, _, _) => JArray(vs.map(_.json))
+      case Many(vs, _, _, left) =>
+        JArray(vs.map(_.json) ++ Option.when(left > 0)(JObject("leftOut" -> JInt(left))))
 
   /** A decoded parameter, with its name where the signature gives one. */
   final case class Decoded(param: Param, value: Value):
@@ -347,16 +353,32 @@ object McpAbi:
     */
   val MaxShown: Int = 30000
 
-  /** What fits [[MaxShown]] of `values`: the first ones, and of a list its first elements; and whether that is all. */
-  def fitting(values: List[Decoded]): (List[Decoded], Boolean) =
+  /** Decoded values as an answer shows them: `left`, how many after `shown` are not there at all; `whole`, whether
+    * nothing is cut anywhere.
+    */
+  final case class Fitting(shown: List[Decoded], left: Int, whole: Boolean):
+    /** The lines of the text. */
+    def text: String =
+      shown.map(v => s"\n    ${v.text}").mkString + (if left > 0 then s"\n    ... $left more values left out" else "")
+
+  /** What fits [[MaxShown]] of `values`: the first ones, and of a list its first elements. */
+  def fitting(values: List[Decoded]): Fitting =
     var left = MaxShown
     var whole = true
     def fit(value: Value): Option[Value] =
       val fits = value match
-        case Value.Many(vs, open, close) =>
+        case Value.Many(vs, open, close, _) =>
           left -= 3
-          Option.when(left >= 0)(Value.Many(vs.iterator.map(fit).takeWhile(_.isDefined).flatten.toList, open, close))
+          Option.when(left >= 0) {
+            val shown = vs.iterator.map(fit).takeWhile(_.isDefined).flatten.toList
+            Value.Many(shown, open, close, vs.size - shown.size)
+          }
         case one =>
+          val cut = one match
+            case Value.Plain(_, cut)  => cut
+            case Value.Quoted(_, cut) => cut
+            case _                    => ""
+          if cut.nonEmpty then whole = false
           left -= compact(render(one.json)).length + 1
           Option.when(left >= 0)(one)
       if fits.isEmpty then whole = false
@@ -369,7 +391,7 @@ object McpAbi:
       .takeWhile(_.isDefined)
       .flatten
       .toList
-    (shown, whole)
+    Fitting(shown, values.size - shown.size, whole)
 
   /** The values of `params` in `data`, or why `data` does not hold them. */
   def decode(params: List[Param], data: ByteString): Either[String, List[Decoded]] =
@@ -402,7 +424,7 @@ object McpAbi:
         case FixedBytes(size) => Value.Plain(McpNodeReads.hex(slot(at).take(size)))
         case Bytes =>
           val (fits, cut) = fitting(2, bytes(at))
-          Value.Plain(McpNodeReads.hex(fits) + cut)
+          Value.Plain(McpNodeReads.hex(fits), cut)
         case Text =>
           val (fits, cut) = fitting(1, bytes(at))
           Value.Quoted(McpStratumTools.clean(fits.utf8String, MaxText), cut)

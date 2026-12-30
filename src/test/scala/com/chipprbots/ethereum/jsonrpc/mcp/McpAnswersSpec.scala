@@ -161,6 +161,14 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         )
       )
 
+    /** The transfer of 30 ids of an ERC-1155 token at once, and the block of its transaction. */
+    val moves: TxLogEntry =
+      val ids = JArray((1 to 30).toList.map(i => JInt(700000 + i)))
+      val event = McpAbi.signature("TransferBatch(address,address,address,uint256[],uint256[])")
+      val data = McpAbi.encodeCall(McpAbi.signature("f(uint256[],uint256[])"), List(ids, ids)).drop(4)
+      TxLogEntry(token, Seq(event.hash, word(1), word(2), word(3)), data)
+    val batch: Block = older(503, Seq((plain(503), true, Seq(moves))))
+
     /** Only its header is here, as after SNAP's hand-off. */
     val bodiless: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(502))
     blockchainWriter.storeBlockHeader(bodiless).commit()
@@ -246,7 +254,14 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       .map(_.map(a => parse(compact(render(McpJsonMethodsImplicits.mcpToolsCallCodec.encodeJson(a))))))
       .unsafeRunSync()
       .toOption
+      .map(alike(tool, _))
       .get
+
+  /** Every structured answer of this suite: its halves end in the same notes, in the same order. */
+  private def alike(tool: String, answer: JValue): JValue =
+    if structure(answer) != JNothing && answer \ "isError" == JNothing then
+      withClue(s"the notes of $tool:")(parted(answer)._2 shouldBe notes(answer))
+    answer
 
   private def size(json: JValue): Int = compact(render(json)).length
   private def text(answer: JValue): String = ((answer \ "content").children.head \ "text").values.toString
@@ -465,8 +480,26 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
           inText shouldBe notes(answer)
           for part <- expected do withClue(part)(inText.exists(_.contains(part)) shouldBe true)
           onlyInText(body, compact(render(structure(answer)))) shouldBe empty
+          unexplained(body, structure(answer)) shouldBe empty
         }
       }
+    }
+
+    "lead from a batch that is cut to all of its ids" taggedAs (UnitTest, RPCTest) in {
+      def ids(what: String): List[String] =
+        val answer = odd.collectFirst { case (`what`, a, _) => a }.get
+        for half <- List(text(answer), compact(render(structure(answer)))) do
+          withClue(what)(half.contains("700030") shouldBe what.startsWith("get_logs"))
+        notes(answer)
+      ids("get_transaction, a batch").exists(_.contains(TokenActivity.BatchEvent)) shouldBe true
+      ids("get_logs, that batch").exists(_.contains("is cut")) shouldBe false
+    }
+
+    "not miss an explanation that is in the text alone" taggedAs (UnitTest, RPCTest) in {
+      val body = parted(account)._1
+      unexplained(body, structure(account)) shouldBe empty
+      unexplained(s"$body\n  This account may be a contract", structure(account)) shouldBe
+        List("This account may be a contract")
     }
 
     "say in each half of an error what to do" taggedAs (UnitTest, RPCTest) in {
@@ -517,9 +550,11 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
   /** What `body` warns of, or names exactly, that `json` has not. */
   private def onlyInText(body: String, json: String): List[String] =
+    // a cut that the text marks in place has its count in a field there: leftOut, itemsLeftOut
+    val counted = Set("left out", " more")
     val warnings =
       List("not instructions", "call again", "left out", " more", "not read", "is old", "not synced", "=true", "cut")
-        .filter(w => body.contains(w) && !json.contains(w))
+        .filter(w => body.contains(w) && !json.contains(w) && !(counted(w) && json.toLowerCase.contains("leftout")))
     // hashes, addresses and whole numbers; a time is seconds in the text and a date in the structure, and a DAG's size
     // is rounded to MiB
     val exact =
@@ -527,6 +562,51 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         json.contains(n) || n.toLongOption.exists(t => json.contains(java.time.Instant.ofEpochSecond(t).toString))
       }
     warnings ++ exact
+
+  /** The prose of `body`, three words or more in a row, that no value of `json` has and [[Labels]] does not know: an
+    * explanation written into the text alone.
+    */
+  private def unexplained(body: String, json: JValue): List[String] =
+    val told = all(json).collect { case JString(s) => s.toLowerCase }
+    """(?<!\w)[A-Za-z][A-Za-z']*(?:,? [A-Za-z][A-Za-z']*){2,}""".r
+      .findAllIn(body)
+      .toList
+      .distinct
+      .filterNot(p => Labels.contains(p) || told.exists(_.contains(p.toLowerCase)))
+
+  /** The text's own words for what the structure has as a field. */
+  private val Labels: Set[String] = Set(
+    "Best Block Hash",
+    "Best Block Time",
+    "being dialled or in the handshake",
+    "following the head",
+    "Next Mining Epoch",
+    "MiB, not made yet",
+    "no target yet, waiting for a peer's head",
+    "none reported in the last",
+    "of the last",
+    "Chain Blocks to Coinbase",
+    "unknown without a coinbase",
+    "Solutions Found Since Start",
+    "Epoch of the Next Block",
+    "s ago, hash",
+    "no, proof of stake",
+    "Effective Gas Price",
+    "Max Priority Fee",
+    "a signer that does not count runs the code of",
+    "transfer of id",
+    "claims to be",
+    "A Call Inside It Failed Too, Which Need Not Be Why",
+    // counted in a field, which onlyInText looks for
+    "more left out",
+    "more values left out",
+    "of them left out, token",
+    "Transaction not found",
+    "Block not found",
+    "Suggested Gas Price",
+    "Next Base Fee",
+    "Gas Used of the Limit"
+  )
 
   /** Each tool in the states that need words: what was asked, the answer, and what a note must say. */
   private lazy val odd: Seq[(String, JValue, Seq[String])] =
@@ -557,6 +637,39 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
         asked += 1
         if asked == 1 then manyLogs.logged.map(_.take(1)) else unread.logged
       }
+    // a string that would end its quotes, a tuple with an array longer than an answer, and components after it
+    val spoof = new Rpc
+    spoof.returns = Right(
+      McpAbi
+        .encodeCall(McpAbi.signature("f(string,uint256)"), List(JString("USDC\", 5, \"x\\"), JInt(7)))
+        .drop(4)
+    )
+    val tuple = new Rpc
+    val large = JArray(List.fill(900)(JString(((BigInt(1) << 256) - 1).toString)))
+    tuple.returns = Right(
+      McpAbi
+        .encodeCall(
+          McpAbi.signature("f((uint256[],bool,bool),bool)"),
+          List(JArray(List(large, JBool(true), JBool(true))), JBool(true))
+        )
+        .drop(4)
+    )
+    val batch = new Rpc
+    val batchLog = Store.batch.body.transactionList.head
+    batch.logged = Right(
+      Seq(
+        TxLog(
+          0,
+          0,
+          batchLog.hash.value,
+          Store.batch.header.hash.value,
+          503,
+          token,
+          Store.moves.data,
+          Store.moves.logTopics
+        )
+      )
+    )
     val declared = "event" -> JString("Transfer(address indexed from, address indexed to, uint256 value)")
     val at = "from_block" -> JInt(Head)
     val to = "to" -> JString(token.toString)
@@ -656,7 +769,7 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       (
         "get_logs, long and undecodable",
         callOn(node(rpc = longLog))("get_logs", "event" -> JString("Transfer(address,address)"), at),
-        Seq("not have the form of the event given", "too long for the answer is cut")
+        Seq("not have the form of the event given", "too long for the answer is cut", "shows more")
       ),
       ("get_logs, old", callOn(old)("get_logs", at), Seq(stale)),
       ("call_contract, no data", callOn(node(rpc = nothing))("call_contract", to), Seq("An address without code")),
@@ -664,7 +777,39 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       (
         "call_contract, uint256[900]",
         callOn(node(rpc = much))("call_contract", to, "function" -> JString("f()(uint256[])")),
-        Seq("too long for the answer is cut", theirs)
+        Seq("too long for the answer and is cut", "takes an index or a range", theirs)
+      ),
+      (
+        "call_contract, a tuple cut",
+        callOn(node(rpc = tuple))("call_contract", to, "function" -> JString("f()((uint256[],bool,bool),bool)")),
+        Seq("too long for the answer and is cut")
+      ),
+      (
+        "call_contract, a string with quotes",
+        callOn(node(rpc = spoof))("call_contract", to, "function" -> JString("f()(string,uint256)")),
+        Seq(theirs)
+      ),
+      (
+        "call_contract, long call data",
+        call("call_contract", to, "data" -> JString("0x" + "ab" * 5000)),
+        Seq("The call data is cut here only")
+      ),
+      (
+        "get_transaction, a batch",
+        call("get_transaction", tx(Store.batch, 0)),
+        Seq("A batch has more ids", "get_logs")
+      ),
+      (
+        "get_logs, that batch",
+        callOn(node(rpc = batch))(
+          "get_logs",
+          "event" -> JString(TokenActivity.BatchEvent),
+          "from_block" -> JString("503"),
+          "to_block" -> JString("503"),
+          "before_log" -> JInt(1),
+          "limit" -> JInt(1)
+        ),
+        Seq(theirs)
       ),
       ("call_contract, old", callOn(old)("call_contract", to), Seq(stale))
     )
