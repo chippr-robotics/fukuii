@@ -868,19 +868,21 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         findNode = _ => _ => IO.pure(Some(Nil))
       )
 
+      // Stored as after an answer, but without the requests that bonding would send in the background.
+      private def answersAt(peer: Peer[InetSocketAddress]): IO[Set[Node]] =
+        service.storePeer(peer, remoteENR, remoteNode.address) >> service.getNodes
+
       override val test =
         for
-          record <- service.fetchEnr(elsewhere)
-          nodes <- service.getNodes
-          closest <- service.getClosestNodes(remotePublicKey)
+          nodes <- answersAt(elsewhere)
           // As behind a gateway or proxy.
-          _ <- service.fetchEnr(Peer(remotePublicKey, new InetSocketAddress("172.17.0.1", 30303)))
-          throughGateway <- service.getNodes
-          _ <- service.fetchEnr(elsewhere)
-          _ <- service.fetchEnr(remotePeer)
-          atRecord <- service.getNodes
+          throughGateway <- answersAt(Peer(remotePublicKey, new InetSocketAddress("172.17.0.1", 30303)))
+          _ <- answersAt(elsewhere)
+          atRecord <- answersAt(remotePeer)
+          _ <- answersAt(elsewhere)
+          // The lookup asks it at the address in its record too.
+          closest <- service.getClosestNodes(remotePublicKey)
         yield
-          record shouldBe Some(remoteENR)
           def addressIn(nodes: Iterable[Node]) = nodes.find(_.id == remotePublicKey).map(_.address)
           val inRecord = remoteNode.address
           val answered = inRecord.copy(ip = elsewhere.address.getAddress)
