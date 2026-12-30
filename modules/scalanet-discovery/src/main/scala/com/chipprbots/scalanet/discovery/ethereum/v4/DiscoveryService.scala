@@ -462,6 +462,9 @@ object DiscoveryService extends LazyLogging:
     // Initially they were in the companion object as pure functions but there are just too many
     // parameters to pass around.
 
+    /** Without ourselves: we may be a bootstrap node of the network. */
+    private def bootstrapNodes(state: State[A]): Set[Node] = config.knownPeers.filterNot(_.id == state.localId)
+
     protected[v4] def toPeer(node: Node): Peer[A] =
       Peer(node.id, toAddress(node.address))
 
@@ -830,9 +833,9 @@ object DiscoveryService extends LazyLogging:
         // are online and store them in the ENR map until they really are available.
         closestOrBootstraps =
           if closestNodes.size < config.kademliaBucketSize then
-            (closestNodes ++ config.knownPeers).distinct.take(config.kademliaBucketSize)
+            (closestNodes ++ bootstrapNodes(state)).distinct.take(config.kademliaBucketSize)
           else closestNodes
-      yield (state.localId, closestOrBootstraps.filterNot(_.id == state.localId))
+      yield (state.localId, closestOrBootstraps)
 
       def fetchNeighbors(from: Node): IO[List[Node]] =
         val peer = toPeer(from)
@@ -930,7 +933,7 @@ object DiscoveryService extends LazyLogging:
         now <- currentTimeMillis
         state <- stateRef.get
         answered = state.lastPongTimestampMap.keySet.map(_.id)
-        bootnodes = config.knownPeers.filterNot(_.id == state.localId)
+        bootnodes = bootstrapNodes(state)
         nodes = state.nodeMap.values.toList
         _ <- IO {
           stats.publish(
@@ -963,8 +966,8 @@ object DiscoveryService extends LazyLogging:
       if config.knownPeers.isEmpty then IO.pure(false)
       else
         for
-          nodeId <- stateRef.get.map(_.localId)
-          bootstrapPeers = config.knownPeers.toList.map(toPeer).filterNot(_.id == nodeId)
+          state <- stateRef.get
+          bootstrapPeers = bootstrapNodes(state).toList.map(toPeer)
           _ <- IO(logger.info(s"Enrolling with ${bootstrapPeers.size} bootstrap nodes."))
           maybeBootstrapEnrs <- bootstrapPeers.parTraverse(fetchEnr(_, delay = true))
           _ <- publishTable
@@ -976,7 +979,7 @@ object DiscoveryService extends LazyLogging:
                 _ <- IO(
                   logger.info(s"Successfully enrolled with $enrolled bootstrap nodes. Performing initial lookup...")
                 )
-                _ <- lookup(nodeId).attempt.flatMap {
+                _ <- lookup(state.localId).attempt.flatMap {
                   case Right(_) => IO.unit
                   case Left(ex) => IO(logger.error(s"Error during initial lookup", ex))
                 }

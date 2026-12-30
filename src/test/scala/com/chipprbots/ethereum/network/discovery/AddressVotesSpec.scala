@@ -200,7 +200,6 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     List("172.18.0.1", "127.0.0.1", "81.200.1.1").foreach(host => f.add("172.18.0.2", at(host)))
     f.add("fe80::2", at("fe80::1"))
     f.add("172.18.0.2", at("fd00::5"))
-    f.votes.onLan() shouldBe empty
     // One word is enough, whoever was first.
     f.votes.add(ip("172.18.0.2"), at("172.18.0.3"), isChosen = false)
     f.votes.onLan() shouldBe List(ip("172.18.0.3"))

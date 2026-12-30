@@ -465,6 +465,10 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     add(node, inbound(node)) shouldBe Added.Entry
     check(node, answered = true)
     served(Set(256)) shouldBe 1
+    // An address without a port counts too.
+    val lan = Keys.ip -> ByteVector.view(Lan.getAddress)
+    add(node.copy(record = Some(recordAt(ip, 30303, 2, lan)))) shouldBe Added.Updated
+    served(Set(256)) shouldBe 0
 
   it should "give the closest nodes to start a lookup from" in new Fixture:
     val nodes = (1 to 40).map(n => contact(idOf(BigInt(256, random)), s"5.$n.1.1"))

@@ -1167,18 +1167,23 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         ping = _ => _ => IO.pure(Some(None)),
         enrRequest = _ => _ => IO.pure(None)
       )
-      private val caller = Peer(remotePublicKey, aRandomAddress())
+      private val caller = Peer(remotePublicKey, new InetSocketAddress("127.0.0.1", 40001))
+      private val earlier = Peer(remotePublicKey, new InetSocketAddress("127.0.0.1", 40002))
       override val test = for
         _ <- stateRef.update(_.setEnrolled)
         _ <- service.bond(remotePeer)
         _ <- service.ping(remotePeer)(None)
+        // One whose bond has expired is no stranger.
+        _ <- stateRef.update(_.withLastPongTimestamp(earlier, 1L))
+        _ <- service.ping(earlier)(None)
+        _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(earlier) > 1L)
         _ <- service.ping(caller)(None)
         _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap.contains(caller))
-        known = List(remotePeer, caller).map(callers.contains)
+        known = List(remotePeer, earlier, caller).map(callers.contains)
         _ <- service.removePeer(caller)
         after = callers.contains(caller)
       yield
-        known shouldBe List(false, true)
+        known shouldBe List(false, false, true)
         after shouldBe false
   }
 
