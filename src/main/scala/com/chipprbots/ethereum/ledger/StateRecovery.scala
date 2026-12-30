@@ -599,7 +599,7 @@ class StateRecovery(
       else
         reader.getBlockHeaderByHash(BlockHash(at.parentHash.value)) match
           case Some(parent) => down(parent, at :: above)
-          case None         => Left(Outcome.MissingHeader(at.parentHash.value))
+          case None         => Left(Outcome.MissingHeader(at.parentHash.value, Some(refOf(at))))
     def ofTheIndex(at: BlockHeader): Boolean = reader.getCanonicalHashByNumber(at.number.value).contains(at.hash)
     def behindTheAnchor(at: BlockHeader): Boolean = state.anchor.exists(_.number > at.number.value) && ofTheIndex(at)
     reader.getBlockHeaderByHash(BlockHash(head)) match
@@ -1285,8 +1285,10 @@ object StateRecovery:
     /** More blocks than a recovery covers have no state held, or none of the head's chain has. */
     case TooLong(detail: String)
 
-    /** The header of the block `hash` names, on the head's chain, is not stored. */
-    case MissingHeader(hash: ByteString)
+    /** The header of the block `hash` names, on the head's chain, is not stored; `above` is the block that stands on
+      * it, `None` where it is the head itself.
+      */
+    case MissingHeader(hash: ByteString, above: Option[BlockRef] = None)
 
     /** The body of `block`, on the head's chain, is not stored. Nothing was executed. */
     case MissingBody(block: BlockRef)

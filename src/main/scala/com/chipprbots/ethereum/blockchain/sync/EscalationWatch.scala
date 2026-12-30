@@ -2,7 +2,10 @@ package com.chipprbots.ethereum.blockchain.sync
 
 import org.apache.pekko.util.ByteString
 
+import scala.util.control.NonFatal
+
 import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger.Verdict
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.ledger.StateRecovery.Outcome
@@ -29,6 +32,9 @@ import com.chipprbots.ethereum.ledger.StateRecovery.Outcome
   *   cleared. Where the answer is no, nothing is: the count goes on, and so does the run (an archive that waits for its
   *   operator, [[ArchiveHolds.over]]). In the monitor as well, so that it and `request` are told in the order things
   *   happened
+  * @param catchUp
+  *   whether a node that is behind comes nearer to the chain it refuses (B-1299): while it does, a refusal for a block
+  *   that is not stored is not counted, and the count begins again. `None` counts each
   */
 final class EscalationWatch(
     trigger: EscalationTrigger,
@@ -36,7 +42,8 @@ final class EscalationWatch(
     escalate: EscalationKind => Unit,
     said: (EscalationKind, String) => Unit,
     request: EscalationWatch.Request => Unit = _ => (),
-    over: EscalationWatch.End => Boolean = _ => true
+    over: EscalationWatch.End => Boolean = _ => true,
+    catchUp: Option[CatchUpProgress] = None
 ):
   import EscalationWatch.*
 
@@ -58,7 +65,11 @@ final class EscalationWatch(
       case _ if askedIn != run     => ()
       case Signal.Nothing          => ()
       case Signal.Unreachable(why) => told(trigger.unreachable(), s"head $head cannot be reached: $why", hash, None)
-      case Signal.Waits(why)       => told(trigger.localFault(now()), s"head $head is not followed: $why", hash, None)
+      case Signal.Waits(_) if comesNearer(outcome) =>
+        // no move of the head by a fork choice: a hold stands, and the recoveries asked for in this run still count
+        trigger.headMoved()
+        saying = None
+      case Signal.Waits(why) => told(trigger.localFault(now()), s"head $head is not followed: $why", hash, None)
   }
 
   /** A fork choice was refused where no recovery is asked for: its head is on a chain the state does not reach. */
@@ -108,10 +119,16 @@ final class EscalationWatch(
     */
   def stateCleared(): Unit = synchronized { val _ = moved(End.StateReplaced) }
 
+  private def comesNearer(outcome: Outcome): Boolean =
+    try catchUp.exists(progress => edgeOf(outcome).exists(progress.nearer))
+    // what cannot be read is no progress: the refusal is counted
+    catch case NonFatal(_) => false
+
   private def moved(end: End): Boolean =
     val ended = over(end)
     if ended then
       trigger.headMoved()
+      catchUp.foreach(_.reset())
       saying = None
       run += 1
     ended
@@ -192,6 +209,14 @@ object EscalationWatch:
     /** Neither: the node was busy, was stopping, or the block itself was at fault. */
     case Nothing
 
+  /** The lowest block of a refused head's chain with all of the chain stored above it, where the head was refused for a
+    * block that is not stored.
+    */
+  private def edgeOf(outcome: Outcome): Option[BlockRef] = outcome match
+    case Outcome.MissingHeader(_, above) => above
+    case Outcome.MissingBody(block)      => Some(block)
+    case _                               => None
+
   /** The table of data-model D.1, as beacon read it against what a recovery can say.
     *
     * '''At once''' only for what is known not to be reachable: more blocks than a recovery covers have no state held.
@@ -210,7 +235,7 @@ object EscalationWatch:
     case Outcome.Recovered(_) | Outcome.Adopted(_) => Signal.HeadMoved
     case Outcome.TooLong(detail)                   => Signal.Unreachable(detail)
     case Outcome.NotAdopted(detail)                => Signal.Waits(s"its branch was not committed in place: $detail")
-    case Outcome.MissingHeader(_)                  => Signal.Waits("a header of its chain is not stored")
+    case Outcome.MissingHeader(_, _)               => Signal.Waits("a header of its chain is not stored")
     case Outcome.MissingBody(block)                => Signal.Waits(s"the body of block ${block.number} is not stored")
     case Outcome.LocalFault(detail)                => Signal.Waits(s"a fault of this node: $detail")
     case Outcome.AlreadyHeld | Outcome.NotKept(_) | Outcome.Invalid(_, _) | Outcome.Superseded | Outcome.Closed |
