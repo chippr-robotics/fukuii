@@ -48,20 +48,23 @@ PREFIX = "discv5-live"
 RESERVE_MB = 2500  # to leave free for the rest of the host
 P2P, RPC, ADMIN, METRICS, ENGINE = range(5)
 
-# What a class of objects stands for, and how many of them there may be.
+# What a class of objects stands for, and how many of them there may be: the limits in the code. Two of them have none
+# there, and get twice what is to be expected: the nodes with a request (256 requests) and the UDP channels (2048 that
+# others open, and those of discv4's own requests).
 CLASSES = {
     "v5.SessionStore$ActiveSession": ("v5 sessions", 1024),
     "v5.SessionStore$OpenChallenge": ("v5 challenges", 16384),
     "v5.Call": ("v5 open requests", 256),
     "v5.DiscoveryNetwork$Turns$Line": ("v5 nodes with a request", 512),
-    "v4.Discv4SyncResponder$RateLimiter": ("v4 request limits", 4099),
+    "v4.Discv4SyncResponder$RateLimiter": ("v4 request limits", 4096 + 2),
     "udp.StaticUDPPeerGroup$ChannelImpl": ("UDP channels", 4096),
-    "discovery.AddressVotes$Vote": ("votes on our address", 512),
-    "discovery.DialCandidates$Known": ("nodes to dial", 4200),
+    "discovery.AddressVotes$Vote": ("votes on our address", 2 * 256),
+    "discovery.DialCandidates$Known": ("nodes to dial", 4096),
 }
-# The gauge app_network_discovery_remembered, by protocol and store. discv4 has no fixed limit of its own.
+# The gauge app_network_discovery_remembered, by protocol and store. The stores of discv4 have no fixed number: they must
+# not grow. "ours" has 64 places, and more for the bootstrap nodes.
 STORES = {
-    "v5 table": 17 * 26, "v5 ours": 200, "v5 waiting": 64, "v5 offers": 512, "v5 offered": 4097, "v5 unreported": 1024,
+    "v5 table": 17 * 26, "v5 ours": 64 + 64, "v5 waiting": 64, "v5 offers": 2 * 256, "v5 offered": 4096, "v5 unreported": 1024,
     "v5 connected": 64, "v4 bonds": None, "v4 bonding": None, "v4 record-requests": None, "v4 elsewhere": None,
     "v4 callers": None,
 }  # fmt: skip

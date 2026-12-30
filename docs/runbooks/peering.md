@@ -746,8 +746,8 @@ other. Give them at least one bootstrap node of their own.
 2. Set `discovery.host` to its public address, so that its record names it from the start.
 3. Open the UDP port and keep the source address of the packets (next section).
 4. Keep `<datadir>/node.key`: with another key it is another node.
-5. Give others its `enode://` URL, which `admin_nodeInfo` returns, as a `bootstrap-nodes` entry. discv5 takes it as well
-   as `enr:`, and it stays valid when the record changes.
+5. Give others its [`enode://` URL](operating-modes.md#getting-boot-node-address) as a `bootstrap-nodes` entry. discv5
+   takes it as well as `enr:`, and it stays valid when the record changes.
 
 A node with `discv4-enabled = false` that knows only this bootnode then finds the others through it.
 
