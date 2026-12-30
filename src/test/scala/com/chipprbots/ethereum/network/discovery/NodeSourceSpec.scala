@@ -181,6 +181,15 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     source.nodes.unsafeRunSync().map(_.tcpPort) shouldBe Set(1111)
   }
 
+  it should "give all nodes of one network, as whoever dials them knows which are left to try" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val neighbours = (1 to 8).map(n => newIdentity().contact(ip = s"5.6.7.$n"))
+    val source = NodeSource(Some(new StubV4(neighbours.take(4)*)), Some(discv5(new StubV5(neighbours.drop(4)*))))
+    source.nodes.unsafeRunSync() should have size 8
+  }
+
   it should "count a node that has not answered, but not dial it" taggedAs (UnitTest, NetworkTest) in {
     val (there, named) = (newIdentity().contact(), newIdentity().contact())
     val service: StubV5 = new StubV5(there, named):

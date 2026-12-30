@@ -367,6 +367,27 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "find a place among nodes that have answered for long once a node of our own chain has done so for half an hour" in {
+    val f = new Fixture(Vector(node(1)))
+    val others = (100 until 126).map(n => node(n)).toVector
+    val ours = node(20, Some(OurChain))
+    f.network.join(node(1), others)
+    (others :+ ours).foreach(f.network.join(_))
+    def searchFor(minutes: Int)(service: DiscoveryService) =
+      (service.lookup >> IO.sleep(1.minute)).replicateA_(minutes) >> IO(f.stats.table)
+    f.use { service =>
+      for
+        _ <- service.offer(others, NodeTable.Source.Configured)
+        _ <- IO.sleep(2.hours)
+        _ <- service.offer(Vector(ours), NodeTable.Source.Configured)
+        early <- searchFor(25)(service)
+        late <- searchFor(10)(service)
+      yield
+        (early.nodes, early.withEth) shouldBe (NodeTable.BucketSize, 0)
+        (late.nodes, late.withEth) shouldBe (NodeTable.BucketSize, 1)
+    }
+  }
+
   it should "send nothing to a blocked address, and return none" in {
     val f = new Fixture(Vector(node(1), node(2)))
     f.network.join(node(1), Vector(node(3), node(4)))

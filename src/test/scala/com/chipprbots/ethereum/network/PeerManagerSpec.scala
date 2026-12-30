@@ -206,6 +206,17 @@ class PeerManagerSpec
       hosts.toSet shouldBe (5 to 12).toSet
     }
 
+  it should "not take a node for tried that it did not dial" taggedAs (UnitTest, NetworkTest) in new OneNetworkSetup:
+    start()
+    allowPeers(30)
+    dial(1 to 6*)
+    hosts shouldBe (1 to 4)
+    createdPeers.foreach(_.probe.ref ! PoisonPill)
+    eventually {
+      discover(1 to 8*)
+      hosts.toSet shouldBe (1 to 8).toSet
+    }
+
   it should "not let the nodes of one network take the places of others" taggedAs (
     UnitTest,
     NetworkTest
