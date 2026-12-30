@@ -24,7 +24,6 @@ class McpToolErrorSpec extends AnyFlatSpec with Matchers:
     McpToolError.of(error, otherwise = InvalidInput, atHead = atHead).code
 
   "A JSON-RPC error" should "be told by its own code or constant, not by -32000" taggedAs (UnitTest, RPCTest) in {
-    codeOf(JsonRpcError(3, "execution reverted", Some(JString("0x1234")))) shouldBe Reverted
     for busy <- Seq(JsonRpcError.StateBusy, JsonRpcError.HeadBusy, JsonRpcError.StateMoved) do
       withClue(busy)(codeOf(busy) shouldBe Busy)
     codeOf(JsonRpcError.NotServedByRole(Role.Replica, "eth_call")) shouldBe NotServed

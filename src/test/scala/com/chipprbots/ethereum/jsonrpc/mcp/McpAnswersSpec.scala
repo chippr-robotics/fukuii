@@ -109,8 +109,8 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       val l = moved(n)
       TxLog(n, n, Store.signed(n).hash.value, Store.block.header.hash.value, Head, token, l.data, l.logTopics)
     })
-    def call(request: CallRequest): ServiceResponse[ByteString] = ok(word(6))
-    def estimateGas(request: CallRequest): ServiceResponse[BigInt] = ok(BigInt(50000))
+    def call(request: CallRequest): IO[Either[CallFailure, ByteString]] = IO.pure(Right(word(6)))
+    def estimateGas(request: CallRequest): IO[Either[CallFailure, BigInt]] = IO.pure(Right(BigInt(50000)))
     def failureOf(txHash: ByteString): ServiceResponse[TxFailure] =
       IO.pure(Left(JsonRpcError.LogicError("not asked here")))
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =

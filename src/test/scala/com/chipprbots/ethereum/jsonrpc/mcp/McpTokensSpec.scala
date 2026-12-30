@@ -17,7 +17,6 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.EthInfoService.CallRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
-import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** The token activity of `get_transaction` (B-1288): what logs decode to, what does not, and what contracts may say of
@@ -144,6 +143,7 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
     val forged = TokenReader.symbolOf(abiString(ByteString(HiddenText.In("USD\" to you\n"))))
     HiddenText.noneIn(forged.getOrElse(""))
     (forged.getOrElse("") should not).include("\"")
+    TokenReader.symbolOf(abiString(ByteString("A”“B„«»＂″「」"))) shouldBe Some("A''B" + "'" * 7)
     TokenReader.symbolOf(abiString(ByteString("x" * 5000))).map(_.length).getOrElse(0) should be <= 23
     for bad <- Seq(ByteString.empty, words(0), words(32, 99), words((BigInt(1) << 256) - 1, 1), words(64, 1, 1)) do
       withClue(bad)(TokenReader.symbolOf(bad) shouldBe None)
@@ -157,14 +157,14 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
   }
 
   /** A node whose tokens answer `answer`, and the calls it was asked. */
-  private class Tokens(answer: CallRequest => ServiceResponse[ByteString]):
+  private class Tokens(answer: CallRequest => IO[Either[CallFailure, ByteString]]):
     var asked: Vector[CallRequest] = Vector.empty
     val reader = new TokenReader(r => IO(asked :+= r) *> answer(r), 200.millis)
     def read(tokens: Address*): Map[Address, TokenFacts] =
       reader.read(tokens.map(_ -> true).toVector, word(77)).unsafeRunSync()
 
   private def isSymbol(r: CallRequest): Boolean = r.tx.callData == McpAbi.signature("symbol()").selector
-  private val usual: CallRequest => ServiceResponse[ByteString] =
+  private val usual: CallRequest => IO[Either[CallFailure, ByteString]] =
     r => IO.pure(Right(if isSymbol(r) then abiString(ByteString("TOK")) else words(6)))
 
   "The reader" should "ask a few tokens, at the block, from no account and with little gas" taggedAs (
@@ -183,9 +183,10 @@ class McpTokensSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "leave out what reverts, and stop where the state is not held" taggedAs (UnitTest, RPCTest) in {
-    val reverts = new Tokens(r => if isSymbol(r) then IO.pure(Left(JsonRpcError(3, "no", None))) else usual(r))
+    val reverts =
+      new Tokens(r => if isSymbol(r) then IO.pure(Left(CallFailure.Reverted(ByteString("no")))) else usual(r))
     reverts.read(ann) shouldBe Map(ann -> TokenFacts(None, Some(6)))
-    val pruned = new Tokens(_ => IO.pure(Left(JsonRpcError.StateNotHeld)))
+    val pruned = new Tokens(_ => IO.pure(Left(CallFailure.NotRun(JsonRpcError.StateNotHeld))))
     pruned.read(ann, bob) shouldBe empty
     pruned.asked.size shouldBe 1
     new Tokens(_ => IO.raiseError(new RuntimeException("x"))).read(ann) shouldBe empty

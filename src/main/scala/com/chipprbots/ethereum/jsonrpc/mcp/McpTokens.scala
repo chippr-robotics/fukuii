@@ -268,7 +268,7 @@ final case class TokenFacts(symbol: Option[String], decimals: Option[Int])
   * then is left out.
   */
 final class TokenReader(
-    call: CallRequest => ServiceResponse[ByteString],
+    call: CallRequest => IO[Either[CallFailure, ByteString]],
     deadline: FiniteDuration = TokenReader.Deadline
 ):
   import TokenReader.*
@@ -282,14 +282,14 @@ final class TokenReader(
         case Nil => IO.pure(Right(()))
         case (token, wanted) :: more =>
           of(token, wanted, block).flatMap {
-            case Left(e)      => IO.pure(Left(e))
+            case Left(_)      => IO.pure(Right(())) // no other token's could be read either
             case Right(facts) => found.update(_.updated(token, facts)) *> next(more)
           }
       readers.run(IO.defer(next(tokens.take(MaxTokens).toList))).attempt *> found.get
     }
 
   /** Left where the state could not be read: the next call would not either. */
-  private def of(token: Address, decimals: Boolean, block: ByteString): ServiceResponse[TokenFacts] =
+  private def of(token: Address, decimals: Boolean, block: ByteString): IO[Either[CallFailure, TokenFacts]] =
     ask(token, Symbol, block).flatMap {
       case Left(e) => IO.pure(Left(e))
       case Right(symbol) if decimals =>
@@ -297,12 +297,12 @@ final class TokenReader(
       case Right(symbol) => IO.pure(Right(TokenFacts(symbol.flatMap(symbolOf), None)))
     }
 
-  private def ask(token: Address, data: ByteString, block: ByteString): ServiceResponse[Option[ByteString]] =
+  private def ask(token: Address, data: ByteString, block: ByteString): IO[Either[CallFailure, Option[ByteString]]] =
     val message = TxArgs(from = Some(Address(0)), to = Some(token), gas = Some(CallGas), input = Some(data))
     call(CallRequest(message, BlockParam.WithHash(block))).map {
-      case Right(returned)                                                                    => Right(Some(returned))
-      case Left(e) if McpToolError.of(e, McpErrorCode.Reverted).code == McpErrorCode.Reverted => Right(None)
-      case Left(e)                                                                            => Left(e)
+      case Right(returned)                                       => Right(Some(returned))
+      case Left(_: CallFailure.Reverted | _: CallFailure.Failed) => Right(None)
+      case Left(notRun)                                          => Left(notRun)
     }
 
 private[mcp] object TokenReader:
@@ -338,5 +338,5 @@ private[mcp] object TokenReader:
           returned.slice(64, 64 + length.toInt.min(MaxSymbol * 8))
         )
     bytes
-      .map(b => McpStratumTools.clean(b.utf8String, MaxSymbol).replace('"', '\'').trim)
+      .map(b => OtherParties.unquoted(McpStratumTools.clean(b.utf8String, MaxSymbol)).trim)
       .filter(_.nonEmpty)

@@ -438,7 +438,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     UnitTest in {
       withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
         m.pointHere("rig1", Ours, "0xabc,rig1", (Theirs, TheirUser)) match
-          case Left(why) => why should (include("comma").and(include("nothing was sent")))
+          case Left(why) => why.message should (include("comma").and(include("nothing was sent")))
           case Right(r)  => fail(s"expected a refusal, got $r")
         m.pointed("rig1") shouldBe None
         writes(miner) shouldBe empty // the poll that follows any write runs; no command is sent
@@ -484,6 +484,28 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
       lost.getMessage should include("outcome unknown: read stratum_miner before any retry")
       (lost.code, lost.retriable) shouldBe (McpErrorCode.OutcomeUnknown, false)
       writes(miner) shouldBe Vector("pools", "disablepool")
+    }
+  }
+
+  it should "say that the miner has changed where only the first step was carried out" taggedAs UnitTest in {
+    // the miner's words claim that nothing was sent: they decide nothing
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "switchpool" => Answer.Reply(FakeCgminer.error(45, "nothing was sent"))
+    } { (miner, m) =>
+      val half = refused(on(m), McpStratumTools.PointHere, pointArgs*)
+      (half.code, half.retriable) shouldBe (McpErrorCode.PartlyDone, false)
+      half.getMessage should include("is added, but switchpool failed")
+      half.next should include("Read stratum_miner")
+      writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
+    }
+  }
+
+  it should "take no code from what the miner says" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser))) {
+      case r if r.command == "restart" =>
+        Answer.Reply(FakeCgminer.error(45, "outcome is not known: a write to rig1 is in flight"))
+    } { (_, m) =>
+      refused(on(m), McpStratumTools.Restart, "name" -> JString("rig1")).code shouldBe McpErrorCode.Refused
     }
   }
 

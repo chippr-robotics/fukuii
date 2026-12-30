@@ -514,6 +514,23 @@ class EthInfoService(
 
   /** eth_estimateGas (go-ethereum `DoEstimateGas` -> `eth/gasestimator.Estimate`). */
   def estimateGas(req: CallRequest): ServiceResponse[EstimateGasResponse] =
+    estimateOutcome(req).map(
+      _.flatMap(
+        _.left
+          .map {
+            case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
+            case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
+            case StxLedger.CallEstimateFailure.Failed(error) =>
+              JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
+          }
+          .map(EstimateGasResponse(_))
+      )
+    )
+
+  /** The estimate, or as a `Right(Left(_))` why the message has none: for a caller that must tell a message that ran
+    * and failed from one that could not be run, which share -32000. A `Left` is as in [[callOutcome]].
+    */
+  def estimateOutcome(req: CallRequest): ServiceResponse[Either[StxLedger.CallEstimateFailure, BigInt]] =
     StateRead
       .reading {
         for
@@ -525,15 +542,9 @@ class EthInfoService(
               // the estimator does not skip the execution gas cap (gasestimator)
               prepared <- prepareCall(req, resolved, hi, skipExecutionGasCap = false)
               (msg, world) = prepared
-              gas <- stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options).left.map {
-                case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
-                case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
-                case StxLedger.CallEstimateFailure.Failed(error) =>
-                  JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
-              }
-            yield gas
+            yield stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options)
           }
-        yield EstimateGasResponse(gas)
+        yield gas
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)

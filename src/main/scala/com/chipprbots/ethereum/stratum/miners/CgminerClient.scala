@@ -27,6 +27,10 @@ enum CgminerFailure(val message: String, val sent: Boolean):
   /** Refused here, before anything was sent: what was asked cannot be put in a cgminer command. */
   case NotSent(why: String) extends CgminerFailure(why, sent = false)
 
+  /** The deadline its round of calls shares had passed: nothing was sent. */
+  case NoTime(command: String)
+      extends CgminerFailure(s"no time is left for $command in this round of calls", sent = false)
+
   /** No connection: nothing was sent. */
   case Unreachable(why: String) extends CgminerFailure(s"unreachable: $why", sent = false)
 
@@ -270,7 +274,7 @@ final class CgminerClient(
   private def exchange(command: String, parameter: Option[String]): Either[CgminerFailure, String] =
     val deadline = until.foldLeft(System.nanoTime() + settings.callTimeout.toNanos)(_ min _)
     val left = (deadline - System.nanoTime()) / 1_000_000L
-    if left <= 0 then Left(CgminerFailure.NotSent(s"no time is left for $command in this round of calls"))
+    if left <= 0 then Left(CgminerFailure.NoTime(command))
     else
       val socket = new Socket()
       // cgminer reads one request a connection and answers; the request is not followed by a half-close, which some

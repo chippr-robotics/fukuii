@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxArgs
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.vm.RevertReason
 
 /** What the tools over [[McpRpc]] share. */
 private[mcp] object RpcReads:
@@ -42,14 +43,17 @@ private[mcp] object RpcReads:
   def served(deps: McpDependencies, method: String): IO[Unit] =
     deps.rpc.refusal(method).fold(IO.unit)(e => IO.raiseError(McpToolError.of(e, McpErrorCode.NotServed)))
 
-  /** The result of `response`, or its error as `failed` reads it. */
+  /** The result of a JSON-RPC method, or its error as `failed` reads it. */
   def answer[A](
       response: ServiceResponse[A],
       deadline: FiniteDuration = Deadline,
       failed: JsonRpcError => McpToolError = McpToolError.of(_)
-  ): IO[A] =
+  ): IO[A] = within(response, deadline)(failed)
+
+  /** The result of `work`, given up after `deadline`, or its failure as `failed` reads it. */
+  def within[E, A](work: IO[Either[E, A]], deadline: FiniteDuration = Deadline)(failed: E => McpToolError): IO[A] =
     // the work runs on where it cannot be interrupted: the caller is not kept waiting for it
-    response
+    work
       .timeoutAndForget(deadline)
       .handleErrorWith {
         case _: java.util.concurrent.TimeoutException =>
@@ -470,16 +474,18 @@ private object CallArguments:
     def state: String = head.fold(s"block ${on.number}, hash ${McpNodeReads.hex(on.hash.value)}")(_.text)
     def at: JObject = head.fold(BlockJson.at(on))(_.json)
 
-  /** What the methods answer for a message that did not end well. They have one code for a call that ran and failed and
-    * for one that was never run: go-ethereum's words for the second begin with `err: `, or name the funds.
-    */
-  def failed(m: Message)(error: JsonRpcError): McpToolError =
-    val neverRun = error.message.startsWith("err: ") || error.message.contains("insufficient funds")
-    McpToolError.of(
-      error,
-      otherwise = if neverRun then McpErrorCode.InvalidInput else McpErrorCode.Reverted,
-      atHead = m.head.isDefined
-    )
+  /** The error of a message that has no result. */
+  def failed(m: Message)(failure: CallFailure): McpToolError = failure match
+    case CallFailure.Reverted(data) =>
+      val said = RevertReason.decode(data).filter(_.nonEmpty).map(OtherParties.reason)
+      val raw = Option.when(data.nonEmpty)(s"data ${RpcReads.cut(data)}")
+      new McpToolError(
+        McpErrorCode.Reverted,
+        s"execution reverted${said.orElse(raw).fold(" without a reason")(r => s": $r")}"
+      )
+    case CallFailure.Failed(why) => new McpToolError(McpErrorCode.Reverted, McpStratumTools.clean(why, 200))
+    case CallFailure.NotRun(error) =>
+      McpToolError.of(error, otherwise = McpErrorCode.InvalidInput, atHead = m.head.isDefined)
 
   def read(args: Option[JValue], deps: McpDependencies): Message =
     val to = McpNodeReads.address(McpNodeReads.required(args, "to"))
@@ -548,7 +554,7 @@ object CallContractTool:
     for
       _ <- RpcReads.served(deps, "eth_call")
       m <- IO(CallArguments.read(args, deps))
-      returned <- RpcReads.answer(deps.rpc.call(m.request), failed = CallArguments.failed(m))
+      returned <- RpcReads.within(deps.rpc.call(m.request))(CallArguments.failed(m))
     yield
       val outputs = m.function.flatMap(_.outputs)
       val empty = Option.when(returned.isEmpty)(if outputs.exists(_.isEmpty) then "nothing, as declared" else NoData)
@@ -588,7 +594,7 @@ object EstimateGasTool:
     for
       _ <- RpcReads.served(deps, "eth_estimateGas")
       m <- IO(CallArguments.read(args, deps))
-      gas <- RpcReads.answer(deps.rpc.estimateGas(m.request), failed = CallArguments.failed(m))
+      gas <- RpcReads.within(deps.rpc.estimateGas(m.request))(CallArguments.failed(m))
       price <- RpcReads.answer(deps.rpc.gasPrice)
     yield s"""Gas Estimate for ${m.to}${m.function.fold("")(f => s" ${f.canonical}")}:
         |  State: ${m.state}

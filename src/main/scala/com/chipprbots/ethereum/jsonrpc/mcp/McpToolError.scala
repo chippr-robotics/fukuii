@@ -76,11 +76,19 @@ enum McpErrorCode(val name: String, val next: String, val retriable: Boolean):
         retriable = false
       )
 
-  /** A write that the node or the miner refused. The message says whether anything was sent. */
+  /** A write that the node or the miner refused: the miner is as it was. */
   case Refused
       extends McpErrorCode(
         "REFUSED",
         "Do not repeat it: tell the user what was refused and why.",
+        retriable = false
+      )
+
+  /** A write of several steps that stopped after the first: the miner is not as it was. */
+  case PartlyDone
+      extends McpErrorCode(
+        "PARTLY_DONE",
+        "The miner has changed, so do not repeat the call. Read stratum_miner to see what it does now, and ask the user.",
         retriable = false
       )
 
@@ -131,7 +139,8 @@ final class McpArgumentError(message: String) extends McpToolError(McpErrorCode.
 
 object McpToolError:
 
-  /** What a JSON-RPC method answered in place of a result.
+  /** What a JSON-RPC method answered in place of a result. A contract's own words are not among it: [[CallFailure]] has
+    * those apart.
     *
     * @param otherwise
     *   what an error stands for that the methods share no constant for: `-32000` is most of them
@@ -143,13 +152,8 @@ object McpToolError:
       otherwise: McpErrorCode = McpErrorCode.Internal,
       atHead: Boolean = false
   ): McpToolError =
-    val data = error.data.collect {
-      case org.json4s.JsonAST.JString(d) if d.length > 2 => s" (data ${RpcReads.cut(d)})"
-    }
-    val message = McpStratumTools.clean(error.message, 1000) + data.getOrElse("")
-    new McpToolError(codeOf(error, otherwise, atHead), message)
+    new McpToolError(codeOf(error, otherwise, atHead), McpStratumTools.clean(error.message, 1000))
 
-  private val RevertCode = 3
   private val AskAgainCode = JsonRpcError.StateBusy.code
   private val NotServedCode = -32020
   private val NoSuchBlock = Set(
@@ -161,8 +165,7 @@ object McpToolError:
   private val NotKept = Set(JsonRpcError.PrunedHistory, JsonRpcError.BlockBodyNotFound)
 
   private def codeOf(error: JsonRpcError, otherwise: McpErrorCode, atHead: Boolean): McpErrorCode =
-    if error.code == RevertCode then McpErrorCode.Reverted
-    else if error.code == AskAgainCode then McpErrorCode.Busy
+    if error.code == AskAgainCode then McpErrorCode.Busy
     else if error.code == NotServedCode then McpErrorCode.NotServed
     else if error.code == JsonRpcError.InvalidParams().code then McpErrorCode.InvalidInput
     else if error == JsonRpcError.NodeNotFound || StateRead.isStateError(error) then
