@@ -53,6 +53,10 @@ object BlobCells:
   /** Whether `mask` is a well-formed bitmap: exactly [[MaskBytes]] bytes. */
   def wellFormed(mask: ByteString): Boolean = mask.length == MaskBytes
 
+  /** Whether every cell the bitmap `mask` sets is set in `of`; both must be [[wellFormed]]. */
+  def subset(mask: ByteString, of: ByteString): Boolean =
+    wellFormed(mask) && wellFormed(of) && mask.iterator.zip(of.iterator).forall { case (m, o) => (m & ~o) == 0 }
+
   /** Where a network-form blob transaction keeps its blobs: item 1 of the 4-item EIP-4844 wrapper `[tx, blobs,
     * commitments, proofs]`, item 2 of the 5-item EIP-7594 wrapper `[tx, version, blobs, commitments, cell_proofs]`.
     */
