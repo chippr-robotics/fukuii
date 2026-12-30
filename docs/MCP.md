@@ -103,7 +103,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
 | `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
-| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
+| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
 | `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
@@ -222,6 +222,25 @@ up first and the call then run on that very block. `earliest` is block 0. Withou
 
 An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
 answer that says so; a tool that cannot answer returns an [error](#errors-an-agent-can-act-on).
+
+### The block at a moment
+
+`get_block` with `time` in place of `block` answers "what happened around 14:00?": the last block made at or before that
+moment, how many seconds before, and the next block with its number and time. With the numbers, `get_logs` reads a span.
+
+- `time` is Unix seconds, or ISO 8601 with a zone: `2026-12-29T14:00:00Z`, `2026-12-29T15:00+01:00`. A time without a
+  zone is refused, and so is one in milliseconds.
+- **After the best block, or still to come:** the best block, and a note. On a node that is behind, the block of that
+  moment is a later one.
+- **Before the genesis:** `found` is false, with the genesis block's time. The genesis of Ethereum Classic and of
+  Ethereum carries the time 0, so a moment before their first block of July 2015 is answered with block 0 and a note.
+- **Headers that are not here:** `found` is false, with a block held before the moment and one after it, each beside
+  missing headers. Where there are several holes, some blocks between the two may be here. After a SNAP sync or a
+  checkpoint start, a node lacks headers above the genesis until it has fetched them, if it does. A history cutoff takes
+  bodies and receipts away, not headers.
+- **A reorganisation during the search:** the answer is checked at its end (the next block names the found one as its
+  parent, and is still canonical) and the search made anew, three times at most; then the tool says `BUSY`.
+- The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.
 
 ### Token activity
 
@@ -436,7 +455,7 @@ addresses the peer-to-peer and discovery sockets are bound to; the address told 
 
 `src/main/scala/com/chipprbots/ethereum/jsonrpc/`: `McpService.scala` (the handshake and the answers), and in `mcp/`
 `McpProtocol.scala` (method names and revisions), `McpToolError.scala` (the error codes), `McpAnswer.scala` (structured
-answers and their schemas), `McpTokens.scala` (token activity), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
+answers and their schemas), `BlockAtTime.scala` (the block at a moment), `McpTokens.scala` (token activity), `McpStateless.scala` (the `2026-07-28` revision), `McpRpcTools.scala` (pool, fees, logs and calls), `McpAbi.scala` (the contract ABI), `McpTools.scala`, `McpStratumTools.scala`, `McpResources.scala`,
 `McpPrompts.scala` and `McpNodeReads.scala` (the reads they share); `McpOperatorTools.scala` (mining, activity, logs, the
 process), `McpNodeFacts.scala` (what the node hands them), `RecentLogs.scala`, `ChainActivity.scala` and
 `McpForkSummaries.scala`. The `/mcp` route is in
