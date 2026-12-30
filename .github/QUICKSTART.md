@@ -90,19 +90,10 @@ You can also add manual labels like `bug`, `enhancement`, `breaking-change`, etc
 **For version `1.0.0`:**
 
 ```bash
-# 1. Update version in version.sbt (if used)
-echo 'version in ThisBuild := "1.0.0"' > version.sbt
+# 1. Dispatch the release on staging (.github/VERSIONING.md); it sets the version and the tag
+gh workflow run auto-version.yml --ref staging -f increment_type=major   # or patch, minor
 
-# 2. Commit the version bump
-git add version.sbt
-git commit -m "Bump version to 1.0.0"
-git push origin main
-
-# 3. Create and push the tag
-git tag -a v1.0.0 -m "Release version 1.0.0"
-git push origin v1.0.0
-
-# 4. The Release workflow will automatically:
+# 2. The Release workflow will automatically:
 #    - Build the distribution
 #    - Create GitHub release with artifacts
 #    - Build and publish signed container image to ghcr.io/chippr-robotics/fukuii

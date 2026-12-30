@@ -101,7 +101,7 @@ matrix schedules the promotions; this file records what is true today.
 
 | # | Rule | Status | Enforced by / substitute |
 |---|---|---|---|
-| VII.1 | Semantic versioning, `version.sbt` the single source | `enforced` | `gate:gate-integrity` — check C10 fails on a second versioning scheme (FR-019) |
+| VII.1 | Semantic versioning: `version.sbt` names the release line, `scripts/version/version.sh` counts staging's merges since it | `enforced` | `gate:gate-integrity` — check C10 fails on a second versioning scheme (FR-019), and the job runs `scripts/version/test_version.sh` |
 | VII.2 | Conventional commit prefixes, atomic, issue-referencing | `aspirational` | Human: review. `pr-management.yml` provides advisory checks. |
 | VII.3 | Significant decisions recorded as ADRs under `docs/adr/` | `aspirational` | Human: review. |
 | VII.4 | Breaking changes flagged in PR and changelog | `aspirational` | Human: review. |

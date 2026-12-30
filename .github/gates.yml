@@ -34,7 +34,7 @@ canonical:
   binary: fukuii
   registry: ghcr.io/chippr-robotics/fukuii
   registry_mirror: docker.io/chipprbots/fukuii
-  version_source: version.sbt        # FR-019: the ONLY versioning scheme.
+  version_source: version.sbt        # FR-019: the ONLY versioning scheme. PATCH is counted (scripts/version).
   version_scheme: semver             # MAJOR.MINOR.PATCH, .github/VERSIONING.md
   lineage: >-
     Fukuii is a derivative work of IOHK's Mantis client, maintained by Chippr

@@ -2,6 +2,8 @@
 # .git
 .gitignore
 # .gitmodules
+# The version is counted from .git; the history of the test submodules is about 1 GB that no image build reads
+.git/modules
 .gitattributes
 
 # Documentation (not needed in production image)

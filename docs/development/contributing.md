@@ -524,9 +524,8 @@ Each release includes:
 
 **Making a Release:**
 ```bash
-# Ensure version.sbt is updated
-git tag -a v1.0.0 -m "Release 1.0.0"
-git push origin v1.0.0
+# The version is counted from git; the dispatch tags it (.github/VERSIONING.md)
+gh workflow run auto-version.yml --ref staging -f increment_type=minor   # or patch, major
 ```
 
 **Verify Release Images:**
