@@ -98,15 +98,8 @@ class StxLedger(
       // What block execution does before each transaction (BlockPreparator.executeTransactions): the sender exists.
       val worldWithSender =
         world.saveAccount(sender, world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce)))
-      // A frame transaction has no top-level call: its frame loop starts and ends the trace itself (PR-909).
-      val framed = tx.isInstanceOf[FrameTransaction]
-      if !framed then tracer.foreach(_.onTxStart(sender, tx.receivingAddress, tx.gasLimit.value, tx.value, tx.payload))
-      val result = blockPreparator.executeTransaction(stx.tx, sender, blockHeader, worldWithSender, tracer = tracer)
-      if !framed then
-        tracer.foreach(
-          _.onTxEnd(result.gasUsed, result.vmReturnData, result.vmError.map(ProgramErrorText.vmErrorMessage))
-        )
-      result
+      // executeTransaction tells the tracer the transaction's start and end
+      blockPreparator.executeTransaction(stx.tx, sender, blockHeader, worldWithSender, tracer = tracer)
 
   /** Re-executes a transaction that a stored block carries as block import executed it, on every fork of both chain
     * families, where [[replayTransaction]] does so from Amsterdam only: the authorization list, the refund of unused
