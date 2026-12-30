@@ -70,7 +70,10 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       bootstrapNodes = enodes,
       discoveryStartNodes = enodes.flatMap(BootstrapNode.fromNode(_).toOption),
       discv4Enabled = discv4,
-      discv5Enabled = discv5
+      discv5Enabled = discv5,
+      // Long, as on a busy machine the first answers are slow. A node that does not answer its first check loses its
+      // place, and those here that do not search would not come back.
+      discv5RequestTimeout = 10.seconds
     )
 
     def start: Resource[IO, NodeSource] =
