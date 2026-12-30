@@ -53,20 +53,25 @@ final class FakeCgminer(answer: FakeCgminer.Request => FakeCgminer.Answer) exten
   /** Forgets the commands received so far: a test's first poll is not what it checks. */
   def forget(): Unit = seen.clear()
 
-  accepting(server)
+  @volatile private var acceptor = accepting(server)
 
-  /** Refuses every connection from now on; one that is open still gets its answer. */
-  def hangUp(): Unit = server.close()
+  /** Refuses every connection from when this returns; one that is open still gets its answer. The port listens on until
+    * the thread in `accept` has left it, so this waits for that thread.
+    */
+  def hangUp(): Unit =
+    server.close()
+    acceptor.join()
 
   /** Answers again, on the same port. */
   def pickUp(): Unit =
     server = listen(port)
-    accepting(server)
+    acceptor = accepting(server)
 
-  private def accepting(on: ServerSocket): Unit =
-    val acceptor = new Thread(() => serve(on), "fake-cgminer")
-    acceptor.setDaemon(true)
-    acceptor.start()
+  private def accepting(on: ServerSocket): Thread =
+    val t = new Thread(() => serve(on), "fake-cgminer")
+    t.setDaemon(true)
+    t.start()
+    t
 
   private def serve(on: ServerSocket): Unit =
     while !on.isClosed do
