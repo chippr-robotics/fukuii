@@ -6820,6 +6820,13 @@ must become required or be formally re-scoped in a reviewed PR.</p>
 <td></td>
 </tr>
 <tr>
+<td><code>launchers</code></td>
+<td>The order of the JVM options in bin/fukuii and bin/fukuii.bat (B-1293): the defaults of conf/application.ini, then JAVA_OPTS, then arguments. Runs on workflow_dispatch and on PRs that touch the packaging.</td>
+<td>2027-02-28</td>
+<td>B-1293</td>
+<td>New with B-1293. Promote after a green history on packaging PRs.</td>
+</tr>
+<tr>
 <td><code>windows-bls</code></td>
 <td>The EIP-2537 BLS12-381 precompiles on Windows (B-151, ADR VM-008), where eth_pairings has no build and blst (tech.pegasys:jblst) runs them. On windows-latest with FUKUII_BLS12381_BACKEND=blst: BlstEip2537Spec (blst loads; its outcomes on the 3,636-input EIP-2537 corpus hash to the committed digests of eth_pairings' and gnark's outcomes; the precompiles run on blst), BLS12381PrecompileSpec, BlsMsmGasSpec and NativeBackendsSpec. Runs on workflow_dispatch and on PRs that touch the BLS files.</td>
 <td>2027-01-31</td>

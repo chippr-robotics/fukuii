@@ -8180,7 +8180,7 @@ preset of the network you run, from the classpath, so the include works wherever
 </span></code></pre></div></p>
 <h3 id="jvm-options">JVM Options<a class="headerlink" href="#jvm-options" title="Permanent link">&para;</a></h3>
 <p>The launcher's defaults are in <code>conf/application.ini</code> (3 GiB heap, G1, a 512 MiB direct-memory cap, heap dump and
-exit on out-of-memory). Pass more with <code>-J</code> (or <code>JAVA_OPTS</code>); a later option wins:</p>
+exit on out-of-memory). <code>JAVA_OPTS</code> wins over them, and a <code>-J</code> argument wins over both:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="c1"># Set heap size</span>
 </span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>./bin/fukuii<span class="w"> </span>-J-Xms2g<span class="w"> </span>-J-Xmx8g<span class="w"> </span>etc
 </span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>
