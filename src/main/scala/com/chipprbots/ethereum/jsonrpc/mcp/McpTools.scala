@@ -633,7 +633,10 @@ object GetTransactionTool:
     )
   )
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO {
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = find(args, deps, IO.monotonic)
+
+  /** [[execute]] by the time `clock` tells. */
+  private[mcp] def find(args: Option[JValue], deps: McpDependencies, clock: IO[FiniteDuration]): IO[McpAnswer] = IO {
     val hash = McpNodeReads.txHash(McpNodeReads.required(args, "hash"))
     val from =
       McpNodeReads.text(args, "input_offset").map(_ => McpNodeReads.int(args, "input_offset", 0, 0, Int.MaxValue))
@@ -654,8 +657,10 @@ object GetTransactionTool:
         val why = if failed then McpTxText.failure(t, deps).map(Some(_)) else IO.none
         val activity = t.logs.map(TokenActivity.of(_, t.logsBefore))
         for
+          started <- clock
           failure <- why
-          outcomes <- McpTxText.authorizations(t, deps)
+          ended <- clock
+          outcomes <- McpTxText.authorizations(t, deps, McpRpc.ReplayDeadline - (ended - started))
           facts <- activity
             .map(_.asked)
             .filter(_.nonEmpty)
@@ -794,12 +799,13 @@ object GetAccountTool:
       ("storageRoot" -> view.account.map(a => McpNodeReads.hex(a.storageRoot.value))) ~
       ("codeHash" -> view.account.map(a => McpNodeReads.hex(a.codeHash.value))) ~
       ("at" -> view.head.json)
+    val size = code.fold("")(c => s"\n  Code Size: ${c.size} bytes")
     val lines = view.account match
       case Some(a) =>
         val wei = a.balance.toBigInt
         s"""  Nonce: ${a.nonce}
           |  Balance: $wei wei (${McpNodeReads.coins(wei)} ${McpNodeReads.currency(deps.blockchainConfig)})
-          |  Has Code: ${if !hasCode then "no" else delegation.fold("yes")(_.text)}
+          |  Has Code: ${if !hasCode then "no" else delegation.fold("yes")(_.text)}$size
           |  Storage Root: ${McpNodeReads.hex(a.storageRoot.value)}
           |  Code Hash: ${McpNodeReads.hex(a.codeHash.value)}""".stripMargin
       case None => s"  Status: Empty\n  Nonce: ${held.nonce}\n  Balance: 0 wei"

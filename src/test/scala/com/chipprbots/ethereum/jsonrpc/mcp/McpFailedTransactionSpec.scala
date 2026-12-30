@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.ReplayClock
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -214,6 +215,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
         .unsafeRunSync()
         .structured
         .getOrElse(fail("no structured answer"))
+
+    def answering(rpc: McpRpc): McpDependencies = ingest.copy(rpc = rpc)
 
     /** The answer where the replay ends in `answer`. */
     def failing(answer: Either[JsonRpcError, TxFailure]): String =
@@ -558,6 +561,40 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     slow.read should ((be > 3).and(be <= 8))
     of(new ReplayClock((-1).second)) shouldBe Left(JsonRpcError.LogicError(TxFailure.GaveUp))
     of(new ReplayClock(1.minute)).map(_.kind) shouldBe Right(TxFailure.Kind.OutOfGas)
+  }
+
+  it should "stop at the deadline between two authorizations" taggedAs (UnitTest, RPCTest) in {
+    val unsigned = SetCodeAuthorization(0, Reverter, 7, 0, 0, 0)
+    val node = new Node(Seq(setCode(900000, List.fill(20)(unsigned)*) -> 900000), config = prague, base = pragueHeader)
+    def of(clock: ReplayClock) = node.tracing.authorizationsOf(node.signed.head.hash.value, clock).unsafeRunSync()
+    val slow = Counted(10)
+    of(slow.clock) shouldBe Left(JsonRpcError.LogicError(TxFailure.GaveUp))
+    slow.read shouldBe 11
+    of(new ReplayClock(1.minute)).map(_.size) shouldBe Right(20)
+  }
+
+  it should "share one deadline between a failure and the authorizations" taggedAs (UnitTest, RPCTest) in {
+    val node = new Node(Seq(setCode(200000, signedFor(Reverter, 0)) -> 200000), config = prague, base = pragueHeader)
+    var lent = Vector.empty[FiniteDuration]
+    object Asked extends McpRpc:
+      private val off = McpRpc.Off
+      export off.{authorizationsOf as _, *}
+      def authorizationsOf(
+          txHash: ByteString,
+          within: FiniteDuration
+      ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+        IO { lent :+= within; Right(Vector.empty) }
+    def after(failure: FiniteDuration): String =
+      val times = Iterator(1.second, 1.second + failure)
+      GetTransactionTool
+        .find(Some(JObject("hash" -> JString(node.hash()))), node.answering(Asked), IO(times.next()))
+        .unsafeRunSync()
+        .text
+    after(1.second)
+    after(8.seconds)
+    lent shouldBe Vector(McpRpc.AuthorizationsDeadline, 2.seconds)
+    after(11.seconds) should include(s"Whether each authorization applied is not known, since ${TxFailure.GaveUp}")
+    lent should have size 2
   }
 
   it should "refuse a second one while the first runs" taggedAs (UnitTest, RPCTest) in {

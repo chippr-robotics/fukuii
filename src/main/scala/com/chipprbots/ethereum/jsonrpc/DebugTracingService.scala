@@ -276,7 +276,8 @@ class DebugTracingService(
   /** What the EIP-7702 authorizations of a mined transaction did (B-1302), found and bounded as [[failureOf]] is. */
   def authorizationsOf(txHash: ByteString, clock: ReplayClock): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
     replayingBounded(txHash, clock) { (block, txIndex, stx, world) =>
-      val replay = stxLedger.replayAuthorizations(stx, block.header, world, Some(new ClockTracer(clock)))
+      val replay =
+        stxLedger.replayAuthorizations(stx, block.header, world, Some(new ClockTracer(clock)), () => clock.check())
       Either.cond(
         asRecorded(block, txIndex, replay.result, failed = replay.result.vmError.isDefined),
         replay.seen,

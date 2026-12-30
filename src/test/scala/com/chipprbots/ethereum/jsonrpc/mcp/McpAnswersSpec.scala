@@ -199,7 +199,10 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
       IO.pure(facts)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
-    def authorizationsOf(txHash: ByteString): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
       IO.pure(Left(JsonRpcError.LogicError("not asked here")))
     def codeOf(hash: ByteString): Option[ByteString] = None
 

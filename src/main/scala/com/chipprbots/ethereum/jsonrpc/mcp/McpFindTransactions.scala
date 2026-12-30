@@ -8,6 +8,7 @@ import org.json4s.JsonAST.*
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 
 /** The mined transactions of a type or a status, over a range of blocks (B-1302). A tool of its own: every argument of
@@ -66,6 +67,15 @@ object FindTransactionsTool:
       List(kind.map(k => s"type $k"), succeeded.map(s => if s then "status success" else "status failed")).flatten
         .mkString(" and ")
 
+    /** The arguments that go on from block `to` over the rest of the range: all of them, so that they do so alone. */
+    def next(to: BigInt, beforeIndex: Option[Int]): JObject =
+      ("type" -> kind.flatMap(k => Types.collectFirst { case (name, `k`) => name })) ~
+        ("status" -> succeeded.map(s => if s then "success" else "failed")) ~
+        ("from_block" -> from.toString) ~
+        ("to_block" -> to.toString) ~
+        ("before_index" -> beforeIndex) ~
+        ("limit" -> limit)
+
   private def query(args: Option[JValue], deps: McpDependencies): Query =
     val kind = McpNodeReads.text(args, "type").map(_.trim.toLowerCase).filter(_.nonEmpty).map { t =>
       Types
@@ -82,9 +92,11 @@ object FindTransactionsTool:
     if kind.isEmpty && succeeded.isEmpty then
       throw new McpArgumentError("give type, status or both: get_block lists all transactions of a block")
     val head = HeadView(deps)
-    val to = McpNodeReads.text(args, "to_block").fold(head.number)(McpNodeReads.blockNumber(deps, _))
-    val from =
-      McpNodeReads.text(args, "from_block").fold((to - DefaultBlocks + 1).max(0))(McpNodeReads.blockNumber(deps, _))
+    // 'latest' is the head this answer is made at: one read anew may be higher by now
+    def number(block: String): BigInt =
+      if McpNodeReads.blockParam(block) == BlockParam.Latest then head.number else McpNodeReads.blockNumber(deps, block)
+    val to = McpNodeReads.text(args, "to_block").fold(head.number)(number)
+    val from = McpNodeReads.text(args, "from_block").fold((to - DefaultBlocks + 1).max(0))(number)
     if to > head.number then throw new McpArgumentError(s"to_block $to is above the best block, ${head.number}")
     if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
     val before =
@@ -139,20 +151,23 @@ object FindTransactionsTool:
           val untold = q.succeeded.isDefined && statuses.values.exists(_.isEmpty)
           read.copy(txs = found.txs ++ views, noStatus = read.noStatus + (if untold then 1 else 0))
 
-  private def read(q: Query, deps: McpDependencies): IO[Found] =
+  private def read(q: Query, deps: McpDependencies, clock: IO[FiniteDuration]): IO[Found] =
     def go(n: BigInt, found: Found, until: FiniteDuration): IO[Found] =
       if n < q.from || found.txs.sizeIs > q.limit then IO.pure(found)
       else
-        IO.monotonic.flatMap { now =>
+        clock.flatMap { now =>
           if found.blocks >= MaxBlocks || (found.blocks > 0 && now >= until) then IO.pure(found.copy(next = Some(n)))
           else IO.blocking(readBlock(n, q, found, deps)).flatMap(go(n - 1, _, until))
         }
-    IO.monotonic.flatMap(now => go(q.to, Found(), now + Budget))
+    clock.flatMap(now => go(q.to, Found(), now + Budget))
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] =
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = find(args, deps, IO.monotonic)
+
+  /** [[execute]] by the time `clock` tells. */
+  private[mcp] def find(args: Option[JValue], deps: McpDependencies, clock: IO[FiniteDuration]): IO[McpAnswer] =
     for
       q <- IO(query(args, deps))
-      found <- read(q, deps)
+      found <- read(q, deps, clock)
     yield
       val entries = found.txs.take(q.limit).map { t =>
         McpAnswer.Entry(
@@ -170,15 +185,18 @@ object FindTransactionsTool:
           val block = last.header.number.value
           (
             block,
-            Some(("to_block" -> block.toString) ~ ("before_index" -> last.index)),
-            Some(s"More match: call again with to_block $block and before_index ${last.index} for the next ones")
+            Some(q.next(block, Some(last.index))),
+            Some(
+              s"More match: call again with to_block $block, before_index ${last.index} and from_block ${q.from} for " +
+                "the next ones"
+            )
           )
         else
           found.next match
             case Some(n) =>
               (
                 n + 1,
-                Some(JObject("to_block" -> JString(n.toString))),
+                Some(q.next(n, None)),
                 Some(
                   s"Blocks ${q.from} to $n were not read (one call reads at most $MaxBlocks blocks, for " +
                     s"${Budget.toSeconds} s): call again with to_block $n and from_block ${q.from}"

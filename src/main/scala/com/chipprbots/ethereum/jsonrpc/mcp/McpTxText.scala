@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import cats.effect.IO
 
 import scala.annotation.tailrec
+import scala.concurrent.duration.*
 
 import org.json4s.JsonAST.JObject
 import org.json4s.JsonDSL.*
@@ -239,15 +240,19 @@ private[mcp] object McpTxText:
     else if o.nonce != a.nonce then s"the signer's nonce was ${o.nonce}"
     else "the rules of its block refused it"
 
-  /** What the authorizations did, or why that is not known; None for a transaction without any. */
+  /** What the authorizations did, or why that is not known; None for a transaction without any. `left` is what the
+    * lookup of its failure left of the time both have.
+    */
   def authorizations(
       t: McpNodeReads.TxView,
-      deps: McpDependencies
+      deps: McpDependencies,
+      left: FiniteDuration
   ): IO[Option[Either[String, Vector[AuthorizationReplay.Seen]]]] =
     if t.authorizations.isEmpty then IO.none
+    else if left <= Duration.Zero then IO.pure(Some(Left(TxFailure.GaveUp)))
     else
       deps.rpc
-        .authorizationsOf(t.hash)
+        .authorizationsOf(t.hash, left.min(McpRpc.AuthorizationsDeadline))
         .handleErrorWith(e =>
           IO(log.warn("Replay of the authorizations of {} for get_transaction failed", McpNodeReads.hex(t.hash), e))
             .as(Left(JsonRpcError.LogicError("running it again failed, see mcp_recent_logs")))
@@ -275,8 +280,17 @@ private[mcp] object McpTxText:
   /** Why a transaction failed, in both forms. */
   final case class Failure(text: String, json: JObject, notes: List[String], frames: Map[Int, String] = Map.empty)
 
-  /** The characters of a reason a frame's own line shows; the failure's line has more of it. */
-  private val FrameReason = 120
+  /** The characters of a frame's reason that its line shows, and those that the reasons of all frames share. */
+  private val FrameReason = 300
+  private val FrameReasons = 6000
+
+  /** Why each frame failed, shortened so that a transaction of many such frames still fits an answer. */
+  private def frameReasons(frames: Vector[(Int, String)]): Map[Int, String] =
+    val room = FrameReason.min(FrameReasons / frames.size.max(1))
+    frames.map { (i, why) =>
+      val told = words(why)
+      i -> s"\"${if told.length > room then told.take(room) + "..." else told}\""
+    }.toMap
 
   /** Found by running it again, or why that could not be done. */
   def failure(t: McpNodeReads.TxView, deps: McpDependencies): IO[Failure] =
@@ -311,7 +325,7 @@ private[mcp] object McpTxText:
                 s"What a contract reverted with is its own words: ${OtherParties.Data}"
               )
             ).flatten,
-            f.frames.map((i, why) => i -> quoted(why.take(FrameReason))).toMap
+            frameReasons(f.frames)
           )
         case Left(e) =>
           val why = refused(e)
@@ -341,9 +355,13 @@ private[mcp] object McpTxText:
         r.frames.indices.filter(i => r.frames(i).status == FrameReceipt.Skipped).toSet
       )
       f.frames
-        .filterNot((i, _) => skipped(i))
-        .map((i, why) => s"frame $i: ${quoted(why)}")
-        .mkString("of its frames these failed: ", "; ", "")
+        .map(_._1)
+        .filterNot(skipped)
+        .mkString(
+          "of its frames these failed: ",
+          ", ",
+          s". Why is told at each (the contract's words: ${OtherParties.Data})"
+        )
 
   private def reverted(reason: Option[String], returned: ByteString): String = reason match
     case Some(text)               => s" with the reason ${quoted(text)}"

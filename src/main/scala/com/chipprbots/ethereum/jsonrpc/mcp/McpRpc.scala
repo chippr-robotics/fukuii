@@ -100,9 +100,9 @@ trait McpRpc:
   def authority(authorization: SetCodeAuthorization): Option[Address]
 
   /** What the authorizations of a mined transaction did, found by running it again as [[failureOf]] does, but for less
-    * time: a transaction that failed takes both.
+    * time, `within`: a transaction that failed takes both, which share [[McpRpc.ReplayDeadline]].
     */
-  def authorizationsOf(txHash: ByteString): ServiceResponse[Vector[AuthorizationReplay.Seen]]
+  def authorizationsOf(txHash: ByteString, within: FiniteDuration): ServiceResponse[Vector[AuthorizationReplay.Seen]]
 
   /** The code of a hash; None where this node does not hold it. */
   def codeOf(hash: ByteString): Option[ByteString]
@@ -127,7 +127,11 @@ object McpRpc:
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
       IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
-    def authorizationsOf(txHash: ByteString): ServiceResponse[Vector[AuthorizationReplay.Seen]] = refused
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+      refused
     def codeOf(hash: ByteString): Option[ByteString] = None
 
   /** How long a lookup of a failure may take, from when it was asked for. */
@@ -138,7 +142,7 @@ object McpRpc:
     */
   private val ReplayGrace: FiniteDuration = 1.second
 
-  /** How long a lookup of what authorizations did may take. */
+  /** How long a lookup of what authorizations did may take, at most. */
   val AuthorizationsDeadline: FiniteDuration = 4.seconds
 
   /** The node's own services, each used first when a tool asks for it. */
@@ -152,7 +156,7 @@ object McpRpc:
       tracing: => DebugTracingService,
       ledger: => StxLedger,
       replayClock: () => ReplayClock = () => new ReplayClock(ReplayDeadline),
-      authorizationsClock: () => ReplayClock = () => new ReplayClock(AuthorizationsDeadline)
+      authorizationsClock: FiniteDuration => ReplayClock = new ReplayClock(_)
   )(using scheduler: typed.Scheduler, timeout: Timeout)
       extends McpRpc:
 
@@ -201,14 +205,17 @@ object McpRpc:
           // one clock for the whole lookup: the wait for a reading permit and every retry are on it
           replays.run(IO(replayClock()).flatMap(clock => StateRead.request(IO.defer(tracing.failureOf(txHash, clock)))))
     def authority(authorization: SetCodeAuthorization): Option[Address] = ledger.recoverAuthority(authorization)
-    def authorizationsOf(txHash: ByteString): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
       refusal("debug_traceTransaction") match
         case Some(error) => IO.pure(Left(error))
         case None =>
           replays.run(
-            IO(authorizationsClock())
+            IO(authorizationsClock(within))
               .flatMap(clock => StateRead.request(IO.defer(tracing.authorizationsOf(txHash, clock)))),
-            AuthorizationsDeadline + ReplayGrace
+            within + ReplayGrace
           )
     def codeOf(hash: ByteString): Option[ByteString] = ledger.codeOf(hash)
 

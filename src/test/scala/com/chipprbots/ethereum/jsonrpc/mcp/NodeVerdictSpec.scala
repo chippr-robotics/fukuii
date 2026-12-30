@@ -3,12 +3,23 @@ package com.chipprbots.ethereum.jsonrpc.mcp
 import java.net.InetSocketAddress
 import java.nio.file.Files
 
+import org.apache.pekko.util.ByteString
+
 import cats.effect.unsafe.implicits.global
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.ArchiveHolds
+import com.chipprbots.ethereum.blockchain.sync.EscalationGuard
+import com.chipprbots.ethereum.blockchain.sync.EscalationHandler
+import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status
+import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.ArchiveHold
+import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
 import com.chipprbots.ethereum.jsonrpc.mcp.NodeVerdict.Listening
 import com.chipprbots.ethereum.jsonrpc.mcp.NodeVerdict.LogLines
 import com.chipprbots.ethereum.testing.Tags.*
@@ -119,10 +130,46 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
   }
 
   "A log line" should "be known for one of a chain the node cannot follow" taggedAs (UnitTest, RPCTest) in {
-    RecentLogs.cannotFollow("[STATE-HOLD] This archive stops, and waits for its operator: it") shouldBe true
-    RecentLogs.cannotFollow("[STATE-ESCALATION] This node cannot follow the chain with the state it has") shouldBe true
-    RecentLogs.cannotFollow("[STATE-HOLD] The record of the hold could not be removed: x") shouldBe false
-    RecentLogs.cannotFollow("[STATE-ESCALATION] The clear of the state failed.") shouldBe false
+    val why = "the heavier branch from 20 cannot be reached"
+    val request = EscalationWatch.Request(EscalationKind.Unreachable, Some(ByteString(1)), None, why)
+
+    /** The errors of an archive that is refused its chain, over the storage `app`. */
+    def ofHold(app: AppStateStorage): List[String] =
+      val errors = List.newBuilder[String]
+      val chain = new ArchiveHolds.Chain:
+        def headNumber(): BigInt = 0
+        def hashAt(number: BigInt): Option[ByteString] = None
+        def headWeight(): Option[BigInt] = None
+      new ArchiveHolds(
+        app,
+        None,
+        _ => None,
+        () => 1L,
+        errors += _,
+        _ => (),
+        _ => (),
+        () => true,
+        chain,
+        512,
+        false,
+        1000L
+      )
+        .onVerdict(request) shouldBe false
+      errors.result()
+    val unwritable = new AppStateStorage(EphemDataSource()):
+      override def putArchiveHold(hold: ArchiveHold): DataSourceBatchUpdate = throw new IllegalStateException("full")
+    ofHold(new AppStateStorage(EphemDataSource())).map(RecentLogs.cannotFollow) shouldBe List(true)
+    // that the record was not written is no more than a fault beside it
+    ofHold(unwritable).map(RecentLogs.cannotFollow) shouldBe List(false, true)
+    val escalation = List.newBuilder[String]
+    new EscalationHandler(
+      new EscalationGuard(1000L, () => throw new IllegalStateException("not a record"), () => Set.empty),
+      _ => None,
+      () => (),
+      escalation += _,
+      _ => ()
+    ).onRequest(request, 1L): Unit
+    escalation.result().map(RecentLogs.cannotFollow) shouldBe List(true)
   }
 
   "The address for peers" should "be told apart from the one the socket is bound to" taggedAs (UnitTest, RPCTest) in {

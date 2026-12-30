@@ -269,16 +269,19 @@ A frame transaction (type 6, EIP-8141) has no recipient of its own. `get_transac
 target, gas used of its limit, status, logs, and why one failed. It names the payer and the frame that approved the
 payment; the receipt has the payer alone, so the frame is told by the flags and targets. Where a frame failed it says what
 stayed: a failed frame undoes itself, one of an atomic batch the whole batch, also frames whose receipts say success. The
-first 16 frames are shown, and every one that did not succeed; `access_list` shows all.
+first 16 frames are shown, and up to 16 later ones that did not succeed; `access_list` shows all. Each reason stands once,
+at its frame, shortened: to 300 characters, and to less where more than 20 frames failed.
 
 `get_account` says whether an account's code is a delegation, and to whom: by EIP-7702 the account's key still counts, by
 EIP-7851 it is disabled, and `ecrecover` no longer gives the address (EIP-8151).
 
 `get_transaction` says of each authorization (EIP-7702) whether it applied, and why not. That is found by running the
-transaction again, within 4 s and the limits of a failed transaction's lookup; else it is "not known".
+transaction again, within the limits of a failed transaction's lookup and 4 s at most; else it is "not known". For a
+transaction that failed the two lookups share 10 s.
 
-`find_transactions` reads at most 1,000 blocks a call and for 8 s, and says with which `to_block` and `before_index` to go
-on. Blocks this node holds no transactions or receipts of are counted, not skipped in silence.
+`find_transactions` reads at most 1,000 blocks a call and for 8 s, and says how to go on: its `next` has all the
+arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
+skipped in silence.
 
 ### Token activity
 

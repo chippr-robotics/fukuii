@@ -103,13 +103,15 @@ class StxLedger(
     * rules are import's: each tuple goes by itself through `BlockPreparator.applyAmsterdamAuthorizations`, with gas
     * without end, on the state the ones before it left, and is accepted where its authority's nonce rose. Then the
     * whole transaction runs by [[replayTransaction]]: a nonce that is lower after that says that the authorizations
-    * were undone, for nothing else lowers one.
+    * were undone, for nothing else lowers one. `check` is called before each tuple, which runs no instruction that
+    * `tracer` would see, and ends the replay by throwing.
     */
   def replayAuthorizations(
       stx: SignedTransactionWithSender,
       blockHeader: BlockHeader,
       world: InMemoryWorldStateProxy,
-      tracer: Option[ExecutionTracer]
+      tracer: Option[ExecutionTracer],
+      check: () => Unit
   ): AuthorizationReplay =
     val sender = stx.senderAddress
     def nonceIn(w: InMemoryWorldStateProxy, a: Address): BigInt =
@@ -133,6 +135,7 @@ class StxLedger(
       EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).eip7851Enabled
     val endless = BigInt(2).pow(64)
     val (after, seen) = list.foldLeft((charged, Vector.empty[AuthorizationReplay.Seen])) { case ((w, done), auth) =>
+      check()
       recoverAuthority(auth) match
         case None => (w, done :+ AuthorizationReplay.Seen(None, 0, ByteString.empty, accepted = false, stands = false))
         case Some(authority) =>

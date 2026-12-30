@@ -7,8 +7,12 @@ import org.apache.pekko.util.ByteString
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 
+import scala.concurrent.duration.*
+
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
+import org.json4s.native.JsonMethods.compact
+import org.json4s.native.JsonMethods.render
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -224,7 +228,8 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       GetTransactionTool.execute(Some(JObject("hash" -> JString(hash))), chain.server(rpc)).unsafeRunSync()
     val out = ask(Told)
     out.text should include("To: no recipient of its own, each frame has a target: see Frames")
-    out.text should include("failed of: \"execution reverted: sold out\" (the contract's words")
+    out.text should include("Failure: of its frames these failed: 1. Why is told at each (the contract's words: data")
+    out.text should include("failed of: \"execution reverted: sold out\"")
     out.structured.get \ "frames" \ "undone" shouldBe JArray(List(JInt(1)))
     out.structured.get \ "status" shouldBe JString("failed")
     ask(McpRpc.Off).text should include("At least one of its frames did not succeed: see its frames")
@@ -232,6 +237,36 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       .execute(Some(JObject("transactions" -> JBool(true))), chain.server())
       .unsafeRunSync()
     listed.text should include("runs 2 frames (1 VERIFY, 1 SENDER), type 6 (frames), failed")
+  }
+
+  it should "stay within an answer's size, however many frames failed" taggedAs (UnitTest, RPCTest) in {
+    val target = Address(BigInt("ff" * 20, 16))
+    val calls = Seq.fill(63)(
+      frame(Frame.ModeSender, Some(target), Frame.AtomicBatchFlag, BigInt(10).pow(30), ByteString(new Array[Byte](99)))
+        .copy(executionLimit = 1000000000, stateLimit = 1000000000)
+    )
+    val tx = SignedTransaction(frames(verify +: calls.init :+ send()*), signature)
+    val receipt = FrameTxReceipt(40000, sender, done(Success) +: Vector.fill(63)(done(Failure)))
+    val chain = new Chain(Seq(Seq(tx -> receipt)))
+    val reasons = (1 to 63).toVector.map(i => i -> s"execution reverted: no. $i ${"\\ why " * 80}".take(400))
+    object Told extends McpRpc:
+      private val off = McpRpc.Off
+      export off.{failureOf as _, *}
+      def failureOf(txHash: ByteString): ServiceResponse[TxFailure] =
+        IO.pure(Right(TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = reasons)))
+    def ask(asked: Boolean): McpAnswer =
+      val args = JObject("hash" -> JString(McpNodeReads.hex(tx.hash.value)), "access_list" -> JBool(asked))
+      GetTransactionTool.execute(Some(args), chain.server(Told)).unsafeRunSync()
+    for (asked, listed) <- Seq(false -> 32, true -> 64) do
+      val out = ask(asked)
+      val json = out.structured.get
+      out.text.length should be < McpAnswer.MaxChars
+      compact(render(json)).length should be < McpAnswer.MaxChars
+      (json \ "frames" \ "listed").children.size shouldBe listed
+      for told <- Seq(out.text, compact(render(json))) do "reverted: no. 7 ".r.findAllIn(told).size shouldBe 1
+    ask(asked = false).text should include(
+      "32 more frames are not listed, of which 32 failed: access_list=true shows all of them"
+    )
   }
 
   "get_txpool" should "name a frame transaction" taggedAs (UnitTest, RPCTest) in {
@@ -254,22 +289,71 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     both.structured.get \ "transactions" \ "frameCount" shouldBe JArray(List(JInt(2)))
   }
 
-  it should "go on where it was cut" taggedAs (UnitTest, RPCTest) in {
-    val chain = new Chain(Seq((0 until 3).map(plain(_, ok = true)), (3 until 5).map(plain(_, ok = true))))
-    def page(args: (String, JValue)*): JValue =
-      chain.find((args ++ Seq("type" -> JInt(0), "limit" -> JInt(2), "from_block" -> JInt(1)))*).structured.get
-    def places(answer: JValue): List[(JValue, JValue)] =
-      (answer \ "transactions").children.map(t => (t \ "blockNumber", t \ "index"))
-    val first = page()
-    places(first) shouldBe List(JInt(2) -> JInt(1), JInt(2) -> JInt(0))
-    first \ "complete" shouldBe JBool(false)
-    val JObject(next) = first \ "next": @unchecked
-    val second = page(next*)
-    places(second) shouldBe List(JInt(1) -> JInt(2), JInt(1) -> JInt(1))
-    val JObject(after) = second \ "next": @unchecked
-    val last = page(after*)
-    places(last) shouldBe List(JInt(1) -> JInt(0))
-    last \ "next" shouldBe JNothing
+  private def places(answer: McpAnswer): List[(JValue, JValue)] =
+    (answer.structured.get \ "transactions").children.map(t => (t \ "blockNumber", t \ "index"))
+
+  /** The answer and all those after it, each asked for with nothing but the `next` of the one before. */
+  private def followed(chain: Chain, first: McpAnswer): List[McpAnswer] =
+    first :: (first.structured.get \ "next" match
+      case JObject(next) => followed(chain, chain.find(next*))
+      case _             => Nil
+    )
+
+  it should "go on where it was cut, over the whole range asked for" taggedAs (UnitTest, RPCTest) in {
+    // more blocks than the default range, so that a page that forgot where the range begins would lose some
+    val chain =
+      new Chain((1 to 130).map(n => if n % 10 == 1 then (0 until 3).map(i => plain(3 * n + i, ok = i != 1)) else Nil))
+    val asked = Seq("type" -> JInt(0), "status" -> JString("success"), "from_block" -> JInt(1))
+    val whole = chain.find((asked :+ ("limit" -> JInt(100)))*)
+    places(whole) should have size 26
+    whole.structured.get \ "complete" shouldBe JBool(true)
+    val pages = followed(chain, chain.find((asked :+ ("limit" -> JInt(5)))*))
+    pages.map(places(_).size) shouldBe List(5, 5, 5, 5, 5, 1)
+    pages.flatMap(places) shouldBe places(whole)
+    pages.map(_.structured.get \ "complete") shouldBe List.fill(5)(JBool(false)) :+ JBool(true)
+    pages.head.text should include("and from_block 1 for the next ones")
+  }
+
+  it should "go on where its time was up" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain((1 to 130).map(n => if n % 10 == 1 then Seq(plain(n, ok = true)) else Nil))
+    val asked = List("type" -> JInt(0), "from_block" -> JInt(1))
+    // each reading of the clock is 100 ms after the last: the first is the start, and 8 s are over at the 80th block
+    def slowly(args: List[(String, JValue)]): McpAnswer =
+      var read = 0
+      val clock = IO { read += 1; (read * 100).millis }
+      FindTransactionsTool.find(Some(JObject(args)), chain.server(), clock).unsafeRunSync()
+    val first = slowly(asked)
+    first.structured.get \ "fromBlock" shouldBe JInt(52)
+    first.text should include("Blocks 1 to 51 were not read")
+    val JObject(next) = first.structured.get \ "next": @unchecked
+    val rest = slowly(next)
+    rest.structured.get \ "complete" shouldBe JBool(true)
+    places(first) ++ places(rest) shouldBe places(chain.find(asked*))
+  }
+
+  it should "take 'latest' for the head it read, though a block comes meanwhile" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq.fill(3)(Seq(plain(1, ok = true))))
+    val headers = (1 to 3).map(n => chain.blockchainReader.getBlockHeaderByNumber(n).get)
+    var read = 1
+    val moving = new BlockchainReader(
+      chain.storagesInstance.storages.blockHeadersStorage,
+      chain.storagesInstance.storages.blockBodiesStorage,
+      chain.storagesInstance.storages.blockNumberMappingStorage,
+      chain.storagesInstance.storages.receiptStorage,
+      chain.storagesInstance.storages.appStateStorage,
+      chain.storagesInstance.storages.chainWeightStorage,
+      chain.storagesInstance.storages.blockAccessListStorage
+    ):
+      override def getBestBlockHeader: Option[BlockHeader] =
+        read += 1; headers.lift(read - 1)
+    val out = FindTransactionsTool
+      .execute(
+        Some(JObject("type" -> JInt(0), "to_block" -> JString("latest"), "from_block" -> JInt(1))),
+        chain.server().copy(blockchainReader = moving)
+      )
+      .unsafeRunSync()
+    out.structured.get \ "toBlock" shouldBe JInt(2)
+    read shouldBe 2
   }
 
   it should "read a bounded number of blocks, and say what it lacks" taggedAs (UnitTest, RPCTest) in {
@@ -333,7 +417,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     keyless.structured.get \ "delegation" \ "keyDisabled" shouldBe JBool(true)
     keyless.structured.get \ "hasCode" shouldBe JBool(true)
     val contract = account(ByteString(1, 2, 3))
-    contract.text should include("Has Code: yes\n")
+    contract.text should include("Has Code: yes\n  Code Size: 3 bytes\n")
     contract.structured.get \ "delegation" shouldBe JNothing
     contract.structured.get \ "codeBytes" shouldBe JInt(3)
     account(ByteString(1, 2, 3), held = false).text should include("whether it is a delegation (EIP-7702) is not known")

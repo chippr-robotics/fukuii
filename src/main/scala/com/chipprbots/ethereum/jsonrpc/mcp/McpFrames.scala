@@ -29,6 +29,7 @@ final private[mcp] case class McpFrames(
   private val frames = tx.frames
   private def result(i: Int): Option[FrameReceipt] = receipt.flatMap(_.frames.lift(i))
   private def ended(i: Int): Option[Int] = result(i).map(_.status)
+  private def hasFailed(i: Int): Boolean = ended(i).contains(FrameReceipt.Failure)
   private def ok(i: Int): Boolean = ended(i).contains(FrameReceipt.Success)
 
   /** The frames whose effects did not stay: one that failed or was skipped, and all of an atomic batch with one such,
@@ -47,7 +48,13 @@ final private[mcp] case class McpFrames(
   }
 
   private val shown: Vector[Int] =
-    frames.indices.toVector.filter(i => asked || i < FramesShown || (receipt.isDefined && !ok(i)))
+    val all = frames.indices.toVector
+    if asked then all
+    else
+      val (first, rest) = all.splitAt(FramesShown)
+      // those that failed before those that were skipped for it
+      val (failed, others) = rest.filter(i => receipt.isDefined && !ok(i)).partition(hasFailed)
+      (first ++ (failed ++ others).take(MoreFailedShown)).sorted
 
   private def status(i: Int): String = ended(i) match
     case None                       => "status unknown"
@@ -69,7 +76,7 @@ final private[mcp] case class McpFrames(
       result(i).map(r => s"${r.logs.size} logs"),
       mayApprove(f).map(what => s"may approve $what"),
       Option.when(f.isAtomicBatch)("in one batch with the next"),
-      Option.when(ended(i).contains(FrameReceipt.Failure))(
+      Option.when(hasFailed(i))(
         reasons.get(i).fold("why is not known")(why => s"failed of: $why")
       )
     ).flatten
@@ -134,7 +141,7 @@ final private[mcp] case class McpFrames(
         case _                    => "failed"
       }) ~
       ("effectsStayed" -> receipt.map(_ => !undone(i))) ~
-      ("reason" -> reasons.get(i).filter(_ => ended(i).contains(FrameReceipt.Failure))) ~
+      ("reason" -> reasons.get(i).filter(_ => hasFailed(i))) ~
       ("gasLimit" -> Exact.number(f.executionLimit)) ~
       ("gasUsed" -> result(i).map(r => Exact.number(r.executionGasUsed))) ~
       ("stateGasLimit" -> Exact.number(f.stateLimit)) ~
@@ -155,9 +162,13 @@ final private[mcp] case class McpFrames(
       )) ~
       ("undone" -> Option.when(receipt.isDefined)(undone.toVector.sorted)))
 
+  private def failedLeft: String =
+    val n = frames.indices.count(hasFailed) - shown.count(hasFailed)
+    if n > 0 then s", of which $n failed" else ""
+
   def notes: List[String] = List(
     Option.when(shown.size < frames.size)(
-      s"${frames.size - shown.size} more frames are not listed: access_list=true shows all of them"
+      s"${frames.size - shown.size} more frames are not listed$failedLeft: access_list=true shows all of them"
     ),
     Option.when(undone.nonEmpty)(
       "A frame that fails undoes itself alone, and one of an atomic batch the whole batch. The status 'failed' of a " +
@@ -169,8 +180,9 @@ final private[mcp] case class McpFrames(
   ).flatten
 
 private[mcp] object McpFrames:
-  /** The frames shown unasked, beside every one that did not succeed. */
+  /** The first frames, shown unasked, and how many of the later ones that did not succeed. */
   val FramesShown: Int = 16
+  val MoreFailedShown: Int = 16
 
   def modeName(mode: Long): String = mode match
     case Frame.ModeDefault => "DEFAULT"
