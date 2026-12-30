@@ -892,6 +892,52 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           addressIn(atRecord) shouldBe Some(inRecord)
   }
 
+  trait AnswersFromPlaces extends Fixture:
+    override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30303)
+    val first = Peer(remotePublicKey, new InetSocketAddress("82.2.2.2", 30303))
+    val second = Peer(remotePublicKey, new InetSocketAddress("83.3.3.3", 30303))
+    @volatile var silent: Set[Peer[InetSocketAddress]] = Set.empty
+
+    // No record is fetched again.
+    override lazy val rpc = unimplementedRPC.copy(
+      ping = peer => _ => IO(Option.when(!silent(peer))(None)),
+      enrRequest = _ => _ => IO.pure(None)
+    )
+
+    def storedFrom(peer: Peer[InetSocketAddress]): IO[Option[InetAddress]] =
+      service.storePeer(peer, remoteENR, remoteNode.address) >> dialledAt
+
+    def pongFrom(peer: Peer[InetSocketAddress]): IO[Option[InetAddress]] =
+      service.bond(peer) >> dialledAt
+
+    def dialledAt: IO[Option[InetAddress]] =
+      service.getNodes.map(_.find(_.id == remotePublicKey).map(_.address.ip))
+
+    def ipOf(peer: Peer[InetSocketAddress]): Option[InetAddress] = Some(peer.address.getAddress)
+
+  it should "dial a node that answered elsewhere at the address in its record once it answers from there" in test {
+    new AnswersFromPlaces:
+      override val test =
+        for
+          before <- storedFrom(first)
+          after <- pongFrom(remotePeer)
+          // It is bonded at the address in its record.
+          later <- pongFrom(first)
+        yield (before, after, later) shouldBe (ipOf(first), ipOf(remotePeer), ipOf(remotePeer))
+  }
+
+  it should "dial a node that moves where it answers now" in test {
+    new AnswersFromPlaces:
+      override val test =
+        for
+          before <- storedFrom(first)
+          after <- pongFrom(second)
+          _ <- IO { silent = Set(second) }
+          _ <- stateRef.update(_.clearLastPongTimestamp(second))
+          gone <- pongFrom(second)
+        yield (before, after, gone) shouldBe (ipOf(first), ipOf(second), ipOf(remotePeer))
+  }
+
   it should "count why records are rejected" in test {
     new Fixture:
       override lazy val tags = List(new KeyValueTag.StringEquals("eth", "ours"))

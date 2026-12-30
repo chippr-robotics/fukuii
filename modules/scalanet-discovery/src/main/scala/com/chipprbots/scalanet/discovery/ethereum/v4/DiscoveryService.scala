@@ -232,7 +232,7 @@ object DiscoveryService extends LazyLogging:
       fetchEnrMap: Map[Peer[A], FetchEnrResult],
       // Indicate whether enrollment hash finished.
       hasEnrolled: Boolean,
-      // Where nodes answered us, if that is another public IP address than the one in their record.
+      // Where nodes answered us last, if that is another public IP address than the one in their record.
       elsewhere: Map[Node.Id, InetAddress] = Map.empty
   ):
     def isSelf(peer: Peer[A]): Boolean =
@@ -249,12 +249,8 @@ object DiscoveryService extends LazyLogging:
         enr: EthereumNodeRecord,
         address: Node.Address,
         addToBucket: Boolean = true
-    )(using addressable: Addressable[A]): State[A] =
-      val ip = addressable.getAddress(peer.address).getAddress
-      // A local address can be that of a gateway or proxy through which all nodes seem to answer.
-      val isElsewhere = ip != address.ip && !AddressLimits.isExempt(ip)
+    ): State[A] =
       copy(
-        elsewhere = if isElsewhere then elsewhere.updated(peer.id, ip) else elsewhere - peer.id,
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
         kBuckets =
@@ -264,6 +260,24 @@ object DiscoveryService extends LazyLogging:
           else kBuckets,
         kademliaIdToNodeId = kademliaIdToNodeId.updated(peer.kademliaId, peer.id)
       )
+
+    /** The node answered from this address. The address in its record comes first as long as the node is bonded there;
+      * otherwise the newest one counts.
+      *
+      * @param bondedSince
+      *   a node is bonded where it sent a Pong after this time
+      */
+    def withAnswerFrom(peer: Peer[A], toAddress: Node.Address => A, bondedSince: Timestamp)(using
+        addressable: Addressable[A]
+    ): State[A] =
+      nodeMap.get(peer.id).filterNot(_ => isSelf(peer)).fold(this) { node =>
+        val ip = addressable.getAddress(peer.address).getAddress
+        val isBondedAtRecord =
+          lastPongTimestampMap.get(Peer(node.id, toAddress(node.address))).exists(_ > bondedSince)
+        // A local address can be that of a gateway or proxy through which all nodes seem to answer.
+        val isElsewhere = ip != node.address.ip && !AddressLimits.isExempt(ip) && !isBondedAtRecord
+        copy(elsewhere = if isElsewhere then elsewhere.updated(peer.id, ip) else elsewhere - peer.id)
+      }
 
     /** Update the timestamp of the peer in the K-table, if it's still part of it. */
     def withTouch(peer: Peer[A]): State[A] =
@@ -284,7 +298,7 @@ object DiscoveryService extends LazyLogging:
     def clearEnrFetch(peer: Peer[A]): State[A] =
       copy(fetchEnrMap = fetchEnrMap - peer)
 
-    def removePeer(peer: Peer[A], toAddress: Node.Address => A): State[A] =
+    def removePeer(peer: Peer[A], toAddress: Node.Address => A)(using addressable: Addressable[A]): State[A] =
       // We'll have ony one node/enr for this peer ID, but it may be with a different address.
       // This can happen if we get a fake neighbor respose from a malicious peer, with the ID
       // of an honest node and an ureachable address. We shouldn't remote the honest node.
@@ -297,6 +311,8 @@ object DiscoveryService extends LazyLogging:
             kBuckets = kBuckets.remove(peer),
             kademliaIdToNodeId = kademliaIdToNodeId - peer.kademliaId
           )
+        case _ if elsewhere.get(peer.id).contains(addressable.getAddress(peer.address).getAddress) =>
+          copy(elsewhere = elsewhere - peer.id)
         case _ => this
       ).copy(
         // We can always remove these entries as they are keyed by ID+Address.
@@ -547,9 +563,11 @@ object DiscoveryService extends LazyLogging:
               case None =>
                 false
               case Some(timestamp) =>
-                timestamp > now - config.bondExpiration.toMillis
+                timestamp > bondedSince(now)
         }
       }
+
+    private def bondedSince(now: Timestamp): Timestamp = now - config.bondExpiration.toMillis
 
     /** Return Some response if the peer is bonded or log some hint about what was requested and return None. */
     protected[v4] def respondIfBonded[T](caller: Peer[A], request: String)(response: IO[T]): IO[Option[T]] =
@@ -635,7 +653,7 @@ object DiscoveryService extends LazyLogging:
     protected[v4] def updateLastPongTime(peer: Peer[A]): IO[Unit] =
       currentTimeMillis.flatMap { now =>
         stateRef.update { state =>
-          state.withLastPongTimestamp(peer, now)
+          state.withLastPongTimestamp(peer, now).withAnswerFrom(peer, toAddress, bondedSince(now))
         }
       }
 
@@ -813,26 +831,30 @@ object DiscoveryService extends LazyLogging:
         enr: EthereumNodeRecord,
         address: Node.Address
     ): IO[Option[EthereumNodeRecord]] =
-      stateRef
-        .modify { state =>
-          if state.isSelf(peer) then state -> (None, false)
-          else
-            val (_, bucket) = state.kBuckets.getBucket(peer)
-            val (addToBucket, maybeEvict) =
-              if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
-                // We can just update the records, the bucket either has room or won't need to grow.
-                true -> None
-              else
-                // We have to consider evicting somebody or dropping this node.
-                val headKademliaId = state.kademliaIdToNodeId.keys
-                  .find(_.value == bucket.head)
-                  .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
-                false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
-            // Store the ENR record and maybe update the k-buckets.
-            val updated = state.withEnrAndAddress(peer, enr, address, addToBucket)
-            val overLimit = addToBucket && !updated.kBuckets.contains(peer)
-            updated -> (maybeEvict, overLimit)
-        }
+      currentTimeMillis
+        .flatMap(now =>
+          stateRef.modify { state =>
+            if state.isSelf(peer) then state -> (None, false)
+            else
+              val (_, bucket) = state.kBuckets.getBucket(peer)
+              val (addToBucket, maybeEvict) =
+                if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
+                  // We can just update the records, the bucket either has room or won't need to grow.
+                  true -> None
+                else
+                  // We have to consider evicting somebody or dropping this node.
+                  val headKademliaId = state.kademliaIdToNodeId.keys
+                    .find(_.value == bucket.head)
+                    .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
+                  false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
+              // Store the ENR record and maybe update the k-buckets.
+              val updated = state
+                .withEnrAndAddress(peer, enr, address, addToBucket)
+                .withAnswerFrom(peer, toAddress, bondedSince(now))
+              val overLimit = addToBucket && !updated.kBuckets.contains(peer)
+              updated -> (maybeEvict, overLimit)
+          }
+        )
         .flatMap {
           case (None, true) =>
             IO(logger.debug(s"Not adding $peer to the k-buckets: too many nodes from its network.")) >>
