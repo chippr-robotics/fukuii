@@ -10,7 +10,7 @@ Five parts, all by default:
   search    fukuii knows one bootstrap node, which speaks discv5 only, and has to find five go-ethereum nodes of its
             chain through it. It must find a sixth, of another chain, and not offer it for dialling.
   found     The whole node, which dials nobody, and a go-ethereum node know the same bootstrap node and nothing of each
-            other. go-ethereum must find fukuii over discv5 and become its peer.
+            other. go-ethereum must find fukuii over discv5 and become its peer. With `discovery.host`, and without.
   suite     go-ethereum's own tests of discv4 and discv5, against the whole node with its default settings, where
             discv5 is off. Over both it must give the same record. Then again without `discovery.host`.
   together  Three whole nodes with default settings on one network: two know the first as an `enode://` bootstrap node.
@@ -315,12 +315,16 @@ def search(cp: str, tmp: Path, host: str) -> bool:
 
 
 def found(cp: str, tmp: Path, host: str) -> bool:
+    return all([found_with(cp, tmp, HOST, "with discovery.host"), found_with(cp, tmp, "", "without it")])
+
+
+def found_with(cp: str, tmp: Path, network: str, case: str) -> bool:
     bootnode = start_bootnode()
     start_geth(NODE, bootnode)
     node_info(NODE)
     begin = time.monotonic()
-    fukuii = start_fukuii(cp, tmp, f'"{bootnode}"', """
-    discovery { host = ${ADDRESS}, discv4-enabled = false, discv5-enabled = true }
+    fukuii = start_fukuii(cp, tmp, f'"{bootnode}"', network + """
+    discovery { discv4-enabled = false, discv5-enabled = true }
     peer { min-outgoing-peers = 0, max-outgoing-peers = 0 }""")
 
     def peer() -> dict | None:
@@ -329,23 +333,25 @@ def found(cp: str, tmp: Path, host: str) -> bool:
         agreed = [p for p in json.loads(json.loads(out)) if isinstance(p["protocols"].get("eth"), dict)]
         return agreed[0] if agreed else None
 
-    title = "go-ethereum found fukuii through the bootstrap node, connected and agreed on the chain"
+    title = f"{case}: go-ethereum found fukuii through the bootstrap node, connected and agreed on the chain"
     try:
         info = until("a peer", 120, peer)
     except RuntimeError as error:
-        print(f"FAIL  found: {title}: {error}", flush=True)
+        print(f"FAIL  found: {title}: {error}\n{logs(tmp)}", flush=True)
+        docker("rm", "-f", "-v", FUKUII, NODE, BOOTNODE)
         return False
     checks = {
         f"{title}, after {time.monotonic() - begin:.1f} s": public_key(info) == fukuii,
-        "go-ethereum made the connection": not info["network"]["inbound"],
+        f"{case}: go-ethereum made the connection": not info["network"]["inbound"],
     }
     for text, passed in checks.items():
         print(f"{'PASS' if passed else 'FAIL'}  found: {text}", flush=True)
+    docker("rm", "-f", "-v", FUKUII, NODE, BOOTNODE)
     return all(checks.values())
 
 
 def suite(cp: str, tmp: Path, host: str) -> bool:
-    return all([suite_against(cp, tmp, HOST, "with discovery.host"), suite_against(cp, tmp, "", "default settings")])
+    return all([suite_against(cp, tmp, HOST, "with discovery.host"), suite_against(cp, tmp, "", "without it")])
 
 
 def suite_against(cp: str, tmp: Path, network: str, title: str) -> bool:

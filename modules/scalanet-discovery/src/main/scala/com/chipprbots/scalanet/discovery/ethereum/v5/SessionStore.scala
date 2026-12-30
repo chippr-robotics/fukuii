@@ -86,6 +86,9 @@ final class SessionStore(
     challenges.put(id, OpenChallenge(challenge, nanoTime()))
   }
 
+  /** End all sessions. The next request to a node starts a new one, and with it the node gets our record. */
+  def endSessions(): Unit = synchronized(sessions.removeOldestWhile(_ => true))
+
   def sessionCount: Int = synchronized(sessions.size)
 
   def challengeCount: Int = synchronized(challenges.size)
