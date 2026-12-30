@@ -20,7 +20,8 @@ import scodec.bits.ByteVector
   * ([[addOurs]]), and they come first in an answer. All chains share the discv5 network. In a table full of strangers,
   * the few nodes of a small chain would not find each other for a long time (measured with `DiscoverySimulation`). One
   * network gets one of these places in a bucket, and a node that has answered for long gives way only to one that has
-  * done so too.
+  * done so too. If all these places are taken, one of them goes round: every [[NodeTable.TurnInterval]] another node of
+  * our chain that has answered for long can have it.
   *
   * Pure: every change gives a new table. Times are in nanoseconds of any steady clock, always the same one.
   *
@@ -69,7 +70,8 @@ final case class NodeTable private (
     * the place of a stranger, until half of the places are taken like that.
     *
     * @param proven
-    *   it has answered for long, so it may also take the place of a node with [[LongAnswering]] checks or more
+    *   it has answered for long, so it may also take the place of a node with [[LongAnswering]] checks or more, and the
+    *   reserved place that goes round
     */
   def addOurs(
       contact: Contact,
@@ -94,6 +96,11 @@ final case class NodeTable private (
         stranger match
           case Some(out) if !hasPlace && table.reserveHasRoom(index, contact) =>
             (table.withBucket(index, marked.swapped(contact.id, out), now, random), Added.Entry)
+          case _ if !hasPlace && proven =>
+            table.turnFor(index, contact, now).fold((table.withBucket(index, marked, now, random), added)) { out =>
+              val turned = marked.swapped(contact.id, out).copy(turnedAt = Some(now))
+              (table.withBucket(index, turned, now, random), Added.Entry)
+            }
           case _ => (table.withBucket(index, marked, now, random), added)
 
   /** These nodes are not of our chain any more, as after a fork. They keep their places. */
@@ -220,16 +227,30 @@ final case class NodeTable private (
     SourceNetwork.withoutScope(contact.address.ip).isLAN ||
     neighbours(buckets(index)) < MaxPerNetworkInBucket && buckets.map(neighbours).sum < MaxPerNetwork
 
-  /** Whether one more node of our own chain may have a reserved place in this bucket. */
-  private def reserveHasRoom(index: Int, contact: Contact): Boolean =
+  /** The node of our own chain whose place in this bucket another one can have now: the one of the same network, or
+    * else the last that came. So the others keep their places.
+    */
+  private def turnFor(index: Int, contact: Contact, now: Long): Option[Slot] =
+    val bucket = buckets(index)
+    val ours = bucket.entries.filter(_.ours)
+    ours
+      .find(slot => networkOf(slot.contact) == networkOf(contact))
+      .orElse(ours.lastOption)
+      .filter(out =>
+        !bucket.turnedAt.exists(now - _ < TurnInterval.toNanos) && reserveHasRoom(index, contact, Some(out))
+      )
+
+  /** Whether one more node of our own chain may have a reserved place in this bucket, without the node that leaves. */
+  private def reserveHasRoom(index: Int, contact: Contact, leaving: Option[Slot] = None): Boolean =
     val mine = networkOf(contact)
-    val inBucket = buckets(index).entries.filter(_.ours)
+    def ours(slots: Vector[Slot]) = slots.filter(slot => slot.ours && !leaving.contains(slot))
+    val inBucket = ours(buckets(index).entries)
     def neighbours(slots: Vector[Slot]): Int = slots.count(slot => networkOf(slot.contact) == mine)
 
     inBucket.size < MaxReservedInBucket &&
     (SourceNetwork.withoutScope(contact.address.ip).isLAN ||
       neighbours(inBucket) < MaxReservedPerNetworkInBucket &&
-      neighbours(entries.filter(_.ours)) < MaxReservedPerNetwork)
+      neighbours(ours(entries)) < MaxReservedPerNetwork)
 
   private def withBucket(index: Int, bucket: Bucket, now: Long, random: Random): NodeTable =
     copy(buckets = buckets.updated(index, bucket)).scheduled(now, random)
@@ -262,6 +283,9 @@ object NodeTable:
     * each node about three times an hour.
     */
   val LongAnswering: Int = 3
+
+  /** How long the reserved place that goes round is kept at least. */
+  val TurnInterval: FiniteDuration = 10.minutes
 
   /** The longest time between two checks of nodes that are new, have moved or failed their last check. */
   val UnsettledInterval: FiniteDuration = 3.seconds
@@ -351,7 +375,11 @@ object NodeTable:
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
       else copy(contact = newer, live = false, settled = false, findNodeFailures = 0, ours = false)
 
-  /** Replacements are in the order of their arrival. */
+  /** Replacements are in the order of their arrival.
+    *
+    * @param turnedAt
+    *   when the reserved place that goes round last did
+    */
   final private[v5] case class Bucket(
       entries: Vector[Slot],
       replacements: Vector[Slot],

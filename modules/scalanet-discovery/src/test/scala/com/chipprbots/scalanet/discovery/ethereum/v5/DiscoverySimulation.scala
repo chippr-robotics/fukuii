@@ -157,14 +157,26 @@ object DiscoverySimulation:
         others.foldLeft(NodeTable.empty(node.id))((t, c) => answers(t.add(c, source, 0L, random)._1, c, checks))
       val chain = others.filter(chainOf(_).contains(OurChain))
       val inOrder = if shape.crowdFirst then chain.sortBy(c => !crowdIds(c.id)) else chain
-      // As in the service, only a node that is among the known ones of our chain can have answered for long.
+      // The nodes of our chain that it knows beside its table, as the service keeps them.
       val known = inOrder.foldLeft(DiscoveryService.State(full))(_.withOurs(_, DiscoveryService.Origin.Found, 0L))
       val table = inOrder.foldLeft(full) { (t, c) =>
-        val proven = tables == Tables.Old && known.ours.exists(_.contact.id == c.id)
+        val proven = tables == Tables.Old && known.proven(c.id, DiscoveryService.ProvenAfter.toNanos).isDefined
         answers(t.addOurs(c, source, 0L, random, proven)._1, c, 1)
       }
       val asker = InetAddress.getByName("81.1.1.1")
-      network.joinWith(node)(table.recordsFor(_, 16, asker, random).toVector.map(byRecord))
+      // Those among them that have answered for half an hour take their turns.
+      var current = table
+      var turnedAt = Duration.Zero: FiniteDuration
+      network.joinWith(node) { distances =>
+        val time = network.calls.last.at
+        while time - turnedAt >= NodeTable.TurnInterval do
+          turnedAt += NodeTable.TurnInterval
+          val now = turnedAt.toNanos
+          random.shuffle(inOrder.flatMap(c => known.proven(c.id, now)).filterNot(c => current.contains(c.id))).foreach {
+            c => current = answers(current.addOurs(c, source, now, random, proven = true)._1, c, 1)
+          }
+        current.recordsFor(distances, 16, asker, random).toVector.map(byRecord)
+      }
 
     private val environment = Environment(ofOurChain = nodes => IO.pure(nodes.filter(chainOf(_).contains(OurChain))))
 

@@ -447,6 +447,37 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "let a node of our chain prove that it answers for long also without a place among the known ones" in {
+    import DiscoveryService.{MaxWaiting, Origin, ProvenAfter, WaitingTime}
+    val places = Origin.Found.places
+    def met(state: DiscoveryService.State, nodes: Seq[Contact], at: FiniteDuration) =
+      nodes.foldLeft(state)(_.withOurs(_, Origin.Found, at.toNanos))
+    val nodes = (1 to places + MaxWaiting + 1).map(n => node(n, Some(OurChain)))
+    val late = nodes(places)
+    val full = met(DiscoveryService.State(NodeTable.empty(LocalId)), nodes, 1.hour)
+    full.ours.map(_.contact) shouldBe nodes.take(places)
+    full.waiting.map(_.contact) shouldBe nodes.slice(places, places + MaxWaiting)
+    def isProven(state: DiscoveryService.State, at: FiniteDuration) = state.proven(late.id, at.toNanos).isDefined
+    isProven(full, 1.hour + ProvenAfter - 1.second) shouldBe false
+    isProven(full, 1.hour + ProvenAfter) shouldBe true
+    // Seen again, it does not begin anew; no lookup starts with it.
+    val again = met(full, Seq(late), 1.hour + 20.minutes)
+    isProven(again, 1.hour + ProvenAfter) shouldBe true
+    again.takeSeeds(_ => true, new Random(1))._2.map(_.id) should not contain late.id
+    // With a place it keeps its time.
+    val withPlace = met(full.withoutOurs(Set(nodes.head.id)), Seq(late), 1.hour + 20.minutes)
+    withPlace.ours.map(_.contact.id) should contain(late.id)
+    withPlace.waiting.map(_.contact.id) should not contain late.id
+    isProven(withPlace, 1.hour + ProvenAfter) shouldBe true
+    // It is forgotten if it does not answer, or is not of our chain any more.
+    val silent = (1 to DiscoveryService.MaxOursFailures).foldLeft(full)((s, _) => s.withOursAnswer(late.id, false))
+    isProven(silent, 1.hour + ProvenAfter) shouldBe false
+    isProven(full.withoutOurs(Set(late.id)), 1.hour + ProvenAfter) shouldBe false
+    // Others have their chance when the time is over, and it begins anew.
+    isProven(met(full, Seq(late), 1.hour + WaitingTime), 1.hour + WaitingTime) shouldBe false
+    met(full, Seq(nodes.last), 1.hour + WaitingTime).waiting.map(_.contact) shouldBe Vector(nodes.last)
+  }
+
   it should "send nothing to a blocked address, and return none" in {
     val f = new Fixture(Vector(node(1), node(2)))
     f.network.join(node(1), Vector(node(3), node(4)))

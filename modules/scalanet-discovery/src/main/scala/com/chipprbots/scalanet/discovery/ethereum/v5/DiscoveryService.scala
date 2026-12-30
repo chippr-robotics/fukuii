@@ -114,6 +114,12 @@ object DiscoveryService extends LazyLogging:
   /** The most of them at one address and in one network, bootstrap nodes not counted. */
   val OursLimits: AddressLimits = AddressLimits(perAddress = 1, perNetwork = 1, perProvider = 1)
 
+  /** The most nodes of our own chain that answered but found no place among those, one of a network, and how long they
+    * wait. That is longer than [[OfferMemory]], so that one found by discv4 is asked again in this time.
+    */
+  val MaxWaiting: Int = 64
+  val WaitingTime: FiniteDuration = 2.hours
+
   /** How many of the nodes that a lookup starts from are peers we connected to, if there are any. */
   val SeedsFromPeers: Int = Lookup.MaxSeeds / 2
 
@@ -213,6 +219,9 @@ object DiscoveryService extends LazyLogging:
   /** @param ours
     *   nodes of our own chain, whether or not the table has room for them. The next lookup starts with the first ones
     *   of each origin.
+    * @param waiting
+    *   nodes of our own chain that found no place among those. No lookup starts with them, but they can prove that they
+    *   answer for long.
     * @param preferred
     *   offers of nodes of our own chain, which go first
     * @param others
@@ -227,6 +236,7 @@ object DiscoveryService extends LazyLogging:
   final private[v5] case class State(
       table: NodeTable,
       ours: Vector[Ours] = Vector.empty,
+      waiting: Vector[Ours] = Vector.empty,
       preferred: Vector[Offer] = Vector.empty,
       others: Vector[Offer] = Vector.empty,
       offered: Map[NodeId, Long] = Map.empty,
@@ -250,9 +260,29 @@ object DiscoveryService extends LazyLogging:
           val counted = ours.filterNot(_.isBootstrap).foldLeft(OursLimits.empty)((t, o) => t.add(o.contact.address.ip))
           // A peer that finds no place among the kept ones can have one of the others.
           val place = List(from, origin).find(placesLeft(_) > 0)
+          val before = stillWaiting(now)
+            .find(o => o.contact.id == contact.id && o.contact.address.ip == contact.address.ip)
+          val since = before.fold(now)(_.since)
           place
             .filter(_ => counted.hasRoom(contact.address.ip))
-            .fold(this)(to => copy(ours = ours :+ Ours(contact, to, now)))
+            .fold(withWaiting(Ours(contact, from, since), now)) { to =>
+              copy(
+                ours = ours :+ Ours(contact, to, since),
+                waiting = waiting.filterNot(_.contact.id == contact.id)
+              )
+            }
+
+    private def withWaiting(node: Ours, now: Long): State =
+      val others = stillWaiting(now).filterNot(_.contact.id == node.contact.id)
+      val counted = others.foldLeft(OursLimits.empty)((t, o) => t.add(o.contact.address.ip))
+      val hasRoom = others.size < MaxWaiting && counted.hasRoom(node.contact.address.ip)
+      copy(waiting = if hasRoom then others :+ node else others)
+
+    private def stillWaiting(now: Long): Vector[Ours] = waiting.filter(now - _.since < WaitingTime.toNanos)
+
+    /** This node, if it is of our chain and has answered for long. */
+    def proven(id: NodeId, now: Long): Option[Contact] =
+      (ours ++ waiting).find(o => o.contact.id == id && o.isProven(now)).map(_.contact)
 
     private def placesLeft(origin: Origin): Int =
       origin.places - ours.count(o => o.origin == origin && !o.isBootstrap)
@@ -294,26 +324,32 @@ object DiscoveryService extends LazyLogging:
       val seeds =
         (peers ++ random.shuffle(firsts ++ fromTable) ++ usable.map(_.contact)).distinctBy(_.id).take(Lookup.MaxSeeds)
       val chosen = seeds.map(_.id).toSet
-      val (used, waiting) = ours.partition(o => chosen(o.contact.id))
-      (copy(ours = waiting ++ used), seeds)
+      val (used, rest) = ours.partition(o => chosen(o.contact.id))
+      (copy(ours = rest ++ used), seeds)
 
     /** What came of a request to a node, if it is one of ours. */
     def withOursAnswer(id: NodeId, answered: Boolean): State =
-      copy(ours = ours.flatMap { o =>
+      def counted(nodes: Vector[Ours]) = nodes.flatMap { o =>
         if o.contact.id != id then Some(o)
         else if answered then Some(o.copy(failures = 0))
         else Option.when(o.failures + 1 < MaxOursFailures)(o.copy(failures = o.failures + 1))
-      })
+      }
+      copy(ours = counted(ours), waiting = counted(waiting))
+
+    /** These are not of our chain any more. */
+    def withoutOurs(gone: Set[NodeId]): State =
+      def still(nodes: Vector[Ours]) = nodes.filterNot(o => gone(o.contact.id))
+      copy(ours = still(ours), waiting = still(waiting), table = table.withoutOurs(gone))
 
     def report(contacts: Vector[Contact]): State =
       copy(unreported = (unreported ++ contacts).takeRight(MaxUnreported))
 
     /** All of these offers have the same origin. */
     def withOffers(preferredOffers: Vector[Offer], otherOffers: Vector[Offer], now: Long): State =
-      val waiting = (preferred ++ others).map(_.contact.id).toSet
+      val queuedNow = (preferred ++ others).map(_.contact.id).toSet
       def fresh(offers: Vector[Offer]) = offers.distinctBy(_.contact.id).filter { o =>
         val id = o.contact.id
-        !waiting(id) && !offered.get(id).exists(now - _ < OfferMemory.toNanos)
+        !queuedNow(id) && !offered.get(id).exists(now - _ < OfferMemory.toNanos)
       }
       // Those of a public list are what it says they are; the others are few of one network, for each origin.
       def queued(before: Vector[Offer], more: Vector[Offer]): Vector[Offer] =
@@ -536,7 +572,7 @@ object DiscoveryService extends LazyLogging:
       now.flatMap { time =>
         state.update { s =>
           val known = s.withOurs(node, origin, time, isBootstrap(node.id))
-          val isProven = known.ours.exists(o => o.contact.id == node.id && o.isProven(time))
+          val isProven = known.proven(node.id, time).isDefined
           known.copy(table = known.table.addOurs(node, source, time, random, isProven)._1)
         }
       }
@@ -682,12 +718,12 @@ object DiscoveryService extends LazyLogging:
           IO.unit
         )
 
-    /** One of ours that still answers after a long time gets a place in the table if it has none. */
+    /** A node of our chain that still answers after a long time gets a place in the table if it has none. */
     private def placeForProven(id: NodeId): IO[Unit] =
       now.flatMap { time =>
         state.update { s =>
-          s.ours.find(o => o.contact.id == id && o.isProven(time) && !s.table.contains(id)).fold(s) { o =>
-            s.copy(table = s.table.addOurs(o.contact, NodeTable.Source.Configured, time, random, proven = true)._1)
+          s.proven(id, time).filterNot(_ => s.table.contains(id)).fold(s) { node =>
+            s.copy(table = s.table.addOurs(node, NodeTable.Source.Configured, time, random, proven = true)._1)
           }
         }
       }
@@ -697,12 +733,11 @@ object DiscoveryService extends LazyLogging:
       */
     private def nextSeeds: IO[Vector[Contact]] =
       for
-        known <- state.get.map(s => (s.ours.map(_.contact) ++ s.table.ours).distinctBy(_.id))
+        known <- state.get.map(s => ((s.ours ++ s.waiting).map(_.contact) ++ s.table.ours).distinctBy(_.id))
         still <- checkChain(known)
         gone = still.fold(Set.empty[NodeId])(nodes => known.map(_.id).toSet -- nodes.map(_.id))
         seeds <- state.modify { s =>
-          s.copy(ours = s.ours.filterNot(o => gone(o.contact.id)), table = s.table.withoutOurs(gone))
-            .takeSeeds(!isBlocked(_), random)
+          s.withoutOurs(gone).takeSeeds(!isBlocked(_), random)
         }
       yield seeds
 

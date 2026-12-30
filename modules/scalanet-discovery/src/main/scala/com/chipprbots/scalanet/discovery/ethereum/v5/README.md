@@ -29,8 +29,9 @@ These limits hold for each address and network; addresses of the local network a
 | What | Limit |
 |---|---|
 | Places in the table (`NodeTable`) | 2 per /24 in a bucket, 10 in all, replacements included |
-| Reserved places for nodes of our own chain | 8 in a bucket; 1 per /24 in a bucket, 3 in all. A node that has answered for long gives way only to one that has done so for half an hour |
+| Reserved places for nodes of our own chain | 8 in a bucket; 1 per /24 in a bucket, 3 in all. A node that has answered for long gives way only to one that has done so for half an hour. If all are taken, one goes round among those, every 10 minutes at most |
 | Nodes of our own chain that lookups start from (`DiscoveryService.Origin`) | 16 peers we connected to, 24 from outside discv5, 24 that others named; 1 per network. Bootstrap nodes always have a place. Two of the four that a lookup starts from are peers we connected to, if there are any; the others are of any kind, or from the table |
+| Nodes of our own chain that found no place among those | 64, 1 per network, for 2 hours. No lookup starts from them, but after half an hour they count as nodes that have answered for long |
 | Bootstrap nodes, of any chain | If the last one answered, one more is among those four after 15 seconds, each in turn. Lookups are at most 64 s apart while the node wants peers. If none answers, there is a pause of 1 to 8 minutes after each round |
 | Queries in one lookup | 64; 2 to one address, 8 to one network |
 | The 16 closest nodes a lookup keeps | 2 per network |
