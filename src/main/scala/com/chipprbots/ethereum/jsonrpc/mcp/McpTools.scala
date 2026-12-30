@@ -485,8 +485,8 @@ object GetForkScheduleTool:
 object GetBlockTool:
   val name = "get_block"
   val description: Some[String] = Some(
-    "A block by number, hash or 'latest': hash, parent, miner, gas, base fee, time and roots, and on request its " +
-      "transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid"
+    "A block by number, hash or 'latest', or the one at a moment: hash, parent, miner, gas, base fee, time and roots, " +
+      "and on request its transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid"
   )
 
   /** The most transactions one answer lists, and how many it does where it is not told. */
@@ -499,6 +499,7 @@ object GetBlockTool:
       "string",
       "'latest', 'earliest', a block number (decimal or 0x hex), or a 32-byte block hash (default latest)"
     ),
+    "time" -> Schema.prop("string", s"In place of block: the last block at or before this moment. ${Moment.Forms}"),
     "transactions" -> Schema.prop("boolean", "List the transactions (default false)"),
     "limit" -> Schema.prop(
       "integer",
@@ -512,7 +513,8 @@ object GetBlockTool:
     val listTransactions = McpNodeReads.flag(args, "transactions")
     val limit = McpNodeReads.int(args, "limit", DefaultTransactions, 1, MaxTransactions)
     val offset = McpNodeReads.int(args, "offset", 0, 0, Int.MaxValue - MaxTransactions)
-    McpNodeReads.header(deps, blockArg) match
+    val timed = BlockAtTime.asked(args).map(BlockAtTime.find(deps.blockchainReader, _))
+    timed.fold(McpNodeReads.header(deps, blockArg))(_.block) match
       case Some(h) =>
         // None while only the header is here: SNAP publishes the pivot's header before its body (B-739)
         val count = deps.blockchainReader.getBlockBodyByHash(h.hash).map(b => b -> b.transactionList.size)
@@ -531,13 +533,15 @@ object GetBlockTool:
           case Some((_, count)) if listTransactions =>
             List(
               Option.when(next < count)(
-                s"${count - next} more transactions are not listed: call again with offset=$next for the next ones"
+                // the block of a moment can be another one by then
+                s"${count - next} more transactions are not listed: call again with " +
+                  s"${timed.fold("")(_ => s"block=${McpNodeReads.hex(h.hash.value)} and ")}offset=$next for the next ones"
               ),
               Option.when(count > 0 && offset >= count)(s"The block has no transaction from offset $offset on")
             ).flatten ++ read.take(listed.size).flatMap(McpTxText.statusNote)
           case _ => Nil
         val extra = Option.when(h.extraData.nonEmpty)(s"The extra data is the miner's own: ${OtherParties.Data}")
-        val text = s"""Block #${h.number}:
+        val text = s"""Block #${h.number}:${timed.fold("")(t => s"\n${t.text}")}
           |  Hash: ${McpNodeReads.hex(h.hash.value)}
           |  Parent: ${McpNodeReads.hex(h.parentHash.value)}
           |  Miner: ${McpNodeReads.hex(h.beneficiary)}
@@ -550,7 +554,7 @@ object GetBlockTool:
           |  State Root: ${McpNodeReads.hex(h.stateRoot.value)}
           |  Extra Data: ${McpNodeReads.hex(h.extraData)}
           |  Transactions: $transactions""".stripMargin
-        val json = ("found" -> true) ~ BlockJson.at(h) ~
+        val json = ("found" -> true) ~ BlockJson.at(h) ~ timed.fold(JObject())(_.json) ~
           ("parentHash" -> McpNodeReads.hex(h.parentHash.value)) ~
           ("miner" -> McpNodeReads.hex(h.beneficiary)) ~
           ("difficulty" -> h.difficulty.toString) ~
@@ -565,15 +569,17 @@ object GetBlockTool:
           ("transactionCount" -> count.map(_._2)) ~
           ("transactions" -> count.filter(_ => listTransactions).map(_ => listed.map(_.json))) ~
           ("nextOffset" -> count.collect { case (_, n) if listTransactions && next < n => next })
-        McpAnswer(text, json, notes ++ extra)
-      case None =>
-        val asked = McpStratumTools.clean(blockArg, 80)
-        McpAnswer(
-          s"Block not found: $asked",
-          ("found" -> false) ~ ("asked" -> asked),
-          List("This node has no such block in its chain. One newer than its best is not here yet: see mcp_sync_status")
-        )
+        McpAnswer(text, json, timed.toList.flatMap(_.notes) ++ notes ++ extra)
+      case None => timed.fold(notFound(blockArg))(_.answer)
   }
+
+  private def notFound(block: String): McpAnswer =
+    val asked = McpStratumTools.clean(block, 80)
+    McpAnswer(
+      s"Block not found: $asked",
+      ("found" -> false) ~ ("asked" -> asked),
+      List("This node has no such block in its chain. One newer than its best is not here yet: see mcp_sync_status")
+    )
 
 object GetTransactionTool:
   val name = "get_transaction"
