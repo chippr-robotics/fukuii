@@ -64,9 +64,8 @@ jobs:
       - name: Extract version and prepare artifacts
         id: prepare
         run: |
-          # Extract version from version.sbt - handles format: (ThisBuild / version) := "x.y.z"
-          # Supports version strings with pre-release identifiers (e.g., 0.1.0-SNAPSHOT)
-          VERSION=$(grep -oP '(?<=:= ")[^\"]+(?=")' version.sbt)
+          # The build's own version, counted from git
+          VERSION=$(scripts/version/version.sh check)
           TIMESTAMP=$(date -u +%Y%m%d-%H%M%S)
           
           # Create nightly version identifier

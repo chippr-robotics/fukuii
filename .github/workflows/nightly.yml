@@ -52,7 +52,7 @@ jobs:
       sha: ${{ steps.pick.outputs.sha }}
       build: ${{ steps.pick.outputs.build }}
       date: ${{ steps.pick.outputs.date }}
-      version: ${{ steps.pick.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Resolve the commit and decide whether to build
         id: pick
@@ -72,16 +72,31 @@ jobs:
           if [ "$LAST" = "$SHA" ] && { [ "$EVENT" = "schedule" ] || [ "$FORCE" != "true" ]; }; then
             BUILD=false
           fi
-          VERSION=$(gh api "repos/$REPO/contents/version.sbt?ref=$SHA" --jq .content | base64 -d \
-            | grep -oP '(?<=:= ")[^"]+(?=")')
           DATE=$(date -u +%Y%m%d)
           {
             echo "sha=$SHA"
             echo "build=$BUILD"
             echo "date=$DATE"
-            echo "version=$VERSION"
           } >> "$GITHUB_OUTPUT"
-          echo "staging is at $SHA (version.sbt $VERSION); last nightly built ${LAST:-nothing}; build=$BUILD"
+          echo "staging is at $SHA; last nightly built ${LAST:-nothing}; build=$BUILD"
+
+      # The version is counted from git (scripts/version/version.sh), which needs the history, the tags and
+      # origin/staging. An unknown version stops the night here.
+      - name: Checkout the commit with its history
+        if: steps.pick.outputs.build == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.pick.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Its version
+        id: version
+        if: steps.pick.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          VERSION=$(scripts/version/version.sh check)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "$VERSION"
 
   distro:
     name: Distribution (zip + assembly JAR)
@@ -95,6 +110,7 @@ jobs:
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
+          fetch-depth: 0
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -137,14 +153,15 @@ jobs:
 
       - name: Collect artifacts
         env:
+          VERSION: ${{ needs.select.outputs.version }}
           NIGHTLY: ${{ needs.select.outputs.version }}-nightly-${{ needs.select.outputs.date }}
         run: |
           set -euo pipefail
           mkdir -p nightly-artifacts
-          ZIP=$(find target/universal -maxdepth 1 -name '*.zip' | head -n 1)
-          JAR=$(find target -name '*-assembly-*.jar' | head -n 1)
+          ZIP=$(find target/universal -maxdepth 1 -name "fukuii-$VERSION.zip" | head -n 1)
+          JAR=$(find target -name "fukuii-assembly-$VERSION.jar" | head -n 1)
           if [ -z "$ZIP" ] || [ -z "$JAR" ]; then
-            echo "::error::sbt dist or sbt assembly produced nothing (zip='$ZIP', jar='$JAR')"
+            echo "::error::sbt dist or sbt assembly produced no $VERSION (zip='$ZIP', jar='$JAR')"
             exit 1
           fi
           cp "$ZIP" "nightly-artifacts/fukuii-${NIGHTLY}.zip"
@@ -187,6 +204,7 @@ jobs:
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
+          fetch-depth: 0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -223,6 +241,8 @@ jobs:
         with:
           context: .
           file: ./docker/${{ matrix.image.file }}
+          # dev and base hold no fukuii and ignore it
+          build-args: EXPECTED_VERSION=${{ needs.select.outputs.version }}
           load: true
           push: false
           tags: ${{ steps.meta.outputs.tags }}
@@ -289,7 +309,7 @@ jobs:
           set -euo pipefail
           TAG="nightly-${DATE}-${SHA:0:7}"
           cat > notes.md <<EOF
-          Nightly build of staging at ${SHA} (version.sbt ${VERSION}).
+          Nightly build of staging at ${SHA}, version ${VERSION}.
 
           Not a release: for testing and development only. Every commit in it passed the
           pull-request gate, and the comprehensive suite (Tier 3) passed on this commit before
