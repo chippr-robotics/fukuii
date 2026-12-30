@@ -27,8 +27,7 @@ import com.chipprbots.ethereum.utils.Config.SyncConfig
 
 /** `DebugTracingService.failureOf` (B-1279) tells what a mined transaction failed of by running its block again as
   * import ran it. Each block here is executed by the node's own block execution, whose receipts are stored: none is
-  * written by hand. The failed transaction has one of the same sender before it, which the bare VM of
-  * `advanceWorldToTx` leaves with a wrong balance before Amsterdam and on every ETC fork.
+  * written by hand. The failed transaction has one of the same sender before it, whose refund of unused gas it needs.
   */
 class FailureReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
 
@@ -207,7 +206,7 @@ class FailureReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtureV
     def roots: (ByteString, ByteString) =
       val senders = signed.map(SignedTransactionWithSender(_, senderAddress))
       val replayed = senders.foldLeft(ledger.advanceWorldToTx(block.header, senders, 0, parentHeader)) { (w, stx) =>
-        ledger.replayAsImported(stx, block.header, w, None).worldState
+        ledger.replayTransaction(stx, block.header, w, None).worldState
       }
       def root(w: InMemoryWorldStateProxy) = InMemoryWorldStateProxy.persistState(w).stateRootHash
       (root(replayed), root(result.worldState))

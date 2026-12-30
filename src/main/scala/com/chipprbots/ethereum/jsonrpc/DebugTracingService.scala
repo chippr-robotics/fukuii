@@ -249,7 +249,7 @@ class DebugTracingService(
       }
 
   /** What a mined transaction failed of (B-1279), found by running it and the block's transactions before it again as
-    * import ran them (`StxLedger.replayAsImported`). `debug_traceTransaction` replays a block before Amsterdam on the
+    * import ran them (`StxLedger.replayTransaction`). `debug_traceTransaction` replays a block before Amsterdam on the
     * bare VM, where a sender is not refunded and can be too poor for its next transaction.
     *
     * It is refused where it would spend more than [[TxFailure.MaxGas]], given up when `clock` says so, wherever in the
@@ -277,13 +277,13 @@ class DebugTracingService(
       val watch = Some(new ClockTracer(clock))
       stxs.take(txIndex).foldLeft(stxLedger.advanceWorldToTx(header, stxs, 0, parent)) { (world, stx) =>
         clock.check() // a transfer runs no instruction that would
-        stxLedger.replayAsImported(stx, header, world, watch).worldState
+        stxLedger.replayTransaction(stx, header, world, watch).worldState
       }
 
     replaying(txHash, refuse, advance) { (block, txIndex, stx, world) =>
       clock.check()
       val tracer = new FailureTracer(clock)
-      val result = stxLedger.replayAsImported(stx, block.header, world, Some(tracer))
+      val result = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
       val failure =
         if tracer.frames.nonEmpty then Some(TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = tracer.frames))
         else

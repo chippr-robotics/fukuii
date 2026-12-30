@@ -116,3 +116,38 @@ class DebugTraceConformanceSpec extends ScalaTestWithActorTestKit with AnyFlatSp
         case None =>
           withClue(s"$name (${vector.comment}):\n  ${mismatches.mkString("\n  ")}\n")(mismatches shouldBe empty)
     }
+
+  // B-1271: go-ethereum made this chain, from Frontier to Amsterdam, and the node imported it with its receipts and its
+  // roots checked. A trace of any of its transactions ends as the receipt does.
+  it should "trace every transaction of the chain to its receipt's gas and status" taggedAs (
+    UnitTest,
+    RPCTest,
+    SlowTest
+  ) in {
+    head
+    def ask(method: String, params: JValue*): JValue =
+      call(
+        JObject(
+          "jsonrpc" -> JString("2.0"),
+          "id" -> JInt(1),
+          "method" -> JString(method),
+          "params" -> JArray(params.toList)
+        )
+      ) \ "result"
+    val callTracer = JObject("tracer" -> JString("callTracer"))
+    var traced = 0
+    RpcCompatNode.blocks.filter(_.body.transactionList.nonEmpty).foreach { block =>
+      val number = JString("0x" + block.header.number.value.toString(16))
+      withClue(s"block ${block.header.number.value}: ") {
+        val receipts = ask("eth_getBlockReceipts", number).children
+        val traces = ask("debug_traceBlockByNumber", number, callTracer).children.map(_ \ "result")
+        traces.map(_ \ "gasUsed") shouldBe receipts.map(_ \ "gasUsed")
+        receipts.map(_ \ "status").zip(traces).foreach {
+          case (JNothing, _)   => () // before EIP-658
+          case (status, trace) => (status == JString("0x0")) shouldBe ((trace \ "error") != JNothing)
+        }
+        traced += traces.size
+      }
+    }
+    traced should be > 40
+  }

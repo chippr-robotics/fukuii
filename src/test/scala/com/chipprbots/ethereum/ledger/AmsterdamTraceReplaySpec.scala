@@ -45,9 +45,9 @@ import com.chipprbots.ethereum.vm.PrestateTracer
   * EIP-2935 contracts, so the preamble writes storage. Each replay is checked against block execution: gas per
   * transaction, the gas the tracer reports, and the state root after every transaction.
   *
-  * A block before Amsterdam, and an ETC block, replays each transaction exactly as before: `replayTransaction` is the
-  * bare VM of `simulateTransaction`, result for result. Since B-180 every replay starts after the block's preamble,
-  * which import runs (`BlockExecution.applyBlockPreamble`): before Amsterdam the EIP-4788 / EIP-2935 direct writes.
+  * Since B-1271 a block before Amsterdam, and an ETC block, is replayed the same way (`MinedTraceReplaySpec`), and
+  * since B-180 every replay starts after the block's preamble, which import runs (`BlockExecution.applyBlockPreamble`):
+  * before Amsterdam the EIP-4788 / EIP-2935 direct writes.
   */
 // scalastyle:off magic.number
 class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
@@ -299,27 +299,26 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     ledger.replayTransaction(stxs.head, header, world, tracer = None).gasUsed shouldBe BigInt(79000)
     ledger.simulateTransaction(stxs.head, header, world).gasUsed shouldBe BigInt(31000)
 
-  // ── Before Amsterdam, and ETC: the bare VM, as before ───────────────────────
+  // ── Before Amsterdam, and ETC: import's run too (B-1271; MinedTraceReplaySpec has the forks) ──
 
-  /** The same result, field by field: gas, logs, return data, error, and the world's state root. */
-  private def sameResult(a: TxResult, b: TxResult) =
-    (a.gasUsed, a.logs, a.vmReturnData, a.vmError, a.worldState.rootOnceSaved) shouldBe
-      (b.gasUsed, b.logs, b.vmReturnData, b.vmError, b.worldState.rootOnceSaved)
-
-  "Replaying a block before Amsterdam" should "replay each transaction on the bare VM, exactly as before" taggedAs (
+  "Replaying a block before Amsterdam" should "charge each transaction what block execution charged it" taggedAs (
     UnitTest,
     StateTest
   ) in (new Chain(amsterdamConfig):
     val osaka: BlockHeader = preAmsterdamHeader(46, 300)
-    val stxs: Seq[SignedTransactionWithSender] = withSenders(txs.take(1) :+ txs(3))
-    stxs.foreach { stx =>
-      sameResult(
-        ledger.replayTransaction(stx, osaka, parent, tracer = None),
-        ledger.simulateTransaction(stx, osaka, parent)
-      )
+    val osakaTxs: Seq[SignedTransaction] = Seq(
+      legacyTx(Some(payee), value = 0, gasLimit = 79000, payload = nonZeros(1000), config = amsterdamConfig),
+      legacyTx(Some(Emit), value = 0, gasLimit = 500000, payload = nonZeros(4), nonce = 1, config = amsterdamConfig)
+    )
+    val stxs: Seq[SignedTransactionWithSender] = withSenders(osakaTxs)
+    val replayed: Seq[TxResult] = stxs.indices.map { i =>
+      ledger.replayTransaction(stxs(i), osaka, ledger.advanceWorldToTx(osaka, stxs, i, parentHeader), tracer = None)
     }
-    // The floor-bound call reports its execution gas, not the floor, as every pre-Amsterdam replay did.
-    ledger.replayTransaction(stxs.head, osaka, parent, tracer = None).gasUsed shouldBe BigInt(37000)
+    replayed.map(_.gasUsed) shouldBe gasPerTransaction(executed(osaka, osakaTxs).receipts)
+    // EIP-7623's floor, 21,000 + 40 for each byte that is not zero, as the receipt and go-ethereum's `OnTxEnd(receipt)`
+    // have it. The bare VM, which replayed this block before B-1271, says 37,000.
+    replayed.head.gasUsed shouldBe BigInt(61000)
+    ledger.simulateTransaction(stxs.head, osaka, parent).gasUsed shouldBe BigInt(37000)
   )
 
   // B-180 (was B-181): a replay before Amsterdam starts where block import starts its first transaction, after the
@@ -342,18 +341,22 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     InMemoryWorldStateProxy.persistState(world).stateRootHash should not be parent.stateRootHash
   )
 
-  "Replaying an ETC block" should "be the bare VM, exactly as before" taggedAs (UnitTest, StateTest, OlympiaTest) in
+  "Replaying an ETC block" should "leave the state block execution left, the miner paid" taggedAs (
+    UnitTest,
+    StateTest,
+    OlympiaTest
+  ) in
     (new Chain(Config.blockchains.blockchainConfig):
-      val etcHeader = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header
-      val stx: SignedTransactionWithSender = withSenders(
-        Seq(
-          legacyTx(Some(payee), value = 0, gasLimit = 79000, payload = nonZeros(1000), config = blockchainConfig)
-        )
-      ).head
-      sameResult(
-        ledger.replayTransaction(stx, etcHeader, parent, tracer = None),
-        ledger.simulateTransaction(stx, etcHeader, parent)
-      )
+      val etcBlock: BlockHeader = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header
+      val etcTx: SignedTransaction =
+        legacyTx(Some(payee), value = 0, gasLimit = 79000, payload = nonZeros(1000), config = blockchainConfig)
+      val replayed: TxResult =
+        ledger.replayTransaction(withSenders(Seq(etcTx)).head, etcBlock, parent, tracer = None)
+      val result: BlockResult = executed(etcBlock, Seq(etcTx))
+      replayed.gasUsed shouldBe result.receipts.head.cumulativeGasUsed
+      persistedRoot(replayed.worldState) shouldBe persistedRoot(result.worldState)
+      replayed.worldState.getBalance(Address(etcBlock.beneficiary)).toBigInt shouldBe
+        replayed.gasUsed * 1_000_000_000
     )
 
   // ── ETC (B-180): import's preamble, on ETC's block-number schedule ─────────
