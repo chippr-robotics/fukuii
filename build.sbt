@@ -517,10 +517,35 @@ lazy val node = {
   esac
   residual_args+=("$@")
 }""",
+      // B-1293: JAVA_OPTS wins over the launcher's own defaults (the -J lines of conf/application.ini), and an argument
+      // (-J...) wins over both: the JVM takes the last of two equal options. The template puts the defaults after
+      // JAVA_OPTS, so JAVA_OPTS=-Xmx8g was ignored. The other lines of application.ini go the template's way.
+      bashScriptExtraDefines += """if [[ -f "$script_conf_file" ]]; then
+  JAVA_OPTS="$(tr -d '\r' < "$script_conf_file" | sed -n -E '/^-J/{s/(^|[[:space:]])-J/\1/g;p;}') ${JAVA_OPTS:-}"
+fi
+loadConfigFile() {
+  tr -d '\r' < "$1" | sed '/^#/d;/^-J/d'
+}""",
       batScriptExtraDefines += """call :add_java "-Dconfig.file=%APP_HOME%\conf\app.conf"""",
       batScriptExtraDefines += """call :add_java "-Dlogback.configurationFile=%APP_HOME%\conf\logback.xml"""",
       batScriptExtraDefines += """call :add_java "-XX:+UnlockDiagnosticVMOptions"""",
       batScriptExtraDefines += """call :add_java "-XX:DisableIntrinsic=_base64_decodeBlock"""",
+      // B-1293: as in the bash launcher. SCRIPT_CONF_FILE is emptied so that the template does not read the file again.
+      batScriptExtraDefines += """set _DEFAULT_OPTS=
+set _OTHER_ARGS=
+if exist "%SCRIPT_CONF_FILE%" (
+  for /F "tokens=* eol=# usebackq delims=" %%i in ("%SCRIPT_CONF_FILE%") do (
+    set "_CONF_LINE=%%i"
+    if "!_CONF_LINE:~0,2!"=="-J" (
+      set "_DEFAULT_OPTS=!_DEFAULT_OPTS! !_CONF_LINE:-J-=-!"
+    ) else (
+      set "_OTHER_ARGS=!_OTHER_ARGS! !_CONF_LINE!"
+    )
+  )
+)
+set "_JAVA_OPTS=!_DEFAULT_OPTS! !_JAVA_OPTS!"
+if defined _OTHER_ARGS call :process_args %_OTHER_ARGS%
+set SCRIPT_CONF_FILE=""",
       // Keep sbt-native-packager Docker builds on the same supported runtime as the hand-written Dockerfiles.
       // Without this, the plugin default generated `FROM openjdk:8`, which Docker Hub no longer serves.
       dockerBaseImage := "eclipse-temurin:25.0.5.1_2-jre-noble", // CVE-2026-114938 fix
