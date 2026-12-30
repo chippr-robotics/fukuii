@@ -13,8 +13,6 @@ import cats.effect.IO
 import cats.effect.IOApp
 import cats.effect.Resource
 
-import scala.concurrent.duration.*
-
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
@@ -72,12 +70,12 @@ object Discv5Interop extends IOApp:
     val handler = new v5.Discv5SyncResponder.Handler:
       def localEnr: EthereumNodeRecord = ownRecord
       def localEnrSeq: Long = ownRecord.content.seq
+      def nodesAt(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     val responder = v5.Discv5SyncResponder(
       key,
       localId,
       handler,
       sessions,
-      new v5.BystanderEnrTable(localId),
       outbound,
       calls = calls
     )
@@ -93,9 +91,9 @@ object Discv5Interop extends IOApp:
 
     for
       group <- StaticUDPPeerGroup[v4.Packet](StaticUDPPeerGroup.Config(at).copy(syncResponder = timed))
-      _ <- Resource.eval(IO(outbound.set(Some { (to, packet, delay) =>
-        (IO.sleep(delay.millis) *> group.sendRaw(to, packet)).unsafeRunAndForget()(using runtime)
-      })))
+      _ <- Resource.eval(
+        IO(outbound.set(Some((to, packet) => group.sendRaw(to, packet).unsafeRunAndForget()(using runtime))))
+      )
       network <- Resource.eval(
         v5.DiscoveryNetwork(localId, () => ownRecord.content.seq, sessions, calls, group.sendRaw)
       )

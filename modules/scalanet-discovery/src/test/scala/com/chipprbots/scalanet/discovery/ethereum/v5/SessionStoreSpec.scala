@@ -83,6 +83,13 @@ class SessionStoreSpec extends AnyFlatSpec with Matchers:
     store.startSession(id(1), keys(1))
     store.challenge(id(1)) shouldBe empty
 
+  it should "end all sessions, and leave the challenges" in new Fixture:
+    (1 to 3).foreach(n => store.startSession(id(n), keys(n)))
+    store.openChallenge(id(1), challenge(1))
+    store.endSessions()
+    store.sessionCount shouldBe 0
+    store.challengeCount shouldBe 1
+
   it should "never repeat a nonce under a key, nor pass its cap, while sessions are replaced" in {
     // The random part is constant, so only the counter can tell two nonces apart.
     val store = new SessionStore(maxSessions = 2, randomBytes = size => ByteVector.low(size.toLong))

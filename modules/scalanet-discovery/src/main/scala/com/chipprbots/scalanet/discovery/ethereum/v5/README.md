@@ -11,7 +11,7 @@ port with discv4. The plan is in `specs/041-discv5-discovery/`. Topic discovery 
 | State shared by both sides, bounded and thread-safe | `SessionStore`, `ActiveCalls` |
 | Incoming packets, on the network thread | `Discv5SyncResponder`, with `Discv5Limits` and `Discv5Counters` |
 | Requests of our own | `DiscoveryNetwork`, `Contact`, `CheckedNode` |
-| Records we give to others | `BystanderEnrTable` |
+| Records we give to others | `NodeTable`, the live nodes |
 | Finding nodes | `DiscoveryService`, `NodeTable`, `Lookup` |
 
 Only the responder reads packets, creates sessions and answers challenges. `DiscoveryNetwork` registers a request in

@@ -557,9 +557,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         maybeNodes <- service.findNode(caller)(remotePublicKey)
       yield
         maybeNodes should not be empty
-        // The caller is asking for the closest nodes to itself and we know about
-        // the local node and the remote node, so we should return those two.
-        maybeNodes.get should have size 2
+        // Not ourselves: the caller knows us.
+        maybeNodes.get shouldBe List(remoteNode)
   }
 
   behavior of "enrRequest"
@@ -666,7 +665,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
 
   it should "return the k closest nodes to the target" in test {
     new LookupFixture:
-      val allNodes = List(localNode -> localENR, remoteNode -> remoteENR) ++ randomNodes
+      val allNodes = (remoteNode -> remoteENR) :: randomNodes
 
       val targetId = Node.kademliaId(targetPublicKey)
       val expectedNodes = allNodes
@@ -691,7 +690,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         _ <- fetching.sequence
         state <- stateRef.get
       yield
-        assert(state.enrMap.size > 2)
+        assert(state.enrMap.size > 1)
         Inspectors.forAtLeast(1, randomNodes.map(_._1)) { node =>
           (state.enrMap should contain).key(node.id)
         }
@@ -811,8 +810,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
     val address = aRandomAddress()
     def node(key: PublicKey) = Node(key, Node.Address(address.getAddress, address.getPort, address.getPort))
     val program = DiscoveryService[InetSocketAddress](
-      privateKey,
-      node(publicKey),
+      publicKey,
+      () => EthereumNodeRecord.fromNode(node(publicKey), privateKey, seq = 1).require,
       defaultConfig.copy(discoveryPeriod = 1.minute, knownPeers = Set(node(sigalg.newKeyPair._1))),
       network,
       address => new InetSocketAddress(address.ip, address.udpPort),
@@ -950,8 +949,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       val records = List(
         RejectReason.NoEth -> record(),
         RejectReason.ForkId -> record(eth -> ByteVector("other".getBytes)),
-        RejectReason.Signature -> accepted.copy(signature = Signature(accepted.signature.value.reverse)),
-        RejectReason.Address -> EthereumNodeRecord(remotePrivateKey, 1L, ours).require
+        RejectReason.Signature -> accepted.copy(signature = Signature(accepted.signature.value.reverse))
       )
       val answers = Ref.unsafe[IO, List[EthereumNodeRecord]](records.map(_._2))
 
@@ -967,13 +965,42 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           Inspectors.forAll(records) { case (reason, _) => stats.rejected(reason) shouldBe 1 }
   }
 
+  it should "keep a node whose record names no address it can have, where it answered" in test {
+    new Fixture:
+      override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30305)
+      val withoutAddress = EthereumNodeRecord(remotePrivateKey, 1L).require
+      val withPrivateOne = EthereumNodeRecord
+        .fromNode(makeNode(remotePublicKey, new InetSocketAddress("192.168.1.2", 30303)), remotePrivateKey, seq = 2)
+        .require
+      val answers = Ref.unsafe[IO, List[EthereumNodeRecord]](List(withoutAddress, withPrivateOne))
+
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => answers.modify(rest => rest.tail -> rest.headOption)
+      )
+
+      override val test =
+        for
+          _ <- service.fetchEnr(remotePeer)
+          first <- service.getNodes
+          _ <- service.fetchEnr(remotePeer)
+          second <- service.getNodes
+          // The other nodes hear of it.
+          named <- service.findNode(remotePeer)(remotePublicKey)
+        yield
+          first shouldBe Set(remoteNode)
+          val listensAt30303 = remoteNode.copy(address = remoteNode.address.copy(tcpPort = Some(30303)))
+          second shouldBe Set(listensAt30303)
+          named shouldBe Some(List(listensAt30303))
+  }
+
   behavior of "getNode"
 
-  it should "return the local node" in test {
+  it should "return none for a node that nobody knows" in test {
     new Fixture:
       override val test =
         for node <- service.getNode(localPublicKey)
-        yield node shouldBe Some(localNode)
+        yield node shouldBe None
   }
 
   it should "return nodes from the cache" in test {
@@ -1028,7 +1055,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
 
   behavior of "getNodes"
 
-  it should "return the local node among all nodes which have an ENR" in test {
+  it should "return all nodes which have an ENR" in test {
     new LookupFixture:
       override val test = for
         nodes0 <- service.getNodes
@@ -1042,9 +1069,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           nodes.size == state.enrMap.size
         }
       yield
-        nodes0 shouldBe Set(localNode)
-        nodes1 shouldBe Set(localNode, remoteNode)
-        nodes2 should contain(localNode)
+        nodes0 shouldBe empty
+        nodes1 shouldBe Set(remoteNode)
         nodes2.size shouldBe state.enrMap.size
   }
 
@@ -1087,209 +1113,103 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       override val test = for
         _ <- service.removeNode(localPublicKey)
         state <- stateRef.get
-      yield
-        (state.enrMap should contain).key(localPublicKey)
-        (state.nodeMap should contain).key(localPublicKey)
-        state.kBuckets.contains(localPeer) shouldBe true
+      yield state.kBuckets.contains(localPeer) shouldBe true
   }
 
-  behavior of "updateExternalAddress"
-
-  it should "update the address of the local node and increment the ENR sequence" in test {
+  "The service" should "never bond with, ask, store or name itself, however it hears of itself" in test {
     new Fixture:
-      val newIP = InetAddress.getByName("192.0.2.1")
+      val called = new java.util.concurrent.ConcurrentLinkedQueue[Peer[InetSocketAddress]]
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = peer => _ => IO(called.add(peer)).as(Some(None)),
+        enrRequest = peer => _ => IO(called.add(peer)).as(Option.when(peer == remotePeer)(remoteENR)),
+        findNode = peer => _ => IO(called.add(peer)).as(Some(List(localNode, remoteNode)))
+      )
+      override lazy val config = defaultConfig.copy(knownPeers = Set(localNode, remoteNode))
 
       override val test = for
-        _ <- service.updateExternalAddress(newIP)
+        _ <- service.enroll
+        _ <- service.addNode(localNode)
+        _ <- service.ping(localPeer)(Some(9L))
+        looked <- service.lookup(localPublicKey)
+        random <- service.getRandomNodes
+        nodes <- service.getNodes
+        named <- service.findNode(remotePeer)(localPublicKey)
         state <- stateRef.get
       yield
-        state.node.address.ip shouldBe newIP
-        state.enr.content.seq shouldBe (localENR.content.seq + 1)
+        (called.toArray.toSet should not).contain(localPeer)
+        looked.exists(_.id == localPublicKey) shouldBe false
+        random.exists(_.id == localPublicKey) shouldBe false
+        nodes shouldBe Set(remoteNode)
+        named shouldBe Some(List(remoteNode))
+        state.nodeMap.keySet shouldBe Set(remotePublicKey)
+        state.enrMap.keySet shouldBe Set(remotePublicKey)
   }
 
-  it should "ping existing peers with the new ENR seq" in test {
-    new Fixture:
-      val newIP = InetAddress.getByName("192.0.2.1")
+  it should "name as many nodes as there is room for in an answer, itself not counted" in test {
+    new LookupFixture:
+      override val expectedTarget = None
+      override val test =
+        for
+          _ <- randomNodes.traverse { case (node, enr) =>
+            stateRef.update(
+              _.withEnrAndAddress(Peer(node.id, nodeAddressToInetSocketAddress(node.address)), enr, node.address)
+            )
+          }
+          state <- stateRef.get
+        yield
+          state.nodeMap.size should be > 3
+          state.closestNodes(localNode.kademliaId, 3) should have size 3
+  }
 
+  it should "remember who contacted it before it asked them, as long as it knows them" in test {
+    new Fixture:
       override lazy val rpc = unimplementedRPC.copy(
-        ping = _ => _ => IO.pure(Some(None))
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => IO.pure(None)
       )
+      private val caller = Peer(remotePublicKey, new InetSocketAddress("127.0.0.1", 40001))
+      private val earlier = Peer(remotePublicKey, new InetSocketAddress("127.0.0.1", 40002))
+      override val test = for
+        _ <- stateRef.update(_.setEnrolled)
+        _ <- service.bond(remotePeer)
+        _ <- service.ping(remotePeer)(None)
+        // One whose bond has expired is no stranger.
+        _ <- stateRef.update(_.withLastPongTimestamp(earlier, 1L))
+        _ <- service.ping(earlier)(None)
+        _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(earlier) > 1L)
+        _ <- service.ping(caller)(None)
+        _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap.contains(caller))
+        known = List(remotePeer, earlier, caller).map(callers.contains)
+        _ <- service.removePeer(caller)
+        after = callers.contains(caller)
+      yield
+        known shouldBe List(false, false, true)
+        after shouldBe false
+  }
+
+  behavior of "announce"
+
+  it should "ping the nodes we are bonded with, with the number our record has now" in test {
+    new Fixture:
+      val pinged = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => seq => IO(pinged.set(seq)).as(Some(None))
+      )
+      val renewed = EthereumNodeRecord.fromNode(localNode, localPrivateKey, seq = 2).require
 
       override val test = for
         // Seed a pong timestamp a second in the past: the ping stores the current millisecond, which can equal
         // a `time0` read in the same millisecond, and then `> time0` would never hold.
         time0 <- service.currentTimeMillis.map(_ - 1000)
-        _ <- stateRef.update {
-          _.withLastPongTimestamp(remotePeer, time0)
-        }
-        _ <- service.updateExternalAddress(newIP)
-        // The pings run in the background; wait until the new Pong timestamp lands.
-        state <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
-      yield state.lastPongTimestampMap(remotePeer) should be > time0
-  }
-
-  behavior of "updateLocalAttrs"
-
-  private val ethKey = EthereumNodeRecord.Keys.key("eth")
-  private val ethV1 = scodec.bits.ByteVector(1, 2, 3)
-  private val ethV2 = scodec.bits.ByteVector(4, 5, 6)
-
-  it should "add the attribute, increment the sequence and re-sign" in test {
-    new Fixture:
-      override val test = for
-        changed <- service.updateLocalAttrs(ethKey -> ethV1)
-        state <- stateRef.get
-      yield
-        changed shouldBe true
-        state.enr.content.seq shouldBe (localENR.content.seq + 1)
-        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
-        state.enrMap(state.node.id) shouldBe state.enr
-        EthereumNodeRecord.validateSignature(state.enr, localPublicKey).require shouldBe true
-  }
-
-  it should "leave the ENR and sequence alone when the value is unchanged" in test {
-    new Fixture:
-      override val test = for
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        s1 <- stateRef.get
-        changed <- service.updateLocalAttrs(ethKey -> ethV1)
-        s2 <- stateRef.get
-      yield
-        changed shouldBe false
-        s2.enr shouldBe s1.enr
-  }
-
-  it should "replace a changed value with a further sequence bump, and publish it" in test {
-    new Fixture:
-      val published = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
-      override lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
-        localPrivateKey,
-        config,
-        rpc,
-        stateRef,
-        toAddress = nodeAddressToInetSocketAddress,
-        enrFilter = KeyValueTag.toFilter(tags),
-        onLocalEnrChanged = e => IO(published.set(Some(e.content.seq)))
-      )
-      override val test = for
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        _ <- service.updateLocalAttrs(ethKey -> ethV2)
-        state <- stateRef.get
-      yield
-        state.enr.content.seq shouldBe (localENR.content.seq + 2)
-        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV2)
-        published.get shouldBe Some(localENR.content.seq + 2)
-  }
-
-  it should "ignore predefined keys" in test {
-    new Fixture:
-      override val test = for
-        changed <- service.updateLocalAttrs(EthereumNodeRecord.Keys.udp -> ethV1)
-        state <- stateRef.get
-      yield
-        changed shouldBe false
-        state.enr shouldBe localENR
-  }
-
-  it should "ping bonded peers with the new ENR seq" in test {
-    new Fixture:
-      override lazy val rpc = unimplementedRPC.copy(
-        ping = _ => _ => IO.pure(Some(None))
-      )
-
-      override val test = for
-        // A second in the past, as in the updateExternalAddress case: the ping stores the current millisecond.
-        time0 <- service.currentTimeMillis.map(_ - 1000)
         _ <- stateRef.update(_.withLastPongTimestamp(remotePeer, time0))
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        state <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
-      yield state.lastPongTimestampMap(remotePeer) should be > time0
-  }
-
-  it should "move the published seq (the sync Pong's) with each rotation" in test {
-    new Fixture:
-      val ref = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
-      override lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
-        localPrivateKey,
-        config,
-        rpc,
-        stateRef,
-        toAddress = nodeAddressToInetSocketAddress,
-        enrFilter = KeyValueTag.toFilter(tags),
-        onLocalEnrChanged = e => IO(DiscoveryService.publishEnrSeq(ref, e.content.seq))
-      )
-      override val test = for
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
-      yield ref.get shouldBe Some(localENR.content.seq + 2)
-  }
-
-  it should "never lower the published seq" in test {
-    new Fixture:
-      val ref = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
-      override val test = IO {
-        DiscoveryService.publishEnrSeq(ref, 6)
-        DiscoveryService.publishEnrSeq(ref, 5)
-        ref.get shouldBe Some(6L)
-      }
-  }
-
-  it should "be kept by updateExternalAddress" in test {
-    new Fixture:
-      override val test = for
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
-        state <- stateRef.get
+        _ <- IO(ownRecord.set(renewed))
+        _ <- service.announce
+        // The pings run in the background; wait until the new Pong timestamp lands.
+        _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
+        served <- service.enrRequest(remotePeer)(())
       yield
-        state.enr.content.seq shouldBe (localENR.content.seq + 2)
-        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
-  }
-
-  behavior of "initialEnrSeq"
-
-  it should "seed from the wall clock, not the monotonic clock (B-708)" in {
-    val run = for
-      before <- IO(System.currentTimeMillis())
-      seed <- DiscoveryService.initialEnrSeq
-      after <- IO(System.currentTimeMillis())
-    yield
-      seed should be >= before
-      seed should be <= after
-    run.unsafeToFuture()
-  }
-
-  it should "seed a later start above an earlier one by the wall-clock millis between them" in {
-    // A restart begins above the previous run's last seq only while that run made fewer ENR changes than the
-    // milliseconds it lasted (one per change); fukuii keeps no seq store to close the rest (B-727). This pins the
-    // property the seed gives: it advances with the wall clock, by at least the time that passed.
-    val run = for
-      first <- DiscoveryService.initialEnrSeq
-      _ <- IO.sleep(50.millis)
-      second <- DiscoveryService.initialEnrSeq
-    yield (second - first) should be >= 50L
-    run.unsafeToFuture()
-  }
-
-  it should "leave every ENR change strictly above the one before within a run" in test {
-    new Fixture:
-      override val test = for
-        s0 <- stateRef.get.map(_.enr.content.seq)
-        _ <- service.updateLocalAttrs(ethKey -> ethV1)
-        s1 <- stateRef.get.map(_.enr.content.seq)
-        _ <- service.updateLocalAttrs(ethKey -> ethV2)
-        s2 <- stateRef.get.map(_.enr.content.seq)
-        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
-        s3 <- stateRef.get.map(_.enr.content.seq)
-      yield List(s0, s1, s2, s3).sliding(2).forall { case List(a, b) => b > a } shouldBe true
-  }
-
-  behavior of "getLocalNode"
-
-  it should "return the latest local node record" in test {
-    new Fixture:
-      override val test =
-        for node <- service.getLocalNode
-        yield node shouldBe localNode
+        pinged.get shouldBe Some(2L)
+        served shouldBe Some(renewed)
   }
 
   behavior of "withTouch"
@@ -1357,8 +1277,10 @@ object DiscoveryServiceSpec:
     lazy val remotePeer: Peer[InetSocketAddress] = Peer(remotePublicKey, remoteAddress)
     lazy val remoteENR = EthereumNodeRecord.fromNode(remoteNode, remotePrivateKey, seq = 1).require
 
+    lazy val ownRecord = new java.util.concurrent.atomic.AtomicReference(localENR)
+
     lazy val stateRef = Ref.unsafe[IO, DiscoveryService.State[InetSocketAddress]](
-      DiscoveryService.State[InetSocketAddress](localNode, localENR, SubnetLimits.fromConfig(config))
+      DiscoveryService.State[InetSocketAddress](localPublicKey, SubnetLimits.fromConfig(config))
     )
 
     lazy val config: DiscoveryConfig = defaultConfig
@@ -1369,15 +1291,18 @@ object DiscoveryServiceSpec:
 
     lazy val stats = new DiscoveryStats
 
+    lazy val callers = new DiscoveryService.Callers[InetSocketAddress]
+
     // Only using `new` for testing, normally we'd use it as a Resource with `apply`.
     lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
-      localPrivateKey,
+      () => ownRecord.get,
       config,
       rpc,
       stateRef,
       toAddress = nodeAddressToInetSocketAddress,
       enrFilter = KeyValueTag.toFilter(tags),
-      stats = stats
+      stats = stats,
+      callers = callers
     )
 
   def nodeAddressToInetSocketAddress(address: Node.Address): InetSocketAddress =

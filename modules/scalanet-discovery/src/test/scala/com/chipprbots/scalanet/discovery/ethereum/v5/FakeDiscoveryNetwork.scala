@@ -1,5 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
+import java.net.InetSocketAddress
+
 import scala.collection.mutable
 import scala.concurrent.duration.*
 
@@ -37,7 +39,7 @@ class FakeDiscoveryNetwork(delay: () => FiniteDuration = () => 50.millis) extend
     }
 
   override def ping(node: Contact): IO[CallResult[PingResult]] =
-    request("ping", node)(peer => PingResult(peer.contact.record.fold(0L)(_.content.seq), None))
+    request("ping", node)(peer => PingResult(peer.contact.record.fold(0L)(_.content.seq), Some(Us)))
 
   override def findNode(node: Contact, distances: List[Int]): IO[CallResult[FoundNodes]] =
     request("findNode", node) { peer =>
@@ -48,6 +50,10 @@ class FakeDiscoveryNetwork(delay: () => FiniteDuration = () => 50.millis) extend
     request("requestEnr", node)(peer => peer.contact.record.map(_ => checked(peer.contact)))
 
 object FakeDiscoveryNetwork:
+
+  /** Where all of them see us. */
+  val Us: InetSocketAddress = new InetSocketAddress("81.250.1.1", 30303)
+
   final case class Request(kind: String, to: NodeId, at: FiniteDuration)
 
   enum Reaction:

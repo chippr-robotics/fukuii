@@ -248,6 +248,8 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     table.size shouldBe 0
     add(wan, from("5.6.7.8")) shouldBe Added.Entry
     add(lan, from("192.168.1.1")) shouldBe Added.Entry
+    // An address in the record that it cannot have there counts for none.
+    add(contact(idAt(256, 3), "5.6.7.10").copy(record = lan.record), from("5.6.7.10")) shouldBe Added.Entry
     // Nor does a node we know move to an address it is not seen at.
     add(contact(wan.id, "192.168.1.2", seq = 2), from("5.6.7.8")) shouldBe Added.Refused(RejectReason.Address)
 
@@ -438,10 +440,10 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     served(Set(256), Lan) shouldBe 2
     served(Set(256), Loopback) shouldBe 3
 
-  it should "serve a record only if it names the checked address and no other" in new Fixture:
+  it should "serve a record only if it names the checked address, and none the asker may not hear of" in new Fixture:
     val ip = InetAddress.getByName("5.6.7.8")
     val other = InetAddress.getByName("5.6.7.9")
-    val ip6 = Keys.ip6 -> ByteVector.view(InetAddress.getByName("2a00:1::1").getAddress)
+    def ip6(host: String) = Keys.ip6 -> ByteVector.view(InetAddress.getByName(host).getAddress)
     def servedWith(record: Option[com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord]): Int =
       table = NodeTable.empty(LocalId)
       addLive(contact(idAt(256, 1), "5.6.7.8").copy(record = record))
@@ -450,7 +452,23 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     servedWith(None) shouldBe 0
     servedWith(Some(recordAt(other, 30303, 1))) shouldBe 0
     servedWith(Some(recordAt(ip, 30304, 1))) shouldBe 0
-    servedWith(Some(recordAt(ip, 30303, 1, ip6))) shouldBe 0
+    servedWith(Some(recordAt(ip, 30303, 1, ip6("2a00:1::1")))) shouldBe 1
+    // We have checked neither of these.
+    servedWith(Some(recordAt(other, 30303, 1, ip6("2a00:1::1")))) shouldBe 0
+    servedWith(Some(recordAt(ip, 30303, 1, ip6("fd00::1")))) shouldBe 0
+    served(Set(256), Lan) shouldBe 1
+
+  it should "serve the record of a node with two addresses that is checked at the IPv6 one" in new Fixture:
+    val ip = InetAddress.getByName("2a00:1::1")
+    val record = recordAt(InetAddress.getByName("5.6.7.8"), 30303, 1, Keys.ip6 -> ByteVector.view(ip.getAddress))
+    val node = contact(idAt(256, 1), "2a00:1::1").copy(record = Some(record))
+    add(node, inbound(node)) shouldBe Added.Entry
+    check(node, answered = true)
+    served(Set(256)) shouldBe 1
+    // An address without a port counts too.
+    val lan = Keys.ip -> ByteVector.view(Lan.getAddress)
+    add(node.copy(record = Some(recordAt(ip, 30303, 2, lan)))) shouldBe Added.Updated
+    served(Set(256)) shouldBe 0
 
   it should "give the closest nodes to start a lookup from" in new Fixture:
     val nodes = (1 to 40).map(n => contact(idOf(BigInt(256, random)), s"5.$n.1.1"))

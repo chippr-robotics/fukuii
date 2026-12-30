@@ -287,8 +287,7 @@ If behind NAT/router:
 
 **D. Configure external IP detection**
 
-The address Fukuii advertises to peers (in its enode URL) is controlled by
-`fukuii.network.server-address.external-ip-detection`:
+The address in the node's enode URL is controlled by `fukuii.network.server-address.external-ip-detection`:
 
 - `upnp` (default) — asks the local gateway router for its WAN address, then falls back to a local
   network interface address. No traffic leaves the LAN.
@@ -297,13 +296,56 @@ The address Fukuii advertises to peers (in its enode URL) is controlled by
 - `none` — no detection at all; you must set `advertised-address` yourself.
 
 Every detected candidate is validated as a public IPv4 address before it is advertised. If detection
-fails entirely (or the mode is `none`), Fukuii advertises loopback and logs a warning. In containers or
+fails entirely (or the mode is `none`), the enode names loopback and Fukuii logs a warning. In containers or
 enterprise deployments where outbound STUN/HTTPS probing is undesirable, set the address explicitly and
 skip detection:
 
 ```hocon
 fukuii.network.server-address.advertised-address = "203.0.113.10"
 ```
+
+Discovery gives others a signed record of this node, the same over discv4 and discv5. Its address is the first of
+these that is known:
+
+1. `fukuii.network.discovery.host`, or else `advertised-address`; nothing else counts then. A name is looked up at the
+   start. One that has no address is left out with a warning
+2. a public address that was detected as above, or that the node listens on
+3. the address and UDP port at which other nodes see this one
+4. a private address that the node listens on
+5. the private address of this host at which a node of the local network sees it, until a public node answers. If there
+   are several, the first one stays
+
+For the third, at least five networks (IPv4 /24, IPv6 /24) must agree, and three quarters of those that answered in the
+last 30 minutes. Only nodes that this one asked before they contacted it count. At the start it asks all its bootstrap
+nodes at once and then those they name. The address is known at most 15 seconds after five networks have answered, as
+that is how often the record is renewed. Mordor has ten bootstrap nodes in ten networks, and about 19 public nodes: half
+of the bootstrap nodes are enough. If fewer than five networks answer within 30 minutes, the record names no address.
+
+Another address takes over once it has been ahead like that for 15 minutes. No address does if for as long at least five
+networks answer and none of them sees the old one, as behind a router that shows each node another port. With discv4
+alone, the node may notice a change of address only after about 12 hours, as that is how often it asks its nodes.
+
+What the record holds without `discovery.host` and `advertised-address`:
+
+| Between the node and the internet | Address | UDP port | TCP port |
+|---|---|---|---|
+| nothing (the node listens on a public address, or others see it) | public | own | own |
+| 1:1 NAT | public | own | own |
+| a router that forwards both ports, as they are | public | own | own |
+| a router with UPnP | public | own | own |
+| a router that maps the UDP port to another one, the same for all nodes | public | the mapped one | own |
+| symmetric NAT: a router that shows each node another port | none | none | own |
+| symmetric NAT, and the address is detected (`external-ip-detection`) | public | own | own |
+| private network without public nodes | private | own | own |
+
+The TCP port is always the one the node listens on, so a router must forward that same port number for others to
+connect, also if it maps the UDP port. Behind symmetric NAT with a forwarded TCP port, set `discovery.host`, and forward
+the UDP port too. The node does not name an address without a UDP port, because go-ethereum and core-geth then drop it
+from their discv4 table, while they keep a node whose record names no address.
+
+If the record names no address, the node still finds others and connects to them. Over discv4 they keep it at the address
+where it answered them, and name it to others. Over discv5 they cannot name it to others. The log says
+`New node record: ...` for each change.
 
 **E. Manually add peers**
 

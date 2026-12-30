@@ -33,7 +33,7 @@ class KBucketsWithSubnetLimitsSpec extends AnyFlatSpec with Matchers with Inspec
     lazy val limits = defaultLimits
     lazy val ips: Vector[String] = Vector.empty
     lazy val peers = ips.map(ip => makePeer(makeIp(ip)))
-    lazy val kBuckets = peers.foldLeft(KBucketsWithSubnetLimits(localNode, limits = limits))(_.add(_))
+    lazy val kBuckets = peers.foldLeft(KBucketsWithSubnetLimits(localNode.id, limits = limits))(_.add(_))
 
   behavior of "KBucketsWithSubnetLimits"
 

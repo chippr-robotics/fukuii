@@ -1,11 +1,11 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.{Inet4Address, InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress}
 
 import scala.concurrent.duration.*
 import scala.util.Random
 
-import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, RejectReason}
+import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node, RejectReason}
 import com.chipprbots.scalanet.peergroup.InetAddressOps.*
 import scodec.bits.ByteVector
 
@@ -60,9 +60,10 @@ final case class NodeTable private (
           (withBucket(index, bucket.replace(known.updated(contact)), now, random), Added.Updated)
         case None =>
           val place = placeFor(index, contact)
+          val slot = Slot(contact, isCaller = source.isInstanceOf[Source.Inbound])
           val changed = place match
-            case Added.Entry       => bucket.copy(entries = bucket.entries :+ Slot(contact))
-            case Added.Replacement => bucket.withReplacement(Slot(contact))
+            case Added.Entry       => bucket.copy(entries = bucket.entries :+ slot)
+            case Added.Replacement => bucket.withReplacement(slot)
             case _                 => bucket
           (withBucket(index, changed, now, random), place)
 
@@ -178,14 +179,17 @@ final case class NodeTable private (
       .filter(d => d > 0 && d <= 256)
       .flatMap { distance =>
         val slots = buckets(indexOfDistance(distance)).entries.filter { slot =>
-          slot.live && NodeId.logDistance(localNodeId, slot.contact.id) == distance && slot.contact.mayComeFrom(asker)
+          slot.live && NodeId.logDistance(localNodeId, slot.contact.id) == distance
         }
-        servingOrder(slots, random).flatMap(slot => relayableRecord(slot.contact))
+        servingOrder(slots, random).flatMap(slot => relayableRecord(slot.contact, asker))
       }
       .take(limit)
       .toList
 
   def contains(id: NodeId): Boolean = buckets(bucketIndex(id)).entries.exists(_.contact.id == id)
+
+  /** Whether we have this node because it contacted us. */
+  def isCaller(id: NodeId): Boolean = buckets(bucketIndex(id)).find(id).exists(_.isCaller)
 
   /** Nodes that have a place, replacements not counted. */
   def size: Int = buckets.map(_.entries.size).sum
@@ -294,8 +298,7 @@ object NodeTable:
   val SettledInterval: FiniteDuration = 9.seconds
 
   /** How many nodes of one network a bucket takes, replacements included. A network is a /24, of IPv4 and of IPv6
-    * alike, as in go-ethereum. For IPv6 that is a provider's whole allocation, or several: this table steers our
-    * lookups, so it is stricter than [[BystanderEnrTable]].
+    * alike, as in go-ethereum. For IPv6 that is a provider's whole allocation, or several.
     */
   val MaxPerNetworkInBucket: Int = 2
 
@@ -325,16 +328,18 @@ object NodeTable:
     /** From the NODES answer of the node at `sender`, also if the record is its own. */
     case Relayed(sender: InetAddress)
 
-    /** From the node itself, in a handshake that came from `observed`. The address in its record must be that one. Its
-      * record then counts even if its sequence number went back.
+    /** From the node itself, in a handshake that came from `observed`. If its record names an address, it must be that
+      * one ([[Node.Address.ofAnswer]]). Its record then counts even if its sequence number went back.
       */
     case Inbound(observed: InetSocketAddress)
 
     private[NodeTable] def vouchesFor(contact: Contact): Boolean = this match
-      case Configured        => true
-      case Published         => !SourceNetwork.withoutScope(contact.address.ip).isLAN
-      case Relayed(sender)   => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
-      case Inbound(observed) => contact.isAtItsRecordsAddress && contact.isAt(observed.getAddress, observed.getPort)
+      case Configured      => true
+      case Published       => !SourceNetwork.withoutScope(contact.address.ip).isLAN
+      case Relayed(sender) => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
+      case Inbound(observed) =>
+        contact.isAt(observed.getAddress, observed.getPort) &&
+        contact.record.exists(r => Node.Address.ofAnswer(r, observed).ip == observed.getAddress)
 
   /** What became of a node given to the table. */
   enum Added:
@@ -362,6 +367,8 @@ object NodeTable:
     *   FINDNODE requests in a row without a useful answer
     * @param ours
     *   it is of our own chain, and has answered at this address
+    * @param isCaller
+    *   it contacted us before we asked it anything
     */
   final private[v5] case class Slot(
       contact: Contact,
@@ -369,7 +376,8 @@ object NodeTable:
       live: Boolean = false,
       settled: Boolean = false,
       findNodeFailures: Int = 0,
-      ours: Boolean = false
+      ours: Boolean = false,
+      isCaller: Boolean = false
   ):
     def updated(newer: Contact): Slot =
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
@@ -402,7 +410,8 @@ object NodeTable:
       */
     def swapped(replacement: NodeId, entry: Slot): Bucket =
       val (in, waiting) = replacements.partition(_.contact.id == replacement)
-      copy(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting).withReplacement(Slot(entry.contact))
+      copy(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting)
+        .withReplacement(Slot(entry.contact, isCaller = entry.isCaller))
 
     /** The oldest replacement makes room for a new one. */
     def withReplacement(slot: Slot): Bucket =
@@ -428,18 +437,16 @@ object NodeTable:
 
   private def networkOf(contact: Contact): ByteVector = SourceNetwork.slash24(contact.address.ip)
 
-  /** The record, if it names the address we check the node at, and no other. An address of the other family is one we
-    * did not check, and whoever gets the record may use it. So nodes with an IPv4 and an IPv6 address are not given to
-    * others for now.
+  /** The record, if it names the address we check the node at, and none that `asker` may not hear of. If it names an
+    * IPv4 and an IPv6 address, we have checked one of them.
     */
-  private def relayableRecord(contact: Contact): Option[EthereumNodeRecord] =
+  private def relayableRecord(contact: Contact, asker: InetAddress): Option[EthereumNodeRecord] =
     import EthereumNodeRecord.Keys
     contact.record.filter { record =>
-      val attrs = record.content.attrs
-      val otherIp = contact.address.ip match
-        case _: Inet4Address => Keys.ip6
-        case _               => Keys.ip
-      !attrs.contains(otherIp) && contact.isAtItsRecordsAddress
+      val addresses = Node.Address.allFromEnr(record)
+      contact.isAtItsRecordsAddress && addresses.forall(Contact.mayPassOn(asker, _)) &&
+      // One without a port is not among them.
+      List(Keys.ip, Keys.ip6).count(record.content.attrs.contains) == addresses.size
     }
 
   private def pick[A](from: Vector[A], random: Random): Option[A] =

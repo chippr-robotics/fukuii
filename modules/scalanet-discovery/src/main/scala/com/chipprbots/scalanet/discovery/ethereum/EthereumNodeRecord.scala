@@ -1,6 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum
 
 import java.net.Inet6Address
+import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets.UTF_8
 
 import scala.collection.SortedMap
@@ -101,22 +102,35 @@ object EthereumNodeRecord:
       sigalg: SigAlg,
       codec: Codec[Content]
   ): Attempt[EthereumNodeRecord] =
-    val (ipKey, tcpKey, udpKey) =
-      if node.address.ip.isInstanceOf[Inet6Address] then (Keys.ip6, Keys.tcp6, Keys.udp6)
-      else (Keys.ip, Keys.tcp, Keys.udp)
+    val endpoint = new InetSocketAddress(node.address.ip, node.address.udpPort)
+    withEndpoints(List(endpoint), node.address.tcpPort, privateKey, seq, customAttrs*)
 
+  /** The record of a node at these addresses with their UDP ports: at most one of IPv4 and one of IPv6, and none if the
+    * node does not know where it can be reached. The TCP port is the same for all, as EIP-778 has it for a record
+    * without `tcp6`.
+    */
+  def withEndpoints(
+      endpoints: List[InetSocketAddress],
+      tcpPort: Option[Int],
+      privateKey: PrivateKey,
+      seq: Long,
+      customAttrs: (ByteVector, ByteVector)*
+  )(implicit sigalg: SigAlg, codec: Codec[Content]): Attempt[EthereumNodeRecord] =
+    // Ports are RLP-canonical big-endian integers (EIP-778) — no leading zeros.
+    // go-ethereum's `enr.UDP` / `enr.TCP` decode to `uint16` with strict RLP and
+    // reject the 4-byte `ByteVector.fromInt` form (it sees leading zeros, fails
+    // canonical-RLP, falls back to default 0, then `Node.UDP() <= 1024` triggers
+    // `errLowPort` which makes geth/besu drop fukuii's NODES responses.
+    // Closes #1221).
+    val addressAttrs = endpoints.flatMap { endpoint =>
+      val (ipKey, udpKey) =
+        if endpoint.getAddress.isInstanceOf[Inet6Address] then (Keys.ip6, Keys.udp6) else (Keys.ip, Keys.udp)
+      List(ipKey -> ByteVector(endpoint.getAddress.getAddress), udpKey -> encodePort(endpoint.getPort))
+    }
     val standardAttrs = List(
       Keys.id -> ByteVector("v4".getBytes(UTF_8)),
-      Keys.secp256k1 -> sigalg.compressPublicKey(sigalg.toPublicKey(privateKey)).value.toByteVector,
-      ipKey -> ByteVector(node.address.ip.getAddress),
-      // Ports are RLP-canonical big-endian integers (EIP-778) — no leading zeros.
-      // go-ethereum's `enr.UDP` / `enr.TCP` decode to `uint16` with strict RLP and
-      // reject the 4-byte `ByteVector.fromInt` form (it sees leading zeros, fails
-      // canonical-RLP, falls back to default 0, then `Node.UDP() <= 1024` triggers
-      // `errLowPort` which makes geth/besu drop fukuii's NODES responses.
-      // Closes #1221).
-      udpKey -> encodePort(node.address.udpPort)
-    ) ++ node.address.tcpPort.map(port => tcpKey -> encodePort(port))
+      Keys.secp256k1 -> sigalg.compressPublicKey(sigalg.toPublicKey(privateKey)).value.toByteVector
+    ) ++ addressAttrs ++ tcpPort.map(port => Keys.tcp -> encodePort(port))
 
     // Make sure a custom attribute doesn't overwrite a pre-defined one.
     val attrs = standardAttrs ++ customAttrs.filterNot(kv => Keys.Predefined(kv._1))

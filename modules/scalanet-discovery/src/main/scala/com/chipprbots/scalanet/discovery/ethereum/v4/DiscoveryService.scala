@@ -1,7 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import java.net.InetAddress
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -15,7 +15,6 @@ import scala.collection.immutable.SortedSet
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
@@ -54,22 +53,8 @@ trait DiscoveryService:
   /** Remove a node from the local cache. */
   def removeNode(nodeId: Node.Id): IO[Unit]
 
-  /** Update the local node with an updated external address, incrementing the local ENR sequence.
-    */
-  def updateExternalAddress(ip: InetAddress): IO[Unit]
-
-  /** Set custom (non-predefined) attributes on the local ENR, e.g. the EIP-2124 `eth` fork id entry. As with
-    * go-ethereum's `LocalNode.Set`, an attribute whose value is already present is a no-op: the sequence is only
-    * incremented, the record re-signed and the peers pinged when at least one value actually changes. Keys the ENR spec
-    * predefines (`id`, `ip`, `udp`, ...) are ignored; the other attributes of the record are kept.
-    *
-    * @return
-    *   `true` if the ENR changed (new sequence), `false` if it was left as it was.
-    */
-  def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean]
-
-  /** The local node representation. */
-  def getLocalNode: IO[Node]
+  /** Our own record has changed: tell the nodes we are bonded with, so that they fetch it. Does not wait for them. */
+  def announce: IO[Unit]
 
   /** Lookup the nodes closest to a given target, and return those that can be dialled. */
   def getClosestNodes(target: Node.Id): IO[Seq[Node]]
@@ -85,6 +70,17 @@ object DiscoveryService extends LazyLogging:
   type Timestamp = Long
   type StateRef[A] = Ref[IO, State[A]]
 
+  /** The peers, of those we still know, that contacted us before we asked them anything. The service keeps it, and
+    * others may read it at any time.
+    */
+  final class Callers[A]:
+    private val peers = ConcurrentHashMap.newKeySet[Peer[A]]()
+    def contains(peer: Peer[A]): Boolean = peers.contains(peer)
+    private[DiscoveryService] def add(peer: Peer[A]): Unit =
+      val _ = peers.add(peer)
+    private[DiscoveryService] def remove(isGone: Peer[A] => Boolean): Unit =
+      val _ = peers.removeIf(isGone(_))
+
   /** Implement the Discovery v4 protocol:
     *
     * https://github.com/ethereum/devp2p/blob/master/discv4.md
@@ -95,17 +91,20 @@ object DiscoveryService extends LazyLogging:
     *   - respond to incoming requests
     *   - periodically try to discover new nodes
     *   - periodically ping nodes
+    *
+    * @param localEnr
+    *   our own record as it is now; [[DiscoveryService.announce]] is to be called after it has changed
     */
   def apply[A](
-      privateKey: PrivateKey,
-      node: Node,
+      localId: Node.Id,
+      localEnr: () => EthereumNodeRecord,
       config: DiscoveryConfig,
       network: DiscoveryNetwork[A],
       toAddress: Node.Address => A,
       enrollInBackground: Boolean = false,
       tags: List[KeyValueTag] = Nil,
-      localEnrSeqRef: Option[AtomicReference[Option[Long]]] = None,
-      stats: DiscoveryStats = new DiscoveryStats
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: DiscoveryService.Callers[A] = new DiscoveryService.Callers[A]
   )(implicit
       sigalg: SigAlg,
       enrCodec: Codec[EthereumNodeRecord.Content],
@@ -117,30 +116,18 @@ object DiscoveryService extends LazyLogging:
         for
           // A service before this one may have reported to the same object.
           _ <- IO(stats.publish(DiscoveryStats.Table.Empty))
-          _ <- checkKeySize("private key", privateKey.value, sigalg.PrivateKeyBytesSize)
-          _ <- checkKeySize("node ID", node.id.value, sigalg.PublicKeyBytesSize)
-
-          // Use the wall-clock time to set the ENR sequence to something fresh (B-708).
-          now <- initialEnrSeq
-          enr <- IO {
-            EthereumNodeRecord.fromNode(node, privateKey, seq = now, tags.flatMap(_.toAttr)*).require
-          }
-
-          stateRef <- Ref[IO].of(State[A](node, enr, SubnetLimits.fromConfig(config)))
-
-          // Keep the synchronous Ping fast-path's Pong in step with the ENR (initially and on every rotation).
-          publishSeq = (e: EthereumNodeRecord) => IO(localEnrSeqRef.foreach(_.set(Some(e.content.seq)))): IO[Unit]
-          _ <- publishSeq(enr)
+          _ <- checkKeySize("node ID", localId.value, sigalg.PublicKeyBytesSize)
+          stateRef <- Ref[IO].of(State[A](localId, SubnetLimits.fromConfig(config)))
 
           service = new ServiceImpl[A](
-            privateKey,
+            localEnr,
             config,
             network,
             stateRef,
             toAddress,
             KeyValueTag.toFilter(tags),
-            publishSeq,
-            stats
+            stats,
+            callers
           )
 
           // Start handling requests, we need them during enrolling so the peers can ping and bond with us.
@@ -171,24 +158,6 @@ object DiscoveryService extends LazyLogging:
       }
       .map(_._1)
 
-  /** Raise the published seq to `seq`, never lower it: two racing rotations publish after their state update, in either
-    * order.
-    */
-  protected[v4] def publishEnrSeq(ref: AtomicReference[Option[Long]], seq: Long): Unit =
-    val _ = ref.accumulateAndGet(Some(seq), (a, b) => if a.exists(_ >= b.get) then a else b)
-
-  /** The ENR sequence a freshly started node begins at: the wall-clock time in milliseconds since the epoch.
-    *
-    * Peers keep the highest sequence they have seen for a node id and ignore a record at or below it, so a restart must
-    * begin above every sequence the previous run reached. go-ethereum persists the sequence in its node database and
-    * falls back to `time.Now().UnixMilli()` for a new one (`p2p/enode/nodedb.go` `localSeq`, `localnode.go`
-    * `NewLocalNode`). Fukuii keeps no such store, so the wall clock stands in: a restart is later than the last run's
-    * start and a run bumps the sequence only on an ENR change, far slower than once a millisecond. The monotonic clock
-    * does not do: it counts from boot and starts again at a small value after a reboot.
-    */
-  def initialEnrSeq(implicit temporal: Temporal[IO]): IO[Long] =
-    temporal.realTime.map(_.toMillis)
-
   protected[v4] def checkKeySize(name: String, key: BitVector, expectedBytesSize: Int): IO[Unit] =
     IO
       .raiseError(
@@ -217,9 +186,8 @@ object DiscoveryService extends LazyLogging:
   protected[v4] type FetchEnrResult = Deferred[IO, Option[EthereumNodeRecord]]
 
   protected[v4] case class State[A](
-      node: Node,
-      enr: EthereumNodeRecord,
-      // Kademlia buckets with hashes of the nodes' IDs in them.
+      localId: Node.Id,
+      // Kademlia buckets with hashes of the nodes' IDs in them, our own included. The maps below are of other nodes only.
       kBuckets: KBucketsWithSubnetLimits[A],
       kademliaIdToNodeId: Map[Hash, Node.Id],
       nodeMap: Map[Node.Id, Node],
@@ -236,7 +204,7 @@ object DiscoveryService extends LazyLogging:
       elsewhere: Map[Node.Id, InetAddress] = Map.empty
   ):
     def isSelf(peer: Peer[A]): Boolean =
-      peer.id == node.id
+      peer.id == localId
 
     def withLastPongTimestamp(peer: Peer[A], timestamp: Timestamp): State[A] =
       copy(lastPongTimestampMap = lastPongTimestampMap.updated(peer, timestamp))
@@ -254,8 +222,7 @@ object DiscoveryService extends LazyLogging:
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
         kBuckets =
-          if isSelf(peer) then kBuckets
-          else if kBuckets.contains(peer) then kBuckets.touch(peer)
+          if kBuckets.contains(peer) then kBuckets.touch(peer)
           else if addToBucket then kBuckets.add(peer)
           else kBuckets,
         kademliaIdToNodeId = kademliaIdToNodeId.updated(peer.kademliaId, peer.id)
@@ -270,7 +237,7 @@ object DiscoveryService extends LazyLogging:
     def withAnswerFrom(peer: Peer[A], toAddress: Node.Address => A, bondedSince: Timestamp)(using
         addressable: Addressable[A]
     ): State[A] =
-      nodeMap.get(peer.id).filterNot(_ => isSelf(peer)).fold(this) { node =>
+      nodeMap.get(peer.id).fold(this) { node =>
         val ip = addressable.getAddress(peer.address).getAddress
         val isBondedAtRecord =
           lastPongTimestampMap.get(Peer(node.id, toAddress(node.address))).exists(_ > bondedSince)
@@ -338,20 +305,22 @@ object DiscoveryService extends LazyLogging:
         kademliaIdToNodeId = kademliaIdToNodeId - Node.kademliaId(peerId)
       )
 
+    /** The nodes closest to a target that are in the K-table, without ourselves. */
+    def closestNodes(target: Hash, count: Int): List[Node] =
+      kBuckets.closestNodes(target, count + 1).map(Hash(_)).flatMap(kademliaIdToNodeId.get).map(nodeMap).take(count)
+
     def setEnrolled: State[A] =
       copy(hasEnrolled = true)
   protected[v4] object State:
     def apply[A: Addressable](
-        node: Node,
-        enr: EthereumNodeRecord,
+        localId: Node.Id,
         subnetLimits: SubnetLimits
     ): State[A] = State[A](
-      node = node,
-      enr = enr,
-      kBuckets = KBucketsWithSubnetLimits[A](node, subnetLimits),
-      kademliaIdToNodeId = Map(node.kademliaId -> node.id),
-      nodeMap = Map(node.id -> node),
-      enrMap = Map(node.id -> enr),
+      localId = localId,
+      kBuckets = KBucketsWithSubnetLimits[A](localId, subnetLimits),
+      kademliaIdToNodeId = Map.empty,
+      nodeMap = Map.empty,
+      enrMap = Map.empty,
       lastPongTimestampMap = Map.empty[Peer[A], Timestamp],
       bondingResultsMap = Map.empty[Peer[A], BondingResults],
       fetchEnrMap = Map.empty[Peer[A], FetchEnrResult],
@@ -361,18 +330,18 @@ object DiscoveryService extends LazyLogging:
   /** The entry with which an execution client names its chain and fork (EIP-2124). */
   private val EthKey: ByteVector = EthereumNodeRecord.Keys.key("eth")
 
-  /** Peers pinged at once after an ENR rotation. */
-  private val RotationPingParallelism = 8
+  /** Peers pinged at once after a change of our record. */
+  private val AnnounceParallelism = 8
 
   protected[v4] class ServiceImpl[A](
-      privateKey: PrivateKey,
+      localEnr: () => EthereumNodeRecord,
       config: DiscoveryConfig,
       rpc: DiscoveryRPC[Peer[A]],
       stateRef: StateRef[A],
       toAddress: Node.Address => A,
       enrFilter: KeyValueTag.EnrFilter,
-      onLocalEnrChanged: EthereumNodeRecord => IO[Unit] = _ => IO.unit,
-      stats: DiscoveryStats = new DiscoveryStats
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: Callers[A] = new Callers[A]
   )(implicit
       temporal: Temporal[IO],
       sigalg: SigAlg,
@@ -381,9 +350,6 @@ object DiscoveryService extends LazyLogging:
   ) extends DiscoveryService
       with DiscoveryRPC[Peer[A]]
       with LazyLogging:
-
-    override def getLocalNode: IO[Node] =
-      stateRef.get.map(_.node)
 
     override def addNode(node: Node): IO[Unit] =
       maybeFetchEnr(toPeer(node), None)
@@ -407,7 +373,7 @@ object DiscoveryService extends LazyLogging:
             IO.pure(cached)
           case None =>
             lookup(nodeId).flatMap {
-              case closest if closest.head.id == nodeId =>
+              case closest if closest.headOption.exists(_.id == nodeId) =>
                 maybeFetchEnr(toPeer(closest.head), None) >>
                   stateRef.get.map(_.nodeMap.get(nodeId))
               case _ =>
@@ -434,63 +400,17 @@ object DiscoveryService extends LazyLogging:
 
     override def removeNode(nodeId: Node.Id): IO[Unit] =
       stateRef.update { state =>
-        if state.node.id == nodeId then state else state.removePeer(nodeId, toAddress)
+        state.removePeer(nodeId, toAddress)
+      } >> IO(callers.remove(_.id == nodeId))
+
+    override def announce: IO[Unit] =
+      stateRef.get.flatMap { state =>
+        // Our PING carries the sequence number of the record.
+        state.lastPongTimestampMap.keys.toList
+          .parTraverseN(AnnounceParallelism)(pingAndMaybeUpdateTimestamp(_))
+          .start
+          .void
       }
-
-    /** Update the node and ENR of the local peer with the new address and ping peers with the new ENR seq. The custom
-      * attributes of the current ENR (the `eth` fork id entry, ...) are carried over; only the predefined ones are
-      * rebuilt from the node.
-      */
-    override def updateExternalAddress(ip: InetAddress): IO[Unit] =
-      rotateEnr { state =>
-        val node = Node(
-          state.node.id,
-          Node.Address(ip, udpPort = state.node.address.udpPort, tcpPort = state.node.address.tcpPort)
-        )
-        if node == state.node then None else Some(node -> customAttrs(state.enr))
-      }.void
-
-    override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] =
-      val wanted = attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1))
-      rotateEnr { state =>
-        val current = customAttrs(state.enr)
-        if wanted.forall(kv => current.get(kv._1).contains(kv._2)) then None
-        else Some(state.node -> (current ++ wanted))
-      }
-
-    private def customAttrs(enr: EthereumNodeRecord): Map[ByteVector, ByteVector] =
-      enr.content.attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1)).toMap
-
-    /** Rebuild the local ENR with seq + 1 when `change` returns the new node and custom attributes, publish it and ping
-      * the bonded peers so they pull it. `change` returning `None` leaves the state and sequence untouched.
-      */
-    private def rotateEnr(
-        change: State[A] => Option[(Node, Map[ByteVector, ByteVector])]
-    ): IO[Boolean] =
-      stateRef
-        .modify { state =>
-          change(state) match
-            case None => state -> (None -> Nil)
-            case Some((node, custom)) =>
-              val enr = EthereumNodeRecord
-                .fromNode(node, privateKey, state.enr.content.seq + 1, custom.toSeq*)
-                .require
-              val notify = state.lastPongTimestampMap.keySet.toList
-              state.copy(
-                node = node,
-                enr = enr,
-                nodeMap = state.nodeMap.updated(node.id, node),
-                enrMap = state.enrMap.updated(node.id, enr)
-              ) -> (Some(enr) -> notify)
-        }
-        .flatMap {
-          case (None, _)          => IO.pure(false)
-          case (Some(enr), peers) =>
-            // Publish before notifying, so a Ping answered by the sync fast-path already carries the new seq.
-            onLocalEnrChanged(enr) >>
-              // Send our new ENR sequence to the peers so they can pull our latest data.
-              peers.parTraverseN(RotationPingParallelism)(pingAndMaybeUpdateTimestamp(_)).start.as(true)
-        }
 
     /** Handle incoming Ping request. */
     override def ping: Peer[A] => Option[ENRSeq] => IO[Option[Option[ENRSeq]]] =
@@ -510,7 +430,7 @@ object DiscoveryService extends LazyLogging:
                 // wait for our Pong response to get to the remote node and be processed first.
                 maybeFetchEnr(caller, maybeRemoteEnrSeq, delay = true),
                 // Try to bond back, if this is a new node.
-                bond(caller)
+                noteCaller(caller) >> bond(caller)
               )
               .start
               .void
@@ -519,28 +439,31 @@ object DiscoveryService extends LazyLogging:
             enrSeq <- localEnrSeq
           yield Some(Some(enrSeq))
 
+    private def noteCaller(peer: Peer[A]): IO[Unit] =
+      stateRef.get.flatMap { state =>
+        val isKnown = state.lastPongTimestampMap.contains(peer) || state.bondingResultsMap.contains(peer)
+        IO(callers.add(peer)).unlessA(isKnown)
+      }
+
     /** Handle incoming FindNode request. */
     override def findNode: Peer[A] => PublicKey => IO[Option[Seq[Node]]] =
       caller =>
         target =>
           respondIfBonded(caller, "FindNode") {
-            for
-              state <- stateRef.get
-              targetId = Node.kademliaId(target)
-              closestNodeIds = state.kBuckets.closestNodes(targetId, config.kademliaBucketSize).map(Hash(_))
-              closestNodes = closestNodeIds
-                .map(state.kademliaIdToNodeId)
-                .map(state.nodeMap)
-            yield closestNodes
+            for state <- stateRef.get
+            yield state.closestNodes(Node.kademliaId(target), config.kademliaBucketSize)
           }
 
     /** Handle incoming ENRRequest. */
     override def enrRequest: Peer[A] => Unit => IO[Option[EthereumNodeRecord]] =
-      caller => _ => respondIfBonded(caller, "ENRRequest")(stateRef.get.map(_.enr))
+      caller => _ => respondIfBonded(caller, "ENRRequest")(IO(localEnr()))
 
     // The methods below are `protected[v4]` so that they can be called from tests individually.
     // Initially they were in the companion object as pure functions but there are just too many
     // parameters to pass around.
+
+    /** Without ourselves: we may be a bootstrap node of the network. */
+    private def bootstrapNodes(state: State[A]): Set[Node] = config.knownPeers.filterNot(_.id == state.localId)
 
     protected[v4] def toPeer(node: Node): Peer[A] =
       Peer(node.id, toAddress(node.address))
@@ -549,7 +472,7 @@ object DiscoveryService extends LazyLogging:
       temporal.realTime.map(_.toMillis)
 
     protected[v4] def localEnrSeq: IO[ENRSeq] =
-      stateRef.get.map(_.enr.content.seq)
+      IO(localEnr().content.seq)
 
     /** Check if the given peer has a valid bond at the moment. */
     protected[v4] def isBonded(
@@ -789,24 +712,11 @@ object DiscoveryService extends LazyLogging:
         case Right(()) =>
           EthereumNodeRecord.validateSignature(enr, publicKey = peer.id) match
             case Attempt.Successful(true) =>
-              // Try to extract the node address from the ENR record and update the node database,
-              // otherwise if there's no address we can use remove the peer.
-              Node.Address.fromEnr(enr) match
-                case None =>
-                  IO(logger.debug(s"Could not extract node address from ENR $enr")) >>
-                    recordRejection(RejectReason.Address) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) if !address.checkRelay(peer) =>
-                  IO(logger.debug(s"Ignoring ENR with $address from $peer because of invalid relay IP.")) >>
-                    recordRejection(RejectReason.Address) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) =>
-                  // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
-                  IO(logger.debug(s"Storing the ENR for $peer")) >>
-                    recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
-                    storePeer(peer, enr, address)
+              val address = Node.Address.ofAnswer(enr, addressable.getAddress(peer.address))
+              // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
+              IO(logger.debug(s"Storing the ENR for $peer")) >>
+                recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
+                storePeer(peer, enr, address)
 
             case Attempt.Successful(false) =>
               IO(logger.debug(s"Could not validate ENR signature from $peer!")) >>
@@ -888,7 +798,7 @@ object DiscoveryService extends LazyLogging:
 
     /** Forget everything about this peer. */
     protected[v4] def removePeer(peer: Peer[A]): IO[Unit] =
-      stateRef.update(_.removePeer(peer, toAddress))
+      stateRef.update(_.removePeer(peer, toAddress)) >> IO(callers.remove(_ == peer))
 
     /** Locate the k closest nodes to a node ID.
       *
@@ -915,11 +825,7 @@ object DiscoveryService extends LazyLogging:
 
         state <- stateRef.get
 
-        closestIds = state.kBuckets
-          .closestNodes(targetId, config.kademliaBucketSize)
-          .map(Hash(_))
-
-        closestNodes = closestIds.map(state.kademliaIdToNodeId).map(state.nodeMap)
+        closestNodes = state.closestNodes(targetId, config.kademliaBucketSize)
 
         // In case we haven't been able to bond with the bootstrap nodes at startup,
         // and we don't have enough nodes to contact now, try them again, maybe
@@ -927,9 +833,9 @@ object DiscoveryService extends LazyLogging:
         // are online and store them in the ENR map until they really are available.
         closestOrBootstraps =
           if closestNodes.size < config.kademliaBucketSize then
-            (closestNodes ++ config.knownPeers).distinct.take(config.kademliaBucketSize)
+            (closestNodes ++ bootstrapNodes(state)).distinct.take(config.kademliaBucketSize)
           else closestNodes
-      yield (state.node, closestOrBootstraps)
+      yield (state.localId, closestOrBootstraps)
 
       def fetchNeighbors(from: Node): IO[List[Node]] =
         val peer = toPeer(from)
@@ -984,7 +890,7 @@ object DiscoveryService extends LazyLogging:
         yield bonded
 
       def loop(
-          local: Node,
+          local: Node.Id,
           closest: SortedSet[Node],
           asked: Set[Node],
           neighbors: Set[Node]
@@ -992,7 +898,6 @@ object DiscoveryService extends LazyLogging:
         // Contact the alpha closest nodes to the target that we haven't asked before.
         val contacts = closest
           .filterNot(asked)
-          .filterNot(_.id == local.id)
           .take(config.kademliaAlpha)
           .toList
 
@@ -1006,7 +911,7 @@ object DiscoveryService extends LazyLogging:
           ) >>
             contacts.toList
               .parTraverse(fetchNeighbors)
-              .map(_.flatten.distinct.filterNot(neighbors))
+              .map(_.flatten.distinct.filterNot(n => n.id == local || neighbors(n)))
               .flatMap(bondNeighbors)
               .flatMap { newNeighbors =>
                 val nextClosest = (closest ++ newNeighbors).take(config.kademliaBucketSize)
@@ -1018,8 +923,8 @@ object DiscoveryService extends LazyLogging:
                   loop(local, nextClosest, nextAsked, nextNeighbors)
               }
 
-      init.flatMap { case (localNode, closestNodes) =>
-        loop(localNode, closest = SortedSet(closestNodes*), asked = Set(localNode), neighbors = closestNodes.toSet)
+      init.flatMap { case (localId, closestNodes) =>
+        loop(localId, closest = SortedSet(closestNodes*), asked = Set.empty, neighbors = closestNodes.toSet)
       } <* IO(stats.recordLookup()) <* publishTable
 
     /** Refresh the numbers in [[stats]] from the state. */
@@ -1028,8 +933,8 @@ object DiscoveryService extends LazyLogging:
         now <- currentTimeMillis
         state <- stateRef.get
         answered = state.lastPongTimestampMap.keySet.map(_.id)
-        bootnodes = config.knownPeers.filterNot(_.id == state.node.id)
-        nodes = (state.nodeMap - state.node.id).values.toList
+        bootnodes = bootstrapNodes(state)
+        nodes = state.nodeMap.values.toList
         _ <- IO {
           stats.publish(
             DiscoveryStats.Table(
@@ -1061,8 +966,8 @@ object DiscoveryService extends LazyLogging:
       if config.knownPeers.isEmpty then IO.pure(false)
       else
         for
-          nodeId <- stateRef.get.map(_.node.id)
-          bootstrapPeers = config.knownPeers.toList.map(toPeer).filterNot(_.id == nodeId)
+          state <- stateRef.get
+          bootstrapPeers = bootstrapNodes(state).toList.map(toPeer)
           _ <- IO(logger.info(s"Enrolling with ${bootstrapPeers.size} bootstrap nodes."))
           maybeBootstrapEnrs <- bootstrapPeers.parTraverse(fetchEnr(_, delay = true))
           _ <- publishTable
@@ -1074,7 +979,7 @@ object DiscoveryService extends LazyLogging:
                 _ <- IO(
                   logger.info(s"Successfully enrolled with $enrolled bootstrap nodes. Performing initial lookup...")
                 )
-                _ <- lookup(nodeId).attempt.flatMap {
+                _ <- lookup(state.localId).attempt.flatMap {
                   case Right(_) => IO.unit
                   case Left(ex) => IO(logger.error(s"Error during initial lookup", ex))
                 }

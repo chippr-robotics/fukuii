@@ -1,7 +1,6 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 import scala.concurrent.duration.*
 
@@ -87,18 +86,8 @@ final class SessionStore(
     challenges.put(id, OpenChallenge(challenge, nanoTime()))
   }
 
-  /** We are about to send a PING with this request id in the session. */
-  def awaitPong(session: ActiveSession, requestId: ByteVector): Unit =
-    session.awaitedPong.set(Some(AwaitedPong(requestId, nanoTime())))
-
-  def isAwaitingPong(session: ActiveSession): Boolean = session.awaitedPong.get.exists(isOpen)
-
-  /** Whether a PONG with this request id, received in the session, is the one awaited there. It counts once. */
-  def pongArrived(session: ActiveSession, requestId: ByteVector): Boolean =
-    val awaited = session.awaitedPong.get
-    awaited.exists(a => a.requestId == requestId && isOpen(a)) && session.awaitedPong.compareAndSet(awaited, None)
-
-  private def isOpen(awaited: AwaitedPong): Boolean = nanoTime() - awaited.since < PongTimeout.toNanos
+  /** End all sessions. The next request to a node starts a new one, and with it the node gets our record. */
+  def endSessions(): Unit = synchronized(sessions.removeOldestWhile(_ => true))
 
   def sessionCount: Int = synchronized(sessions.size)
 
@@ -132,11 +121,6 @@ object SessionStore:
     */
   final case class Challenge(data: ByteVector, wire: ByteVector, record: Option[EthereumNodeRecord])
 
-  /** How long an answer to a PING of ours counts, the delay before we send it included. */
-  val PongTimeout: FiniteDuration = 5.seconds
-
-  final private[v5] case class AwaitedPong(requestId: ByteVector, since: Long)
-
   final private case class OpenChallenge(challenge: Challenge, openedAt: Long)
 
   /** The keys of one completed handshake, and the message nonces used with them.
@@ -152,7 +136,6 @@ object SessionStore:
       val record: Option[EthereumNodeRecord],
       randomBytes: Int => ByteVector
   ):
-    private[v5] val awaitedPong = new AtomicReference[Option[AwaitedPong]](None)
     private val messagesSent = new AtomicInteger(0)
 
     def nextNonce(): ByteVector =

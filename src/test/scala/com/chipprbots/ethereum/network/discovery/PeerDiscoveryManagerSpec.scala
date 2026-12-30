@@ -25,6 +25,7 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.spi.ILoggingEvent
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
+import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.discovery.ethereum.v4.DiscoveryService
 import com.chipprbots.scalanet.discovery.ethereum.v5
@@ -685,6 +686,7 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       override def offer(nodes: Vector[v5.Contact], source: v5.NodeTable.Source): IO[Unit] = IO.unit
       override def arrived(node: v5.Contact, observed: InetSocketAddress): Boolean = true
       override def connected(node: v5.NodeId): IO[Unit] = IO.unit
+      override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] = Nil
     override lazy val discoveryServiceResource: Resource[IO, NodeSource] = Resource.pure(
       NodeSource(
         Option.when(v4Runs)(discoveryService),

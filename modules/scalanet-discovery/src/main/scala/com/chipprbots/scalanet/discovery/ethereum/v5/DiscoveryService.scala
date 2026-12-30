@@ -7,17 +7,18 @@ import scala.concurrent.duration.*
 import scala.util.Random
 import scala.util.control.NonFatal
 
-import cats.effect.{Deferred, IO, Ref, Resource}
+import cats.~>
+import cats.effect.{Deferred, IO, Ref, Resource, SyncIO}
 import cats.effect.std.{Queue, Supervisor}
 import cats.effect.std.unsafe.BoundedQueue
 import cats.effect.syntax.all.concurrentParTraverseOps
 import cats.syntax.all.*
-import com.chipprbots.scalanet.discovery.ethereum.{AddressLimits, DiscoveryStats, RejectReason}
+import com.chipprbots.scalanet.discovery.ethereum.{AddressLimits, DiscoveryStats, EthereumNodeRecord, RejectReason}
 import com.typesafe.scalalogging.LazyLogging
 import scodec.bits.ByteVector
 
 /** Finds nodes over discv5: enrols with the starting points, keeps the [[NodeTable]] checked, and looks up nodes when
-  * asked to.
+  * asked to. The checked nodes are also what we give to others.
   */
 trait DiscoveryService:
 
@@ -47,6 +48,11 @@ trait DiscoveryService:
     */
   def connected(node: NodeId): IO[Unit]
 
+  /** Records of nodes at these log-distances from us that have answered a PING, for an answer to `asker`
+    * ([[NodeTable.recordsFor]]). For the network thread: never blocks.
+    */
+  def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord]
+
 object DiscoveryService extends LazyLogging:
 
   /** A node that a lookup returned.
@@ -70,13 +76,14 @@ object DiscoveryService extends LazyLogging:
     *   those of these nodes whose record says that they are of our chain. It may read from disk.
     * @param isBlocked
     *   addresses the operator does not want to talk to
-    * @param onLive
-    *   called with a node that has just answered a PING at the address in its record, so that it can be given to others
+    * @param onPong
+    *   told of each answer to a PING of ours: the address that answered, where it sees us, and whether we asked that
+    *   node first, not it us
     */
   final case class Environment(
       ofOurChain: Vector[Contact] => IO[Vector[Contact]] = _ => IO.pure(Vector.empty),
       isBlocked: InetAddress => Boolean = _ => false,
-      onLive: Contact => Unit = _ => ()
+      onPong: (InetAddress, InetSocketAddress, Boolean) => Unit = (_, _, _) => ()
   )
 
   /** How often to enrol again and look ourselves up, as in go-ethereum. */
@@ -129,6 +136,9 @@ object DiscoveryService extends LazyLogging:
   /** Requests in a row without an answer after which one of them is forgotten. */
   val MaxOursFailures: Int = 3
 
+  /** How long to let a node be that has just shaken hands with us, before we send it a request of our own. */
+  val ArrivalPause: FiniteDuration = 1.second
+
   private[v5] val MaxOffers: Int = 256
   private[v5] val MaxOffersRemembered: Int = 4096
   private[v5] val MaxArrivals: Int = 256
@@ -139,24 +149,31 @@ object DiscoveryService extends LazyLogging:
   /** The longest sleep between two looks at what has to be checked: a new node may be due before that. */
   private val MaxCheckPause = 1.second
 
+  /** @param searches
+    *   whether to look for nodes. If not, the service only checks the nodes that shake hands with us, so that it can
+    *   give them to others. It asks nobody else, and [[DiscoveryService.lookup]] is not to be called.
+    */
   def apply(
       localNodeId: NodeId,
       network: DiscoveryNetwork,
       start: StartingPoints,
       environment: Environment = Environment(),
       stats: DiscoveryStats = new DiscoveryStats,
-      random: Random = new Random(new java.security.SecureRandom)
+      random: Random = new Random(new java.security.SecureRandom),
+      searches: Boolean = true
   ): Resource[IO, DiscoveryService] =
     for
       _ <- Resource.eval(IO(stats.publish(DiscoveryStats.Table.Empty)))
-      state <- Resource.eval(Ref[IO].of(State(NodeTable.empty(localNodeId))))
+      // A reference that the network thread can read as well.
+      shared <- Resource.eval(IO(Ref.unsafe[SyncIO, State](State(NodeTable.empty(localNodeId)))))
       enrolled <- Resource.eval(Deferred[IO, Unit])
       arrivals <- Resource.eval(Queue.unsafeBounded[IO, (Contact, InetSocketAddress)](MaxArrivals))
       // Cancels the checks under way when the service is released.
       checks <- Supervisor[IO](await = false)
-      service = new Impl(localNodeId, network, start, environment, stats, random, state, enrolled, arrivals, checks)
-      _ <- List(service.enrolAndRefresh, service.keepChecking, service.takeOffers, service.takeArrivals)
-        .traverse_(_.background)
+      service = new Impl(localNodeId, network, start, environment, stats, random, shared, enrolled, arrivals, checks)
+      search = if searches then List(service.enrolAndRefresh, service.takeOffers) else Nil
+      _ <- Resource.eval(enrolled.complete(()).whenA(!searches))
+      _ <- (search ++ List(service.keepChecking, service.takeArrivals)).traverse_(_.background)
     yield service
 
   /** A node of our own chain that has answered us.
@@ -387,7 +404,7 @@ object DiscoveryService extends LazyLogging:
       environment: Environment,
       stats: DiscoveryStats,
       random: Random,
-      state: Ref[IO, State],
+      shared: Ref[SyncIO, State],
       enrolled: Deferred[IO, Unit],
       arrivals: BoundedQueue[IO, (Contact, InetSocketAddress)],
       checks: Supervisor[IO]
@@ -396,6 +413,14 @@ object DiscoveryService extends LazyLogging:
     import NodeTable.Added
 
     private val now: IO[Long] = IO.monotonic.map(_.toNanos)
+
+    private val state: Ref[IO, State] = shared.mapK(
+      new (SyncIO ~> IO):
+        def apply[A](fa: SyncIO[A]): IO[A] = fa.to[IO]
+    )
+
+    override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
+      shared.get.unsafeRunSync().table.recordsFor(distances, limit, asker, random)
 
     override def lookup: IO[Vector[Found]] =
       for
@@ -498,7 +523,13 @@ object DiscoveryService extends LazyLogging:
 
     /** Those that come before enrolment is done wait for it. */
     def takeArrivals: IO[Unit] = enrolled.get >> forever("arrival") {
-      arrivals.take.flatMap { case (node, observed) => arrive(node, observed).unlessA(isBlocked(node)) }
+      for
+        first <- arrivals.take
+        others <- arrivals.tryTakeN(None)
+        // They may still be waiting for our answers.
+        _ <- IO.sleep(ArrivalPause)
+        _ <- (first :: others).traverse_ { case (node, observed) => arrive(node, observed).unlessA(isBlocked(node)) }
+      yield ()
     }
 
     private def arrive(node: Contact, observed: InetSocketAddress): IO[Unit] =
@@ -599,9 +630,11 @@ object DiscoveryService extends LazyLogging:
             case CallResult.NoAnswer => report(answered = false) >> state.update(_.withOursAnswer(contact.id, false))
             case CallResult.Answered(pong) =>
               for
-                known <- state.get.map(_.hasAnswered(contact))
+                before <- state.get
+                known = before.hasAnswered(contact)
                 _ <- report(answered = true)
-                _ <- IO(onLive(contact)).whenA(contact.isAtItsRecordsAddress)
+                _ <- pong.observed
+                  .traverse_(us => IO(onPong(contact.address.ip, us, !before.table.isCaller(contact.id))))
                 _ <- answeredPing(contact, pong, isFirst = !known)
               yield ()
           }
