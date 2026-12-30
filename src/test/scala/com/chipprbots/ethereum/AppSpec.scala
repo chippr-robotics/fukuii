@@ -38,6 +38,19 @@ class AppSpec extends AnyFlatSpec with Matchers:
 
   behavior.of("App argument parsing")
 
+  it should "print the version for --version and -V before any command, and leave them to a command" taggedAs (
+    UnitTest
+  ) in {
+    val asking = Seq("--version", "-V", "mordor --version", "--chain mordor -V", "public etc --version")
+    val not = Seq("", "mordor", "--help", "cli --version", "keytool -V", "chains list --version", "version")
+    asking.filterNot(line => App.asksForVersion(line.split(' '))) shouldBe empty
+    not.filter(line => App.asksForVersion(line.split(' '))) shouldBe empty
+
+    val out = new java.io.ByteArrayOutputStream()
+    Console.withOut(out)(App.main(Array("mordor", "--version")))
+    out.toString.linesIterator.toList should matchPattern { case List(s"fukuii $v") if v.head.isDigit => }
+  }
+
   it should "select the ephemery network for `cli ephemery-fetch`, and no network for any other cli command" taggedAs (
     UnitTest
   ) in {

@@ -22,7 +22,7 @@ import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
-import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.LazyLogger
 
 /** Offline chain export and import against the node's own database, with the node stopped — go-ethereum's `geth export`
   * and `geth import` (cmd/geth/chaincmd.go).
@@ -39,7 +39,7 @@ import com.chipprbots.ethereum.utils.Logger
   * server, discovery, peer dialling, JSON-RPC, Engine API, sync or mining. If a node is running on the same datadir,
   * RocksDB's lock makes the command fail at once, saying so.
   */
-object ChainTool extends Logger:
+object ChainTool extends LazyLogger:
 
   val Export = "export"
   val Import = "import"
