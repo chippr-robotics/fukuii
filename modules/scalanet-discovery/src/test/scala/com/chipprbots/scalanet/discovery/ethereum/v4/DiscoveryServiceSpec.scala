@@ -2,7 +2,7 @@ package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import cats.implicits.*
 import cats.effect.Ref
-import com.chipprbots.scalanet.discovery.crypto.{PublicKey, Signature}
+import com.chipprbots.scalanet.discovery.crypto.{PublicKey, SigAlg, Signature}
 import com.chipprbots.scalanet.discovery.ethereum.{DiscoveryStats, EthereumNodeRecord, Node, RejectReason}
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag, KeyValueTag.NetworkId
 import com.chipprbots.scalanet.discovery.ethereum.codecs.DefaultCodecs
@@ -12,7 +12,9 @@ import com.chipprbots.scalanet.discovery.ethereum.v4.KBucketsWithSubnetLimits.Su
 import com.chipprbots.scalanet.kademlia.Xor
 import com.chipprbots.scalanet.NetUtils.aRandomAddress
 import java.net.InetSocketAddress
-import cats.effect.IO
+import java.util.concurrent.atomic.AtomicInteger
+import cats.effect.{Deferred, IO}
+import cats.effect.testkit.TestControl
 import cats.effect.unsafe.implicits.global
 
 import org.scalatest.Assertion
@@ -790,6 +792,34 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       yield
         enrolled shouldBe false
         (state.lastPongTimestampMap should contain).key(remotePeer)
+  }
+
+  "The search in the background" should "go on after a lookup, or enrolment, that failed" in {
+    val attempts = new AtomicInteger(0)
+    val (publicKey, privateKey) = sigalg.newKeyPair
+    given failing: SigAlg = new MockSigAlg:
+      // Each lookup of a random target asks for one.
+      override def newKeyPair =
+        attempts.incrementAndGet()
+        throw new IllegalStateException("no randomness")
+    val failure = IO.raiseError(new java.io.IOException("no network"))
+    val network = new DiscoveryNetwork[InetSocketAddress]:
+      override def startHandling(handler: DiscoveryRPC[Peer[InetSocketAddress]]) = Deferred[IO, Unit]
+      override val ping = _ => _ => failure
+      override val findNode = _ => _ => failure
+      override val enrRequest = _ => _ => failure
+    val address = aRandomAddress()
+    def node(key: PublicKey) = Node(key, Node.Address(address.getAddress, address.getPort, address.getPort))
+    val program = DiscoveryService[InetSocketAddress](
+      privateKey,
+      node(publicKey),
+      defaultConfig.copy(discoveryPeriod = 1.minute, knownPeers = Set(node(sigalg.newKeyPair._1))),
+      network,
+      address => new InetSocketAddress(address.ip, address.udpPort),
+      enrollInBackground = true
+    ).surround(IO.sleep(10.minutes))
+    TestControl.executeEmbed(program).unsafeRunSync()
+    attempts.get should be >= 9
   }
 
   it should "enrol with a bootstrap node without a TCP port, ask it for nodes, and never offer it" in test {

@@ -76,7 +76,7 @@ trait DiscoveryService:
   /** Lookup a random target, to discover new nodes along the way. Returns only nodes that can be dialled. */
   def getRandomNodes: IO[Set[Node]]
 
-object DiscoveryService:
+object DiscoveryService extends LazyLogging:
   import DiscoveryRPC.ENRSeq
   import DiscoveryNetwork.Peer
   import KBucketsWithSubnetLimits.SubnetLimits
@@ -148,10 +148,21 @@ object DiscoveryService:
           // Setting the enrolled status here because we could potentially repeat enrollment until it succeeds.
           enroll = service.enroll.guarantee(stateRef.update(_.setEnrolled))
           // Periodically discover new nodes.
-          discover = Stream.fixedDelay[IO](config.discoveryPeriod).evalMap(_ => service.lookupRandom).compile.drain
+          discover = Stream
+            .fixedDelay[IO](config.discoveryPeriod)
+            .evalMap(_ =>
+              service.lookupRandom.void
+                .handleErrorWith(ex => IO(logger.error("discv4 lookup failed; going on", ex)))
+            )
+            .compile
+            .drain
           // Enrollment can be run in the background if it takes very long.
           discoveryFiber <-
-            if enrollInBackground then (enroll >> discover).start
+            if enrollInBackground then
+              enroll.void
+                .handleErrorWith(ex => IO(logger.error("discv4 enrolment failed; going on", ex)))
+                .>>(discover)
+                .start
             else enroll >> discover.start
         yield (service, cancelToken, discoveryFiber)
       } { case (_, cancelToken, discoveryFiber) =>
