@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""fukuii's discv5 against real go-ethereum nodes (spec 041, T016 and T025).
+"""fukuii's discv5 against real go-ethereum nodes (spec 041, T016, T025 and T031).
 
-    python3 -I scripts/discv5-interop/run.py [requests|search]
+    python3 -I scripts/discv5-interop/run.py [requests|search|found|suite]
 
-Two parts, both by default:
+Four parts, all by default:
 
   requests  PING, FINDNODE and the record request, across restarts of either side. go-ethereum runs beside a second
             discv5 node from its tools, for FINDNODE to return.
   search    fukuii knows one bootstrap node, which speaks discv5 only, and has to find five go-ethereum nodes of its
             chain through it. It must find a sixth, of another chain, and not offer it for dialling.
+  found     The whole node, which dials nobody, and a go-ethereum node know the same bootstrap node and nothing of each
+            other. go-ethereum must find fukuii over discv5 and become its peer.
+  suite     go-ethereum's own tests of discv4 and discv5, against the whole node with its default settings, where
+            discv5 is off. Over both it must give the same record.
 
-go-ethereum runs in Docker with discv5 only, on an internal network without a way out. fukuii's side (src/probe,
-Discv5Interop and Discv5Search) runs on this host and binds the host's address on that network. Nothing is published,
-keys live in a temporary directory, and everything is removed at the end.
+go-ethereum runs in Docker with discv5 only, on an internal network without a way out. In the first two parts fukuii's
+side (src/probe, Discv5Interop and Discv5Search) runs on this host and binds the host's address on that network. In the
+others it runs in Docker too, and `discovery.host` is its address there. Nothing is published, keys live in a temporary
+directory or in the containers, and everything is removed at the end.
 
 Needs Docker, a JDK and sbt. `FUKUII_PROBE_CP`, the output of `sbt "export Probe / fullClasspath"`, skips sbt.
 Exit status: 0 all cases pass, 1 a case failed, 2 the test could not run.
@@ -31,10 +36,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 GETH = "ethereum/client-go:v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2"
 TOOLS = "ethereum/client-go:alltools-v1.17.12@sha256:9f526045fda8d0623ccdb7da454312d5740673aece19c990d6d7dd1c80240fc1"
+JAVA = "eclipse-temurin:25-jre-noble@sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb"
 NAME = f"discv5-interop-{os.getpid()}"
 NET, NODE, OTHER = NAME, f"{NAME}-geth", f"{NAME}-other"
 BOOTNODE, SAME_CHAIN, OTHER_CHAIN = f"{NAME}-bootnode", [f"{NAME}-geth{n}" for n in range(1, 6)], f"{NAME}-geth6"
-CONTAINERS = [NODE, OTHER, BOOTNODE, *SAME_CHAIN, OTHER_CHAIN]
+FUKUII, TESTER, NET2 = f"{NAME}-fukuii", f"{NAME}-tester", f"{NAME}-2"
+CONTAINERS = [NODE, OTHER, BOOTNODE, *SAME_CHAIN, OTHER_CHAIN, FUKUII, TESTER]
 LIMITS = ["--memory", "512m", "--memory-swap", "512m", "--cpus", "2", "--pids-limit", "256"]
 PORT = 30399
 SEARCH_SECONDS = 180
@@ -84,6 +91,43 @@ def start_geth(name: str, bootnode: str = "", options: str = "--networkid 704104
     command = (f"exec geth {options} --bootnodes={bootnode} --discovery.dns= --discovery.v4=false --discovery.v5=true "
                "--nat extip:$(hostname -i) --cache 64 --maxpeers 5 --syncmode full")  # fmt: skip
     docker("run", "-d", "--name", name, "--network", NET, *LIMITS, "--entrypoint", "sh", GETH, "-c", command)
+
+
+def start_bootnode() -> str:
+    """Start a node that speaks discv5 only. Returns its record."""
+    listen = "exec devp2p discv5 listen --addr 0.0.0.0:30303 --extaddr $(hostname -i):30303"
+    docker("run", "-d", "--name", BOOTNODE, "--network", NET, *LIMITS, "--entrypoint", "sh", TOOLS, "-c", listen)
+    # The first thing it prints.
+    return until("the bootstrap node's record", 30, lambda: next(
+        (word for word in docker("logs", BOOTNODE).split() if word.startswith("enr:")), None))  # fmt: skip
+
+
+def start_fukuii(cp: str, tmp: Path, bootnodes: str = "", network: str = "") -> str:
+    """Start the whole node, on Ethereum mainnet at the genesis block. Returns its public key.
+
+    @param network: settings for fukuii.network
+    """
+    (tmp / "conf").mkdir(exist_ok=True)
+    (tmp / "conf" / "eth.conf").write_text(f"""include classpath("conf/eth.conf")
+fukuii {{
+  datadir = "/tmp/datadir"
+  blockchains.eth {{ network-id = 7041041, bootstrap-nodes = [{bootnodes}], dns-discovery-domains = [] }}
+  network {{
+    automatic-port-forwarding = false
+    server-address.external-ip-detection = none
+    {network}
+  }}
+}}""")
+    # The classes are in the repository and in the cache of the build.
+    folders = {str(REPO)} | {entry.split("/https/")[0] for entry in cp.split(":") if "/https/" in entry}
+    mounts = [arg for folder in sorted(folders) for arg in ("-v", f"{folder}:{folder}:ro")]
+    java = ("exec java -Xmx300m -XX:+UseSerialGC -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges "
+            f"-Dfukuii.conf.dir=/conf -Dfukuii.network.discovery.host=$(hostname -i) -cp '{cp}' "
+            "com.chipprbots.ethereum.App eth")  # fmt: skip
+    docker("run", "-d", "--name", FUKUII, "--network", NET, *LIMITS, *mounts, "-v", f"{tmp / 'conf'}:/conf:ro",
+           "--user", str(os.getuid()), "-e", "HOME=/tmp", "-w", "/tmp", "--entrypoint", "sh", JAVA, "-c", java)  # fmt: skip
+    # The second line of the file; the first is the private key.
+    return until("fukuii's key", 60, lambda: docker("exec", FUKUII, "sed", "-n", "2p", "/tmp/datadir/node.key", check=False))
 
 
 def logs(tmp: Path) -> str:
@@ -218,11 +262,7 @@ def requests(cp: str, tmp: Path, host: str) -> bool:
 
 
 def search(cp: str, tmp: Path, host: str) -> bool:
-    listen = "exec devp2p discv5 listen --addr 0.0.0.0:30303 --extaddr $(hostname -i):30303"
-    docker("run", "-d", "--name", BOOTNODE, "--network", NET, *LIMITS, "--entrypoint", "sh", TOOLS, "-c", listen)
-    # The first thing it prints is its record.
-    bootnode = until("the bootstrap node's record", 30, lambda: next(
-        (word for word in docker("logs", BOOTNODE).split() if word.startswith("enr:")), None))  # fmt: skip
+    bootnode = start_bootnode()
     for name in SAME_CHAIN:
         start_geth(name, bootnode)
     start_geth(OTHER_CHAIN, bootnode, "--sepolia --ipcpath /root/.ethereum/geth.ipc")
@@ -268,10 +308,71 @@ def search(cp: str, tmp: Path, host: str) -> bool:
     return all(checks.values())
 
 
+def found(cp: str, tmp: Path, host: str) -> bool:
+    bootnode = start_bootnode()
+    start_geth(NODE, bootnode)
+    node_info(NODE)
+    begin = time.monotonic()
+    fukuii = start_fukuii(cp, tmp, f'"{bootnode}"', """
+    discovery { discv4-enabled = false, discv5-enabled = true }
+    peer { min-outgoing-peers = 0, max-outgoing-peers = 0 }""")
+
+    def peer() -> dict | None:
+        out = docker("exec", NODE, "geth", "attach", "--exec", "JSON.stringify(admin.peers)")
+        # Those that have agreed on the chain have a version there.
+        agreed = [p for p in json.loads(json.loads(out)) if isinstance(p["protocols"].get("eth"), dict)]
+        return agreed[0] if agreed else None
+
+    title = "go-ethereum found fukuii through the bootstrap node, connected and agreed on the chain"
+    try:
+        info = until("a peer", 120, peer)
+    except RuntimeError as error:
+        print(f"FAIL  found: {title}: {error}", flush=True)
+        return False
+    checks = {
+        f"{title}, after {time.monotonic() - begin:.1f} s": public_key(info) == fukuii,
+        "go-ethereum made the connection": not info["network"]["inbound"],
+    }
+    for text, passed in checks.items():
+        print(f"{'PASS' if passed else 'FAIL'}  found: {text}", flush=True)
+    return all(checks.values())
+
+
+def suite(cp: str, tmp: Path, host: str) -> bool:
+    fukuii = start_fukuii(cp, tmp)
+    enode = f"enode://{fukuii}@{address_of(FUKUII)}:30303"
+    # The tests come from two addresses, in two networks.
+    docker("network", "create", "--internal", NET2)
+    docker("run", "-d", "--name", TESTER, "--network", NET, *LIMITS, "--entrypoint", "sleep", TOOLS, "600")
+    for name in (FUKUII, TESTER):
+        docker("network", "connect", NET2, name)
+
+    def record(protocol: str, command: str) -> str:
+        out = docker("exec", TESTER, "devp2p", protocol, command, enode, check=False)
+        return out if out.startswith("enr:") else ""
+
+    records = {
+        until("its record over discv4", 60, lambda: record("discv4", "requestenr")),
+        until("its record over discv5", 60, lambda: record("discv5", "resolve")),
+    }
+    print(f"{'PASS' if len(records) == 1 else 'FAIL'}  suite: one record over both protocols", flush=True)
+    addresses = docker("exec", TESTER, "hostname", "-i").split()
+    passed = len(records) == 1
+    for protocol, target in {"discv4": ["--remote", enode], "discv5": [enode]}.items():
+        test = [protocol, "test", "--tap", "--listen1", addresses[0], "--listen2", addresses[1], *target]
+        out = docker("exec", TESTER, "devp2p", *test, check=False).splitlines()
+        # `ok 1 Ping`, or `not ok 1 Ping`
+        results = [line for line in out if line.startswith(("ok ", "not ok "))]
+        for line in results:
+            print(f"{'PASS' if line.startswith('ok') else 'FAIL'}  suite: {protocol} {line.split('ok ')[1]}", flush=True)
+        passed &= bool(results) and all(line.startswith("ok") for line in results)
+    return passed
+
+
 def run(tmp: Path, parts: list) -> bool:
     cp = classpath()
     (tmp / "logback.xml").write_text(LOGBACK)
-    for image in (GETH, TOOLS):
+    for image in (GETH, TOOLS, JAVA):
         docker("pull", "--quiet", image)
     docker("network", "create", "--internal", NET)
     host = json.loads(docker("network", "inspect", NET))[0]["IPAM"]["Config"][0]["Gateway"]
@@ -285,7 +386,8 @@ def run(tmp: Path, parts: list) -> bool:
 
 
 def main() -> int:
-    parts = {"requests": [requests], "search": [search], "": [requests, search]}.get(" ".join(sys.argv[1:]))
+    every = {part.__name__: [part] for part in (requests, search, found, suite)}
+    parts = (every | {"": [part for [part] in every.values()]}).get(" ".join(sys.argv[1:]))
     if parts is None:
         print(__doc__, file=sys.stderr)
         return 2
@@ -302,7 +404,7 @@ def main() -> int:
             for number in signals:
                 signal.signal(number, signal.SIG_IGN)
             docker("rm", "-f", "-v", *CONTAINERS, check=False)
-            docker("network", "rm", NET, check=False)
+            docker("network", "rm", NET, NET2, check=False)
 
 
 if __name__ == "__main__":
