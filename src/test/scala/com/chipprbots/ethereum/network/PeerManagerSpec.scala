@@ -108,6 +108,61 @@ class PeerManagerSpec
     createdPeers.head.probe.expectMsgType[PeerActor.ConnectTo].uri.getPort shouldBe 30303
     createdPeers.size shouldBe 1
 
+  it should "dial at most two nodes of one address and four of one network by itself" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    start()
+    peerManager ! PeerManagerActor.SetMaxPeersCmd(30, testKit.createTestProbe().ref)
+    def uri(n: Int, host: String) = new URI(s"enode://${f"$n%02x" * 64}@$host:${30303 + n}")
+    def dial(n: Int, host: String, explicit: Boolean = false): Unit =
+      peerManager ! PeerManagerActor.ConnectToPeerCmd(uri(n, host), explicit)
+    def hosts: Seq[String] = createdPeers.map(_.peer.remoteAddress.getAddress.getHostAddress)
+
+    (1 to 4).foreach(dial(_, "5.6.7.8"))
+    hosts shouldBe Seq.fill(2)("5.6.7.8")
+    (11 to 16).foreach(n => dial(n, s"5.6.7.$n"))
+    hosts.drop(2) shouldBe Seq("5.6.7.11", "5.6.7.12")
+    // Another network has its own share, and there is none for a local one.
+    dial(21, "5.6.8.8")
+    (31 to 35).foreach(dial(_, "127.0.0.1"))
+    hosts.drop(4) shouldBe "5.6.8.8" +: Seq.fill(5)("127.0.0.1")
+
+    // A connection that ends makes room.
+    createdPeers.head.probe.ref ! PoisonPill
+    eventually {
+      dial(19, "5.6.7.19")
+      hosts.last shouldBe "5.6.7.19"
+    }
+    dial(20, "5.6.7.20")
+
+    // What the operator asks for is dialled, now or by its settings.
+    dial(17, "5.6.7.17", explicit = true)
+    peerManager ! PeerManagerActor.AddMaintainedPeerCmd(uri(18, "5.6.7.18"), discardReplyRef)
+    hosts.drop(11) shouldBe Seq("5.6.7.17", "5.6.7.18")
+
+  it should "tell discovery of the peers it connected to, not of those that connected to us" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    start()
+    handleInitialNodesDiscovery()
+    private val dialled = createdPeers.head
+    private val dialledId = ByteString(Array.fill[Byte](64)(7))
+    peerManager ! PeerManagerActor.HandlePeerConnectionCmd(incomingConnection1.ref, incomingPeerAddress1)
+    private val incoming = createdPeers.last
+    incoming.probe.expectMsg(PeerActor.HandleConnection(incomingConnection1.ref, incomingPeerAddress1))
+    incoming.probe.reply(
+      PeerEvent.PeerHandshakeSuccessful(incoming.peer.copy(nodeId = Some(incomingNodeId1)), initialPeerInfo)
+    )
+    dialled.probe.expectMsgClass(classOf[PeerActor.ConnectTo])
+    dialled.probe.reply(
+      PeerEvent.PeerHandshakeSuccessful(dialled.peer.copy(nodeId = Some(dialledId)), initialPeerInfo)
+    )
+    peerDiscoveryManager.fishForSpecificMessage(3.seconds) { case PeerDiscoveryManager.PeerConnected(id) =>
+      id
+    } shouldBe dialledId
+
   it should "blacklist peer that sent a status msg with invalid genesisHash" taggedAs (
     UnitTest,
     NetworkTest

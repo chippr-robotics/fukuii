@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.network
 
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.Collections.newSetFromMap
@@ -24,6 +25,8 @@ import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
+import com.chipprbots.scalanet.discovery.ethereum.AddressTally
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
@@ -398,7 +401,27 @@ object PeerManagerActor:
         // A node with no TCP port (an enode written `...:0?discport=N`, a discovery-only record) cannot be dialled: it
         // takes no connection slot (B-237; DnsDiscovery and StaticNodesLoader already skip it).
         node.tcpPort > 0 && !alreadyConnected && !blacklist.isBlacklisted(PeerAddress(socketAddress.getHostString)) &&
-        !isExcludedWrongNetwork(node.id) && allowlist.permits(node.id)
+        !isExcludedWrongNetwork(node.id) && allowlist.permits(node.id) && connectedPeers.hasRoomFor(node.id, node.addr)
+
+      /** The addresses we are connected or connecting to of our own accord, peers of our own settings not counted. */
+      private def outgoingAddresses: AddressTally =
+        connectedPeers.peers.values
+          .filter { p =>
+            !p.incomingConnection && !pendingMaintainedConnections.contains(p.ref) && !p.nodeId.exists(isConfigured)
+          }
+          .flatMap(p => Option(p.remoteAddress.getAddress))
+          .foldLeft(AddressLimits.Dialling.empty)(_.add(_))
+
+      /** Whether we may have one more outgoing connection to this address and its network. */
+      private def hasRoomFor(nodeId: ByteString, address: InetAddress): Boolean =
+        isConfigured(nodeId) || connectedPeers.outgoingAddresses.hasRoom(address)
+
+    /** A bootstrap, static or trusted peer. */
+    private def isConfigured(nodeId: ByteString): Boolean =
+      val hex = Hex.toHexString(nodeId.toArray)
+      bootstrapNodeIds(nodeId) || maintainedPeersByNodeId.contains(hex) || trustedPeersByNodeId.contains(hex)
+
+    private val bootstrapNodeIds: Set[ByteString] = discoveryConfig.bootstrapNodes.map(_.id)
 
     // -----------------------------------------------------------------------
     // State 1: waitingForStart (stash everything until StartConnecting)
@@ -592,6 +615,7 @@ object PeerManagerActor:
         case seq if seq.size >= connectedPeers.outgoingConnectionDemand =>
           seq.take(connectedPeers.outgoingConnectionDemand)
         case _ => discoveredNodes.take(connectedPeers.outgoingConnectionDemand)
+      // `connectWith` holds the nodes of one choice to the limits of their address and network.
 
       NetworkMetrics.DiscoveredPeersSize.set(nodes.size)
       NetworkMetrics.BlacklistedPeersSize.set(blacklist.keys.size)
@@ -854,6 +878,13 @@ object PeerManagerActor:
         case Right(_) if excludedWrongNetwork && !operatorRequested =>
           // Known-nodes and other internal paths funnel here; discovery is also filtered in canConnectTo.
           log.debug("Not dialling {}: node is excluded as wrong-network", uri)
+          Behaviors.same
+
+        case Right(address)
+            if !operatorRequested && !isRememberedGood && Option(address.getAddress)
+              .exists(ip => !connectedPeers.hasRoomFor(nodeId, ip)) =>
+          // The last check of all dials that nobody asked for: this counts those just begun too.
+          log.debug("Not dialling {}: enough outgoing connections to its address or network", uri)
           Behaviors.same
 
         case Right(address) =>
@@ -1223,6 +1254,9 @@ object PeerManagerActor:
       else
         pendingMaintainedConnections.remove(handshakedPeer.ref)
         peerStatusCache = peerStatusCache + (handshakedPeer.id -> PeerActor.Status.Handshaked)
+        // Of our own choice, so discovery may start searches from it.
+        if !handshakedPeer.incomingConnection then
+          handshakedPeer.nodeId.foreach(peerDiscoveryManager ! PeerDiscoveryManager.PeerConnected(_))
         listening(connectedPeers.promotePeerToHandshaked(handshakedPeer))
 
     private def createPeer(

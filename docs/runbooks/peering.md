@@ -76,6 +76,10 @@ When Fukuii starts, it follows this discovery sequence:
    - Performs RLPx handshake
    - Exchanges status and capabilities
 
+   - Of the nodes that discovery finds, at most two of one address and four of one network (IPv4 /24, IPv6 /48) are
+     dialled within half an hour, and connected at a time. Bootstrap, static and trusted peers, explicit requests and
+     addresses of the local network are exempt
+
 5. **Persist Known Nodes**
    - Periodically saves discovered peers to disk
    - Interval: 20 seconds (default)
