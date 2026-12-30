@@ -317,7 +317,7 @@ these that is known:
 
 For the third, at least five networks (IPv4 /24, IPv6 /24) must agree, and three quarters of those that answered in the
 last 30 minutes. Only nodes that this one asked before they contacted it count. At the start it asks all its bootstrap
-nodes at once and then those they name, so the address is known about 15 seconds after five networks have answered, as
+nodes at once and then those they name. The address is known at most 15 seconds after five networks have answered, as
 that is how often the record is renewed. Mordor has ten bootstrap nodes in ten networks, and about 19 public nodes: half
 of the bootstrap nodes are enough. If fewer than five networks answer within 30 minutes, the record names no address.
 

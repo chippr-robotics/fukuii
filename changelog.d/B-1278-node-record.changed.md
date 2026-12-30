@@ -4,7 +4,7 @@
     is set, it is a public address that the server has detected (`external-ip-detection`) or listens on, else the address
     and UDP port at which enough other nodes see this one, else a private address of the node, on a network without
     public nodes. If none is known, the record names no address; before, it named what a web service said, or one of the
-    machine's own. Behind a router without UPnP, the node knows its address some seconds after nodes in five networks
+    machine's own. Behind a router without UPnP, the node knows its address within 15 seconds after nodes in five networks
     have answered. `docs/runbooks/peering.md` says what the record holds behind which router.
   - A configured name that has no address is left out with a warning, and the node starts.
   - A node whose record names no address is kept at the one where it answered, over discv4 and discv5, and can be dialled
