@@ -218,7 +218,7 @@ ERROR [ServerActor] - Failed to bind to port 30303
 For each protocol, the log says once that a bootstrap node answered (`Discovery enrolled: protocol=v5 ...`), and while the
 node wants peers, what it has found (`Discovery status: protocol=v5 nodes=... live=... withEth=... lookups=...`).
 
-If no bootstrap node answers over a protocol within a minute, there is one warning for that protocol:
+If no bootstrap node answers over any protocol within a minute, there is one warning for each:
 
 ```
 No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
