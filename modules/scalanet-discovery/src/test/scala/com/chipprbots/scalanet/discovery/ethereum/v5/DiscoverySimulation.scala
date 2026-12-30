@@ -67,6 +67,8 @@ object DiscoverySimulation:
     *   the networks of the crowd, with [[CrowdPerNetwork]] nodes each
     * @param crowdFirst
     *   whether everybody else is silent for the first [[HeadStart]], and the nodes that run fukuii met the crowd first
+    * @param bootstrapIsThere
+    *   whether the bootstrap node answers from the start all the same
     */
   final case class Shape(
       nodes: Int,
@@ -74,7 +76,8 @@ object DiscoverySimulation:
       withFukuii: Int,
       bootstrapIsOurs: Boolean,
       crowdNetworks: Int = 0,
-      crowdFirst: Boolean = false
+      crowdFirst: Boolean = false,
+      bootstrapIsThere: Boolean = false
   )
 
   val ChainOf20: Shape = Shape(nodes = 900, others = 19, withFukuii = 1, bootstrapIsOurs = false)
@@ -154,31 +157,21 @@ object DiscoverySimulation:
         others.foldLeft(NodeTable.empty(node.id))((t, c) => answers(t.add(c, source, 0L, random)._1, c, checks))
       val chain = others.filter(chainOf(_).contains(OurChain))
       val inOrder = if shape.crowdFirst then chain.sortBy(c => !crowdIds(c.id)) else chain
+      // As in the service, only a node that is among the known ones of our chain can have answered for long.
+      val known = inOrder.foldLeft(DiscoveryService.State(full))(_.withOurs(_, DiscoveryService.Origin.Found, 0L))
       val table = inOrder.foldLeft(full) { (t, c) =>
-        answers(t.addOurs(c, source, 0L, random, proven = tables == Tables.Old)._1, c, 1)
+        val proven = tables == Tables.Old && known.ours.exists(_.contact.id == c.id)
+        answers(t.addOurs(c, source, 0L, random, proven)._1, c, 1)
       }
       val asker = InetAddress.getByName("81.1.1.1")
-      // The nodes of our chain that it knows beside its table, one of a network. After half an hour they are proven.
-      val met = chain.distinctBy(c => SourceNetwork.slash24(c.address.ip))
-      var current = table
-      var turnedAt = Duration.Zero: FiniteDuration
-      network.joinWith(node) { distances =>
-        val time = network.calls.last.at
-        while time - turnedAt >= NodeTable.TurnInterval do
-          turnedAt += NodeTable.TurnInterval
-          if turnedAt >= DiscoveryService.ProvenAfter then
-            random.shuffle(met.filterNot(c => current.contains(c.id))).foreach { c =>
-              val now = turnedAt.toNanos
-              current = answers(current.addOurs(c, source, now, random, proven = true)._1, c, 1)
-            }
-        current.recordsFor(distances, 16, asker, random).toVector.map(byRecord)
-      }
+      network.joinWith(node)(table.recordsFor(_, 16, asker, random).toVector.map(byRecord))
 
     private val environment = Environment(ofOurChain = nodes => IO.pure(nodes.filter(chainOf(_).contains(OurChain))))
 
-    /** Keep all but the crowd silent for the first [[HeadStart]]. */
+    /** Keep all but the crowd, and perhaps the bootstrap node, silent for the first [[HeadStart]]. */
     val headStart: IO[Unit] =
-      def all(reaction: Reaction) = IO(alive.foreach(c => network.peers(c.id).reaction = reaction))
+      val silent = alive.filterNot(shape.bootstrapIsThere && _ == bootstrap)
+      def all(reaction: Reaction) = IO(silent.foreach(c => network.peers(c.id).reaction = reaction))
       (all(Reaction.Silent) >> IO.sleep(HeadStart) >> all(Reaction.Answers)).whenA(shape.crowdFirst)
 
     def run[A](program: DiscoveryService => IO[A]): A =
@@ -332,24 +325,34 @@ object DiscoverySimulation:
       s"median ${median(outcomes.map(time)).toSeconds} s, at most ${outcomes.map(time).max.toSeconds} s"
     println(s"$name, $tables: $wanted found: ${show(_.time)}; all found: ${show(_.timeForAll)}")
 
-  private def compareCrowds(others: Int, crowdFirst: Boolean = false): Unit =
-    for networks <- List(0, 4, 8, 16) if networks > 0 || !crowdFirst; discv4 <- List(true, false) do
-      val shape = ChainOf20.copy(others = others, crowdNetworks = networks, crowdFirst = crowdFirst)
+  private def compareCrowds(base: Shape, name: String = ""): Unit =
+    for networks <- List(0, 4, 8, 16) if networks > 0 || !base.crowdFirst; discv4 <- List(true, false) do
+      val shape = base.copy(crowdNetworks = networks)
       val shares = (1 to 5).map(withCrowd(shape, discv4, _))
       def show(share: Share => Double) =
         f"${100 * median(shares.map(share))}%.0f %% (at most ${100 * shares.map(share).max}%.0f %%)"
+      val parts = shares.map(100 * _.othersFound)
+      val found = f"${median(parts)}%.0f %% (at least ${parts.min}%.0f %%)"
       println(
-        s"$others other nodes, crowd of $networks networks${if crowdFirst then " that came first" else ""}, discv4 ${if discv4 then "on" else "off"}: " +
-          s"seeds ${show(_.ofSeeds)}, after 10 minutes ${show(_.ofLateSeeds)}, dialled ${show(_.ofDialled)}, other nodes found ${show(_.othersFound)}"
+        s"${shape.others} other nodes, crowd of $networks networks$name, discv4 ${if discv4 then "on" else "off"}: " +
+          s"seeds ${show(_.ofSeeds)}, after 10 minutes ${show(_.ofLateSeeds)}, dialled ${show(_.ofDialled)}, other nodes found $found"
       )
 
   def main(args: Array[String]): Unit =
     if args.isEmpty || args.contains("times") then
       Tables.values.foreach(compareTimes("chain of 20", ChainOf20, 10, _))
       Tables.values.foreach(compareTimes("chain of 4", ChainOf4, 2, _))
-    if args.isEmpty || args.contains("crowds") then List(19, 200).foreach(compareCrowds(_))
+    if args.isEmpty || args.contains("crowds") then
+      List(19, 200).foreach(n => compareCrowds(ChainOf20.copy(others = n)))
     if args.isEmpty || args.contains("first") then
-      List(19, 200).foreach(compareCrowds(_, crowdFirst = true))
+      for others <- List(19, 200) do
+        val first = ChainOf20.copy(others = others, crowdFirst = true)
+        compareCrowds(first, " that came first, bootstrap node silent too")
+        compareCrowds(first.copy(bootstrapIsThere = true), " that came first, bootstrap node of another chain")
+        compareCrowds(
+          first.copy(bootstrapIsThere = true, bootstrapIsOurs = true),
+          " that came first, bootstrap node of our chain"
+        )
       for networks <- List(0, 4, 8, 16); tables <- List(Tables.New, Tables.Old) do
         val shape = ChainOf4.copy(crowdNetworks = networks, crowdFirst = networks > 0)
         compareTimes(s"chain of 4 with a crowd of $networks networks", shape, 2, tables)

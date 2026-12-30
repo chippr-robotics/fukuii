@@ -182,30 +182,89 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "ask the bootstrap nodes again every minute until one answers, and search from it even if the table is full" in {
-    val f = new Fixture(Vector(node(1)))
-    val crowd = (100 until 126).map(n => node(n)).toVector
+  /** Look for nodes for this long, as while the node wants peers. */
+  private def searchFor(time: FiniteDuration)(service: DiscoveryService): IO[Unit] =
+    (service.lookup >> IO.sleep(10.seconds)).foreverM.timeoutTo(time, IO.unit)
+
+  it should "start a lookup from a bootstrap node of any chain every minute, each in turn, also if the table is full" in {
+    val bootstrap = Vector(node(1), node(2))
+    val f = new Fixture(bootstrap)
+    val others = (100 until 126).map(n => node(n)).toVector
     val ours = node(20, Some(OurChain))
-    f.network.join(node(1), Vector(ours)).reaction = Reaction.Silent
-    (crowd :+ ours).foreach(f.network.join(_))
+    bootstrap.foreach(f.network.join(_, Vector(ours)).reaction = Reaction.Silent)
+    (others :+ ours).foreach(f.network.join(_, others))
+    def asked = f.network.calls.filter(c => c.kind == "findNode" && ids(bootstrap)(c.to)).toVector
     f.use { service =>
       for
-        _ <- service.offer(crowd, NodeTable.Source.Configured)
-        _ <- IO.sleep(5.minutes)
+        _ <- service.offer(others, NodeTable.Source.Configured)
+        _ <- IO.sleep(1.minute)
+        _ <- searchFor(10.minutes)(service)
         full = f.stats.table.nodes
-        asked = f.network.to(node(1).id).size
-        _ <- IO { f.network.peers(node(1).id).reaction = Reaction.Answers }
-        _ <- IO.sleep(DiscoveryService.EnrolRetryInterval + 10.seconds)
+        inVain = asked.size
+        _ <- IO(bootstrap.foreach(b => f.network.peers(b.id).reaction = Reaction.Answers))
+        _ <- searchFor(DiscoveryService.MaxBootstrapPause)(service)
         nodes <- service.nodes
-        after = f.network.to(node(1).id).count(_.kind == "requestEnr")
-        _ <- IO.sleep(10.minutes)
+        before = asked.size
+        _ <- searchFor(5.minutes)(service)
       yield
         full shouldBe NodeTable.BucketSize
-        asked should ((be >= 4).and(be <= 6))
+        // Both at once, then after 1, 2 and 4 minutes.
+        inVain should ((be >= 6).and(be <= 8))
         ids(nodes) should contain(ours.id)
-        // Once is enough.
-        f.network.to(node(1).id).count(_.kind == "requestEnr") shouldBe after
+        val later = asked.drop(before)
+        later.map(_.to).toSet shouldBe ids(bootstrap)
+        later.zip(later.tail).foreach { case (one, next) =>
+          next.to should not be one.to
+          next.at - one.at should be <= 1.minute
+        }
+        later.size should be >= 5
     }
+  }
+
+  it should "take a bootstrap node of our chain back that was gone for a while" in {
+    val boot = node(1, Some(OurChain))
+    val f = new Fixture(Vector(bare(boot)))
+    val others = (100 until 126).map(n => node(n)).toVector
+    (boot +: others).foreach(f.network.join(_, others))
+    f.use { service =>
+      for
+        _ <- service.offer(others, NodeTable.Source.Configured)
+        _ <- searchFor(1.minute)(service)
+        early <- service.nodes
+        _ <- IO { f.network.peers(boot.id).reaction = Reaction.Silent }
+        _ <- searchFor(10.minutes)(service)
+        gone <- service.nodes
+        _ <- IO { f.network.peers(boot.id).reaction = Reaction.Answers }
+        // Before all bootstrap nodes are asked again.
+        _ <- searchFor(DiscoveryService.MaxBootstrapPause + 1.minute)(service)
+        back <- service.nodes
+      yield
+        ids(early) should contain(boot.id)
+        ids(gone) should not contain boot.id
+        ids(back) should contain(boot.id)
+    }
+  }
+
+  it should "give the next bootstrap node its turn at once if one does not answer" in {
+    val nodes = (1 to 3).map(node(_)).toVector
+    def at(time: FiniteDuration) = time.toNanos
+    val (first, one) = DiscoveryService.BootstrapTurn().take(nodes, at(1.hour))
+    val (second, two) = first.take(nodes, at(1.hour))
+    List(one, two).flatten shouldBe nodes.take(2)
+    // The answer of another one does not count.
+    second.answered(nodes(0).id, at(1.hour)) shouldBe second
+    val answered = second.answered(nodes(1).id, at(1.hour))
+    answered.take(nodes, at(1.hour + 14.seconds))._2 shouldBe None
+    answered.take(nodes, at(1.hour + 15.seconds))._2 shouldBe Some(nodes(2))
+    // A round without an answer, then longer and longer pauses.
+    def pauses(turn: DiscoveryService.BootstrapTurn, now: FiniteDuration, rounds: Int): List[FiniteDuration] =
+      if rounds == 0 then Nil
+      else
+        val after = nodes.foldLeft(turn)((t, _) => t.take(nodes, now.toNanos)._1)
+        val due = after.dueAt.get.nanos
+        (due - now) :: pauses(after, due, rounds - 1)
+    pauses(DiscoveryService.BootstrapTurn(), 1.hour, 6) shouldBe List(1, 2, 4, 8, 8, 8).map(_.minutes)
+    DiscoveryService.BootstrapTurn().take(Vector.empty, 0L)._2 shouldBe None
   }
 
   it should "enrol with the nodes of the last run if no bootstrap node answers" in {

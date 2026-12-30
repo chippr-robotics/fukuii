@@ -76,10 +76,12 @@ When Fukuii starts, it follows this discovery sequence:
    - Performs RLPx handshake
    - Exchanges status and capabilities
 
-   - Of its own choice, the node has at most two outgoing connections to one address, four to one network (IPv4 /24,
-     IPv6 /48) and 16 to one IPv6 /32 at a time. Of the nodes that its searches find, it dials no more than that within
-     half an hour, and only those that have answered at their address. Bootstrap, static, trusted and allowlisted peers,
-     explicit requests, remembered snap peers and addresses of the local network are exempt
+   - Of its own choice, the node holds or makes at most two outgoing connections to one address (IPv4 address, IPv6
+     /64), four to one network (IPv4 /24, IPv6 /48) and 16 to one IPv6 /32 at one time. When one ends, another can take
+     its place. Bootstrap, static, trusted and allowlisted peers, explicit requests, remembered snap peers and
+     addresses of the local network are exempt
+   - The searches offer only nodes that have answered, and at most as many new ones of one address and network within
+     half an hour. A node offered before can be dialled again
    - Local addresses in a DNS list are left out, unless `network.discovery.host` is a local address too
 
 5. **Persist Known Nodes**

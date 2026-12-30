@@ -82,8 +82,12 @@ object DiscoveryService extends LazyLogging:
   /** How often to enrol again and look ourselves up, as in go-ethereum. */
   val RefreshInterval: FiniteDuration = 30.minutes
 
-  /** How often to enrol again while no bootstrap node has answered. */
-  val EnrolRetryInterval: FiniteDuration = 1.minute
+  /** After this time the next lookup starts from a bootstrap node again, if the last one answered. */
+  val BootstrapInterval: FiniteDuration = 15.seconds
+
+  /** The first pause after none of the bootstrap nodes has answered. It doubles up to [[MaxBootstrapPause]]. */
+  val BootstrapPause: FiniteDuration = 1.minute
+  val MaxBootstrapPause: FiniteDuration = 8.minutes
 
   /** How often to ask a node that was found elsewhere. */
   val OfferInterval: FiniteDuration = 500.millis
@@ -167,6 +171,40 @@ object DiscoveryService extends LazyLogging:
   ):
     def isProven(now: Long): Boolean = now - since >= ProvenAfter.toNanos
 
+  /** Whose turn it is among the bootstrap nodes to be one of the nodes that a lookup starts from.
+    *
+    * @param next
+    *   the place in the list
+    * @param silent
+    *   how many in a row did not answer
+    * @param dueAt
+    *   when the next one can have its turn; at once if there is no time
+    * @param asked
+    *   the one that had its turn last
+    */
+  final private[v5] case class BootstrapTurn(
+      next: Int = 0,
+      silent: Int = 0,
+      dueAt: Option[Long] = None,
+      asked: Option[NodeId] = None
+  ):
+    /** The next one, if it is time. If it does not answer, the one after it has its turn at once. After a round without
+      * an answer there is a pause.
+      */
+    def take(bootstrap: Vector[Contact], now: Long): (BootstrapTurn, Option[Contact]) =
+      if bootstrap.isEmpty || dueAt.exists(_ - now > 0) then (this, None)
+      else
+        val node = bootstrap(next % bootstrap.size)
+        val count = silent + 1
+        val pause = Option.when(count % bootstrap.size == 0) {
+          val doublings = (count / bootstrap.size - 1).min(8)
+          (BootstrapPause * (1L << doublings)).min(MaxBootstrapPause)
+        }
+        (BootstrapTurn((next + 1) % bootstrap.size, count, pause.map(now + _.toNanos), Some(node.id)), Some(node))
+
+    def answered(node: NodeId, now: Long): BootstrapTurn =
+      if asked.contains(node) then copy(silent = 0, dueAt = Some(now + BootstrapInterval.toNanos)) else this
+
   /** @param origin
     *   where it counts if it is of our chain
     */
@@ -194,6 +232,7 @@ object DiscoveryService extends LazyLogging:
       offered: Map[NodeId, Long] = Map.empty,
       unreported: Vector[Contact] = Vector.empty,
       bootstrapAnswered: Set[NodeId] = Set.empty,
+      bootstrapTurn: BootstrapTurn = BootstrapTurn(),
       connected: Vector[NodeId] = Vector.empty
   ):
     /** One of our chain that answered. A new one does not push out another. */
@@ -395,12 +434,7 @@ object DiscoveryService extends LazyLogging:
         offer(start.known, NodeTable.Source.Configured)
           .whenA(s.bootstrapAnswered.nonEmpty)
           .handleErrorWith(ex => IO(logger.error("discv5 cannot use the nodes of the last run", ex)))
-      ) >> forever("refresh") {
-        state.get.flatMap { s =>
-          val isMissing = start.bootstrap.nonEmpty && s.bootstrapAnswered.isEmpty
-          IO.sleep(if isMissing then EnrolRetryInterval else RefreshInterval)
-        } >> enrol
-      }
+      ) >> forever("refresh")(IO.sleep(RefreshInterval) >> enrol)
 
     def keepChecking: IO[Unit] = forever("node check") {
       for
@@ -448,18 +482,16 @@ object DiscoveryService extends LazyLogging:
     // ---- Enrolment ----------------------------------------------------------
 
     private def enrol: IO[Unit] =
-      /** Those that answered. */
-      def askAll(nodes: Vector[Contact]): IO[Vector[Contact]] =
+      /** Whether one of them answered. */
+      def askAll(nodes: Vector[Contact]): IO[Boolean] =
         nodes
           .filterNot(c => c.id == localNodeId || isBlocked(c))
-          .parTraverseN(EnrolParallelism)(c => ask(c, NodeTable.Source.Configured, Origin.Given).map(Option.when(_)(c)))
-          .map(_.flatten)
+          .parTraverseN(EnrolParallelism)(c => ask(c, NodeTable.Source.Configured, Origin.Given))
+          .map(_.exists(identity))
       for
-        bootstrap <- askAll(start.bootstrap)
-        answered <- if bootstrap.nonEmpty then IO.pure(bootstrap) else askAll(start.known)
-        shuffled <- IO(random.shuffle(answered))
-        // Also if the table has no room for them, as when it filled up before one of them answered.
-        found <- lookUp(localNodeId, first = shuffled)
+        answered <- askAll(start.bootstrap)
+        _ <- askAll(start.known).unlessA(answered)
+        found <- lookUp(localNodeId, mayStartFromBootstrap = answered)
         _ <- state.update(_.report(found.filter(_.hasAnswered).map(_.contact)))
       yield ()
 
@@ -559,17 +591,23 @@ object DiscoveryService extends LazyLogging:
 
     // ---- Lookups ------------------------------------------------------------
 
-    /** The nodes this lookup started from, as in go-ethereum, and all it turned up.
+    /** The nodes this lookup started from, as in go-ethereum, and all it turned up. When it is time, it also starts
+      * from a bootstrap node, of whatever chain, and whether or not the table has it.
       *
-      * @param first
-      *   nodes to start with before all others
+      * @param mayStartFromBootstrap
+      *   not if all of them have just been asked in vain
       */
-    private def lookUp(target: NodeId, first: Vector[Contact] = Vector.empty): IO[Vector[Found]] =
+    private def lookUp(target: NodeId, mayStartFromBootstrap: Boolean = true): IO[Vector[Found]] =
       for
-        next <- nextSeeds
-        seeds = (first ++ next).distinctBy(_.id).take(Lookup.MaxSeeds)
+        time <- now
+        usable = start.bootstrap.filterNot(c => !mayStartFromBootstrap || c.id == localNodeId || isBlocked(c))
+        bootstrap <- state.modify { s =>
+          val (turn, node) = s.bootstrapTurn.take(usable, time)
+          (s.copy(bootstrapTurn = turn), node)
+        }
+        seeds <- nextSeeds
         begin <- state.get.map(_.table.closest(target, Lookup.ResultSize).filterNot(isBlocked))
-        lookup = Lookup(localNodeId, target, begin, seeds)
+        lookup = Lookup(localNodeId, target, begin, bootstrap.toVector ++ seeds)
         found <- Supervisor[IO](await = false).use { queries =>
           Queue.unbounded[IO, (Lookup.Query, CallResult[DiscoveryNetwork.FoundNodes])].flatMap { results =>
             run(lookup, queries, results, Vector.empty)
@@ -625,9 +663,24 @@ object DiscoveryService extends LazyLogging:
           val contacts = answer.nodes.map(_.contact).filterNot(isBlocked)
           val (next, found) = lookup.answered(asked.id, contacts)
           report(useful = answer.nodes.nonEmpty, answered = true) >> placeForProven(asked.id) >>
+            bootstrapIsThere(asked).whenA(isBootstrap(asked.id)) >>
             found.toVector
               .traverse(c => add(c, NodeTable.Source.Relayed(asked.address.ip)).map(added => (c, !isRefused(added))))
               .map((next, _))
+
+    /** This bootstrap node has answered. Ask for its record if we do not have it, or have forgotten the node. */
+    private def bootstrapIsThere(node: Contact): IO[Unit] =
+      now
+        .flatMap(time =>
+          state.modify { s =>
+            val isMissing = !s.bootstrapAnswered(node.id) || !s.knows(node.id)
+            (s.copy(bootstrapTurn = s.bootstrapTurn.answered(node.id, time)), isMissing)
+          }
+        )
+        .ifM(
+          checks.supervise(ask(node, NodeTable.Source.Configured, Origin.Given).handleErrorWith(logFailure)).void,
+          IO.unit
+        )
 
     /** One of ours that still answers after a long time gets a place in the table if it has none. */
     private def placeForProven(id: NodeId): IO[Unit] =

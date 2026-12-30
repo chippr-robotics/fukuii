@@ -68,8 +68,8 @@ final class DialCandidates private (
     now.flatMap(time => state.modify(change(_, time)))
 
 object DialCandidates:
-  /** How many nodes to remember, configured ones not counted. No more are taken until the time of the oldest is over,
-    * so that none is counted for less than [[AdmissionTime]].
+  /** With this many nodes remembered, only configured ones are still taken, until the time of the oldest is over. So
+    * none is counted for less than [[AdmissionTime]].
     */
   private[discovery] val MaxRemembered: Int = 4096
 

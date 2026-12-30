@@ -857,7 +857,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.nodesFound should be > 0L
   }
 
-  it should "offer a node for dialling only if it answered at the address in its record" in test {
+  it should "offer a node for dialling at the public address where it answered, else at the one in its record" in test {
     new Fixture:
       override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30303)
       private val elsewhere = Peer(remotePublicKey, new InetSocketAddress("82.2.2.2", 30303))
@@ -873,14 +873,21 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           record <- service.fetchEnr(elsewhere)
           nodes <- service.getNodes
           closest <- service.getClosestNodes(remotePublicKey)
-          // The lookup has asked it at the address in its record too.
+          // As behind a gateway or proxy.
+          _ <- service.fetchEnr(Peer(remotePublicKey, new InetSocketAddress("172.17.0.1", 30303)))
+          throughGateway <- service.getNodes
+          _ <- service.fetchEnr(elsewhere)
           _ <- service.fetchEnr(remotePeer)
-          later <- service.getNodes
+          atRecord <- service.getNodes
         yield
           record shouldBe Some(remoteENR)
-          nodes.map(_.id) should not contain remotePublicKey
-          closest.map(_.id) should not contain remotePublicKey
-          later.map(_.id) should contain(remotePublicKey)
+          def addressIn(nodes: Iterable[Node]) = nodes.find(_.id == remotePublicKey).map(_.address)
+          val inRecord = remoteNode.address
+          val answered = inRecord.copy(ip = elsewhere.address.getAddress)
+          addressIn(nodes) shouldBe Some(answered)
+          List(answered, inRecord) should contain(addressIn(closest).get)
+          addressIn(throughGateway) shouldBe Some(inRecord)
+          addressIn(atRecord) shouldBe Some(inRecord)
   }
 
   it should "count why records are rejected" in test {

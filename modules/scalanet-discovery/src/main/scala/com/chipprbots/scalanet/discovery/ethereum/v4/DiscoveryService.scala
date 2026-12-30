@@ -17,6 +17,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag
@@ -231,8 +232,8 @@ object DiscoveryService extends LazyLogging:
       fetchEnrMap: Map[Peer[A], FetchEnrResult],
       // Indicate whether enrollment hash finished.
       hasEnrolled: Boolean,
-      // Nodes that answered us at another IP address than the one in their record.
-      elsewhere: Set[Node.Id] = Set.empty
+      // Where nodes answered us, if that is another public IP address than the one in their record.
+      elsewhere: Map[Node.Id, InetAddress] = Map.empty
   ):
     def isSelf(peer: Peer[A]): Boolean =
       peer.id == node.id
@@ -249,9 +250,11 @@ object DiscoveryService extends LazyLogging:
         address: Node.Address,
         addToBucket: Boolean = true
     )(using addressable: Addressable[A]): State[A] =
-      val isThere = addressable.getAddress(peer.address).getAddress == address.ip
+      val ip = addressable.getAddress(peer.address).getAddress
+      // A local address can be that of a gateway or proxy through which all nodes seem to answer.
+      val isElsewhere = ip != address.ip && !AddressLimits.isExempt(ip)
       copy(
-        elsewhere = if isThere then elsewhere - peer.id else elsewhere + peer.id,
+        elsewhere = if isElsewhere then elsewhere.updated(peer.id, ip) else elsewhere - peer.id,
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
         kBuckets =
@@ -373,10 +376,13 @@ object DiscoveryService extends LazyLogging:
       stateRef.get.map(_.enrMap.get(nodeId))
 
     override def getNodes: IO[Set[Node]] =
-      stateRef.get.map(s => s.nodeMap.values.filter(canBeDialled(s, _)).toSet)
+      stateRef.get.map(s => s.nodeMap.values.flatMap(toDial(s, _)).toSet)
 
-    private def canBeDialled(state: State[A], node: Node): Boolean =
-      node.address.tcpPort.isDefined && !state.elsewhere(node.id)
+    /** The node at the address where it answered, if it can be dialled. */
+    private def toDial(state: State[A], node: Node): Option[Node] =
+      Option.when(node.address.tcpPort.isDefined) {
+        state.elsewhere.get(node.id).fold(node)(ip => node.copy(address = node.address.copy(ip = ip)))
+      }
 
     override def getNode(nodeId: Node.Id): IO[Option[Node]] =
       stateRef.get.flatMap { state =>
@@ -404,7 +410,7 @@ object DiscoveryService extends LazyLogging:
         _ <- closest.toList.parTraverse(n => maybeFetchEnr(toPeer(n), None))
         state <- stateRef.get
         // Get the resolved records from state.
-        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).filter(canBeDialled(state, _))
+        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).flatMap(toDial(state, _))
       yield resolved
 
     override def getRandomNodes: IO[Set[Node]] =

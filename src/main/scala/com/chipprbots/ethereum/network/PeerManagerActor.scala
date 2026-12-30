@@ -597,7 +597,8 @@ object PeerManagerActor:
           context.self ! ConnectToPeerCmd(node.toUri)
         else
           log.debug(
-            "Random node candidate {} rejected (already connected or blacklisted). Requesting replacement",
+            "Random node candidate {} rejected (already connected, blacklisted or excluded, or enough outgoing " +
+              "connections to its address or network). Requesting replacement",
             formatNodeForLogs(node)
           )
           requestRandomNode()

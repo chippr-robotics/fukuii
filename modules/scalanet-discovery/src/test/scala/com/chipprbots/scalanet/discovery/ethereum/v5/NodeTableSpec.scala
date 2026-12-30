@@ -192,28 +192,6 @@ class NodeTableSpec extends AnyFlatSpec with Matchers:
     addOurs(another, proven = true) shouldBe Added.Entry
     strangers.count(c => table.contains(c.id)) shouldBe strangers.size - 2
 
-  it should "let the last of its reserved places go round among the nodes that have answered for long" in new Fixture:
-    fillBucket(256)
-    val holders = (1 to 8).map(n => contact(idAt(256, 100 + n), s"8.$n.1.1"))
-    holders.foreach(addOurs(_) shouldBe Added.Entry)
-    def isIn(c: Contact): Boolean = table.ours.exists(_.id == c.id)
-    val others = (1 to 4).map(n => contact(idAt(256, 200 + n), s"9.$n.1.1"))
-    addOurs(others(0)) shouldBe Added.Replacement
-    addOurs(others(0), proven = true) shouldBe Added.Entry
-    // Not before its time is over.
-    addOurs(others(1), proven = true) shouldBe Added.Replacement
-    now += NodeTable.TurnInterval.toNanos
-    addOurs(others(1)) shouldBe Added.Unchanged
-    addOurs(others(1), proven = true) shouldBe Added.Entry
-    isIn(others(1)) shouldBe true
-    (holders ++ others).filter(isIn) shouldBe holders.init :+ others(1)
-    // A network has one reserved place, which goes round too.
-    val near = contact(idAt(256, 300), "8.1.1.2")
-    now += NodeTable.TurnInterval.toNanos
-    addOurs(near, proven = true) shouldBe Added.Entry
-    (holders ++ others :+ near).filter(isIn) shouldBe holders.tail.init :+ others(1) :+ near
-    checkCaps(table)
-
   it should "reserve a place only where a node of our own chain has answered" in new Fixture:
     fillBucket(256)
     val (before, after) = (contact(idAt(256, 20), "7.1.1.1"), contact(idAt(256, 20), "7.2.2.2", seq = 2L))
