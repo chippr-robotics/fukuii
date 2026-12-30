@@ -54,8 +54,11 @@ private[mcp] object Show:
 /** The epoch a block is in, for Ethash: its DAG's size, and where the next begins. */
 final case class EpochView(epoch: Long, dagBytes: Long, nextStart: Long, nextEpoch: Long, nextDagBytes: Long)
 
-/** The average seconds from one block to the next over the newest `blocks` blocks. */
-final case class BlockTime(seconds: Double, blocks: Int)
+/** The newest `blocks` blocks, two at least, and the seconds from the first of them to the last. */
+final case class BlockTime(span: BigInt, blocks: Int):
+
+  /** The average seconds from one block to the next. */
+  def seconds: Double = span.toDouble / (blocks - 1)
 
 object BlockTime:
   /** Of headers in order, newest first. */
@@ -64,9 +67,7 @@ object BlockTime:
       newest <- headers.headOption
       oldest <- headers.lastOption
       if headers.sizeIs > 1
-    yield
-      val seconds = (newest.unixTimestamp.toUnsignedBigInt - oldest.unixTimestamp.toUnsignedBigInt).toDouble
-      BlockTime(seconds / (headers.size - 1), headers.size)
+    yield BlockTime(newest.unixTimestamp.toUnsignedBigInt - oldest.unixTimestamp.toUnsignedBigInt, headers.size)
 
 /** How many of the last `counted` blocks name this node's coinbase as their miner. */
 final case class MinedShare(own: Int, counted: Int)
