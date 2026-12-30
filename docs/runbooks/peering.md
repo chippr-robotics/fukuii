@@ -730,8 +730,8 @@ fukuii.network {
 
 ### Running Without a Public Address
 
-A node behind a router that forwards nothing needs no setting. It finds others over both protocols and connects to them;
-others cannot connect to it. What its record says is in the table of
+A node behind a router that forwards nothing needs no setting. It finds others over each protocol that is on and
+connects to them; others cannot connect to it. What its record says is in the table of
 [section D](#problem-zero-or-very-few-peers). To let others connect, forward the TCP and the UDP port, or use UPnP.
 
 On a private network without public nodes, the record names the private address, and nodes of that network find each
