@@ -730,8 +730,8 @@ fukuii.network {
 
 ### Running Without a Public Address
 
-A node behind a router that forwards nothing needs no setting. It finds others over each protocol that is on and
-connects to them; others cannot connect to it. What its record says is in the table of
+A node behind a router that forwards nothing needs no setting. It finds others over both protocols and connects to
+them; others cannot connect to it. What its record says is in the table of
 [section D](#problem-zero-or-very-few-peers). To let others connect, forward the TCP and the UDP port, or use UPnP.
 
 On a private network without public nodes, the record names the private address, and nodes of that network find each
@@ -741,8 +741,8 @@ other. Give them at least one bootstrap node of their own.
 
 `conf/bootnode.conf` ([boot node mode](operating-modes.md#starting-a-boot-node)) works for both protocols. For discv5:
 
-1. Set `fukuii.network.discovery.discv5-enabled = true`, so that the node looks for others too. If discv5 is off, it
-   names only the nodes that contacted it.
+1. Leave `fukuii.network.discovery.discv5-enabled` on, as it is by default, so that the node looks for others too. If
+   discv5 is off, it names only the nodes that contacted it.
 2. Set `discovery.host` to its public address, so that its record names it from the start.
 3. Open the UDP port and keep the source address of the packets (next section).
 4. Keep `<datadir>/node.key`: with another key it is another node.

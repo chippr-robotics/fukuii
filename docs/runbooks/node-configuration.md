@@ -289,7 +289,7 @@ fukuii {
 
       # Look for nodes over discv4, over discv5, or over both. With both false there is no discovery and no UDP port
       discv4-enabled = true
-      discv5-enabled = false
+      discv5-enabled = true
 
       discv5 {
         # How long to wait for the next packet of an answer
@@ -1093,7 +1093,7 @@ validators and consensus (`conf/testmode.conf`).
 | P2P Port | `fukuii.network.server-address.port` | `30303` | Ethereum P2P port (TCP) |
 | Discovery Port | `fukuii.network.discovery.port` | `30303` | Peer discovery port (UDP) |
 | discv4 | `fukuii.network.discovery.discv4-enabled` | `true` | Look for nodes over discv4 |
-| discv5 | `fukuii.network.discovery.discv5-enabled` | `false` | Look for nodes over discv5 |
+| discv5 | `fukuii.network.discovery.discv5-enabled` | `true` | Look for nodes over discv5 |
 | RPC Port | `fukuii.network.rpc.http.port` | `8546` | JSON-RPC HTTP port |
 | RPC Interface | `fukuii.network.rpc.http.interface` | `localhost` | RPC bind address |
 | WebSocket | `fukuii.network.rpc.ws.enabled` / `.port` | `false` / `8552` | JSON-RPC over WebSocket |
