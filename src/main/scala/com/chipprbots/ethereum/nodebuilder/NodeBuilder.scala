@@ -542,6 +542,7 @@ trait ConsensusBuilder:
     */
   lazy val escalationWatch: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] =
     storagesInstance.storages.pathStateStorage.map { _ =>
+      import com.chipprbots.ethereum.blockchain.sync.CatchUpProgress
       import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
       import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
       import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -549,7 +550,7 @@ trait ConsensusBuilder:
         com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery.escalationRefusals
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * EscalationWatch.SlotMillis),
-        () => System.currentTimeMillis(),
+        () => escalationNow(),
         StateMetrics.escalationTriggered,
         (kind, why) =>
           escalationLog.error(
@@ -563,9 +564,21 @@ trait ConsensusBuilder:
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
         request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
-        end => archiveHolds.forall(_.over(end))
+        end => archiveHolds.forall(_.over(end)),
+        // B-1299: a node that regular sync brings up to the consensus client's head is behind, and follows the chain
+        Some(
+          new CatchUpProgress(
+            new CatchUpProgress.Chain:
+              def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+              def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+                blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+          )
+        )
       )
     }
+
+  /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
+  protected def escalationNow(): Long = System.currentTimeMillis()
 
   /** `state.recovery.escalation-cooldown`: the shortest time between two escalations. */
   lazy val escalationCooldownMillis: Long =
