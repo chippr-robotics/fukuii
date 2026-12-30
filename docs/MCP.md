@@ -42,14 +42,16 @@ A 404 from `/mcp` means that the listener does not serve `mcp`.
 
 ## Connect a client
 
+[Connect an AI agent to your node](for-node-operators/connect-an-agent.md) has the steps for Claude Code, Claude
+Desktop, Codex, Cursor and VS Code, a node on another host, and what to do when it does not work. In short:
+
 **Claude Code**
 
 ```bash
 claude mcp add --transport http fukuii http://localhost:8546/mcp
 ```
 
-**A client configured with a JSON file and that speaks HTTP** (the key names differ a little between clients; VS Code's
-`.vscode/mcp.json` calls the outer key `servers`):
+**A client configured with a JSON file and that speaks HTTP** (the key names differ a little between clients):
 
 ```json
 {

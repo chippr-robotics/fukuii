@@ -215,7 +215,7 @@ claude mcp add --transport http fukuii http://localhost:8546/mcp
 
 **Guided prompts** — health check, sync troubleshooting, peer review, mining readiness
 
-See [MCP Documentation](docs/MCP.md).
+See [Connect an AI agent to your node](docs/for-node-operators/connect-an-agent.md) for other clients and remote nodes, and the [MCP Documentation](docs/MCP.md).
 
 ---
 
