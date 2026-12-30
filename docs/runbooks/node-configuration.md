@@ -220,6 +220,7 @@ Chain files list the bootstrap nodes discovery starts from:
 {
   bootstrap-nodes = [
     "enode://<128 hex characters of node id>@<ip>:<port>",
+    "enr:<signed record>",                                  # used by discv5 only
     # ...
   ]
 }
@@ -307,8 +308,9 @@ fukuii {
 }
 ```
 
-discv5 is off by default. The node then still answers others over it, but does not look for nodes with it. Bootstrap
-nodes written as `enr:` are used by discv5 only.
+With `discv5-enabled = false` the node still answers others over discv5, but does not look for nodes with it, and
+bootstrap nodes written as `enr:` are not used. With `discv4-enabled = false` it does not answer over discv4 either. See
+[Discovery Protocols](peering.md#discovery-protocols).
 
 **Static Nodes Configuration**:
 
