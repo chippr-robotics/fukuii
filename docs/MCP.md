@@ -388,11 +388,13 @@ A URI with nothing behind it answers error `-32002`. The server has no subscript
 | `mcp_node_health_check` | A health verdict from sync, head age, peers, logs, disk space, chain links and pending forks |
 | `mcp_sync_troubleshooting` | Why the node is not synced, or slow |
 | `mcp_peer_management` | A review of the peers and the node's connectivity |
+| `mcp_diagnose_transaction` | What happened to the transaction `hash` (required): mined, waiting or unknown, why it failed, what it did and cost |
 | `mcp_mining_operations` | Whether the node mines or is ready to (ETC and Mordor only) |
 | `mcp_stratum_health_check` | The stratum service and its managed miners, read-only (ETC and Mordor only) |
 | `mcp_stratum_miner_window` | Pointing a managed miner here for a bounded window and restoring it, each write confirmed (ETC and Mordor only) |
 
-The prompts take no arguments. Each names the tools to call and says what the tools cannot see.
+Each names the tools to call and says what the tools cannot see. Only `mcp_diagnose_transaction` takes an argument. It
+has to be a transaction's hash, else the answer is `-32602`: nothing else a caller writes gets into a prompt's text.
 
 ## Protocol details
 

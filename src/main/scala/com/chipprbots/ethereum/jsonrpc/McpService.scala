@@ -299,7 +299,9 @@ class McpService(
 
   def promptsList(@unused request: McpPromptsListRequest): ServiceResponse[McpPromptsListResponse] = IO {
     val prompts =
-      McpPromptRegistry.promptsFor(blockchainConfig.networkType).map(p => McpPrompt(p.name, Some(p.description)))
+      McpPromptRegistry
+        .promptsFor(blockchainConfig.networkType)
+        .map(p => McpPrompt(p.name, Some(p.description), Some(p.arguments).filter(_.nonEmpty)))
     Right(McpPromptsListResponse(prompts))
   }
 
@@ -307,9 +309,9 @@ class McpService(
     McpPromptRegistry
       .promptsFor(blockchainConfig.networkType)
       .find(_.name == request.name)
-      .map(p => McpPromptsGetResponse(description = Some(p.description), messages = p.messages))
       .toRight(JsonRpcError.InvalidParams(s"Unknown prompt: ${McpStratumTools.clean(request.name, 64)}"))
-  }
+      .map(p => McpPromptsGetResponse(description = Some(p.description), messages = p.messages(request.arguments)))
+  }.recover { case e: McpArgumentError => Left(JsonRpcError.InvalidParams(e.getMessage)) }
 
 /** Bundle of dependencies available to MCP tools and resources */
 case class McpDependencies(
