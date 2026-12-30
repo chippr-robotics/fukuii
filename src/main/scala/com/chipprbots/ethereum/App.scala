@@ -379,8 +379,8 @@ object App extends LazyLogger:
     // A `cli` command is a one-shot tool, not a node: its log belongs on the console, not in a node's datadir
     // (`cli ephemery-fetch` writes into the directory it is given, spec 028 S3; every other subcommand, B-241). So the
     // file appenders are dropped first, before `setNetworkConfig` logs, and it logs to the console only. BEST EFFORT:
-    // the launcher's logger was set up when `App` was initialised, before any argument was read, and its file appender
-    // has already opened (and created) the default network's log file; nothing is written to it. A caller can also
+    // logging was set up by `FatalErrors.prepareProcess`, before any argument was read, and its file appender has
+    // already opened (and created) the default network's log file; nothing is written to it. A caller can also
     // pass `-Dlogging.logs-dir` (fetch-genesis.sh and update-bundled.sh do).
     if isCli(argsWithoutModifiers) then LogbackReload.consoleOnly()
 
