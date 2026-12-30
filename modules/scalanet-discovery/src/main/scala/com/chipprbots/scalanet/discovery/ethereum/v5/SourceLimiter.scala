@@ -78,6 +78,9 @@ private[v5] object SourceNetwork:
   /** The address without an IPv6 scope, which the address ranges cannot parse. */
   def withoutScope(address: InetAddress): InetAddress = InetAddress.getByAddress(address.getAddress)
 
+  /** The /24, of IPv4 and of IPv6 alike, which go-ethereum's limits count by. */
+  def slash24(address: InetAddress): ByteVector = ByteVector(address.getAddress.take(3))
+
   /** The /48 of an IPv6 address. */
   def wide(address: InetAddress): Option[ByteVector] =
     val bytes = ByteVector.view(address.getAddress)

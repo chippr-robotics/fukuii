@@ -10,14 +10,30 @@ import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
 
 import com.chipprbots.ethereum.metrics.MetricsContainer
+import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
 
 /** What the discovery protocols report: written by the discovery service, read by the manager's log lines and by
   * [[DiscoveryMetrics]].
+  *
+  * @param v5
+  *   the packets of discv5, also when it only answers
+  * @param v5Nodes
+  *   the nodes that discv5 finds
   */
-final case class DiscoveryStatus(v4: DiscoveryStats, v5: Discv5Counters)
+final case class DiscoveryStatus(v4: DiscoveryStats, v5: Discv5Counters, v5Nodes: DiscoveryStats):
+
+  /** What a protocol that looks for nodes is called, and what it reports. */
+  def of(protocol: Protocol): (String, DiscoveryStats) = protocol match
+    case Protocol.Discv4 => "v4" -> v4
+    case Protocol.Discv5 => "v5" -> v5Nodes
+
+  /** The protocols that look for nodes, with their names. */
+  def searching(config: DiscoveryConfig): List[(String, DiscoveryStats)] =
+    List(Protocol.Discv4).filter(_ => config.discv4Enabled).map(of) ++
+      List(Protocol.Discv5).filter(_ => config.discv5Enabled).map(of)
 
 object DiscoveryStatus:
-  def apply(): DiscoveryStatus = DiscoveryStatus(new DiscoveryStats, new Discv5Counters)
+  def apply(): DiscoveryStatus = DiscoveryStatus(new DiscoveryStats, new Discv5Counters, new DiscoveryStats)
 
 /** The metrics of node discovery, with the protocol as a label. They read the observed [[DiscoveryStatus]] when
   * scraped.
@@ -29,12 +45,16 @@ object DiscoveryMetrics extends MetricsContainer:
   /** Report `status` from now on, in place of the one before. */
   def observe(status: DiscoveryStatus): Unit = observed.set(status)
 
+  private val protocols: List[(String, DiscoveryStatus => DiscoveryStats)] = List("v4" -> (_.v4), "v5" -> (_.v5Nodes))
+
   private def gauge(name: String, help: String)(value: DiscoveryStats.Table => Int): Unit =
-    val _ = Gauge
-      .builder(s"network.discovery.$name", observed, ref => value(ref.get.v4.table).toDouble)
-      .description(help)
-      .tag("protocol", "v4")
-      .register(metrics.registry)
+    protocols.foreach { case (protocol, stats) =>
+      Gauge
+        .builder(s"network.discovery.$name", observed, ref => value(stats(ref.get).table).toDouble)
+        .description(help)
+        .tag("protocol", protocol)
+        .register(metrics.registry)
+    }
 
   private def counter(name: String, help: String, tags: String*)(value: DiscoveryStatus => Long): Unit =
     val _ = FunctionCounter
@@ -50,12 +70,16 @@ object DiscoveryMetrics extends MetricsContainer:
   gauge("nodes.eth", "Nodes whose record names a compatible chain.")(_.withEth)
   gauge("nodes.discovery.only", "Nodes without a TCP port, which are never dialled.")(_.withoutTcp)
 
-  counter("lookups", "Lookups finished.", "protocol", "v4")(_.v4.lookups)
-  counter("found", "Nodes found by lookups that answered.", "protocol", "v4")(_.v4.nodesFound)
-  RejectReason.values.foreach { reason =>
-    counter("rejected", "Node records not used in full.", "protocol", "v4", "reason", reason.label)(
-      _.v4.rejected(reason)
+  protocols.foreach { case (protocol, stats) =>
+    counter("lookups", "Lookups finished.", "protocol", protocol)(stats(_).lookups)
+    counter("found", "Nodes found by lookups: in discv4, those that answered.", "protocol", protocol)(
+      stats(_).nodesFound
     )
+    RejectReason.values.foreach { reason =>
+      counter("rejected", "Node records not used in full.", "protocol", protocol, "reason", reason.label)(
+        stats(_).rejected(reason)
+      )
+    }
   }
 
   counter("challenges.sent", "Challenges sent, repeats included.", "protocol", "v5")(_.v5.challengesSent)

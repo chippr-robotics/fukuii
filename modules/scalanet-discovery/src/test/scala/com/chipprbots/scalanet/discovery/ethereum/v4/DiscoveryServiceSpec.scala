@@ -2,7 +2,7 @@ package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import cats.implicits.*
 import cats.effect.Ref
-import com.chipprbots.scalanet.discovery.crypto.{PublicKey, Signature}
+import com.chipprbots.scalanet.discovery.crypto.{PublicKey, SigAlg, Signature}
 import com.chipprbots.scalanet.discovery.ethereum.{DiscoveryStats, EthereumNodeRecord, Node, RejectReason}
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag, KeyValueTag.NetworkId
 import com.chipprbots.scalanet.discovery.ethereum.codecs.DefaultCodecs
@@ -12,7 +12,9 @@ import com.chipprbots.scalanet.discovery.ethereum.v4.KBucketsWithSubnetLimits.Su
 import com.chipprbots.scalanet.kademlia.Xor
 import com.chipprbots.scalanet.NetUtils.aRandomAddress
 import java.net.InetSocketAddress
-import cats.effect.IO
+import java.util.concurrent.atomic.AtomicInteger
+import cats.effect.{Deferred, IO}
+import cats.effect.testkit.TestControl
 import cats.effect.unsafe.implicits.global
 
 import org.scalatest.Assertion
@@ -792,6 +794,34 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         (state.lastPongTimestampMap should contain).key(remotePeer)
   }
 
+  "The search in the background" should "go on after a lookup, or enrolment, that failed" in {
+    val attempts = new AtomicInteger(0)
+    val (publicKey, privateKey) = sigalg.newKeyPair
+    given failing: SigAlg = new MockSigAlg:
+      // Each lookup of a random target asks for one.
+      override def newKeyPair =
+        attempts.incrementAndGet()
+        throw new IllegalStateException("no randomness")
+    val failure = IO.raiseError(new java.io.IOException("no network"))
+    val network = new DiscoveryNetwork[InetSocketAddress]:
+      override def startHandling(handler: DiscoveryRPC[Peer[InetSocketAddress]]) = Deferred[IO, Unit]
+      override val ping = _ => _ => failure
+      override val findNode = _ => _ => failure
+      override val enrRequest = _ => _ => failure
+    val address = aRandomAddress()
+    def node(key: PublicKey) = Node(key, Node.Address(address.getAddress, address.getPort, address.getPort))
+    val program = DiscoveryService[InetSocketAddress](
+      privateKey,
+      node(publicKey),
+      defaultConfig.copy(discoveryPeriod = 1.minute, knownPeers = Set(node(sigalg.newKeyPair._1))),
+      network,
+      address => new InetSocketAddress(address.ip, address.udpPort),
+      enrollInBackground = true
+    ).surround(IO.sleep(10.minutes))
+    TestControl.executeEmbed(program).unsafeRunSync()
+    attempts.get should be >= 9
+  }
+
   it should "enrol with a bootstrap node without a TCP port, ask it for nodes, and never offer it" in test {
     new LookupFixture:
       override val expectedTarget = None
@@ -825,6 +855,87 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.table.live should be > 0
         stats.lookups shouldBe 3
         stats.nodesFound should be > 0L
+  }
+
+  it should "offer a node for dialling at the public address where it answered, else at the one in its record" in test {
+    new Fixture:
+      override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30303)
+      private val elsewhere = Peer(remotePublicKey, new InetSocketAddress("82.2.2.2", 30303))
+
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => IO.pure(Some(remoteENR)),
+        findNode = _ => _ => IO.pure(Some(Nil))
+      )
+
+      // Stored as after an answer, but without the requests that bonding would send in the background.
+      private def answersAt(peer: Peer[InetSocketAddress]): IO[Set[Node]] =
+        service.storePeer(peer, remoteENR, remoteNode.address) >> service.getNodes
+
+      override val test =
+        for
+          nodes <- answersAt(elsewhere)
+          // As behind a gateway or proxy.
+          throughGateway <- answersAt(Peer(remotePublicKey, new InetSocketAddress("172.17.0.1", 30303)))
+          _ <- answersAt(elsewhere)
+          atRecord <- answersAt(remotePeer)
+          _ <- answersAt(elsewhere)
+          // The lookup asks it at the address in its record too.
+          closest <- service.getClosestNodes(remotePublicKey)
+        yield
+          def addressIn(nodes: Iterable[Node]) = nodes.find(_.id == remotePublicKey).map(_.address)
+          val inRecord = remoteNode.address
+          val answered = inRecord.copy(ip = elsewhere.address.getAddress)
+          addressIn(nodes) shouldBe Some(answered)
+          List(answered, inRecord) should contain(addressIn(closest).get)
+          addressIn(throughGateway) shouldBe Some(inRecord)
+          addressIn(atRecord) shouldBe Some(inRecord)
+  }
+
+  trait AnswersFromPlaces extends Fixture:
+    override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30303)
+    val first = Peer(remotePublicKey, new InetSocketAddress("82.2.2.2", 30303))
+    val second = Peer(remotePublicKey, new InetSocketAddress("83.3.3.3", 30303))
+    @volatile var silent: Set[Peer[InetSocketAddress]] = Set.empty
+
+    // No record is fetched again.
+    override lazy val rpc = unimplementedRPC.copy(
+      ping = peer => _ => IO(Option.when(!silent(peer))(None)),
+      enrRequest = _ => _ => IO.pure(None)
+    )
+
+    def storedFrom(peer: Peer[InetSocketAddress]): IO[Option[InetAddress]] =
+      service.storePeer(peer, remoteENR, remoteNode.address) >> dialledAt
+
+    def pongFrom(peer: Peer[InetSocketAddress]): IO[Option[InetAddress]] =
+      service.bond(peer) >> dialledAt
+
+    def dialledAt: IO[Option[InetAddress]] =
+      service.getNodes.map(_.find(_.id == remotePublicKey).map(_.address.ip))
+
+    def ipOf(peer: Peer[InetSocketAddress]): Option[InetAddress] = Some(peer.address.getAddress)
+
+  it should "dial a node that answered elsewhere at the address in its record once it answers from there" in test {
+    new AnswersFromPlaces:
+      override val test =
+        for
+          before <- storedFrom(first)
+          after <- pongFrom(remotePeer)
+          // It is bonded at the address in its record.
+          later <- pongFrom(first)
+        yield (before, after, later) shouldBe (ipOf(first), ipOf(remotePeer), ipOf(remotePeer))
+  }
+
+  it should "dial a node that moves where it answers now" in test {
+    new AnswersFromPlaces:
+      override val test =
+        for
+          before <- storedFrom(first)
+          after <- pongFrom(second)
+          _ <- IO { silent = Set(second) }
+          _ <- stateRef.update(_.clearLastPongTimestamp(second))
+          gone <- pongFrom(second)
+        yield (before, after, gone) shouldBe (ipOf(first), ipOf(second), ipOf(remotePeer))
   }
 
   it should "count why records are rejected" in test {

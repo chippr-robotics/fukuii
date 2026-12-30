@@ -1,0 +1,221 @@
+package com.chipprbots.ethereum.network.discovery
+
+import java.io.IOException
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+import org.apache.pekko.util.ByteString
+
+import cats.effect.IO
+import cats.effect.Resource
+import cats.effect.unsafe.implicits.global
+import cats.syntax.all.*
+
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+import org.scalatest.concurrent.Eventually
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import scodec.bits.ByteVector
+
+import com.chipprbots.ethereum.LongPatience
+import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.db.storage.KnownNodesStorage
+import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.Config.*
+import com.chipprbots.ethereum.utils.NodeStatus
+import com.chipprbots.ethereum.utils.ServerStatus
+
+/** Discovery as the node runs it, over UDP on the loopback interface: what `discoveryServiceResource` wires together.
+  */
+class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with LongPatience:
+
+  private object Builder extends DiscoveryServiceBuilder
+
+  private val loopback = InetAddress.getByName("127.0.0.1")
+
+  private def tag(genesis: Int): ForkIdTag =
+    new ForkIdTag(
+      () => ByteString(Array.fill[Byte](32)(genesis.toByte)),
+      () => 0L,
+      blockchains.blockchains("etc"),
+      () => BigInt(0),
+      () => 0L
+    )
+
+  final private class TestNode(discv4: Boolean, discv5: Boolean, bootstrap: Option[TestNode] = None, chain: Int = 1):
+    private val key = crypto.generateKeyPair(new SecureRandom)
+    val status: DiscoveryStatus = DiscoveryStatus()
+    val holder = new AtomicReference(NodeStatus(key, ServerStatus.NotListening, ServerStatus.NotListening))
+    val port: Int = Discv5DiscoverySpec.nextPort()
+    // Nobody listens on the TCP port, and nobody here connects to it.
+    val node: Node = Node(ByteString(holder.get.nodeId), loopback, port, port)
+
+    private val enodes = bootstrap.map(_.node).toSet
+    private val config = DiscoveryConfig(Config.config, Set.empty, useBootstrapNodes = true).copy(
+      discoveryEnabled = true,
+      host = Some("127.0.0.1"),
+      interface = "127.0.0.1",
+      port = port,
+      reuseKnownNodes = false,
+      bootstrapNodes = enodes,
+      discoveryStartNodes = enodes.flatMap(BootstrapNode.fromNode(_).toOption),
+      discv4Enabled = discv4,
+      discv5Enabled = discv5,
+      // Long, as on a busy machine the first answers are slow. A node that does not answer its first check loses its
+      // place, and those here that do not search would not come back.
+      discv5RequestTimeout = 10.seconds
+    )
+
+    def start: Resource[IO, NodeSource] =
+      Builder.discoveryServiceResource(
+        config,
+        port,
+        holder,
+        null.asInstanceOf[KnownNodesStorage], // not used: reuseKnownNodes = false
+        forkIdTag = Some(tag(chain)),
+        status = status
+      )
+
+  /** What the feeder of this protocol does, until it has found all of these: to dial (true), or not. */
+  private def lookUpUntil(source: NodeSource, protocol: Protocol)(
+      expected: (Node, Boolean)*
+  ): IO[Vector[NodeSource.Found]] =
+    val feed = source.feeds.find(_.protocol == protocol).get
+    def loop(found: Vector[NodeSource.Found]): IO[Vector[NodeSource.Found]] =
+      if expected.toSet.subsetOf(found.map(f => (f.node, f.mayBeDialled)).toSet) then IO.pure(found)
+      else feed.lookup.flatMap(more => IO.sleep(100.millis) >> loop(found ++ more))
+    loop(Vector.empty).timeout(60.seconds)
+
+  behavior.of("Discovery over discv5")
+
+  it should "work with discv4 off, from an enode, and offer only nodes of our chain for dialling" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val bootnode = new TestNode(discv4 = false, discv5 = true)
+    val peer = new TestNode(discv4 = false, discv5 = true, Some(bootnode))
+    val stranger = new TestNode(discv4 = false, discv5 = true, Some(bootnode), chain = 2)
+    val searcher = new TestNode(discv4 = false, discv5 = true, Some(bootnode))
+    val (found, known) = (bootnode.start, peer.start, stranger.start).tupled
+      .flatMap(_ => searcher.start)
+      .use { source =>
+        source.feeds.map(_.protocol) shouldBe List(Protocol.Discv5)
+        for
+          found <- lookUpUntil(source, Protocol.Discv5)(
+            bootnode.node -> true,
+            peer.node -> true,
+            stranger.node -> false
+          )
+          known <- source.nodes
+        yield (found, known)
+      }
+      .unsafeRunSync()
+    found.filter(_.mayBeDialled).map(_.node).toSet shouldBe Set(bootnode.node, peer.node)
+    known should not contain stranger.node
+    searcher.status.v5Nodes.table.bootnodesAnswered shouldBe 1
+    searcher.status.v4.lookups shouldBe 0L
+    // All is stopped: the port is free again.
+    new DatagramSocket(searcher.port, loopback).close()
+    searcher.holder.get.discoveryStatus shouldBe ServerStatus.NotListening
+  }
+
+  it should "find a node over both protocols beside each other, and give it once" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val bootnode = new TestNode(discv4 = true, discv5 = true)
+    val searcher = new TestNode(discv4 = true, discv5 = true, Some(bootnode))
+    bootnode.start
+      .flatMap(_ => searcher.start)
+      .use { source =>
+        for
+          _ <- lookUpUntil(source, Protocol.Discv5)(bootnode.node -> true)
+          _ <- lookUpUntil(source, Protocol.Discv4)(bootnode.node -> true)
+          nodes <- source.nodes
+        // discv4 knows itself too, which the manager leaves out.
+        yield (nodes - searcher.node) shouldBe Set(bootnode.node)
+      }
+      .unsafeRunSync()
+  }
+
+  it should "answer over discv5 but not look for nodes with it while it is off" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val answering = new TestNode(discv4 = true, discv5 = false)
+    val searcher = new TestNode(discv4 = false, discv5 = true, Some(answering))
+    answering.start
+      .flatMap(quiet => searcher.start.map((quiet, _)))
+      .use { case (quiet, source) =>
+        quiet.feeds.map(_.protocol) shouldBe List(Protocol.Discv4)
+        lookUpUntil(source, Protocol.Discv5)(answering.node -> true)
+      }
+      .unsafeRunSync()
+    answering.status.v5Nodes.lookups shouldBe 0L
+  }
+
+  it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val events = new ConcurrentLinkedQueue[String]
+    def runs(name: String) = Resource.make(IO { events.add(name); name })(_ => IO(events.add(s"$name released")).void)
+    def fails(name: String) = runs(name).flatMap(_ => Resource.eval(IO.raiseError[String](new IOException(name))))
+    def start(v4: Option[Resource[IO, String]], v5: Option[Resource[IO, String]]) =
+      events.clear()
+      val started = DiscoveryServiceBuilder
+        .startEach(v4, v5)
+        .use(services => IO { events.add("used"); services })
+        .attempt
+        .unsafeRunSync()
+      (started.left.map(_.getMessage), events.asScala.toList)
+
+    start(Some(runs("a")), Some(fails("b"))) shouldBe
+      ((Right((Some("a"), None)), List("a", "b", "b released", "used", "a released")))
+    start(Some(fails("a")), Some(runs("b"))) shouldBe
+      ((Right((None, Some("b"))), List("a", "a released", "b", "used", "b released")))
+    start(Some(fails("a")), None) shouldBe ((Left("a"), List("a", "a released")))
+    start(Some(fails("a")), Some(fails("b")))._1 shouldBe Left("a")
+  }
+
+  "DiscoveryServiceBuilder.unlessBlocked" should "send nothing to a blocked address, and say so" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val sent = new AtomicInteger(0)
+    var blocked = Set("203.0.113.9")
+    val send = DiscoveryServiceBuilder.unlessBlocked(
+      address => blocked(address.getHostAddress),
+      (_, _) => IO(sent.incrementAndGet()).void
+    )
+    def sendTo(ip: String) = send(new InetSocketAddress(ip, 30303), ByteVector.empty).attempt.unsafeRunSync()
+    sendTo("203.0.113.9").left.toOption.get shouldBe an[IOException]
+    sent.get shouldBe 0
+    sendTo("203.0.113.10") shouldBe Right(())
+    // A block added while the node runs applies to the next packet.
+    blocked = Set("203.0.113.10")
+    sendTo("203.0.113.10").isLeft shouldBe true
+    sent.get shouldBe 1
+  }
+
+object Discv5DiscoverySpec:
+  // Below the ports that the system gives out by itself, so that nobody gets one of ours between our look and its use,
+  // and from another start in each process, as several may run tests.
+  private val next = new AtomicInteger(20000 + (ProcessHandle.current.pid * 37 % 10000).toInt)
+
+  /** A free UDP port on the loopback interface, another one each time. */
+  @scala.annotation.tailrec
+  private def nextPort(): Int =
+    val port = next.getAndIncrement()
+    val isFree = Using(new DatagramSocket(port, InetAddress.getByName("127.0.0.1")))(_ => ()).isSuccess
+    if isFree then port else nextPort()

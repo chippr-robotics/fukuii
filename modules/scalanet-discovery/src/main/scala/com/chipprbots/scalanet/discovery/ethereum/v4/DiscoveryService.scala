@@ -17,6 +17,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag
@@ -43,6 +44,9 @@ trait DiscoveryService:
 
   /** Return all known nodes that can be dialled. Nodes without a TCP port serve lookups only. */
   def getNodes: IO[Set[Node]]
+
+  /** The signed record of a known node. */
+  def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]]
 
   /** Try to get the ENR record of the given node to add it to the cache. */
   def addNode(node: Node): IO[Unit]
@@ -73,7 +77,7 @@ trait DiscoveryService:
   /** Lookup a random target, to discover new nodes along the way. Returns only nodes that can be dialled. */
   def getRandomNodes: IO[Set[Node]]
 
-object DiscoveryService:
+object DiscoveryService extends LazyLogging:
   import DiscoveryRPC.ENRSeq
   import DiscoveryNetwork.Peer
   import KBucketsWithSubnetLimits.SubnetLimits
@@ -145,10 +149,21 @@ object DiscoveryService:
           // Setting the enrolled status here because we could potentially repeat enrollment until it succeeds.
           enroll = service.enroll.guarantee(stateRef.update(_.setEnrolled))
           // Periodically discover new nodes.
-          discover = Stream.fixedDelay[IO](config.discoveryPeriod).evalMap(_ => service.lookupRandom).compile.drain
+          discover = Stream
+            .fixedDelay[IO](config.discoveryPeriod)
+            .evalMap(_ =>
+              service.lookupRandom.void
+                .handleErrorWith(ex => IO(logger.error("discv4 lookup failed; going on", ex)))
+            )
+            .compile
+            .drain
           // Enrollment can be run in the background if it takes very long.
           discoveryFiber <-
-            if enrollInBackground then (enroll >> discover).start
+            if enrollInBackground then
+              enroll.void
+                .handleErrorWith(ex => IO(logger.error("discv4 enrolment failed; going on", ex)))
+                .>>(discover)
+                .start
             else enroll >> discover.start
         yield (service, cancelToken, discoveryFiber)
       } { case (_, cancelToken, discoveryFiber) =>
@@ -216,7 +231,9 @@ object DiscoveryService:
       // Deferred ENR fetches so we only do one at a time to a given peer.
       fetchEnrMap: Map[Peer[A], FetchEnrResult],
       // Indicate whether enrollment hash finished.
-      hasEnrolled: Boolean
+      hasEnrolled: Boolean,
+      // Where nodes answered us last, if that is another public IP address than the one in their record.
+      elsewhere: Map[Node.Id, InetAddress] = Map.empty
   ):
     def isSelf(peer: Peer[A]): Boolean =
       peer.id == node.id
@@ -244,6 +261,24 @@ object DiscoveryService:
         kademliaIdToNodeId = kademliaIdToNodeId.updated(peer.kademliaId, peer.id)
       )
 
+    /** The node answered from this address. The address in its record comes first as long as the node is bonded there;
+      * otherwise the newest one counts.
+      *
+      * @param bondedSince
+      *   a node is bonded where it sent a Pong after this time
+      */
+    def withAnswerFrom(peer: Peer[A], toAddress: Node.Address => A, bondedSince: Timestamp)(using
+        addressable: Addressable[A]
+    ): State[A] =
+      nodeMap.get(peer.id).filterNot(_ => isSelf(peer)).fold(this) { node =>
+        val ip = addressable.getAddress(peer.address).getAddress
+        val isBondedAtRecord =
+          lastPongTimestampMap.get(Peer(node.id, toAddress(node.address))).exists(_ > bondedSince)
+        // A local address can be that of a gateway or proxy through which all nodes seem to answer.
+        val isElsewhere = ip != node.address.ip && !AddressLimits.isExempt(ip) && !isBondedAtRecord
+        copy(elsewhere = if isElsewhere then elsewhere.updated(peer.id, ip) else elsewhere - peer.id)
+      }
+
     /** Update the timestamp of the peer in the K-table, if it's still part of it. */
     def withTouch(peer: Peer[A]): State[A] =
       if kBuckets.contains(peer) then copy(kBuckets = kBuckets.touch(peer))
@@ -263,7 +298,7 @@ object DiscoveryService:
     def clearEnrFetch(peer: Peer[A]): State[A] =
       copy(fetchEnrMap = fetchEnrMap - peer)
 
-    def removePeer(peer: Peer[A], toAddress: Node.Address => A): State[A] =
+    def removePeer(peer: Peer[A], toAddress: Node.Address => A)(using addressable: Addressable[A]): State[A] =
       // We'll have ony one node/enr for this peer ID, but it may be with a different address.
       // This can happen if we get a fake neighbor respose from a malicious peer, with the ID
       // of an honest node and an ureachable address. We shouldn't remote the honest node.
@@ -272,9 +307,12 @@ object DiscoveryService:
           copy(
             nodeMap = nodeMap - peer.id,
             enrMap = enrMap - peer.id,
+            elsewhere = elsewhere - peer.id,
             kBuckets = kBuckets.remove(peer),
             kademliaIdToNodeId = kademliaIdToNodeId - peer.kademliaId
           )
+        case _ if elsewhere.get(peer.id).contains(addressable.getAddress(peer.address).getAddress) =>
+          copy(elsewhere = elsewhere - peer.id)
         case _ => this
       ).copy(
         // We can always remove these entries as they are keyed by ID+Address.
@@ -293,6 +331,7 @@ object DiscoveryService:
       copy(
         nodeMap = nodeMap - peerId,
         enrMap = enrMap - peerId,
+        elsewhere = elsewhere - peerId,
         lastPongTimestampMap = lastPongTimestampMap -- peers,
         bondingResultsMap = bondingResultsMap -- peers,
         kBuckets = peers.foldLeft(kBuckets)(_ `remove` _),
@@ -349,10 +388,17 @@ object DiscoveryService:
     override def addNode(node: Node): IO[Unit] =
       maybeFetchEnr(toPeer(node), None)
 
-    override def getNodes: IO[Set[Node]] =
-      stateRef.get.map(_.nodeMap.values.filter(canBeDialled).toSet)
+    override def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]] =
+      stateRef.get.map(_.enrMap.get(nodeId))
 
-    private def canBeDialled(node: Node): Boolean = node.address.tcpPort.isDefined
+    override def getNodes: IO[Set[Node]] =
+      stateRef.get.map(s => s.nodeMap.values.flatMap(toDial(s, _)).toSet)
+
+    /** The node at the address where it answered, if it can be dialled. */
+    private def toDial(state: State[A], node: Node): Option[Node] =
+      Option.when(node.address.tcpPort.isDefined) {
+        state.elsewhere.get(node.id).fold(node)(ip => node.copy(address = node.address.copy(ip = ip)))
+      }
 
     override def getNode(nodeId: Node.Id): IO[Option[Node]] =
       stateRef.get.flatMap { state =>
@@ -380,7 +426,7 @@ object DiscoveryService:
         _ <- closest.toList.parTraverse(n => maybeFetchEnr(toPeer(n), None))
         state <- stateRef.get
         // Get the resolved records from state.
-        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).filter(canBeDialled)
+        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).flatMap(toDial(state, _))
       yield resolved
 
     override def getRandomNodes: IO[Set[Node]] =
@@ -517,9 +563,11 @@ object DiscoveryService:
               case None =>
                 false
               case Some(timestamp) =>
-                timestamp > now - config.bondExpiration.toMillis
+                timestamp > bondedSince(now)
         }
       }
+
+    private def bondedSince(now: Timestamp): Timestamp = now - config.bondExpiration.toMillis
 
     /** Return Some response if the peer is bonded or log some hint about what was requested and return None. */
     protected[v4] def respondIfBonded[T](caller: Peer[A], request: String)(response: IO[T]): IO[Option[T]] =
@@ -605,7 +653,7 @@ object DiscoveryService:
     protected[v4] def updateLastPongTime(peer: Peer[A]): IO[Unit] =
       currentTimeMillis.flatMap { now =>
         stateRef.update { state =>
-          state.withLastPongTimestamp(peer, now)
+          state.withLastPongTimestamp(peer, now).withAnswerFrom(peer, toAddress, bondedSince(now))
         }
       }
 
@@ -783,26 +831,30 @@ object DiscoveryService:
         enr: EthereumNodeRecord,
         address: Node.Address
     ): IO[Option[EthereumNodeRecord]] =
-      stateRef
-        .modify { state =>
-          if state.isSelf(peer) then state -> (None, false)
-          else
-            val (_, bucket) = state.kBuckets.getBucket(peer)
-            val (addToBucket, maybeEvict) =
-              if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
-                // We can just update the records, the bucket either has room or won't need to grow.
-                true -> None
-              else
-                // We have to consider evicting somebody or dropping this node.
-                val headKademliaId = state.kademliaIdToNodeId.keys
-                  .find(_.value == bucket.head)
-                  .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
-                false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
-            // Store the ENR record and maybe update the k-buckets.
-            val updated = state.withEnrAndAddress(peer, enr, address, addToBucket)
-            val overLimit = addToBucket && !updated.kBuckets.contains(peer)
-            updated -> (maybeEvict, overLimit)
-        }
+      currentTimeMillis
+        .flatMap(now =>
+          stateRef.modify { state =>
+            if state.isSelf(peer) then state -> (None, false)
+            else
+              val (_, bucket) = state.kBuckets.getBucket(peer)
+              val (addToBucket, maybeEvict) =
+                if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
+                  // We can just update the records, the bucket either has room or won't need to grow.
+                  true -> None
+                else
+                  // We have to consider evicting somebody or dropping this node.
+                  val headKademliaId = state.kademliaIdToNodeId.keys
+                    .find(_.value == bucket.head)
+                    .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
+                  false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
+              // Store the ENR record and maybe update the k-buckets.
+              val updated = state
+                .withEnrAndAddress(peer, enr, address, addToBucket)
+                .withAnswerFrom(peer, toAddress, bondedSince(now))
+              val overLimit = addToBucket && !updated.kBuckets.contains(peer)
+              updated -> (maybeEvict, overLimit)
+          }
+        )
         .flatMap {
           case (None, true) =>
             IO(logger.debug(s"Not adding $peer to the k-buckets: too many nodes from its network.")) >>
@@ -988,7 +1040,7 @@ object DiscoveryService:
                 state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
               ),
               withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
-              withoutTcp = nodes.count(node => !canBeDialled(node))
+              withoutTcp = nodes.count(_.address.tcpPort.isEmpty)
             )
           )
         }

@@ -8,11 +8,11 @@ import java.util.concurrent.atomic.AtomicReference
 import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.unsafe.IORuntime
+import cats.syntax.all.*
 
 import scala.concurrent.duration.*
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
-import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
@@ -47,7 +47,7 @@ trait DiscoveryServiceBuilder extends Logger:
       isBlocked: InetAddress => Boolean = _ => false,
       forkIdTag: Option[ForkIdTag] = None,
       status: DiscoveryStatus = DiscoveryStatus()
-  )(implicit scheduler: IORuntime): Resource[IO, v4.DiscoveryService] =
+  )(using scheduler: IORuntime): Resource[IO, NodeSource] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
     val keyPair = nodeStatusHolder.get.key
@@ -57,6 +57,8 @@ trait DiscoveryServiceBuilder extends Logger:
     given packetCodec: Codec[Packet] = v4.Packet.packetCodec(allowDecodeOverMaxPacketSize = true)
     given payloadCodec: Codec[v4.Payload] = RLPCodecs.payloadCodec
     given enrContentCodec: Codec[Content] = RLPCodecs.codecFromRLPCodec(using RLPCodecs.enrContentRLPCodec)
+    given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
+    given recordCodec: Codec[EthereumNodeRecord] = V5RLPCodecs.codecFromRLPCodec(using V5RLPCodecs.enrRLPCodec)
 
     // Warm up the discv4 packet pack/unpack path eagerly. The first invocation
     // pays ~100 ms in JIT/class-loading + Bouncy Castle ECDSA provider init +
@@ -95,9 +97,11 @@ trait DiscoveryServiceBuilder extends Logger:
           tcpPort = tcpPort
         )
       )
-      v4Config <- Resource.eval {
-        makeDiscoveryConfig(discoveryConfig, knownNodesStorage)
+      knownNodes <- Resource.eval {
+        if discoveryConfig.reuseKnownNodes then IO.blocking(knownNodesStorage.getKnownNodes.map(Node.fromUri))
+        else IO.pure(Set.empty[Node])
       }
+      v4Config = makeDiscoveryConfig(discoveryConfig, knownNodes)
       // Synchronous discv4 fast-path: replies to Ping with Pong on the netty
       // event-loop thread, bypassing the cats-effect IO scheduler. This is the
       // only path that meets hive's 300 ms `waitTime` deadline; the structural
@@ -161,31 +165,74 @@ trait DiscoveryServiceBuilder extends Logger:
       // once the peer group exists.
       v5OutboundSenderRef =
         new AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]](None)
-      v5Responder = buildV5SyncResponder(
-        privateKey,
-        v5NodeId,
-        v5Sessions,
-        v5BystanderTable,
-        v5EnrRef,
-        v5OutboundSenderRef,
-        status.v5
+      // The two sides of discv5 share the sessions and the open calls: the responder reads the answers to our requests.
+      v5Calls = new v5.ActiveCalls
+      // Likewise set once there is a service, and never if discv5 only answers.
+      v5ServiceRef = new AtomicReference[Option[v5.DiscoveryService]](None)
+      v5Responder = v5.Discv5SyncResponder(
+        privateKey = privateKey,
+        localNodeId = v5NodeId,
+        handler = new v5.Discv5SyncResponder.Handler:
+          def localEnr: EthereumNodeRecord = v5EnrRef.get
+          def localEnrSeq: Long = v5EnrRef.get.content.seq
+        ,
+        sessions = v5Sessions,
+        bystanders = v5BystanderTable,
+        outboundSenderRef = v5OutboundSenderRef,
+        counters = status.v5,
+        calls = v5Calls,
+        onHandshake = (record, observed) =>
+          for
+            service <- v5ServiceRef.get
+            node <- v5.Contact.fromRecord(record)
+          do
+            // If too many wait already, this one is left out; it will shake hands again.
+            val _ = service.arrived(node, observed)
       )
+      // Without discv4, nobody is left to read a packet that is not of discv5.
+      v4Answers = new AtomicBoolean(discoveryConfig.discv4Enabled)
       // B-288: the operator's IP block reaches discovery. A packet from a blocked address is dropped before either
       // responder or the async path sees it (Stop: no reply, nothing decoded).
       chainedResponder = StaticUDPPeerGroup.chainResponders(
         DiscoveryServiceBuilder.dropBlocked(isBlocked),
         v5Responder,
-        v4SyncResponder
+        (sender, packet) =>
+          if v4Answers.get then v4SyncResponder(sender, packet) else StaticUDPPeerGroup.SyncResult.Stop
       )
       udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
-      network <- makeDiscoveryNetwork(privateKey, localNode, v4Config, udpConfig, pingDedup, v5OutboundSenderRef)
-        .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef, status.v4)
+      peerGroup <- StaticUDPPeerGroup[v4.Packet](udpConfig)
+      sendV5 = DiscoveryServiceBuilder.unlessBlocked(isBlocked, peerGroup.sendRaw)
+      _ <- Resource.eval(IO(v5OutboundSenderRef.set(Some(outboundSender(sendV5)))))
+      startV4 = Option.when(discoveryConfig.discv4Enabled)(v4Config).map { config =>
+        Resource
+          .eval(makeDiscoveryNetwork(privateKey, localNode, config, peerGroup, pingDedup))
+          .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
+          .flatMap(makeDiscoveryService(privateKey, localNode, config, _, forkIdTag, localEnrSeqRef, status.v4))
+      }
+      startV5 = Option.when(discoveryConfig.discv5Enabled)(discoveryConfig).map { config =>
+        val network = v5.DiscoveryNetwork(
+          localNodeId = v5NodeId,
+          localEnrSeq = () => v5EnrRef.get.content.seq,
+          sessions = v5Sessions,
+          calls = v5Calls,
+          send = sendV5,
+          requestTimeout = config.discv5RequestTimeout
+        )
+        Resource
+          .eval(network)
+          .flatMap(
+            makeV5Service(config, v5NodeId, _, knownNodes, isBlocked, forkIdTag, v5BystanderTable, status.v5Nodes)
+          )
+          .flatTap(source => Resource.make(IO(v5ServiceRef.set(Some(source.service))))(_ => IO(v5ServiceRef.set(None))))
+      }
+      services <- DiscoveryServiceBuilder.startEach(startV4, startV5)
+      (v4Service, v5Service) = services
+      _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
       // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
       _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
         DiscoveryServiceBuilder.forkIdRefreshLoop(
           tag,
-          service,
+          v4Service,
           v5EnrRef,
           privateKey,
           DiscoveryServiceBuilder.ForkIdRefreshPeriod
@@ -194,45 +241,27 @@ trait DiscoveryServiceBuilder extends Logger:
       _ <- Resource.eval {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.Listening(udpConfig.bindAddress))
       }
-    yield service
+    yield NodeSource(v4Service, v5Service)
 
     resource
       .onFinalize {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.NotListening)
       }
 
-  private def makeDiscoveryConfig(
-      discoveryConfig: DiscoveryConfig,
-      knownNodesStorage: KnownNodesStorage
-  ): IO[v4.DiscoveryConfig] =
-    for
-      reusedKnownNodes <-
-        if discoveryConfig.reuseKnownNodes then IO(knownNodesStorage.getKnownNodes.map(Node.fromUri))
-        else IO.pure(Set.empty[Node])
+  private def makeDiscoveryConfig(discoveryConfig: DiscoveryConfig, knownNodes: Set[Node]): v4.DiscoveryConfig =
+    v4.DiscoveryConfig.default.copy(
+      messageExpiration = discoveryConfig.messageExpiration,
+      maxClockDrift = discoveryConfig.maxClockDrift,
+      discoveryPeriod = discoveryConfig.scanInterval,
+      requestTimeout = discoveryConfig.requestTimeout,
+      kademliaTimeout = discoveryConfig.kademliaTimeout,
+      kademliaBucketSize = discoveryConfig.kademliaBucketSize,
+      kademliaAlpha = discoveryConfig.kademliaAlpha,
       // Discovery is going to enroll with all the bootstrap nodes passed to it.
       // Since we're running the enrollment in the background, it won't hold up
       // anything even if we have to enroll with hundreds of previously known nodes.
-      knownPeers = (discoveryConfig.bootstrapNodes ++ reusedKnownNodes).map { node =>
-        ENode(
-          id = PublicKey(BitVector(node.id.toArray[Byte])),
-          address = ENode.Address(
-            ip = node.addr,
-            udpPort = node.udpPort,
-            tcpPort = node.tcpPort
-          )
-        )
-      }
-      config = v4.DiscoveryConfig.default.copy(
-        messageExpiration = discoveryConfig.messageExpiration,
-        maxClockDrift = discoveryConfig.maxClockDrift,
-        discoveryPeriod = discoveryConfig.scanInterval,
-        requestTimeout = discoveryConfig.requestTimeout,
-        kademliaTimeout = discoveryConfig.kademliaTimeout,
-        kademliaBucketSize = discoveryConfig.kademliaBucketSize,
-        kademliaAlpha = discoveryConfig.kademliaAlpha,
-        knownPeers = knownPeers
-      )
-    yield config
+      knownPeers = (discoveryConfig.bootstrapNodes ++ knownNodes).map(NodeSource.toENode)
+    )
 
   private def getExternalAddress(discoveryConfig: DiscoveryConfig): IO[InetAddress] =
     discoveryConfig.host match
@@ -289,93 +318,67 @@ trait DiscoveryServiceBuilder extends Logger:
   private def setDiscoveryStatus(nodeStatusHolder: AtomicReference[NodeStatus], status: ServerStatus): IO[Unit] =
     IO(nodeStatusHolder.updateAndGet(_.copy(discoveryStatus = status)))
 
+  /** How the discv5 responder sends packets that are not the direct reply to one. It does not wait for them: it runs on
+    * the network thread. The delay is for its PING after a handshake, so that this does not race the synchronous PONG.
+    */
+  private def outboundSender(send: (InetSocketAddress, ByteVector) => IO[Unit])(using
+      runtime: IORuntime
+  ): v5.Discv5SyncResponder.OutboundSender =
+    (address, bytes, delayMillis) =>
+      IO.sleep(delayMillis.millis)
+        .whenA(delayMillis > 0)
+        .>>(send(address, bytes))
+        .handleErrorWith(ex => IO(log.debug(s"discv5 packet to $address not sent: ${ex.getMessage}")))
+        .unsafeRunAndForget()(using runtime)
+
+  private def makeV5Service(
+      config: DiscoveryConfig,
+      localNodeId: v5.NodeId,
+      network: v5.DiscoveryNetwork,
+      knownNodes: Set[Node],
+      isBlocked: InetAddress => Boolean,
+      forkIdTag: Option[ForkIdTag],
+      bystanders: v5.BystanderEnrTable,
+      stats: DiscoveryStats
+  ): Resource[IO, NodeSource.Discv5] =
+    val filter = forkIdTag.map(tag => new DialFilter(tag.rule))
+    val environment = v5.DiscoveryService.Environment(
+      ofOurChain = nodes => filter.fold(IO.pure(Vector.empty[v5.Contact]))(_.ofOurChain(nodes)),
+      isBlocked = isBlocked,
+      onLive = node =>
+        node.record.foreach { record =>
+          val _ = bystanders.markLive(node.id, record, node.udpAddress)
+        }
+    )
+    val start = v5.DiscoveryService.StartingPoints(
+      bootstrap = config.discoveryStartNodes.toVector.map(NodeSource.toContact),
+      known = knownNodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(NodeSource.toContact)
+    )
+    v5.DiscoveryService(localNodeId, network, start, environment, stats)
+      .map(new NodeSource.Discv5(_, filter, stats, config.discv5LookupInterval))
+
   private def makeDiscoveryNetwork(
       privateKey: PrivateKey,
       localNode: ENode,
       v4Config: v4.DiscoveryConfig,
-      udpConfig: StaticUDPPeerGroup.Config,
-      pingDedup: v4.Discv4SyncResponder.PingDedup,
-      v5OutboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]]
+      peerGroup: StaticUDPPeerGroup[v4.Packet],
+      pingDedup: v4.Discv4SyncResponder.PingDedup
   )(implicit
       payloadCodec: Codec[v4.Payload],
-      packetCodec: Codec[v4.Packet],
-      sigalg: SigAlg,
-      runtime: IORuntime
-  ): Resource[IO, v4.DiscoveryNetwork[InetMultiAddress]] =
-    for
-      peerGroup <- StaticUDPPeerGroup[v4.Packet](udpConfig)
-      // Now that the peer group exists, populate the outbound sender so the v5
-      // sync responder can send post-handshake ping-backs through this UDP
-      // channel. Fire-and-forget at the IO level — the netty `writeAndFlush`
-      // is async and we don't await it on the netty event-loop thread.
-      _ <- Resource.eval {
-        IO {
-          v5OutboundSenderRef.set(
-            Some { (addr: java.net.InetSocketAddress, bytes: scodec.bits.ByteVector, delayMillis: Long) =>
-              // Each call optionally schedules a delay before the UDP write
-              // — only the post-handshake ping-back asks for one (so it
-              // doesn't race the synchronous Pong); chunked NODES replies
-              // pass 0 and are written immediately.
-              val send = peerGroup.sendRaw(addr, bytes)
-              val task =
-                if delayMillis > 0 then IO.sleep(scala.concurrent.duration.FiniteDuration(delayMillis, "ms")) *> send
-                else send
-              task.unsafeRunAndForget()(using runtime)
-            }
-          )
-        }
-      }
-      network <- Resource.eval {
-        v4.DiscoveryNetwork[InetMultiAddress](
-          peerGroup = peerGroup,
-          privateKey = privateKey,
-          localNodeAddress = localNode.address,
-          toNodeAddress = (address: InetMultiAddress) =>
-            ENode.Address(
-              ip = address.inetSocketAddress.getAddress,
-              udpPort = address.inetSocketAddress.getPort,
-              tcpPort = 0
-            ),
-          config = v4Config,
-          pingDedup = pingDedup
-        )
-      }
-    yield network
-
-  /** Build the v5 synchronous responder. Wires:
-    *   - [[v5.Discv5SyncResponder]] for inbound packet handling on the netty event-loop thread (sub-300ms hive
-    *     deadline)
-    *   - [[v5.SessionStore]] and [[v5.BystanderEnrTable]] for the state between packets
-    *   - A `Handler` that gives our own record
-    */
-  private def buildV5SyncResponder(
-      privateKey: PrivateKey,
-      localNodeId: v5.NodeId,
-      sessions: v5.SessionStore,
-      bystanders: v5.BystanderEnrTable,
-      enrRef: AtomicReference[EthereumNodeRecord],
-      outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]],
-      counters: v5.Discv5Counters
-  )(implicit
-      sigalg: SigAlg,
-      enrContentCodec: Codec[Content]
-  ): StaticUDPPeerGroup.SyncResponder =
-    import V5RLPCodecs.codecFromRLPCodec
-    given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
-    given v5EnrCodec: Codec[EthereumNodeRecord] = codecFromRLPCodec(using V5RLPCodecs.enrRLPCodec)
-
-    val handler = new v5.Discv5SyncResponder.Handler:
-      def localEnr: EthereumNodeRecord = enrRef.get
-      def localEnrSeq: Long = enrRef.get.content.seq
-
-    v5.Discv5SyncResponder(
+      sigalg: SigAlg
+  ): IO[v4.DiscoveryNetwork[InetMultiAddress]] =
+    v4.DiscoveryNetwork[InetMultiAddress](
+      peerGroup = peerGroup,
       privateKey = privateKey,
-      localNodeId = localNodeId,
-      handler = handler,
-      sessions = sessions,
-      bystanders = bystanders,
-      outboundSenderRef = outboundSenderRef,
-      counters = counters
+      localNodeAddress = localNode.address,
+      toNodeAddress = (address: InetMultiAddress) =>
+        ENode.Address(
+          ip = address.inetSocketAddress.getAddress,
+          udpPort = address.inetSocketAddress.getPort,
+          tcpPort = 0
+        ),
+      config = v4Config,
+      pingDedup = pingDedup
     )
 
   private def makeDiscoveryService(
@@ -406,6 +409,32 @@ trait DiscoveryServiceBuilder extends Logger:
 
 object DiscoveryServiceBuilder extends Logger:
 
+  /** Start both protocols, as far as they are on. One that cannot start is left out, with a warning, and the other runs
+    * alone. Fails if none can start.
+    */
+  private[discovery] def startEach[A, B](
+      v4Service: Option[Resource[IO, A]],
+      v5Service: Option[Resource[IO, B]]
+  ): Resource[IO, (Option[A], Option[B])] =
+    // Whatever a failed start had acquired is released at once.
+    def attempt[C](service: Resource[IO, C]): Resource[IO, Either[Throwable, C]] =
+      Resource
+        .makeCaseFull[IO, Either[Throwable, (C, Resource.ExitCase => IO[Unit])]](poll =>
+          poll(service.allocatedCase).attempt
+        )((started, exit) => started.fold(_ => IO.unit, _._2(exit)))
+        .map(_.map(_._1))
+
+    for
+      startedV4 <- v4Service.traverse(attempt)
+      startedV5 <- v5Service.traverse(attempt)
+      failures = startedV4.flatMap(_.left.toOption).map("discv4" -> _).toList ++
+        startedV5.flatMap(_.left.toOption).map("discv5" -> _)
+      runs = startedV4.exists(_.isRight) || startedV5.exists(_.isRight)
+      _ <- Resource.eval(failures.traverse_ { case (name, ex) =>
+        if runs then IO(log.warn(s"$name cannot start; discovery goes on without it", ex)) else IO.raiseError(ex)
+      })
+    yield (startedV4.flatMap(_.toOption), startedV5.flatMap(_.toOption))
+
   /** How often the head is checked for a fork id change (B-701).
     *
     * go-ethereum subscribes to chain-head events; fukuii has no head event that reaches the discovery layer (the head
@@ -423,7 +452,7 @@ object DiscoveryServiceBuilder extends Logger:
     */
   def refreshForkIdEntry(
       tag: ForkIdTag,
-      v4Service: v4.DiscoveryService,
+      v4Service: Option[v4.DiscoveryService],
       v5EnrRef: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
@@ -432,7 +461,7 @@ object DiscoveryServiceBuilder extends Logger:
       case None => IO.pure(false)
       case Some(attr) =>
         for
-          v4Changed <- v4Service.updateLocalAttrs(attr)
+          v4Changed <- v4Service.fold(IO.pure(false))(_.updateLocalAttrs(attr))
           v5Changed <- IO(updateV5Enr(v5EnrRef, privateKey, attr))
           _ <-
             if v4Changed || v5Changed then
@@ -447,7 +476,7 @@ object DiscoveryServiceBuilder extends Logger:
     */
   def safeRefresh(
       tag: ForkIdTag,
-      v4Service: v4.DiscoveryService,
+      v4Service: Option[v4.DiscoveryService],
       v5EnrRef: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey,
       failing: AtomicBoolean
@@ -484,7 +513,7 @@ object DiscoveryServiceBuilder extends Logger:
   /** Background fiber running [[refreshForkIdEntry]] every `period`, cancelled with the resource. */
   def forkIdRefreshLoop(
       tag: ForkIdTag,
-      v4Service: v4.DiscoveryService,
+      v4Service: Option[v4.DiscoveryService],
       v5EnrRef: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey,
       period: FiniteDuration
@@ -509,6 +538,16 @@ object DiscoveryServiceBuilder extends Logger:
       val address = sender.getAddress
       if address != null && isBlocked(address) then StaticUDPPeerGroup.SyncResult.Stop
       else StaticUDPPeerGroup.SyncResult.Pass
+
+  /** `send`, but a packet to an address `isBlocked` names fails instead, so that no request waits for an answer to it.
+    */
+  def unlessBlocked(
+      isBlocked: InetAddress => Boolean,
+      send: (InetSocketAddress, ByteVector) => IO[Unit]
+  ): (InetSocketAddress, ByteVector) => IO[Unit] =
+    (to, bytes) =>
+      IO(isBlocked(to.getAddress))
+        .ifM(IO.raiseError(new java.io.IOException(s"blocked by the operator: $to")), send(to, bytes))
 
   /** The discv4 network with no request sent to an address `isBlocked` names: each such request answers `None`, as a
     * peer that never replies does (B-288). The address is checked when the request is made, so a block added while the
