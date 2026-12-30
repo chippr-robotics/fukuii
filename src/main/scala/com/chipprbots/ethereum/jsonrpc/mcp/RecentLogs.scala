@@ -67,7 +67,8 @@ final class RecentLogs(capacity: Int = RecentLogs.Capacity) extends Unsynchroniz
   def lastHour: NodeVerdict.LogLines =
     val from = System.currentTimeMillis() - 3600000L
     val (errors, warnings) = lines.filter(_.lastAt >= from).partition(_.level == "ERROR")
-    NodeVerdict.LogLines(errors.size, warnings.size, RecentLogs.quietLevel)
+    val cannotFollow = errors.count(e => RecentLogs.cannotFollow(e.message))
+    NodeVerdict.LogLines(errors.size, warnings.size, RecentLogs.quietLevel, cannotFollow)
 
   override protected def append(event: ILoggingEvent): Unit =
     if event.getLevel.isGreaterOrEqual(Level.WARN) then
@@ -132,6 +133,14 @@ object RecentLogs:
 
   /** This process's, attached by `Fukuii.main`. */
   val Node: RecentLogs = new RecentLogs
+
+  /** Whether `message` says that this node cannot follow its chain with the state it has, or that it waits for its
+    * operator for that (`EscalationWatch`, `ArchiveHolds`): a condition that began then and may have ended since. The
+    * other lines under these tags are of something that failed.
+    */
+  def cannotFollow(message: String): Boolean =
+    message.startsWith("[STATE-HOLD] This archive ") ||
+      message.startsWith("[STATE-ESCALATION] This node cannot follow the chain ")
 
   /** The root logger's level now: no line below it is logged, but by a logger given a level of its own. */
   def rootLevel: Option[String] =

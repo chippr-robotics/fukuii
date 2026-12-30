@@ -57,7 +57,7 @@ object NodeInfoTool:
       |  Scala Version: ${BuildInfo.scalaVersion}
       |  Git Commit: ${BuildInfo.gitHeadCommit}
       |  Git Branch: ${BuildInfo.gitCurrentBranch}
-      |  Network: ${McpNodeReads.networkName(deps)}
+      |  Network: ${McpNodeReads.networkLabel(deps)}
       |  Consensus: ${McpNodeReads.consensus(cfg)}
       |  Chain ID: ${cfg.chainId}
       |  Network ID: ${cfg.networkId}
@@ -69,7 +69,8 @@ object NodeStatusTool:
   val name = "mcp_node_status"
   val description: Some[String] = Some(
     "The node at a glance: whether it is healthy or what needs attention, and by which measures; sync state and " +
-      "progress, best block and how old it is, connected peers; and on a mining node when the next epoch begins. " +
+      "progress, best block and how old it is, the safe and finalized blocks and when the consensus client last spoke, " +
+      "connected peers; and on a mining node when the next epoch begins. " +
       "Start here"
   )
 
@@ -93,13 +94,15 @@ object NodeStatusTool:
           case Right(p) =>
             s"${p.connected.size} connected, ${p.pending.size} being dialled or in the handshake"
         val head = HeadView(deps)
-        val judged = verdict(sync.toOption, peers.toOption, disk.toOption, head, deps)
+        val archive = deps.facts.archive()
+        val judged = verdict(sync.toOption, peers.toOption, disk.toOption, head, archive, deps)
+        val finality = Finality(deps, head)
         val mining = miningView(deps, head)
         val text = s"""Node Status:
         |${judged.text}
-        |  Network: ${McpNodeReads.networkName(deps)}
+        |  Network: ${McpNodeReads.networkLabel(deps)}
         |$syncLines
-        |${HeadLines(head)}
+        |${HeadLines(head)}${finality.text}
         |  Peers: $peerLine${mining.fold("")(v =>
                        s"\n  Next Mining Epoch: ${MiningStatusTool.nextEpoch(v)}"
                      )}""".stripMargin
@@ -112,8 +115,10 @@ object NodeStatusTool:
           ("pendingPeers" -> peers.toOption.map(_.pending.size)) ~
           ("peersUnavailable" -> peers.left.toOption.map(McpStratumTools.reason)) ~
           ("nextMiningEpoch" -> mining.map(MiningStatusTool.nextEpochJson)) ~
+          ("finality" -> finality.json) ~
           ("at" -> head.json)
-        val notes = judged.notes.map(capital) ++ sync.toOption.flatMap(SyncStatusTool.note) ++ head.note
+        val notes = judged.notes.map(capital) ++ sync.toOption.flatMap(SyncStatusTool.note(_, archive)) ++
+          finality.notes ++ head.note
         McpAnswer(text, json, notes)
       }
     yield answer
@@ -125,6 +130,7 @@ object NodeStatusTool:
       peers: Option[McpNodeReads.PeersView],
       disk: Option[DiskFacts],
       head: HeadView,
+      archive: Option[ArchiveFacts],
       deps: McpDependencies
   ): NodeVerdict =
     NodeVerdict(
@@ -135,7 +141,8 @@ object NodeStatusTool:
       minPeers = deps.facts.peerLimits.map(_.minOutgoing),
       freeDisk = disk.map(_.free),
       listening = PeerNetwork(deps).verdict,
-      lines = deps.facts.logs.map(_.lastHour)
+      lines = deps.facts.logs.map(_.lastHour),
+      archive = archive
     )
 
   /** For a node that mines: a miner needs the next epoch's DAG by then. */
@@ -164,7 +171,7 @@ object BlockchainInfoTool:
     val head = deps.blockchainReader.getBestBlockHeader
     val genesis = deps.blockchainReader.getBlockHeaderByNumber(0)
     s"""Blockchain Information:
-      |  Network: ${McpNodeReads.networkName(deps)}
+      |  Network: ${McpNodeReads.networkLabel(deps)}
       |  Chain ID: ${deps.blockchainConfig.chainId}
       |  Best Block Number: ${deps.blockchainReader.getBestBlockNumber}
       |  Best Block Hash: ${head.fold("unknown")(h => McpNodeReads.hex(h.hash.value))}
@@ -179,17 +186,23 @@ object SyncStatusTool:
   val name = "mcp_sync_status"
   val description: Some[String] = Some(
     "Synchronization in detail. While syncing: start, current and target block, blocks remaining, speed, and state nodes " +
-      "downloaded. Once synced: that it follows the head, with the best block and its age. If stopped: the reason"
+      "downloaded. Once synced: that it follows the head, with the best block and its age. If stopped: the reason. On " +
+      "proof of stake also the safe and finalized blocks and when the consensus client last spoke"
   )
 
   private val NoTarget = "no target yet, waiting for a peer's head"
 
   /** What a state means that its name does not say. */
-  def note(status: SyncProtocol.Status): Option[String] = status match
+  def note(status: SyncProtocol.Status, archive: Option[ArchiveFacts]): Option[String] = status match
     case SyncProtocol.Status.NotSyncing =>
       Some("Not syncing: no peer is known to be ahead, or a new block is just being imported")
     case SyncProtocol.Status.Syncing(_, blocks, _) if blocks.target <= 0 =>
       Some("There is no target yet: the node waits for a peer's head")
+    case SyncProtocol.Status.Stopped(_) if archive.exists(_.hold.isDefined) =>
+      Some(
+        "An archive that waits for its operator is not mended by a restart: the wait ends when it can follow its chain " +
+          "again, or by what the log says at [STATE-HOLD]"
+      )
     case SyncProtocol.Status.Stopped(_) => Some("Sync stays stopped until the node is restarted")
     case _                              => None
 
@@ -243,12 +256,14 @@ object SyncStatusTool:
       "overSeconds" -> OutputSchema.number("Measured over"),
       "restTakes" -> OutputSchema.text("At that, how long the rest takes")
     ),
+    "finality" -> Finality.schema,
     "at" -> OutputSchema.at
   )
 
   def execute(deps: McpDependencies)(implicit timeout: Timeout): IO[McpAnswer] =
     McpNodeReads.syncStatus(deps).map { status =>
       val head = HeadView(deps)
+      val finality = Finality(deps, head)
       val measured = deps.facts.activity.flatMap(_.snapshot.blocksPerMinute(10.minutes))
       val lines = status match
         case SyncProtocol.Status.Syncing(start, blocks, stateNodes) =>
@@ -276,9 +291,9 @@ object SyncStatusTool:
           }
         case _ => None
       McpAnswer(
-        s"Sync Status:\n$lines\n${HeadLines(head)}",
-        json(status) ~ ("speed" -> pace) ~ ("at" -> head.json),
-        note(status).toList ++ head.note
+        s"Sync Status:\n$lines\n${HeadLines(head)}${finality.text}",
+        json(status) ~ ("speed" -> pace) ~ ("finality" -> finality.json) ~ ("at" -> head.json),
+        note(status, deps.facts.archive()).toList ++ finality.notes ++ head.note
       )
     }
 
@@ -436,11 +451,20 @@ private[mcp] object PeerNetwork:
 object GetChainConfigTool:
   val name = "get_chain_config"
   val description: Some[String] = Some(
-    "The chain's configuration: network, consensus, chain id, network id, code size limit, and on ETC the monetary policy"
+    "The chain's configuration: network, consensus, chain id, network id, the limits on the size of code and init code " +
+      "in force at the best block, and on ETC the monetary policy"
   )
+
+  private def bytes(n: BigInt): String = s"$n bytes"
 
   def execute(deps: McpDependencies): IO[String] = IO {
     val cfg = deps.blockchainConfig
+    val head = HeadView(deps)
+    // a fork may have changed what the chain began with
+    val rules = McpNodeReads.rules(deps, head)
+    val raised =
+      if rules.maxCodeSize == cfg.maxCodeSize then ""
+      else s" (a fork changed it: it was ${cfg.maxCodeSize.fold("unlimited")(bytes)})"
     val monetary = cfg.networkType match
       case NetworkType.ETH => ""
       case NetworkType.ETC =>
@@ -451,12 +475,14 @@ object GetChainConfigTool:
           |    Reward Reduction Rate: ${m.rewardReductionRate}
           |    First Era Block Reward: ${m.firstEraBlockReward} wei""".stripMargin
     s"""Chain Configuration:
-      |  Network: ${McpNodeReads.networkName(deps)}
+      |  Network: ${McpNodeReads.networkLabel(deps)}
       |  Consensus: ${McpNodeReads.consensus(cfg)}
       |  Chain ID: ${cfg.chainId}
       |  Network ID: ${cfg.networkId}
       |  Account Start Nonce: ${cfg.accountStartNonce}
-      |  Max Code Size: ${cfg.maxCodeSize.fold("unlimited")(_.toString)}""".stripMargin + monetary
+      |  Max Code Size: ${rules.maxCodeSize.fold("unlimited")(bytes)}$raised
+      |  Max Init Code Size: ${rules.maxInitCodeSize.fold("unlimited")(bytes)}
+      |  In Force At: ${head.text}""".stripMargin + monetary
   }
 
 object GetForkScheduleTool:
@@ -485,8 +511,8 @@ object GetForkScheduleTool:
 object GetBlockTool:
   val name = "get_block"
   val description: Some[String] = Some(
-    "A block by number, hash or 'latest', or the one at a moment: hash, parent, miner, gas, base fee, time and roots, " +
-      "and on request its transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid"
+    "A block by number, hash, 'latest', 'safe' or 'finalized', or the one at a moment: hash, parent, miner, gas, base " +
+      "fee, burnt fees, withdrawals, time and roots, and on request its transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid"
   )
 
   /** The most transactions one answer lists, and how many it does where it is not told. */
@@ -497,7 +523,8 @@ object GetBlockTool:
     Nil,
     "block" -> Schema.prop(
       "string",
-      "'latest', 'earliest', a block number (decimal or 0x hex), or a 32-byte block hash (default latest)"
+      "'latest', 'earliest', on proof of stake 'safe' or 'finalized', a block number (decimal or 0x hex), or a 32-byte " +
+        "block hash (default latest)"
     ),
     "time" -> Schema.prop("string", s"In place of block: the last block at or before this moment. ${Moment.Forms}"),
     "transactions" -> Schema.prop("boolean", "List the transactions (default false)"),
@@ -514,7 +541,7 @@ object GetBlockTool:
     val limit = McpNodeReads.int(args, "limit", DefaultTransactions, 1, MaxTransactions)
     val offset = McpNodeReads.int(args, "offset", 0, 0, Int.MaxValue - MaxTransactions)
     val timed = BlockAtTime.asked(args).map(BlockAtTime.find(deps.blockchainReader, _))
-    timed.fold(McpNodeReads.header(deps, blockArg))(_.block) match
+    timed.fold(Finality.named(deps, blockArg).orElse(McpNodeReads.header(deps, blockArg)))(_.block) match
       case Some(h) =>
         // None while only the header is here: SNAP publishes the pivot's header before its body (B-739)
         val count = deps.blockchainReader.getBlockBodyByHash(h.hash).map(b => b -> b.transactionList.size)
@@ -525,7 +552,8 @@ object GetBlockTool:
         val listed =
           McpAnswer.fitting(read.iterator.map(t => McpAnswer.Entry(McpTxText.line(t, deps), McpTxText.lineJson(t))))
         val next = offset + listed.size
-        val difficulty = McpNodeReads.totalDifficulty(deps, h)
+        val difficulty = BlockPart.difficulty(h, deps)
+        val money = BlockPart.money(h, count.map(_._1), deps)
         val transactions =
           count.fold("unknown")((_, count) => s"$count${listed.map(t => s"\n    ${t.text}").mkString}")
         val notes = count match
@@ -544,11 +572,9 @@ object GetBlockTool:
         val text = s"""Block #${h.number}:${timed.fold("")(t => s"\n${t.text}")}
           |  Hash: ${McpNodeReads.hex(h.hash.value)}
           |  Parent: ${McpNodeReads.hex(h.parentHash.value)}
-          |  Miner: ${McpNodeReads.hex(h.beneficiary)}
-          |  Difficulty: ${h.difficulty}
-          |  Total Difficulty: ${difficulty.fold("unknown")(_.toString)}
+          |  Miner: ${McpNodeReads.hex(h.beneficiary)}${difficulty.text}
           |  Gas Limit: ${h.gasLimit}
-          |  Gas Used: ${h.gasUsed}${h.baseFee.fold("")(f => s"\n  Base Fee: $f wei")}
+          |  Gas Used: ${h.gasUsed}${h.baseFee.fold("")(f => s"\n  Base Fee: $f wei")}${money.text}
           |  Timestamp: ${McpNodeReads.timestamp(h)}
           |  Transactions Root: ${McpNodeReads.hex(h.transactionsRoot.value)}
           |  State Root: ${McpNodeReads.hex(h.stateRoot.value)}
@@ -557,11 +583,11 @@ object GetBlockTool:
         val json = ("found" -> true) ~ BlockJson.at(h) ~ timed.fold(JObject())(_.json) ~
           ("parentHash" -> McpNodeReads.hex(h.parentHash.value)) ~
           ("miner" -> McpNodeReads.hex(h.beneficiary)) ~
-          ("difficulty" -> h.difficulty.toString) ~
-          ("totalDifficulty" -> difficulty.map(_.toString)) ~
+          difficulty.json ~
           ("gasLimit" -> Exact.number(h.gasLimit.value)) ~
           ("gasUsed" -> Exact.number(h.gasUsed.value)) ~
           ("baseFeePerGasWei" -> h.baseFee.map(Exact.amount)) ~
+          money.json ~
           ("time" -> BlockJson.time(h)) ~
           ("transactionsRoot" -> McpNodeReads.hex(h.transactionsRoot.value)) ~
           ("stateRoot" -> McpNodeReads.hex(h.stateRoot.value)) ~
@@ -569,7 +595,7 @@ object GetBlockTool:
           ("transactionCount" -> count.map(_._2)) ~
           ("transactions" -> count.filter(_ => listTransactions).map(_ => listed.map(_.json))) ~
           ("nextOffset" -> count.collect { case (_, n) if listTransactions && next < n => next })
-        McpAnswer(text, json, timed.toList.flatMap(_.notes) ++ notes ++ extra)
+        McpAnswer(text, json, timed.toList.flatMap(_.notes) ++ money.notes ++ notes ++ extra)
       case None => timed.fold(notFound(blockArg))(_.answer)
   }
 

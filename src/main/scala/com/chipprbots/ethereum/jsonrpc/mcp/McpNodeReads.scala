@@ -38,6 +38,7 @@ import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
@@ -57,6 +58,7 @@ import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.vm.EvmConfig
 
 /** What a tool or resource was asked for by name and the node does not have. */
 final class McpNotFound(message: String) extends Exception(message)
@@ -80,6 +82,18 @@ object McpNodeReads:
     )
 
   def networkName(deps: McpDependencies): String = networkName(deps.blockchainConfig, deps.facts.network)
+
+  /** [[networkName]] with the chain id, which is what a network of its own is told by: its configured name may be the
+    * name of the file it was made from (B-1301).
+    */
+  def networkLabel(deps: McpDependencies): String =
+    val id = deps.blockchainConfig.chainId
+    val name = networkName(deps)
+    if name == s"Chain $id" then name else s"$name (chain id $id)"
+
+  /** The rules of the EVM in force at `head`. */
+  def rules(deps: McpDependencies, head: HeadView): EvmConfig =
+    EvmConfig.forBlock(head.number, head.header.fold(Timestamp(0))(_.unixTimestamp), deps.blockchainConfig)
 
   /** The chain's currency symbol. */
   def currency(config: BlockchainConfig): String = config.networkType match

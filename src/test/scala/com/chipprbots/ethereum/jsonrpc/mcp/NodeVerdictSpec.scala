@@ -104,6 +104,27 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
     NodeVerdict.behind(100, Seq(50, 60)) shouldBe Some(BigInt(0))
   }
 
+  "A hold" should "be judged by whether it is on, not by the lines of its beginning" taggedAs (UnitTest, RPCTest) in {
+    val said = good.copy(lines = Some(LogLines(2, 0, None, cannotFollow = 2)))
+    val over = said.copy(archive = Some(ArchiveFacts(None)))
+    over.headline shouldBe "healthy"
+    over.notes.head should include("that has ended, no hold is on now")
+    // an error of another kind still counts
+    over.copy(lines = Some(LogLines(3, 0, None, cannotFollow = 2))).problems.head should startWith("1 distinct ERROR")
+    val why = "this archive waits for its operator since 2026-12-30T20:42:48Z: refused at block 8891"
+    val on = said.copy(sync = Some(Status.Stopped(why)), archive = Some(ArchiveFacts(Some(why))))
+    on.problems shouldBe List(s"a hold is on, and no work is done on the chain: $why")
+    // on a node that is no archive nothing records whether it lasts
+    said.problems.head should include("Of them 2 say that the node cannot follow its chain: whether that lasts is not")
+  }
+
+  "A log line" should "be known for one of a chain the node cannot follow" taggedAs (UnitTest, RPCTest) in {
+    RecentLogs.cannotFollow("[STATE-HOLD] This archive stops, and waits for its operator: it") shouldBe true
+    RecentLogs.cannotFollow("[STATE-ESCALATION] This node cannot follow the chain with the state it has") shouldBe true
+    RecentLogs.cannotFollow("[STATE-HOLD] The record of the hold could not be removed: x") shouldBe false
+    RecentLogs.cannotFollow("[STATE-ESCALATION] The clear of the state failed.") shouldBe false
+  }
+
   "The address for peers" should "be told apart from the one the socket is bound to" taggedAs (UnitTest, RPCTest) in {
     def network(bind: String, told: InetSocketAddress) =
       PeerNetwork(Some(ServerStatus.Listening(told)), None, None, Some(new InetSocketAddress(bind, 30303)))

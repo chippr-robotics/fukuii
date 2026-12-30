@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
   *   whether the node listens for peers, and what is wrong with the address it tells them
   * @param lines
   *   the distinct WARN and ERROR lines logged in the last hour
+  * @param archive
+  *   whether an archive waits for its operator; None on a node that is no archive
   */
 final case class NodeVerdict(
     sync: Option[SyncProtocol.Status],
@@ -27,7 +29,8 @@ final case class NodeVerdict(
     minPeers: Option[Int],
     freeDisk: Option[Long],
     listening: Option[NodeVerdict.Listening],
-    lines: Option[NodeVerdict.LogLines]
+    lines: Option[NodeVerdict.LogLines],
+    archive: Option[ArchiveFacts] = None
 ):
   import NodeVerdict.*
 
@@ -36,11 +39,21 @@ final case class NodeVerdict(
     case _                                    => false
   }
 
+  private val hold: Option[String] = archive.flatMap(_.hold)
+
+  /** The lines that tell of a chain the node cannot follow. An archive knows whether that lasts, for it waits as long
+    * as it does (`ArchiveHolds`): there the wait is judged, and not the lines of its beginning (B-1301).
+    */
+  private val cannotFollow: Int = lines.fold(0)(_.cannotFollow)
+  private val otherErrors: Int = lines.fold(0)(l => if archive.isDefined then l.errors - cannotFollow else l.errors)
+
   /** What needs attention, the gravest first. `NotSyncing` is not among it: a node that follows the head answers it
     * while it imports a new block, and one whose peers are all behind it always.
     */
   val problems: List[String] = List(
-    sync.collect { case SyncProtocol.Status.Stopped(reason) =>
+    // the reason is the log's too, and has text of no other party
+    hold.map(why => s"a hold is on, and no work is done on the chain: ${McpStratumTools.clean(why, 500)}"),
+    sync.filter(_ => hold.isEmpty).collect { case SyncProtocol.Status.Stopped(reason) =>
       s"sync stopped until a restart: ${McpStratumTools.clean(reason, 200)}"
     },
     // a node that syncs is behind by right
@@ -51,13 +64,22 @@ final case class NodeVerdict(
       case have => s"peers connected: $have, and it takes at least $FewPeers to judge the head"
     },
     freeDisk.filter(_ < MinFreeDisk).map(f => s"the disk has only ${Show.bytes(f)} free"),
-    lines
-      .filter(_.errors > 0)
-      .map(l => s"${l.errors} distinct ERROR lines in the last hour: see mcp_recent_logs")
+    Option.when(otherErrors > 0) {
+      val state =
+        if archive.isDefined || cannotFollow == 0 then ""
+        else
+          s". Of them $cannotFollow say that the node cannot follow its chain: whether that lasts is not recorded here, " +
+            "so go by the sync state and the best block's age"
+      s"$otherErrors distinct ERROR lines in the last hour: see mcp_recent_logs$state"
+    }
   ).flatten
 
   /** What is worth knowing and usual for a node that does well, one at home above all. */
   val notes: List[String] = List(
+    Option.when(archive.isDefined && hold.isEmpty && cannotFollow > 0)(
+      s"$cannotFollow ERROR lines of the last hour ([STATE-HOLD], [STATE-ESCALATION]) say that this archive cannot " +
+        "follow its chain and waits for its operator: that has ended, no hold is on now"
+    ),
     for
       have <- peers
       least <- minPeers
@@ -94,7 +116,7 @@ final case class NodeVerdict(
   val checkedFor: String =
     s"a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
       s"median of the heads its peers claim (neither while it syncs); fewer than $FewPeers peers; less than " +
-      s"${Show.bytes(MinFreeDisk)} of free disk; ERROR lines in the last hour. Only noted, and still healthy: fewer " +
+      s"${Show.bytes(MinFreeDisk)} of free disk; ERROR lines in the last hour, less those of a hold, which is judged by whether it is on. Only noted, and still healthy: fewer " +
       s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; a node that does not listen for peers, or " +
       s"tells them an address that hosts on the internet cannot dial; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
       "their numbers count once"
@@ -133,8 +155,12 @@ object NodeVerdict:
     case Reachable
     case Unreachable(address: String, why: String)
 
-  /** @param rootLevel the level most of the node logs at, where that keeps warnings out of the log */
-  final case class LogLines(errors: Int, warnings: Int, quietLevel: Option[String]):
+  /** @param quietLevel
+    *   the level most of the node logs at, where that keeps warnings out of the log
+    * @param cannotFollow
+    *   how many of the errors say that the node cannot follow its chain ([[RecentLogs.cannotFollow]])
+    */
+  final case class LogLines(errors: Int, warnings: Int, quietLevel: Option[String], cannotFollow: Int = 0):
     def caveat: String =
       quietLevel.fold("")(l => s" (most of the node logs at level $l only, so few warnings are ever logged)")
 
