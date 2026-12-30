@@ -6867,12 +6867,12 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_node_status</code></td>
 <td></td>
-<td>Sync state and progress, best block and its age, connected peers. Start here</td>
+<td><code>healthy</code> or what needs attention, with the thresholds; sync state and progress, best block and its age, connected peers; on a mining node the next epoch and about when it begins. Start here</td>
 </tr>
 <tr>
 <td><code>mcp_node_info</code></td>
 <td></td>
-<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
+<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, memory of the process and the host, disk space, sizes of the database and the DAG files, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
 </tr>
 <tr>
 <td><code>mcp_recent_logs</code></td>
@@ -6882,7 +6882,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_chain_activity</code></td>
 <td><code>blocks</code>: 1 to 1000, default 200</td>
-<td>Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time</td>
+<td>Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the time and gas per second of the last import and of the last 50</td>
 </tr>
 <tr>
 <td><code>mcp_mining_status</code></td>
@@ -6916,13 +6916,13 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_block</code></td>
-<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; <code>transactions</code></td>
-<td>The header, and on request up to 200 transaction hashes</td>
+<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
+<td>The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee</td>
 </tr>
 <tr>
 <td><code>get_transaction</code></td>
-<td><code>hash</code></td>
-<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas, effective gas price, fee paid, status, log count; or that it waits in this node's pool</td>
+<td><code>hash</code>; <code>input</code>: show it all; <code>access_list</code>: list its keys</td>
+<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
@@ -7041,13 +7041,34 @@ a transaction.</p>
 <li><strong>Reorganisations.</strong> The newest 50 since the start, in memory. Import tells of at most
   <code>sync.max-queued-block-number-behind</code> blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
-  storage), so the tool shows only the whole of the last one.</li>
-<li><strong>Mining.</strong> Hash rates are what miners report (<code>eth_submitHashrate</code>) or, for stratum, an estimate from shares. The tool
-  knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to check
-  shares is not shown.</li>
+  storage), so gas per second is that of whole imports, and low for blocks with little gas. Blocks a consensus client
+  hands over the Engine API are not timed.</li>
+<li><strong>Mining.</strong> Hash rates are what miners report (<code>eth_submitHashrate</code>) or, for stratum, an estimate from shares. The
+  tool knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to
+  check shares is not shown, but its file is counted in <code>mcp_node_info</code>.</li>
 <li><strong>Peers.</strong> Closed connections by reason cover the last one to two minutes, failed dials the current minute.</li>
-<li><strong>A failed transaction.</strong> The node stores no reason for a failure. The tool says whether the transaction used all its
-  gas.</li>
+<li><strong>A failed transaction.</strong> The node stores no reason for a failure, so <code>get_transaction</code> runs the transaction again on
+  the state it ran on, after the block's transactions before it, all as block import ran them, and says what ended it:
+  out of gas, a revert with its reason, a new contract's address that is taken, or an invalid operation. It names the
+  last call inside it that failed, and whether the transaction passed that call's revert on; where not, that call need
+  not be why. <code>debug_traceTransaction</code> can show another end before Amsterdam and on Ethereum Classic, since it settles
+  no gas between a block's transactions. One replay runs at a time, all of it within 10 s, the wait for its turn to read
+  the state included, and none runs that would spend more than 100 million gas, the block's transactions before it
+  included. A second caller meanwhile is told to ask again. Where the state is no longer held (a node that is not an
+  archive goes back 1,024 blocks at most), the role serves no traces, or the replay does not end with the receipt's
+  status and gas, the tool says so, and only whether the transaction used all its gas and what the intrinsic gas left of
+  it (from Amsterdam more is charged before any code runs, so that is not said).</li>
+<li><strong>Access list.</strong> <code>get_transaction</code> shows five entries and authorizations and how many more there are. <code>access_list</code>
+  shows up to 500 lines, one for each entry and each key, and up to 100 authorizations.</li>
+<li><strong>The verdict.</strong> <code>mcp_node_status</code> calls a node healthy where sync has not stopped, its best block is at most 300 s
+  old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
+  least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
+  healthy: fewer peers than the configured minimum, an address hosts on the internet cannot dial or no listener, and
+  WARN lines. Lines that differ only in their numbers count once. What could not be read is listed as not checked.</li>
+<li><strong>Address.</strong> The socket's bind address and the address told to peers are shown apart. The second is judged by its
+  range alone (loopback, local network, <code>fc00::/7</code>, and <code>100.64.0.0/10</code> behind a provider's NAT): nothing is probed.</li>
+<li><strong>Blacklist.</strong> <code>mcp_peer_list</code> shows how many addresses were put on it in the last one to two minutes, and how many
+  are on it now. Entries expire, so the second can be the smaller.</li>
 </ul>
 <h3 id="reading-contracts-and-logs">Reading contracts and logs<a class="headerlink" href="#reading-contracts-and-logs" title="Permanent link">&para;</a></h3>
 <p>A caller names a function or an event, and the node does the ABI work: the selector, the arguments, the answer.</p>
@@ -7108,7 +7129,8 @@ the caller hears how the write ended:</p>
 flight: nothing was sent"), so a client that retries cannot queue a duplicate. <code>stratum_miner_restart</code> is not
 idempotent.</p>
 <p>Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
-Text from a miner, the config or the caller is shown with control characters as <code>?</code> and long fields cut.</p>
+Text from a miner, the config or the caller is shown without control characters and characters that are not drawn, and
+long fields are cut. A miner write takes a pool's URL and user as <code>stratum_miner</code> showed them.</p>
 <h2 id="resources">Resources<a class="headerlink" href="#resources" title="Permanent link">&para;</a></h2>
 <p>Each resource is a JSON document.</p>
 <table>
@@ -7236,13 +7258,15 @@ Text from a miner, the config or the caller is shown with control characters as 
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
 <p><code>mcp</code> shows peer addresses, and with stratum enabled what the <code>pool</code> namespace shows: miner login addresses, worker
 names, and the managed miners' pool URLs and users. Treat it as you treat <code>pool</code>. It also runs
-contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool.</p>
+contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool. <code>get_transaction</code> runs a
+failed transaction again even where the <code>debug</code> namespace is not served: one at a time, bounded in gas and time.</p>
 <p>It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
 of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. <code>mcp_node_info</code> leaves out the data
 directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
 environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.</p>
 <p>Where a listener that serves <code>mcp</code> is not on loopback, <code>mcp_node_info</code> shows of each listener only its state and whether
-other hosts reach it: no address, port or namespace.</p>
+other hosts reach it: no address, port or namespace. <code>mcp_peer_list</code> and <code>fukuii://peers/connected</code> then leave out the
+addresses the peer-to-peer and discovery sockets are bound to; the address told to peers is shown.</p>
 <ul>
 <li><strong>Bind.</strong> The listener is on <code>localhost</code> by default. A non-loopback listener without TLS refuses to start unless
   <code>allow-insecure-bind = true</code>, and one that serves <code>mcp</code> logs a warning. With <code>miner-writes = true</code>, every start logs
@@ -7255,10 +7279,11 @@ other hosts reach it: no address, port or namespace.</p>
 <li><strong>Rate limit.</strong> <code>fukuii.network.rpc.http.rate-limit</code> (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve <code>mcp</code> on IPC or on a
   listener without it.</li>
-<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, log messages, and what a contract returns, logs or
-  reverts with come from other parties. The server shows
-  control characters as <code>?</code> and cuts long fields, but the text still reaches the model: do not give an agent that reads
-  it unattended access to anything destructive.</li>
+<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, log messages, and what a contract returns,
+  logs or reverts with come from other parties. The server puts each on one line, takes out escape sequences and
+  characters that are not drawn (control, bidirectional, zero-width and tag characters, variation selectors) and cuts
+  long fields, but the text still reaches the model: do not give an agent that reads it unattended access to anything
+  destructive.</li>
 </ul>
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
