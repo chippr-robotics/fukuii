@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.network.discovery
 
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
 import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 import cats.effect.Resource
@@ -330,6 +332,28 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
 
         received shouldBe randomNodes
         lookupCount.get() should be >= 1
+  }
+
+  it should "have no limits per address for static and trusted peers" taggedAs (UnitTest, NetworkTest) in test {
+    new Fixture:
+      val neighbours: Set[Node] = (1 to 5)
+        .map(n => Node(ByteString(Array.fill[Byte](64)(n.toByte)), InetAddress.getByName("5.6.7.8"), 30303, 30303))
+        .toSet
+      (() => discoveryService.getRandomNodes).expects().returning(IO(neighbours.map(toENode))).anyNumberOfTimes()
+      (() => discoveryService.getNodes).expects().returning(IO(neighbours.map(toENode))).anyNumberOfTimes()
+
+      override lazy val discoveryConfig: DiscoveryConfig =
+        defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
+
+      override def test(): Unit =
+        // Before discovery runs, as with the static nodes at the start.
+        peerDiscoveryManager ! PeerDiscoveryManager.OperatorPeers(neighbours.map(_.id))
+        peerDiscoveryManager ! PeerDiscoveryManager.Start
+        eventually(getPeers(Guard).nodes shouldBe neighbours)
+        (1 to neighbours.size).map(_ => getRandomPeer(Guard).node).toSet shouldBe neighbours
+        // Those that are not in our settings any more count as all others.
+        peerDiscoveryManager ! PeerDiscoveryManager.OperatorPeers(Set.empty)
+        getPeers(Guard).nodes should have size 2
   }
 
   it should "not send any random node if discovery isn't started" taggedAs (UnitTest, NetworkTest) in test {

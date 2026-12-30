@@ -163,6 +163,28 @@ class PeerManagerSpec
       id
     } shouldBe dialledId
 
+  it should "tell discovery which peers are static or trusted" taggedAs (UnitTest, NetworkTest) in new TestSetup:
+    start()
+    handleInitialNodesDiscovery()
+    private val ids = (1 to 2).map(n => ByteString(Array.fill[Byte](64)(n.toByte)))
+    private def uri(n: Int) = new URI(s"enode://${Hex.toHexString(ids(n - 1).toArray)}@5.6.7.$n:30303")
+    private def told(): Set[ByteString] =
+      peerDiscoveryManager.fishForSpecificMessage(3.seconds) { case PeerDiscoveryManager.OperatorPeers(ids) => ids }
+    peerManager ! PeerManagerActor.AddMaintainedPeerCmd(uri(1), discardReplyRef)
+    told() shouldBe Set(ids(0))
+    peerManager ! PeerManagerActor.AddTrustedPeerCmd(
+      uri(2),
+      testKit.createTestProbe[PeerManagerActor.AddTrustedPeerResponse]().ref
+    )
+    told() shouldBe ids.toSet
+    peerManager ! PeerManagerActor.RemoveMaintainedPeerCmd(uri(1).getUserInfo)
+    told() shouldBe Set(ids(1))
+    peerManager ! PeerManagerActor.RemoveTrustedPeerCmd(
+      uri(2).getUserInfo,
+      testKit.createTestProbe[PeerManagerActor.RemoveTrustedPeerResponse]().ref
+    )
+    told() shouldBe empty
+
   it should "blacklist peer that sent a status msg with invalid genesisHash" taggedAs (
     UnitTest,
     NetworkTest

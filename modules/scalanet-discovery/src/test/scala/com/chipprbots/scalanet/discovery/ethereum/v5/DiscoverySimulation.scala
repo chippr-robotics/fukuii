@@ -197,10 +197,10 @@ object DiscoverySimulation:
     *   the same, in the last 20 minutes
     * @param ofDialled
     *   the nodes to dial that are of the crowd
-    * @param honestFound
-    *   the honest nodes of our chain that were dialled
+    * @param othersFound
+    *   the other nodes of our chain that were dialled
     */
-  final case class Share(ofSeeds: Double, ofLateSeeds: Double, ofDialled: Double, honestFound: Double)
+  final case class Share(ofSeeds: Double, ofLateSeeds: Double, ofDialled: Double, othersFound: Double)
 
   /** Half an hour in which all nodes we may dial are dialled, and all answer. */
   def withCrowd(shape: Shape, discv4: Boolean, seed: Int): Share =
@@ -296,8 +296,8 @@ object DiscoverySimulation:
       def show(share: Share => Double) =
         f"${100 * median(shares.map(share))}%.0f %% (at most ${100 * shares.map(share).max}%.0f %%)"
       println(
-        s"$others honest nodes, crowd of $networks networks, discv4 ${if discv4 then "on" else "off"}: " +
-          s"seeds ${show(_.ofSeeds)}, after 10 minutes ${show(_.ofLateSeeds)}, dialled ${show(_.ofDialled)}, honest nodes found ${show(_.honestFound)}"
+        s"$others other nodes, crowd of $networks networks, discv4 ${if discv4 then "on" else "off"}: " +
+          s"seeds ${show(_.ofSeeds)}, after 10 minutes ${show(_.ofLateSeeds)}, dialled ${show(_.ofDialled)}, other nodes found ${show(_.othersFound)}"
       )
 
   def main(args: Array[String]): Unit =

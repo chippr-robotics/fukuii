@@ -44,6 +44,9 @@ object PeerDiscoveryManager:
   /** We connected to this node, and it is a peer. */
   final case class PeerConnected(nodeId: ByteString) extends Command
 
+  /** The static and trusted peers, all of them, by id. Like the nodes of our settings, they have no limits. */
+  final case class OperatorPeers(nodeIds: Set[ByteString]) extends Command
+
   /** Timers of the running service. */
   sealed private[discovery] trait Tick extends Command
   private case object CheckEnrolment extends Tick
@@ -103,9 +106,14 @@ object PeerDiscoveryManager:
             else knownNodesStorage.getKnownNodes.map(Node.fromUri)
           (bootstrapNodes ++ knownNodes).filterNot(n => n.id == localNodeId).toVector
 
+      // Set on the actor thread, read by the search.
+      val operatorPeers = new AtomicReference(Set.empty[ByteString])
+      def isExempt(source: NodeSource)(id: ByteString): Boolean =
+        source.isConfigured(id) || operatorPeers.get.contains(id)
+
       val discoveryResources: Resource[IO, Discovery] = for
         source <- discoveryServiceResource
-        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize), source.isConfigured))
+        candidates <- Resource.eval(DialCandidates(math.max(1, randomNodeBufferSize), isExempt(source)))
         // ONE feeder per protocol of the running service, cancelled with it (task #52). It used to be a stream compiled afresh by every
         // GetRandomNodeInfoReq, i.e. one full Kademlia lookup per request with no bound on how many ran at once.
         // IO.defer: a fresh lookup per round, not one captured IO reused forever (PR #1090).
@@ -222,7 +230,7 @@ object PeerDiscoveryManager:
         // they are served exactly when the bootstrap nodes are.
         val dnsCandidates: Set[Node] = if discoveryConfig.reuseKnownNodes then dnsNodes else Set.empty
         val task: IO[DiscoveredNodesInfo] =
-          val base: IO[Set[Node]] = maybeSource.fold(IO.pure(Set.empty[Node]))(_.nodes)
+          val base: IO[Set[Node]] = maybeSource.fold(IO.pure(Set.empty[Node]))(s => s.nodes(isExempt(s)))
           base
             .map(_ ++ alreadyDiscoveredNodes ++ dnsCandidates)
             // A node without a TCP port takes part in discovery only. The configured nodes can have some too.
@@ -362,6 +370,10 @@ object PeerDiscoveryManager:
             stopDnsWalk()
             Behaviors.same
 
+          case OperatorPeers(nodeIds) =>
+            operatorPeers.set(nodeIds)
+            Behaviors.same
+
           case _: StartAttempt | _: StopAttempt | _: Tick | _: PeerConnected =>
             Behaviors.same
         }
@@ -401,6 +413,10 @@ object PeerDiscoveryManager:
               ex
             )
             init()
+
+          case OperatorPeers(nodeIds) =>
+            operatorPeers.set(nodeIds)
+            Behaviors.same
 
           case _: StopAttempt | _: Tick | _: PeerConnected =>
             Behaviors.same
@@ -442,6 +458,10 @@ object PeerDiscoveryManager:
             stopDiscoveryService()
             stopping()
 
+          case OperatorPeers(nodeIds) =>
+            operatorPeers.set(nodeIds)
+            Behaviors.same
+
           case PeerConnected(nodeId) =>
             discovery._1
               .connected(nodeId)
@@ -474,6 +494,10 @@ object PeerDiscoveryManager:
             Behaviors.same
 
           case GetRandomNodeInfoReq(_) =>
+            Behaviors.same
+
+          case OperatorPeers(nodeIds) =>
+            operatorPeers.set(nodeIds)
             Behaviors.same
 
           case Start | Stop | _: Tick | _: PeerConnected =>

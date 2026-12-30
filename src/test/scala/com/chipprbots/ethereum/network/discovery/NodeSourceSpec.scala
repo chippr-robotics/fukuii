@@ -124,7 +124,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
         Some(new StubV4(both.contact(Some(1111), seq4), only4)),
         Some(discv5(new StubV5(both.contact(Some(2222), seq5), only5)))
       )
-      val nodes = source.nodes.unsafeRunSync()
+      val nodes = source.nodes().unsafeRunSync()
       nodes should have size 3
       nodes.filter(_.id == both.id).map(_.tcpPort) shouldBe Set(port)
   }
@@ -142,7 +142,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     val source = NodeSource(None, Some(discv5(service, stats)))
     val goodNode = NodeSource.toNode(ENode(good.publicKey, good.address))
 
-    source.nodes.unsafeRunSync() shouldBe Set(goodNode)
+    source.nodes().unsafeRunSync() shouldBe Set(goodNode)
     stats.rejected(RejectReason.ForkId) shouldBe 0L // asked for the known nodes, not a lookup
 
     val found = lookup(source, Protocol.Discv5)
@@ -151,7 +151,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     List(RejectReason.ForkId, RejectReason.NoEth, RejectReason.NoTcp).map(stats.rejected) shouldBe List(1L, 1L, 1L)
 
     // Without knowing our chain, none.
-    NodeSource(None, Some(discv5(service, tag = None))).nodes.unsafeRunSync() shouldBe empty
+    NodeSource(None, Some(discv5(service, tag = None))).nodes().unsafeRunSync() shouldBe empty
   }
 
   it should "offer the nodes of discv4 and of public lists to discv5" taggedAs (UnitTest, NetworkTest) in {
@@ -177,7 +177,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
       Some(new StubV4(both.contact(Some(1111), seq = 3L))),
       Some(discv5(new StubV5(both.contact(Some(2222), seq = 3L))))
     )
-    source.nodes.unsafeRunSync().map(_.tcpPort) shouldBe Set(1111)
+    source.nodes().unsafeRunSync().map(_.tcpPort) shouldBe Set(1111)
   }
 
   it should "give at most two nodes of one address and four of one network, those of our settings apart" taggedAs (
@@ -189,7 +189,7 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     val local = (1 to 9).map(_ => newIdentity().contact(ip = "192.168.1.1"))
     val (inV4, inV5) = (oneHost ++ oneNetwork ++ local).partition(c => c.publicKey.value.last)
     def hosts(source: NodeSource): Map[String, Int] =
-      source.nodes.unsafeRunSync().toList.groupMapReduce(_.addr.getHostAddress.takeWhile(_ != '.'))(_ => 1)(_ + _)
+      source.nodes().unsafeRunSync().toList.groupMapReduce(_.addr.getHostAddress.takeWhile(_ != '.'))(_ => 1)(_ + _)
     val (v4Service, v5Service) = (new StubV4(inV4*), new StubV5(inV5*))
     val expected = Map("81" -> 6, "192" -> 9)
     hosts(NodeSource(Some(v4Service), Some(discv5(v5Service)))) shouldBe expected
@@ -213,6 +213,6 @@ class NodeSourceSpec extends AnyFlatSpec with Matchers:
     val source = NodeSource.discv4(new StubV4(dialable, discoveryOnly))
     val expected = Set(ByteString(dialable.publicKey.value.toByteArray))
     source.feeds.map(feed => (feed.protocol, feed.pause)) shouldBe List((Protocol.Discv4, RandomNodeFeeder.MinDelay))
-    source.nodes.unsafeRunSync().map(_.id) shouldBe expected
+    source.nodes().unsafeRunSync().map(_.id) shouldBe expected
     lookup(source, Protocol.Discv4).map(_.node.id).toSet shouldBe expected
   }

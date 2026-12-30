@@ -93,8 +93,15 @@ object DialCandidates:
     *   what we know best of it
     * @param takenAt
     *   when it was given out last
+    * @param isCounted
+    *   whether the tally has its address. Remembered here, as a node can come into our settings later, or leave them.
     */
-  final private[discovery] case class Known(found: Found, admittedAt: Long, takenAt: Option[Long] = None)
+  final private[discovery] case class Known(
+      found: Found,
+      admittedAt: Long,
+      isCounted: Boolean,
+      takenAt: Option[Long] = None
+  )
 
   /** @param known
     *   the nodes we remember
@@ -123,10 +130,11 @@ object DialCandidates:
           (current.updated(before, found), isDue)
         case None if !isConfigured(id) && !current.tally.hasRoom(found.node.addr) => (current, false)
         case None =>
+          val node = Known(found, now, isCounted = !isConfigured(id))
           val admitted = current.copy(
-            known = current.known.updated(id, Known(found, now)),
+            known = current.known.updated(id, node),
             order = current.order :+ id,
-            tally = counted(id, found)(current.tally.add)(current.tally)
+            tally = if node.isCounted then current.tally.add(found.node.addr) else current.tally
           )
           (admitted.pruned(now), true)
 
@@ -136,17 +144,16 @@ object DialCandidates:
       val better = Found.merge(before.found, seen)
       if better == before.found then this
       else
-        val without = counted(id, before.found)(tally.remove)(tally)
-        if isConfigured(id) || without.hasRoom(better.node.addr) then
-          copy(
-            known = known.updated(id, before.copy(found = better)),
-            tally = counted(id, better)(without.add)(without)
-          )
+        val without = tallyWithout(before)
+        val ip = better.node.addr
+        if isConfigured(id) then
+          copy(known = known.updated(id, before.copy(found = better, isCounted = false)), tally = without)
+        else if without.hasRoom(ip) then
+          copy(known = known.updated(id, before.copy(found = better, isCounted = true)), tally = without.add(ip))
         else this
 
-    private def counted(id: ByteString, found: Found)(change: java.net.InetAddress => AddressTally)(
-        unchanged: AddressTally
-    ): AddressTally = if isConfigured(id) then unchanged else change(found.node.addr)
+    private def tallyWithout(node: Known): AddressTally =
+      if node.isCounted then tally.remove(node.found.node.addr) else tally
 
     /** Without the oldest, if their time is over or there are too many. One that still waits is as good as new. */
     @tailrec private def pruned(now: Long): State =
@@ -155,7 +162,7 @@ object DialCandidates:
           val (id, rest) = order.dequeue
           val next =
             if isWaiting(id) then copy(known = known.updated(id, oldest.copy(admittedAt = now)), order = rest :+ id)
-            else copy(known = known - id, order = rest, tally = counted(id, oldest.found)(tally.remove)(tally))
+            else copy(known = known - id, order = rest, tally = tallyWithout(oldest))
           next.pruned(now)
         case _ => this
 

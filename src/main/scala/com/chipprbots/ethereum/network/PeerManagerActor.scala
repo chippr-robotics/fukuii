@@ -682,6 +682,7 @@ object PeerManagerActor:
           maintainedPeersByNodeId = maintainedPeersByNodeId + (nodeId -> uri)
           replyTo ! AddMaintainedPeerResponse(wasAdded)
           peerEventBus ! PublishCmd(PeerEvent.MaintainedPeersChanged(maintainedPeersByNodeId.keySet))
+          tellOperatorPeers()
           Some(connectWith(uri, connectedPeers))
 
         case RedialMaintainedAtCmd(ip) =>
@@ -693,6 +694,7 @@ object PeerManagerActor:
         case RemoveMaintainedPeerCmd(nodeId) =>
           maintainedPeersByNodeId = maintainedPeersByNodeId - nodeId.toLowerCase
           peerEventBus ! PublishCmd(PeerEvent.MaintainedPeersChanged(maintainedPeersByNodeId.keySet))
+          tellOperatorPeers()
           Some(Behaviors.same)
 
         // ── Geth-compatible trusted peer / max-peers management ───────────────
@@ -703,6 +705,7 @@ object PeerManagerActor:
           trustedPeersByNodeId = trustedPeersByNodeId + nodeId
           replyTo ! AddTrustedPeerResponse(success = true)
           peerEventBus ! PublishCmd(PeerEvent.TrustedPeersChanged(trustedPeersByNodeId))
+          tellOperatorPeers()
           // Attempt connection immediately (like AddMaintainedPeer) so the trusted
           // peer is dialled even if we're currently at the max-peer limit.
           Some(connectWith(uri, connectedPeers))
@@ -713,6 +716,7 @@ object PeerManagerActor:
           trustedPeersByNodeId = trustedPeersByNodeId - nodeId.toLowerCase
           replyTo ! RemoveTrustedPeerResponse(success = true)
           peerEventBus ! PublishCmd(PeerEvent.TrustedPeersChanged(trustedPeersByNodeId))
+          tellOperatorPeers()
           Some(Behaviors.same)
 
         case SetMaxPeersCmd(n, replyTo) =>
@@ -730,6 +734,13 @@ object PeerManagerActor:
           Some(Behaviors.same)
 
         case _ => None
+
+    private def operatorPeerIds: Set[ByteString] =
+      (maintainedPeersByNodeId.keySet ++ trustedPeersByNodeId).map(hex => ByteString(Hex.decode(hex)))
+
+    /** Discovery has no limits for them. A trusted peer is dialled again only if discovery finds it. */
+    private def tellOperatorPeers(): Unit =
+      peerDiscoveryManager ! PeerDiscoveryManager.OperatorPeers(operatorPeerIds)
 
     private def getBlacklistDuration(reason: Long, peerAddress: String): FiniteDuration =
       val baseDuration = PeerManagerActor.blacklistDurationForDisconnect(
@@ -1330,8 +1341,7 @@ object PeerManagerActor:
     ): ConnectedPeers =
       val pruneCount = PeerManagerActor.numberOfIncomingConnectionsToPrune(connectedPeers, peerConfiguration)
       val now = System.currentTimeMillis
-      val excludedNodeIds =
-        (maintainedPeersByNodeId.keySet ++ trustedPeersByNodeId).map(hex => ByteString(Hex.decode(hex)))
+      val excludedNodeIds = operatorPeerIds
       val (peersToPrune, prunedConnectedPeers) =
         connectedPeers.prunePeers(
           incoming = true,

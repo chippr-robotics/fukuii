@@ -167,6 +167,29 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
     } shouldBe ((2, 2))
   }
 
+  it should "count a node right that comes into our settings later, or leaves them" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    var trusted = Set.empty[ByteString]
+    def learn(state: DialCandidates.State, found: Found, at: Long = 0L) = state.learn(found, at)
+    val hosts = (1 to 4).map(foundAt(_, "5.6.7.8"))
+    val two = hosts.take(3).foldLeft(DialCandidates.State.empty(trusted(_)))((state, n) => learn(state, n)._1)
+    two.known should have size 2
+    trusted = Set(idOf(1), idOf(3))
+    val (three, taken) = learn(two, hosts(2))
+    taken shouldBe true
+    // Seen at a new address: from now on it does not count.
+    val moved = learn(three, foundAt(1, "5.6.7.8", seq = Some(9L), port = 1))._1
+    trusted = Set.empty
+    learn(moved, hosts(3))._2 shouldBe true
+    // Whatever changed in the meantime, nothing is left of them in the end.
+    trusted = Set(idOf(2))
+    val later = learn(moved, foundAt(9, "127.0.0.1"), DialCandidates.AdmissionTime.toNanos)._1
+    later.known.keySet shouldBe Set(idOf(9))
+    later.tally.counts shouldBe empty
+  }
+
   it should "not follow a node to an address that has its share" taggedAs (UnitTest, NetworkTest) in {
     test(capacity = 8) { candidates =>
       accepted(candidates, Discv4, List(foundAt(1, "5.6.7.8"), foundAt(2, "5.6.7.8"), foundAt(3, "9.9.9.9"))) >>
@@ -195,17 +218,20 @@ class DialCandidatesSpec extends AnyFlatSpec with Matchers:
       state.order.iterator.size shouldBe nodes
       state.order.iterator.toSet shouldBe state.known.keySet
       state.tally.counts.size should be <= 2 * nodes
-    val few = (1 to 5).map(n => found(n)).toVector
+    val few = 5
     val millions = (1 to 3_000_000).foldLeft(DialCandidates.State.empty()) { (state, n) =>
-      // Half of them with a newer record at another port.
-      val node = few(n % few.size)
-      val next =
-        state.learn(if n % 2 == 0 then node else found(1 + n % few.size, Some(n.toLong), port = 1 + n % 60000), 0L)._1
+      val id = 1 + n % few
+      // Half of them with a newer record at another address, in another network.
+      val next = state.learn(
+        if n % 2 == 0 then found(id)
+        else foundAt(id, s"${20 + n / 65536 % 80}.${n / 256 % 256}.${n % 256}.1", Some(n.toLong)),
+        0L
+      )
       // On the way too, as a state that grows makes this slower and slower.
-      if n % 1000 == 0 then checkSizes(next, few.size)
-      next
+      if n % 1000 == 0 then checkSizes(next._1, few)
+      next._1
     }
-    checkSizes(millions, few.size)
+    checkSizes(millions, few)
 
     val max = DialCandidates.MaxRemembered
     val many = (1 to max + 10).foldLeft(DialCandidates.State.empty())((state, n) => state.learn(found(n), 0L)._1)

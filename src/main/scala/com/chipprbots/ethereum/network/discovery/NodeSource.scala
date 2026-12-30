@@ -38,15 +38,18 @@ final class NodeSource private (
 
   /** The known nodes that may be dialled, at most two of one address and four of one network
     * ([[AddressLimits.Dialling]]).
+    *
+    * @param isExempt
+    *   nodes without these limits, by id
     */
-  def nodes: IO[Set[Node]] =
+  def nodes(isExempt: ByteString => Boolean = isConfigured): IO[Set[Node]] =
     for
       fromV4 <- v4Service.toVector.flatTraverse(service => service.getNodes.flatMap(withRecords(service, _)))
       fromV5 <- v5Service.toVector.flatTraverse(source => source.service.nodes.flatMap(source.judge(_)))
-    yield withinLimits(merged((fromV4 ++ fromV5).filter(_.mayBeDialled)))
+    yield withinLimits(merged((fromV4 ++ fromV5).filter(_.mayBeDialled)), isExempt)
 
-  private def withinLimits(nodes: Vector[Node]): Set[Node] =
-    val (own, others) = nodes.partition(node => isConfigured(node.id))
+  private def withinLimits(nodes: Vector[Node], isExempt: ByteString => Boolean): Set[Node] =
+    val (own, others) = nodes.partition(node => isExempt(node.id))
     val (_, chosen) = others.foldLeft((AddressLimits.Dialling.empty, own.toSet)) { case ((tally, all), node) =>
       if tally.hasRoom(node.addr) then (tally.add(node.addr), all + node) else (tally, all)
     }

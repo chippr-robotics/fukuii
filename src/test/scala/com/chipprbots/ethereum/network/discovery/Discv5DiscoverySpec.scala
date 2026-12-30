@@ -107,7 +107,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         source.feeds.map(_.protocol) shouldBe List(Protocol.Discv5)
         for
           found <- lookUpUntil(source, Protocol.Discv5)(Set(bootnode, peer, stranger).map(_.node))
-          known <- source.nodes
+          known <- source.nodes()
         yield (found, known)
       }
       .unsafeRunSync()
@@ -132,7 +132,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         for
           _ <- lookUpUntil(source, Protocol.Discv5)(Set(bootnode.node))
           _ <- lookUpUntil(source, Protocol.Discv4)(Set(bootnode.node))
-          nodes <- source.nodes
+          nodes <- source.nodes()
         // discv4 knows itself too, which the manager leaves out.
         yield (nodes - searcher.node) shouldBe Set(bootnode.node)
       }

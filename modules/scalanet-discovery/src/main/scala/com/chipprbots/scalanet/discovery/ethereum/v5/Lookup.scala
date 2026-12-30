@@ -100,9 +100,7 @@ object Lookup:
     */
   val MaxQueries: Int = 64
 
-  /** Queries in one lookup to one address and to one network at most. Whoever answers can name any address, so it must
-    * not get many queries because of that.
-    */
+  /** Queries in one lookup to one address and to one network at most, however many nodes others name there. */
   val QueryLimits: AddressLimits = AddressLimits(perAddress = 2, perNetwork = 8)
 
   /** Seeds in one lookup at most. */
