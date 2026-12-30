@@ -8228,7 +8228,7 @@ Bootnodes serve as network infrastructure, helping new nodes discover peers and 
 </span><span id="__span-15-29"><a id="__codelineno-15-29" name="__codelineno-15-29" href="#__codelineno-15-29"></a><span class="w">      </span><span class="nt">resources</span><span class="p">:</span>
 </span><span id="__span-15-30"><a id="__codelineno-15-30" name="__codelineno-15-30" href="#__codelineno-15-30"></a><span class="w">        </span><span class="nt">limits</span><span class="p">:</span>
 </span><span id="__span-15-31"><a id="__codelineno-15-31" name="__codelineno-15-31" href="#__codelineno-15-31"></a><span class="w">          </span><span class="nt">cpus</span><span class="p">:</span><span class="w"> </span><span class="s">'2'</span>
-</span><span id="__span-15-32"><a id="__codelineno-15-32" name="__codelineno-15-32" href="#__codelineno-15-32"></a><span class="w">          </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4G</span>
+</span><span id="__span-15-32"><a id="__codelineno-15-32" name="__codelineno-15-32" href="#__codelineno-15-32"></a><span class="w">          </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6G</span><span class="w"> </span><span class="c1"># the image's 3 GB heap, 1 GB RocksDB, 0.5 GB direct memory, 0.5 GB for the JVM itself, and room</span>
 </span><span id="__span-15-33"><a id="__codelineno-15-33" name="__codelineno-15-33" href="#__codelineno-15-33"></a><span class="w">        </span><span class="nt">reservations</span><span class="p">:</span>
 </span><span id="__span-15-34"><a id="__codelineno-15-34" name="__codelineno-15-34" href="#__codelineno-15-34"></a><span class="w">          </span><span class="nt">cpus</span><span class="p">:</span><span class="w"> </span><span class="s">'1'</span>
 </span><span id="__span-15-35"><a id="__codelineno-15-35" name="__codelineno-15-35" href="#__codelineno-15-35"></a><span class="w">          </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2G</span>
@@ -8292,12 +8292,14 @@ Bootnodes serve as network infrastructure, helping new nodes discover peers and 
 <p><strong>⚠️ IMPORTANT:</strong> Always specify a valid coinbase address to receive mining rewards. Without it, rewards will be lost.</p>
 <h2 id="jvm-flags-jdk-25-c2-workaround">JVM Flags: JDK 25 C2 Workaround<a class="headerlink" href="#jvm-flags-jdk-25-c2-workaround" title="Permanent link">&para;</a></h2>
 <p>Every runtime image sets</p>
-<div class="language-dockerfile highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="k">ENV</span><span class="w"> </span><span class="nv">JDK_JAVA_OPTIONS</span><span class="o">=</span><span class="s2">"-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"</span>
+<div class="language-dockerfile highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="k">ENV</span><span class="w"> </span><span class="nv">JDK_JAVA_OPTIONS</span><span class="o">=</span><span class="s2">"-XX:TrimNativeHeapInterval=300000 -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"</span>
 </span></code></pre></div>
 <p>to disable a HotSpot C2 optimisation that can silently miscompile field reads on JDK 23+
 (JDK-8385993, fixed in JDK 28). The <code>java</code> launcher reads <code>JDK_JAVA_OPTIONS</code> on every start, so it also
 covers composes that override the entrypoint to <code>java -jar ...</code>, and it leaves <code>JAVA_TOOL_OPTIONS</code> free
-for your own tuning. Two things to know:</p>
+for your own tuning. Also in there:
+<code>TrimNativeHeapInterval</code> gives memory that native code has freed back to the system every 5 minutes; glibc keeps it
+otherwise, and the container grows towards its memory limit (B-1291). Three things to know:</p>
 <ul>
 <li><code>java</code> prints <code>NOTE: Picked up JDK_JAVA_OPTIONS: ...</code> on stderr at startup. That is expected.</li>
 <li>If you set <code>JDK_JAVA_OPTIONS</code> yourself (<code>-e</code> or compose <code>environment:</code>), you replace the image's value:

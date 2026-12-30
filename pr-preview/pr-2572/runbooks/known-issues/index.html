@@ -7869,6 +7869,8 @@ image). Add the flags yourself:</p>
 </span><span id="__span-57-2"><a id="__codelineno-57-2" name="__codelineno-57-2" href="#__codelineno-57-2"></a><span class="c1"># or, for every java launch in the environment:</span>
 </span><span id="__span-57-3"><a id="__codelineno-57-3" name="__codelineno-57-3" href="#__codelineno-57-3"></a><span class="nb">export</span><span class="w"> </span><span class="nv">JDK_JAVA_OPTIONS</span><span class="o">=</span><span class="s2">"-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges"</span>
 </span></code></pre></div>
+<p>On Linux, also add <code>-XX:TrimNativeHeapInterval=300000</code>: the JVM then gives memory that native code has freed back to
+the system every 5 minutes (B-1291). The images and the launcher set it.</p>
 <p><code>JDK_JAVA_OPTIONS</code> makes <code>java</code> print <code>NOTE: Picked up JDK_JAVA_OPTIONS: ...</code> on stderr; that is
 expected. To confirm a running JVM: <code>jcmd &lt;pid&gt; VM.flags -all | grep ReduceAllocationMerges</code> should
 show <code>false</code>, and the startup ERROR above must be absent.</p>
