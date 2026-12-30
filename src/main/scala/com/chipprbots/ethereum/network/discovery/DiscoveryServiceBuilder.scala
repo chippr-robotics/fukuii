@@ -91,16 +91,19 @@ trait DiscoveryServiceBuilder extends Logger:
     }
 
     val resource = for
-      // Fails the start if the name cannot be resolved: the operator has to know.
-      configured <- Resource.eval(
-        discoveryConfig.host.orElse(advertisedAddress).traverse(host => IO.blocking(InetAddress.getByName(host)))
-      )
+      configured <- Resource.eval(IO.blocking(LocalEndpoints.resolve(discoveryConfig.host.toList ++ advertisedAddress)))
       ownInterface <- Resource.eval(IO.blocking(InetAddress.getByName(discoveryConfig.interface)))
-      endpoints = IO {
+      endpoints = IO.blocking {
         val ofServer = nodeStatusHolder.get.serverStatus match
           case ServerStatus.Listening(address) => Option(address.getAddress)
           case ServerStatus.NotListening       => None
-        LocalEndpoints.choose(configured, ofServer.toList :+ ownInterface, discoveryConfig.port, votes.winners())
+        LocalEndpoints.choose(
+          configured,
+          ofServer.toList :+ ownInterface,
+          discoveryConfig.port,
+          votes.winners(),
+          votes.onLan()
+        )
       }
       // The one record that both protocols give to others.
       record <- Resource.eval(endpoints.flatMap { known =>
@@ -183,11 +186,13 @@ trait DiscoveryServiceBuilder extends Logger:
       peerGroup <- StaticUDPPeerGroup[v4.Packet](udpConfig)
       sendV5 = DiscoveryServiceBuilder.unlessBlocked(isBlocked, peerGroup.sendRaw)
       _ <- Resource.eval(IO(v5OutboundSenderRef.set(Some(outboundSender(sendV5)))))
+      // The nodes that contacted us over discv4 before we asked them.
+      v4Callers = new v4.DiscoveryService.Callers[InetMultiAddress]
       startV4 = Option.when(discoveryConfig.discv4Enabled)(v4Config).map { config =>
         Resource
-          .eval(makeDiscoveryNetwork(privateKey, record, config, peerGroup, pingDedup, votes))
+          .eval(makeDiscoveryNetwork(privateKey, record, config, peerGroup, pingDedup, votes, v4Callers))
           .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-          .flatMap(makeDiscoveryService(record, localId, config, _, forkIdTag, status.v4))
+          .flatMap(makeDiscoveryService(record, localId, config, _, forkIdTag, status.v4, v4Callers))
       }
       startV5 =
         v5.DiscoveryNetwork(
@@ -203,7 +208,9 @@ trait DiscoveryServiceBuilder extends Logger:
       services <- DiscoveryServiceBuilder.startEach(startV4, Option.when(discoveryConfig.discv5Enabled)(startV5))
       // While discv5 is off, its service only checks the nodes that contact us, to have some to give to others. Nothing
       // else in the node may see it, or it would look for nodes.
-      _ <- if discoveryConfig.discv5Enabled then Resource.unit[IO] else startV5.void
+      _ <-
+        if discoveryConfig.discv5Enabled then Resource.unit[IO]
+        else DiscoveryServiceBuilder.startIfPossible(startV5, "Nodes that ask over discv5 are told of no others")
       (v4Service, v5Service) = services
       _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
       _ <- DiscoveryServiceBuilder.keepCurrent(
@@ -296,7 +303,8 @@ trait DiscoveryServiceBuilder extends Logger:
       v4Config: v4.DiscoveryConfig,
       peerGroup: StaticUDPPeerGroup[v4.Packet],
       pingDedup: v4.Discv4SyncResponder.PingDedup,
-      votes: AddressVotes
+      votes: AddressVotes,
+      callers: v4.DiscoveryService.Callers[InetMultiAddress]
   )(implicit
       payloadCodec: Codec[v4.Payload],
       sigalg: SigAlg
@@ -313,7 +321,12 @@ trait DiscoveryServiceBuilder extends Logger:
         ),
       config = v4Config,
       pingDedup = pingDedup,
-      onPong = (peer, us) => votes.add(peer.inetSocketAddress.getAddress, new InetSocketAddress(us.ip, us.udpPort))
+      onPong = (peer, us) =>
+        votes.add(
+          peer.address.inetSocketAddress.getAddress,
+          new InetSocketAddress(us.ip, us.udpPort),
+          isChosen = !callers.contains(peer)
+        )
     )
 
   private def makeDiscoveryService(
@@ -322,7 +335,8 @@ trait DiscoveryServiceBuilder extends Logger:
       v4Config: v4.DiscoveryConfig,
       network: v4.DiscoveryNetwork[InetMultiAddress],
       forkIdTag: Option[ForkIdTag],
-      stats: DiscoveryStats
+      stats: DiscoveryStats,
+      callers: v4.DiscoveryService.Callers[InetMultiAddress]
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[EthereumNodeRecord.Content]): Resource[IO, v4.DiscoveryService] =
     v4.DiscoveryService[InetMultiAddress](
       localId = localId,
@@ -337,10 +351,23 @@ trait DiscoveryServiceBuilder extends Logger:
       // from that perspective it doesn't care whether enrollment is over or not.
       enrollInBackground = true,
       tags = forkIdTag.toList,
-      stats = stats
+      stats = stats,
+      callers = callers
     )
 
 object DiscoveryServiceBuilder extends Logger:
+
+  /** `service`, or why it cannot start. Whatever a failed start had acquired is released at once. */
+  private def attempt[A](service: Resource[IO, A]): Resource[IO, Either[Throwable, A]] =
+    Resource
+      .makeCaseFull[IO, Either[Throwable, (A, Resource.ExitCase => IO[Unit])]](poll =>
+        poll(service.allocatedCase).attempt
+      )((started, exit) => started.fold(_ => IO.unit, _._2(exit)))
+      .map(_.map(_._1))
+
+  /** Go on without `service` if it cannot start, with this warning. */
+  private[discovery] def startIfPossible(service: Resource[IO, Any], warning: String): Resource[IO, Unit] =
+    attempt(service).evalMap(_.swap.traverse_(ex => IO(log.warn(warning, ex))))
 
   /** Start both protocols, as far as they are on. One that cannot start is left out, with a warning, and the other runs
     * alone. Fails if none can start.
@@ -349,14 +376,6 @@ object DiscoveryServiceBuilder extends Logger:
       v4Service: Option[Resource[IO, A]],
       v5Service: Option[Resource[IO, B]]
   ): Resource[IO, (Option[A], Option[B])] =
-    // Whatever a failed start had acquired is released at once.
-    def attempt[C](service: Resource[IO, C]): Resource[IO, Either[Throwable, C]] =
-      Resource
-        .makeCaseFull[IO, Either[Throwable, (C, Resource.ExitCase => IO[Unit])]](poll =>
-          poll(service.allocatedCase).attempt
-        )((started, exit) => started.fold(_ => IO.unit, _._2(exit)))
-        .map(_.map(_._1))
-
     for
       startedV4 <- v4Service.traverse(attempt)
       startedV5 <- v5Service.traverse(attempt)

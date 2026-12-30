@@ -60,9 +60,10 @@ final case class NodeTable private (
           (withBucket(index, bucket.replace(known.updated(contact)), now, random), Added.Updated)
         case None =>
           val place = placeFor(index, contact)
+          val slot = Slot(contact, isCaller = source.isInstanceOf[Source.Inbound])
           val changed = place match
-            case Added.Entry       => bucket.copy(entries = bucket.entries :+ Slot(contact))
-            case Added.Replacement => bucket.withReplacement(Slot(contact))
+            case Added.Entry       => bucket.copy(entries = bucket.entries :+ slot)
+            case Added.Replacement => bucket.withReplacement(slot)
             case _                 => bucket
           (withBucket(index, changed, now, random), place)
 
@@ -186,6 +187,9 @@ final case class NodeTable private (
       .toList
 
   def contains(id: NodeId): Boolean = buckets(bucketIndex(id)).entries.exists(_.contact.id == id)
+
+  /** Whether we have this node because it contacted us. */
+  def isCaller(id: NodeId): Boolean = buckets(bucketIndex(id)).find(id).exists(_.isCaller)
 
   /** Nodes that have a place, replacements not counted. */
   def size: Int = buckets.map(_.entries.size).sum
@@ -363,6 +367,8 @@ object NodeTable:
     *   FINDNODE requests in a row without a useful answer
     * @param ours
     *   it is of our own chain, and has answered at this address
+    * @param isCaller
+    *   it contacted us before we asked it anything
     */
   final private[v5] case class Slot(
       contact: Contact,
@@ -370,7 +376,8 @@ object NodeTable:
       live: Boolean = false,
       settled: Boolean = false,
       findNodeFailures: Int = 0,
-      ours: Boolean = false
+      ours: Boolean = false,
+      isCaller: Boolean = false
   ):
     def updated(newer: Contact): Slot =
       if newer.hasSameEndpoint(contact) then copy(contact = newer)
@@ -403,7 +410,8 @@ object NodeTable:
       */
     def swapped(replacement: NodeId, entry: Slot): Bucket =
       val (in, waiting) = replacements.partition(_.contact.id == replacement)
-      copy(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting).withReplacement(Slot(entry.contact))
+      copy(entries.filterNot(_.contact.id == entry.contact.id) ++ in, waiting)
+        .withReplacement(Slot(entry.contact, isCaller = entry.isCaller))
 
     /** The oldest replacement makes room for a new one. */
     def withReplacement(slot: Slot): Bucket =

@@ -96,7 +96,7 @@ class DiscoveryNetworkSpec extends AsyncFlatSpec with Matchers:
         maybeRemoteENRSeq <- pinging.joinWithNever
       yield
         maybeRemoteENRSeq shouldBe Some(Some(remoteENRSeq))
-        observed.get shouldBe Some((remoteAddress, toNodeAddress(remoteAddress)))
+        observed.get shouldBe Some((Peer(remotePublicKey, remoteAddress), toNodeAddress(remoteAddress)))
   }
 
   it should "return None if the Pong hash doesn't match the Ping" in test {
@@ -810,7 +810,7 @@ object DiscoveryNetworkSpec extends Matchers:
 
     // Who answered a Ping last, and where it sees us.
     val observed =
-      new java.util.concurrent.atomic.AtomicReference[Option[(InetSocketAddress, Node.Address)]](None)
+      new java.util.concurrent.atomic.AtomicReference[Option[(Peer[InetSocketAddress], Node.Address)]](None)
 
     // The wall clock when the fixture was created; the SUT stamps messages some time after this and before the
     // assertion runs, so the expiration must fall between the two. (A fixed +-3 s window around the assertion time

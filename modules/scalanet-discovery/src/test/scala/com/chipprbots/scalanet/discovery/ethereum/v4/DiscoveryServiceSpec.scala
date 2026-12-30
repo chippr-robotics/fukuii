@@ -1161,6 +1161,27 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           state.closestNodes(localNode.kademliaId, 3) should have size 3
   }
 
+  it should "remember who contacted it before it asked them, as long as it knows them" in test {
+    new Fixture:
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => IO.pure(None)
+      )
+      private val caller = Peer(remotePublicKey, aRandomAddress())
+      override val test = for
+        _ <- stateRef.update(_.setEnrolled)
+        _ <- service.bond(remotePeer)
+        _ <- service.ping(remotePeer)(None)
+        _ <- service.ping(caller)(None)
+        _ <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap.contains(caller))
+        known = List(remotePeer, caller).map(callers.contains)
+        _ <- service.removePeer(caller)
+        after = callers.contains(caller)
+      yield
+        known shouldBe List(false, true)
+        after shouldBe false
+  }
+
   behavior of "announce"
 
   it should "ping the nodes we are bonded with, with the number our record has now" in test {
@@ -1265,6 +1286,8 @@ object DiscoveryServiceSpec:
 
     lazy val stats = new DiscoveryStats
 
+    lazy val callers = new DiscoveryService.Callers[InetSocketAddress]
+
     // Only using `new` for testing, normally we'd use it as a Resource with `apply`.
     lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
       () => ownRecord.get,
@@ -1273,7 +1296,8 @@ object DiscoveryServiceSpec:
       stateRef,
       toAddress = nodeAddressToInetSocketAddress,
       enrFilter = KeyValueTag.toFilter(tags),
-      stats = stats
+      stats = stats,
+      callers = callers
     )
 
   def nodeAddressToInetSocketAddress(address: Node.Address): InetSocketAddress =

@@ -77,12 +77,13 @@ object DiscoveryService extends LazyLogging:
     * @param isBlocked
     *   addresses the operator does not want to talk to
     * @param onPong
-    *   told of each answer to a PING of ours: the address that answered, and where it sees us
+    *   told of each answer to a PING of ours: the address that answered, where it sees us, and whether we asked that
+    *   node first, not it us
     */
   final case class Environment(
       ofOurChain: Vector[Contact] => IO[Vector[Contact]] = _ => IO.pure(Vector.empty),
       isBlocked: InetAddress => Boolean = _ => false,
-      onPong: (InetAddress, InetSocketAddress) => Unit = (_, _) => ()
+      onPong: (InetAddress, InetSocketAddress, Boolean) => Unit = (_, _, _) => ()
   )
 
   /** How often to enrol again and look ourselves up, as in go-ethereum. */
@@ -629,9 +630,11 @@ object DiscoveryService extends LazyLogging:
             case CallResult.NoAnswer => report(answered = false) >> state.update(_.withOursAnswer(contact.id, false))
             case CallResult.Answered(pong) =>
               for
-                known <- state.get.map(_.hasAnswered(contact))
+                before <- state.get
+                known = before.hasAnswered(contact)
                 _ <- report(answered = true)
-                _ <- pong.observed.traverse_(us => IO(onPong(contact.address.ip, us)))
+                _ <- pong.observed
+                  .traverse_(us => IO(onPong(contact.address.ip, us, !before.table.isCaller(contact.id))))
                 _ <- answeredPing(contact, pong, isFirst = !known)
               yield ()
           }

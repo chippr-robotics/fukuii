@@ -46,7 +46,9 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
   ):
     val network = new FakeDiscoveryNetwork
     val stats = new DiscoveryStats
+    // Who said where we are: those we asked first, and the others.
     val seenBy: mutable.Set[InetAddress] = mutable.Set.empty
+    val seenByCallers: mutable.Set[InetAddress] = mutable.Set.empty
     var blocked: Set[InetAddress] = Set.empty
     def ofOurChain(nodes: Vector[Contact]): Vector[Contact] = nodes.filter(chainOf(_).contains(OurChain))
 
@@ -58,7 +60,8 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
           IO.pure(ours)
         ,
         isBlocked = address => blocked(address),
-        onPong = (voter, us) => if us == FakeDiscoveryNetwork.Us then seenBy += voter
+        onPong = (voter, us, isChosen) =>
+          if us == FakeDiscoveryNetwork.Us then (if isChosen then seenBy else seenByCallers) += voter
       )
       val program = DiscoveryService(
         LocalId,
@@ -388,7 +391,8 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         // It gets the answer to its own request first.
         early shouldBe 0
         served(service) shouldBe List(visitor.record.get)
-        f.seenBy.toSet shouldBe Set(visitor.address.ip)
+        f.seenByCallers.toSet shouldBe Set(visitor.address.ip)
+        f.seenBy shouldBe empty
         f.network.calls.map(_.to).toSet shouldBe Set(visitor.id)
         f.network.calls.map(_.kind).toSet shouldBe Set("ping")
     }

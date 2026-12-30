@@ -101,7 +101,7 @@ object DiscoveryNetwork:
       pingDedup: Discv4SyncResponder.PingDedup = new Discv4SyncResponder.PingDedup,
       inboundRequestLimits: InboundRequestLimits = InboundRequestLimits.default,
       // Told of each Pong that answers a Ping of ours: who sent it, and where it says we are.
-      onPong: (A, Node.Address) => Unit = (_: A, _: Node.Address) => ()
+      onPong: (Peer[A], Node.Address) => Unit = (_: Peer[A], _: Node.Address) => ()
   )(implicit codec: Codec[Payload], sigalg: SigAlg, temporal: Temporal[IO]): IO[DiscoveryNetwork[A]] = IO {
     new DiscoveryNetwork[A] with LazyLogging:
 
@@ -367,7 +367,7 @@ object DiscoveryNetwork:
                     case Pong(to, pingHash, _, maybeRemoteEnrSeq) if pingHash == packet.hash || pingHash == dataHash =>
                       (to, maybeRemoteEnrSeq)
                   }
-                  .flatTap(_.traverse_((to, _) => IO(onPong(peer.address, to))))
+                  .flatTap(_.traverse_((to, _) => IO(onPong(peer, to))))
                   .map(_.map(_._2))
               }
           }

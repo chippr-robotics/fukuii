@@ -23,13 +23,18 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
   private class Fixture:
     // Steady clocks may start below zero, and pass the largest number.
     val clock = new AtomicLong(Long.MaxValue - 10.minutes.toNanos)
-    val votes = new AddressVotes(() => clock.get)
+    var own: Set[InetAddress] = Set.empty
+    val votes = new AddressVotes(() => clock.get, isOwn = address => own(address))
+
+    /** The node at `voter`, which we asked first, says this. */
+    def add(voter: String, endpoint: InetSocketAddress): Unit =
+      votes.add(InetAddress.getByName(voter), endpoint, isChosen = true)
 
     def advance(by: FiniteDuration): Unit = clock.set(clock.get + by.toNanos)
 
     /** The nodes of these networks, each in one of its own, say this. */
     def say(networks: Range, endpoint: InetSocketAddress): Unit =
-      networks.foreach(n => votes.add(InetAddress.getByName(s"82.1.$n.1"), endpoint))
+      networks.foreach(n => add(s"82.1.$n.1", endpoint))
 
     def v4: Option[InetSocketAddress] = votes.winners().v4
     def v6: Option[InetSocketAddress] = votes.winners().v6
@@ -48,9 +53,9 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
   it should "count a network once, with the last thing one of its nodes said" taggedAs (UnitTest, NetworkTest) in {
     val f = new Fixture
     f.say(1 to 4, Us)
-    (1 to 100).foreach(n => f.votes.add(InetAddress.getByName(s"82.1.4.$n"), Us))
+    (1 to 100).foreach(n => f.add(s"82.1.4.$n", Us))
     f.v4 shouldBe None
-    f.votes.add(InetAddress.getByName("82.1.4.200"), Other)
+    f.add("82.1.4.200", Other)
     f.say(5 to 5, Us)
     f.v4 shouldBe None // four for us, one for the other
     f.say(6 to 6, Us)
@@ -84,7 +89,7 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     f.say(1 to 5, us6) // over IPv4 nobody sees that
     f.v6 shouldBe None
     f.say(1 to 5, Us)
-    (1 to 5).foreach(n => f.votes.add(InetAddress.getByName(s"2a0$n:1::1"), us6))
+    (1 to 5).foreach(n => f.add(s"2a0$n:1::1", us6))
     f.votes.winners() shouldBe LocalEndpoints(Some(Us), Some(us6))
   }
 
@@ -93,7 +98,7 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     NetworkTest
   ) in {
     val f = new Fixture
-    (1 to 9).foreach(n => f.votes.add(InetAddress.getByName(s"192.168.$n.1"), Us))
+    (1 to 9).foreach(n => f.add(s"192.168.$n.1", Us))
     List("192.168.1.5", "10.0.0.1", "127.0.0.1", "0.0.0.0", "100.64.0.1").foreach(host => f.say(1 to 9, at(host)))
     f.say(1 to 9, at("81.200.1.1", 0))
     f.v4 shouldBe None
@@ -169,10 +174,54 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     val f = new Fixture
     f.say(0 to 99, Other)
     f.advance(1.second)
-    (0 until MaxNetworks).foreach(n => f.votes.add(InetAddress.getByName(s"83.1.$n.1"), Us))
+    (0 until MaxNetworks).foreach(n => f.add(s"83.1.$n.1", Us))
     // The hundred older ones have made room.
     f.advance(ChangeAfter)
     f.v4 shouldBe Some(Us)
+  }
+
+  it should "give a node that contacted us first no vote" taggedAs (UnitTest, NetworkTest) in {
+    val f = new Fixture
+    (1 to 50).foreach(n => f.votes.add(InetAddress.getByName(s"82.2.$n.1"), Other, isChosen = false))
+    f.v4 shouldBe None
+    // Nor does it count against the others.
+    f.say(1 to 5, Us)
+    f.v4 shouldBe Some(Us)
+  }
+
+  // ---- The local network --------------------------------------------------
+
+  private def ip(host: String): InetAddress = InetAddress.getByName(host)
+
+  "AddressVotes.onLan" should "be the address of this host that a local node sees" taggedAs (UnitTest, NetworkTest) in {
+    val f = new Fixture
+    f.own = Set("172.18.0.3", "192.168.1.5", "fd00::5", "127.0.0.1", "fe80::1", "81.200.1.1").map(ip)
+    // Not an address of ours, or not one for a local network.
+    List("172.18.0.1", "127.0.0.1", "81.200.1.1").foreach(host => f.add("172.18.0.2", at(host)))
+    f.add("fe80::2", at("fe80::1"))
+    f.add("172.18.0.2", at("fd00::5"))
+    f.votes.onLan() shouldBe empty
+    // One word is enough, whoever was first.
+    f.votes.add(ip("172.18.0.2"), at("172.18.0.3"), isChosen = false)
+    f.votes.onLan() shouldBe List(ip("172.18.0.3"))
+    // The first one stays while this host has it.
+    f.add("192.168.1.9", at("192.168.1.5"))
+    f.add("fd00::9", at("fd00::5"))
+    f.votes.onLan().toSet shouldBe Set(ip("172.18.0.3"), ip("fd00::5"))
+    f.own -= ip("172.18.0.3")
+    f.votes.onLan() shouldBe List(ip("fd00::5"))
+    f.add("192.168.1.9", at("192.168.1.5"))
+    f.votes.onLan().toSet shouldBe Set(ip("192.168.1.5"), ip("fd00::5"))
+    f.v4 shouldBe None
+  }
+
+  it should "be none once a public node has answered" taggedAs (UnitTest, NetworkTest) in {
+    val f = new Fixture
+    f.own = Set(ip("192.168.1.5"))
+    f.add("192.168.1.9", at("192.168.1.5"))
+    f.votes.onLan() should not be empty
+    f.votes.add(ip("82.1.1.1"), at("81.200.1.1", 40000), isChosen = false)
+    f.votes.onLan() shouldBe empty
   }
 
   // ---- A small network ----------------------------------------------------
@@ -188,7 +237,7 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     /** All are asked within some minutes. */
     def round(seen: Int => InetSocketAddress): Unit =
       nodes.zipWithIndex.foreach { (node, n) =>
-        votes.add(InetAddress.getByName(node), seen(n))
+        add(node, seen(n))
         advance(10.seconds)
         v4
       }

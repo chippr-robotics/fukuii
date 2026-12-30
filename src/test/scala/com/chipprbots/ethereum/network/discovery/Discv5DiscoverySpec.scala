@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.network.discovery
 
 import java.io.IOException
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -20,15 +21,21 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
+import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
+import com.chipprbots.scalanet.discovery.ethereum.v4
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import scodec.Codec
+import scodec.bits.BitVector
 import scodec.bits.ByteVector
 
 import com.chipprbots.ethereum.LongPatience
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.KnownNodesStorage
 import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
+import com.chipprbots.ethereum.network.discovery.codecs.RLPCodecs
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.*
@@ -59,7 +66,7 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       chain: Int = 1,
       host: Option[String] = Some("127.0.0.1"),
       advertised: Option[String] = None,
-      votes: AddressVotes = new AddressVotes
+      val votes: AddressVotes = new AddressVotes
   ):
     private val key = crypto.generateKeyPair(new SecureRandom)
     val status: DiscoveryStatus = DiscoveryStatus()
@@ -216,20 +223,81 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         .unsafeRunSync()
   }
 
-  it should "take a vote on its address from each PONG, over either protocol" taggedAs (UnitTest, NetworkTest) in {
+  it should "give the number of its record in the first answer to a discv4 PING" taggedAs (UnitTest, NetworkTest) in {
+    given SigAlg = new Secp256k1SigAlg
+    given Codec[v4.Payload] = RLPCodecs.payloadCodec
+    given Codec[v4.Packet] = v4.Packet.packetCodec(allowDecodeOverMaxPacketSize = true)
+    val asked = new TestNode(discv4 = true, discv5 = false)
+    val searcher = new TestNode(discv4 = true, discv5 = false, Some(asked))
+    val here = ENode.Address(loopback, 0, None)
+    val ping = v4.Payload.Ping(version = 4, from = here, to = here, expiration = Long.MaxValue / 2, enrSeq = None)
+    val packet = v4.Packet.pack(ping, summon[SigAlg].newKeyPair._2).require
+    val bytes = Codec.encode(packet).require.toByteArray
+    val (numbers, number) = asked.start
+      .flatMap(_ => searcher.start)
+      .use { source =>
+        lookUpUntil(source, Protocol.Discv4)(asked.node -> true).product(IO.blocking {
+          Using.resource(new DatagramSocket(0, loopback)) { socket =>
+            socket.setSoTimeout(10000)
+            socket.send(new DatagramPacket(bytes, bytes.length, loopback, asked.port))
+            val answer = new DatagramPacket(new Array[Byte](1280), 1280)
+            socket.receive(answer)
+            val received =
+              summon[Codec[v4.Packet]].decodeValue(BitVector(answer.getData.take(answer.getLength))).require
+            v4.Packet.unpack(received).require._1 match
+              case pong: v4.Payload.Pong => pong.enrSeq
+              case other                 => fail(s"not a PONG: $other")
+          }
+        })
+      }
+      .unsafeRunSync()
+    number shouldBe defined
+    numbers.flatMap(_.seq).distinct shouldBe number.toVector
+  }
+
+  it should "fail to start if its UDP port is in use, and start once it is free" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val node = new TestNode(discv4 = true, discv5 = true)
+    Using.resource(new DatagramSocket(node.port, loopback)) { _ =>
+      node.start.use_.attempt.unsafeRunSync().isLeft shouldBe true
+      node.holder.get.discoveryStatus shouldBe ServerStatus.NotListening
+    }
+    node.start.use(_ => IO(node.holder.get.discoveryStatus)).unsafeRunSync() should not be ServerStatus.NotListening
+  }
+
+  it should "start with a configured name that has no address, and take the next source" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val asked =
+      new TestNode(discv4 = true, discv5 = false, host = Some("[no-address"), advertised = Some("127.0.0.1"))
+    val searcher = new TestNode(discv4 = true, discv5 = false, Some(asked))
+    asked.start
+      .flatMap(_ => searcher.start)
+      .use(lookUpUntil(_, Protocol.Discv4)(asked.node -> true))
+      .unsafeRunSync()
+  }
+
+  it should "take a vote on its address from the nodes it asks first, over either protocol" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
     for protocol <- Protocol.values do
-      val heard = new ConcurrentLinkedQueue[(InetAddress, InetSocketAddress)]
-      val votes = new AddressVotes:
-        override def add(voter: InetAddress, endpoint: InetSocketAddress): Unit =
-          val _ = heard.add((voter, endpoint))
-      val bootnode = new TestNode(discv4 = true, discv5 = true)
+      // The nodes are on the loopback interface, and one vote is enough.
+      def votes = new AddressVotes(isPublic = _ => true, needed = 1)
       val isV5 = protocol == Protocol.Discv5
-      val asking = new TestNode(discv4 = !isV5, discv5 = isV5, Some(bootnode), votes = votes)
-      bootnode.start
-        .flatMap(_ => asking.start)
-        .use(lookUpUntil(_, protocol)(bootnode.node -> true))
+      val asked = new TestNode(discv4 = true, discv5 = true, votes = votes)
+      val asking = new TestNode(discv4 = !isV5, discv5 = isV5, Some(asked), votes = votes)
+      asked.start
+        .flatMap(source => asking.start.map((source, _)))
+        .use((a, b) => lookUpUntil(b, protocol)(asked.node -> true) >> lookUpUntil(a, protocol)(asking.node -> true))
         .unsafeRunSync()
-      heard.asScala.toSet shouldBe Set((loopback, new InetSocketAddress(loopback, asking.port)))
+      asking.votes.winners() shouldBe LocalEndpoints(v4 = Some(new InetSocketAddress(loopback, asking.port)))
+      // It has asked the other one too, but only after that one had contacted it.
+      asked.votes.winners() shouldBe LocalEndpoints()
+      asked.votes.onLan() shouldBe empty
   }
 
   it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (
@@ -254,6 +322,9 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       ((Right((None, Some("b"))), List("a", "a released", "b", "used", "b released")))
     start(Some(fails("a")), None) shouldBe ((Left("a"), List("a", "a released")))
     start(Some(fails("a")), Some(fails("b")))._1 shouldBe Left("a")
+    events.clear()
+    DiscoveryServiceBuilder.startIfPossible(fails("c"), "without c").use_.unsafeRunSync()
+    events.asScala.toList shouldBe List("c", "c released")
   }
 
   "DiscoveryServiceBuilder.unlessBlocked" should "send nothing to a blocked address, and say so" taggedAs (

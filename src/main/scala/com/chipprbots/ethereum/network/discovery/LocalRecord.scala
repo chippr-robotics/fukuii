@@ -4,6 +4,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicReference
 
+import scala.util.Failure
+import scala.util.Success
+import scala.util.Try
+
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
@@ -12,6 +16,8 @@ import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import com.chipprbots.scalanet.peergroup.InetAddressOps.*
 import scodec.Codec
 import scodec.bits.ByteVector
+
+import com.chipprbots.ethereum.utils.Logger
 
 /** This node's own signed record (EIP-778), the one that discv4 and discv5 both give to others.
   *
@@ -66,10 +72,20 @@ object LocalRecord:
 final case class LocalEndpoints(v4: Option[InetSocketAddress] = None, v6: Option[InetSocketAddress] = None):
   def toList: List[InetSocketAddress] = v4.toList ++ v6
 
-  /** These, and for a kind of address that has none the one of `other`. */
-  def orElse(other: LocalEndpoints): LocalEndpoints = LocalEndpoints(v4.orElse(other.v4), v6.orElse(other.v6))
+object LocalEndpoints extends Logger:
 
-object LocalEndpoints:
+  /** The address of the first of these names, as the operator has configured them, that has one. */
+  def resolve(names: List[String]): Option[InetAddress] =
+    names.collectFirst(Function.unlift { name =>
+      Try(InetAddress.getByName(name)) match
+        case Success(address) => Some(address)
+        case Failure(ex) =>
+          log.warn(
+            s"Cannot find the address of $name, which is configured as the one of this node; going on without",
+            ex
+          )
+          None
+    })
 
   /** The first address of each kind. */
   def of(addresses: List[InetAddress], port: Int): LocalEndpoints =
@@ -79,9 +95,11 @@ object LocalEndpoints:
   /** What the record says, by the best source there is:
     *
     *   1. what the operator has configured, and then nothing else;
-    *   1. a public address the server is known to have;
+    *   1. a public address the server is known to have. If other nodes see us there at another port, a router maps our
+    *      port to that one;
     *   1. what other nodes say ([[AddressVotes]]);
-    *   1. a private address the server is bound to, for a network without public ones.
+    *   1. a private address the server is bound to, or else the one that nodes of the local network see, for a network
+    *      without public ones.
     *
     * @param configured
     *   from `discovery.host`, or else `advertised-address`
@@ -92,7 +110,8 @@ object LocalEndpoints:
       configured: Option[InetAddress],
       ofServer: List[InetAddress],
       port: Int,
-      voted: => LocalEndpoints
+      voted: => LocalEndpoints,
+      onLan: => List[InetAddress]
   ): LocalEndpoints =
     configured.filterNot(_.isAnyLocalAddress) match
       case Some(address) => of(List(address), port)
@@ -100,9 +119,13 @@ object LocalEndpoints:
         // While the server knows no address, it reports the unspecified one or loopback.
         val usable = ofServer.filterNot(a => a.isAnyLocalAddress || a.isLoopbackAddress)
         val (public, others) = usable.partition(isPublic)
-        val known = of(public, port).orElse(voted)
+        val detected = of(public, port)
+        def best(detected: Option[InetSocketAddress], voted: Option[InetSocketAddress]) =
+          voted.filter(v => detected.forall(_.getAddress == v.getAddress)).orElse(detected)
+        val won = voted
+        val known = LocalEndpoints(best(detected.v4, won.v4), best(detected.v6, won.v6))
         // Whoever knows a public address of ours has no use for a private one.
-        if known.toList.nonEmpty then known else of(others, port)
+        if known.toList.nonEmpty then known else of(others ++ onLan, port)
 
   /** Whether anybody on the internet can reach this address, as far as one can tell from the address. */
   def isPublic(address: InetAddress): Boolean =

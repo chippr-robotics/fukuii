@@ -109,9 +109,10 @@ class LocalRecordSpec extends AnyFlatSpec with Matchers:
   private def choose(
       configured: Option[String] = None,
       ofServer: List[String] = Nil,
-      voted: LocalEndpoints = NoAddress
+      voted: LocalEndpoints = NoAddress,
+      onLan: List[String] = Nil
   ): List[InetSocketAddress] =
-    LocalEndpoints.choose(configured.map(ip), ofServer.map(ip), 30303, voted).toList
+    LocalEndpoints.choose(configured.map(ip), ofServer.map(ip), 30303, voted, onLan.map(ip)).toList
 
   private val voted = LocalEndpoints(Some(at("81.9.9.9", 41000)), Some(at("2a01:db8::9", 42000)))
 
@@ -139,6 +140,50 @@ class LocalRecordSpec extends AnyFlatSpec with Matchers:
     choose(ofServer = List("192.168.1.5", "::")) shouldBe List(at("192.168.1.5"))
     choose(ofServer = List("192.168.1.5"), voted = voted) shouldBe voted.toList
     choose(ofServer = List("192.168.1.5"), voted = voted.copy(v4 = None)) shouldBe voted.v6.toList
+    choose(ofServer = List("::"), onLan = List("172.18.0.3")) shouldBe List(at("172.18.0.3"))
+    choose(ofServer = List("192.168.1.5"), onLan = List("172.18.0.3")) shouldBe List(at("192.168.1.5"))
+    choose(onLan = List("172.18.0.3"), voted = voted) shouldBe voted.toList
+    choose(ofServer = List("81.2.69.1"), onLan = List("172.18.0.3")) shouldBe List(at("81.2.69.1"))
+  }
+
+  it should "lead to these ports in the record, as docs/runbooks/peering.md says" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val us = "81.2.69.1"
+    val inside = List("::", "::")
+    val mapped = LocalEndpoints(v4 = Some(at(us, 41000)))
+    // Whom the server knows, what others see, and the address and UDP port in the record. The TCP port is always ours.
+    val cases = List(
+      ("no NAT", List("::", us), NoAddress, Some((us, 30303))),
+      ("1:1 NAT or a forwarded port, which others see", inside, LocalEndpoints(v4 = Some(at(us))), Some((us, 30303))),
+      ("UPnP", List(us, "::"), NoAddress, Some((us, 30303))),
+      ("mapped to another port", inside, mapped, Some((us, 41000))),
+      ("mapped to another port, address detected", List(us, "::"), mapped, Some((us, 41000))),
+      ("another address detected", List("81.3.3.3", "::"), mapped, Some(("81.3.3.3", 30303))),
+      ("symmetric NAT", inside, NoAddress, None),
+      ("symmetric NAT, address detected", List(us, "::"), NoAddress, Some((us, 30303)))
+    )
+    cases.foreach { case (title, ofServer, seen, expected) =>
+      withClue(s"$title: ") {
+        val f = new Fixture
+        f.record.update(entry(1), LocalEndpoints.choose(None, ofServer.map(ip), 30303, seen, Nil))
+        def port(key: ByteVector) = f.attrs.get(key).map(_.toInt(signed = false))
+        f.attrs.get(Keys.ip) shouldBe expected.map(e => ByteVector(ip(e._1).getAddress))
+        port(Keys.udp) shouldBe expected.map(_._2)
+        port(Keys.tcp) shouldBe Some(TcpPort)
+      }
+    }
+  }
+
+  it should "leave out a configured name that has no address, and take the next one" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val unknown = "[no-address" // no lookup for this one
+    LocalEndpoints.resolve(List(unknown, "81.2.69.1", "81.3.3.3")) shouldBe Some(ip("81.2.69.1"))
+    LocalEndpoints.resolve(List(unknown)) shouldBe None
+    LocalEndpoints.resolve(Nil) shouldBe None
   }
 
   // ---- Keeping it current -------------------------------------------------

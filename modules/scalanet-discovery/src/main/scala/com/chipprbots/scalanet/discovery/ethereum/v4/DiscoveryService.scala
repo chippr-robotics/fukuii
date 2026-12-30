@@ -1,6 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -69,6 +70,17 @@ object DiscoveryService extends LazyLogging:
   type Timestamp = Long
   type StateRef[A] = Ref[IO, State[A]]
 
+  /** The peers, of those we still know, that contacted us before we asked them anything. The service keeps it, and
+    * others may read it at any time.
+    */
+  final class Callers[A]:
+    private val peers = ConcurrentHashMap.newKeySet[Peer[A]]()
+    def contains(peer: Peer[A]): Boolean = peers.contains(peer)
+    private[DiscoveryService] def add(peer: Peer[A]): Unit =
+      val _ = peers.add(peer)
+    private[DiscoveryService] def remove(isGone: Peer[A] => Boolean): Unit =
+      val _ = peers.removeIf(isGone(_))
+
   /** Implement the Discovery v4 protocol:
     *
     * https://github.com/ethereum/devp2p/blob/master/discv4.md
@@ -91,7 +103,8 @@ object DiscoveryService extends LazyLogging:
       toAddress: Node.Address => A,
       enrollInBackground: Boolean = false,
       tags: List[KeyValueTag] = Nil,
-      stats: DiscoveryStats = new DiscoveryStats
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: DiscoveryService.Callers[A] = new DiscoveryService.Callers[A]
   )(implicit
       sigalg: SigAlg,
       enrCodec: Codec[EthereumNodeRecord.Content],
@@ -113,7 +126,8 @@ object DiscoveryService extends LazyLogging:
             stateRef,
             toAddress,
             KeyValueTag.toFilter(tags),
-            stats
+            stats,
+            callers
           )
 
           // Start handling requests, we need them during enrolling so the peers can ping and bond with us.
@@ -326,7 +340,8 @@ object DiscoveryService extends LazyLogging:
       stateRef: StateRef[A],
       toAddress: Node.Address => A,
       enrFilter: KeyValueTag.EnrFilter,
-      stats: DiscoveryStats = new DiscoveryStats
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: Callers[A] = new Callers[A]
   )(implicit
       temporal: Temporal[IO],
       sigalg: SigAlg,
@@ -386,7 +401,7 @@ object DiscoveryService extends LazyLogging:
     override def removeNode(nodeId: Node.Id): IO[Unit] =
       stateRef.update { state =>
         state.removePeer(nodeId, toAddress)
-      }
+      } >> IO(callers.remove(_.id == nodeId))
 
     override def announce: IO[Unit] =
       stateRef.get.flatMap { state =>
@@ -415,7 +430,7 @@ object DiscoveryService extends LazyLogging:
                 // wait for our Pong response to get to the remote node and be processed first.
                 maybeFetchEnr(caller, maybeRemoteEnrSeq, delay = true),
                 // Try to bond back, if this is a new node.
-                bond(caller)
+                noteCaller(caller) >> bond(caller)
               )
               .start
               .void
@@ -423,6 +438,12 @@ object DiscoveryService extends LazyLogging:
             // Return the latet local ENR sequence.
             enrSeq <- localEnrSeq
           yield Some(Some(enrSeq))
+
+    private def noteCaller(peer: Peer[A]): IO[Unit] =
+      stateRef.get.flatMap { state =>
+        val isKnown = state.lastPongTimestampMap.contains(peer) || state.bondingResultsMap.contains(peer)
+        IO(callers.add(peer)).unlessA(isKnown)
+      }
 
     /** Handle incoming FindNode request. */
     override def findNode: Peer[A] => PublicKey => IO[Option[Seq[Node]]] =
@@ -774,7 +795,7 @@ object DiscoveryService extends LazyLogging:
 
     /** Forget everything about this peer. */
     protected[v4] def removePeer(peer: Peer[A]): IO[Unit] =
-      stateRef.update(_.removePeer(peer, toAddress))
+      stateRef.update(_.removePeer(peer, toAddress)) >> IO(callers.remove(_ == peer))
 
     /** Locate the k closest nodes to a node ID.
       *
