@@ -13,11 +13,13 @@ import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
 import com.chipprbots.ethereum.faucet.Faucet
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
+import com.chipprbots.ethereum.utils.LazyLogger
 import com.chipprbots.ethereum.utils.LogbackReload
-import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.Role
+import com.chipprbots.ethereum.utils.VersionInfo
 
-object App extends Logger:
+// The first use of the logger opens the log file, so `--version` ends before it.
+object App extends LazyLogger:
 
   // Known modifiers that affect launcher behavior
   // public is for nodes with discovery on and connecting to any peer
@@ -259,6 +261,7 @@ object App extends Logger:
         |
         |Options:
         |  --help, -h             Show this help message
+        |  --version, -V          Print the version and exit
         |  --chain-registry-allow-shadow
         |                         Let a custom-chains-dir entry replace the built-in chain of the
         |                         same key (development only; logged as a warning)
@@ -295,7 +298,15 @@ object App extends Logger:
         |""".stripMargin
     )
 
+  /** Whether the launcher is asked for its version: `--version` or `-V` before any command, which has its own options.
+    */
+  private[ethereum] def asksForVersion(args: Array[String]): Boolean =
+    args.takeWhile(!commands.contains(_)).exists(a => a == "--version" || a == "-V")
+
   def main(args: Array[String]): Unit =
+    if asksForVersion(args) then println(VersionInfo.program) else start(args)
+
+  private def start(args: Array[String]): Unit =
     // Before anything uses IORuntime.global: its compute threads hand an error that ends one to the JVM default
     // handler, which halts the node once Cats Effect has shut its runtimes down after a fatal error (B-1054). Refuses
     // to start, exit 1, when that runtime cannot be installed or the EVM threads' stack size cannot be used.
