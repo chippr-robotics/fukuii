@@ -92,7 +92,10 @@ private[mcp] object BlockPart:
       case Some(a) if a == 0 => "it is 0 here, so nothing is collected"
       case Some(a)           => s"$a wei (${RpcReads.amount(deps, a)}) for ${gas.getOrElse(0)} gas"
       case None              => "how much is unknown"
-    val why = s"none, this chain gives the base fee to its treasury${to.fold("")(a => s" $a")} (ECIP-1111): $how"
+    val why = to match
+      case Some(a) => s"none, this chain gives the base fee to its treasury $a (ECIP-1111): $how"
+      // block import refuses any other base fee where no treasury is set (BlockRewards)
+      case None => "none, the base fee is held at 0, and this chain has no treasury to give one to"
     BlockPart(
       List(s"Burnt Fees: $why"),
       "burntFees" -> (("totalWei" -> Exact.amount(0)) ~

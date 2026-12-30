@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.jsonrpc.FilterManager.TxLog
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.vm.AmsterdamGas
 
 /** What the tools say of a proof-of-stake chain: what is settled, the fees that are burnt, withdrawals, the limits in
@@ -162,7 +163,7 @@ class McpProofOfStakeSpec extends AnyFlatSpec with Matchers:
     json(out) \ "burntFees" \ "toTreasuryWei" shouldBe JString("7000")
     val free = header.copy(extraFields = BlockHeader.HeaderExtraFields.HefPostOlympia(0))
     new Node(Block(free, BlockBody.empty), config = McpTestConfigs.etc).block("latest").text should
-      include("to its treasury (ECIP-1111): it is 0 here, so nothing is collected")
+      include("Burnt Fees: none, the base fee is held at 0, and this chain has no treasury to give one to")
   }
 
   it should "list the withdrawals, and say whether there were requests" taggedAs (UnitTest, RPCTest) in {
@@ -194,17 +195,17 @@ class McpProofOfStakeSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     RPCTest
   ) in {
+    val now = java.time.Instant.parse("2026-12-30T21:31:36Z")
     val facts = McpNodeFacts(
       checkpoints = () => Checkpoints(Some(stakeHeader(69)), Some(stakeHeader(37))),
-      lastForkchoice = () => Some(EngineCall(System.currentTimeMillis() - 5000, "VALID"))
+      lastForkchoice = () => Some(EngineCall(now.toEpochMilli - 5000, "VALID"))
     )
     val deps = new Node(empty(stakeHeader(100)), facts = facts).deps
-    val told = Finality(deps, HeadView(deps))
+    val told = Finality(deps, HeadView(deps), now)
     told.text should include("Safe Block: 69, 31 blocks behind the head, hash 0x")
     told.text should include("Finalized Block: 37, 63 blocks behind the head, hash 0x")
-    (told.text should include).regex(
-      "Consensus Client: last spoke [5-9] s ago \\(engine_forkchoiceUpdated, answered VALID"
-    )
+    told.text should include("Consensus Client: last spoke 5 s ago (engine_forkchoiceUpdated, answered VALID)")
+    told.json \ "consensusClient" \ "secondsAgo" shouldBe JInt(5)
     told.json \ "finalized" \ "blocksBehindHead" shouldBe JInt(63)
     told.json \ "consensusClient" \ "status" shouldBe JString("VALID")
     told.notes shouldBe empty
@@ -221,6 +222,11 @@ class McpProofOfStakeSpec extends AnyFlatSpec with Matchers:
     work.text should include("Finality: none, the chain is proof of work: it has no safe or finalized block")
     work.json \ "kind" shouldBe JString("none")
     alike(work.text, work.json)
+    // Ethereum's rules, and no merge in the configuration
+    val unmerged = McpTestConfigs.eth.copy(forkTimestamps = ForkTimestamps())
+    Finality(deps.copy(blockchainConfig = unmerged), HeadView(deps)) shouldBe Finality.ProofOfWork
+    Finality(deps.copy(blockchainConfig = unmerged.copy(terminalTotalDifficulty = Some(17))), HeadView(deps)) shouldBe
+      a[Finality.ProofOfStake]
     alike(silent.text, JArray(silent.json :: silent.notes.map(JString(_))))
   }
 

@@ -509,6 +509,8 @@ object GetForkScheduleTool:
 // --- Chain query tools ---
 
 object GetBlockTool:
+  private val BlockTags = "'latest', 'earliest', on proof of stake 'safe' or 'finalized'"
+
   val name = "get_block"
   val description: Some[String] = Some(
     "A block by number, hash, 'latest', 'safe' or 'finalized', or the one at a moment: hash, parent, miner, gas, base " +
@@ -541,7 +543,7 @@ object GetBlockTool:
     val limit = McpNodeReads.int(args, "limit", DefaultTransactions, 1, MaxTransactions)
     val offset = McpNodeReads.int(args, "offset", 0, 0, Int.MaxValue - MaxTransactions)
     val timed = BlockAtTime.asked(args).map(BlockAtTime.find(deps.blockchainReader, _))
-    timed.fold(Finality.named(deps, blockArg).orElse(McpNodeReads.header(deps, blockArg)))(_.block) match
+    timed.fold(Finality.named(deps, blockArg).orElse(McpNodeReads.header(deps, blockArg, BlockTags)))(_.block) match
       case Some(h) =>
         // None while only the header is here: SNAP publishes the pivot's header before its body (B-739)
         val count = deps.blockchainReader.getBlockBodyByHash(h.hash).map(b => b -> b.transactionList.size)

@@ -265,8 +265,11 @@ object McpNodeReads:
   /** The header `block` names: `latest`, `earliest`, a number (decimal, or 0x hex), or a hash with or without 0x. By
     * its header at every height (spec 018 C9 d7), `latest` included: SNAP publishes the best header before its body
     * (B-739).
+    *
+    * @param tags
+    *   the names the caller takes, for the refusal of what is no block
     */
-  def header(deps: McpDependencies, block: String): Option[BlockHeader] =
+  def header(deps: McpDependencies, block: String, tags: String = Tags): Option[BlockHeader] =
     val reader = deps.blockchainReader
     block.trim.toLowerCase match
       case "" | "latest"         => reader.getBestBlockHeader
@@ -274,11 +277,14 @@ object McpNodeReads:
       case Hash32(digits)        => reader.getBlockHeaderByHash(BlockHash(ByteString(Hex.decode(digits))))
       case HexNumber(digits)     => reader.getBlockHeaderByNumber(BigInt(digits, 16))
       case DecimalNumber(digits) => reader.getBlockHeaderByNumber(BigInt(digits))
-      case _                     => notABlock(block)
+      case _                     => notABlock(block, tags)
 
-  private def notABlock(block: String): Nothing =
+  /** The names of blocks every tool takes. */
+  private val Tags = "'latest', 'earliest'"
+
+  private def notABlock(block: String, tags: String = Tags): Nothing =
     throw new McpArgumentError(
-      s"not a block: ${McpStratumTools.clean(block, 80)}. Give 'latest', 'earliest', a number (decimal or 0x hex) " +
+      s"not a block: ${McpStratumTools.clean(block, 80)}. Give $tags, a number (decimal or 0x hex) " +
         "or a 32-byte hash"
     )
 

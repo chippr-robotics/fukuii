@@ -22,7 +22,7 @@ import com.chipprbots.ethereum.utils.NetworkType
 private[mcp] object Show:
   def time(at: Instant): String = at.truncatedTo(ChronoUnit.SECONDS).toString
 
-  def ago(at: Instant): String = s"${Duration.between(at, Instant.now()).toSeconds.max(0)} s ago"
+  def ago(at: Instant, now: Instant = Instant.now()): String = s"${Duration.between(at, now).toSeconds.max(0)} s ago"
 
   /** `3d 4h 5m`, `12m 3s`: the two or three largest units. */
   def span(d: Duration): String =
