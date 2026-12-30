@@ -278,13 +278,16 @@ One `LocalRecord` for both protocols: one sequence number, one signature per cha
   between two runs is the one case it does not cover.
 - The fork id is refreshed by today's 15 s poll, for block-number and timestamp forks. A change raises the sequence
   number; peers learn it from the next PONG.
-- The address, in order: configured host; the address `ServerActor` detected; the address peers report in PONG, by
-  go-ethereum's rule (10 statements in 5 minutes), counted once per /24 outside the LAN.
-- **No known address**: `ip` and `udp` are left out. The node should still look up and dial (**I**, T016 tests it
-  against go-ethereum); others do not list it.
-  `getLocalHost` is no longer advertised.
-- A private network uses the configured host, as `--nat extip` does in go-ethereum.
-- An address learned from PONG assumes the UDP port in the report, not ours, because a router may change it.
+- The address, in order: `discovery.host`; `advertised-address`; a public address that the server detected or listens
+  on; the address that others report in PONG; on a private network, this host's address as a LAN node names it; none.
+  No web service is asked.
+- **Reported addresses**: one vote per /24, only from nodes that we chose to ask. A first address needs five networks
+  and three quarters of the votes; a changed one must hold that for 15 minutes. Votes last 30 minutes. This differs
+  from go-ethereum's rule (10 statements in 5 minutes), because discv4 asks a node again only every 12 hours.
+- **No known address**: `ip` and `udp` are left out. The node still looks up and dials. A node whose record names no
+  address is kept and dialled where it answered.
+- The UDP port is the one in the reports, because a router may change it. If others see different ports (symmetric NAT),
+  the record names no address. The table in `docs/runbooks/peering.md` has each case.
 
 ### D8. Settings
 

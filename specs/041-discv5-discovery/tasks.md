@@ -67,11 +67,11 @@ another chain, it does not dial it. hegota-devnet-1, discv5 only, no static node
 
 ## Phase 4: Slice S4 — being found (User Story 2)
 
-- [ ] T027 [US2] `LocalRecord`: one record, one sequence number for v4 and v5; sequence number by the rule of plan D7, the 15 s fork poll updates it (FR-007, plan D7) in ROOT/LocalRecord.scala; `ForkIdEnrRefreshSpec` over a block-number and a timestamp fork: both protocols serve the same new record; a restart gives a higher number
-- [ ] T028 [P] [US2] Address votes from PONG: 10 statements in 5 minutes, once per /24 outside the LAN; a change of address; spec on an injected clock in ROOT/AddressVotes.scala
-- [ ] T029 [US2] The order of address sources; no `ip` or `udp` when none is known; `getLocalHost` gone; the separate HTTP lookup replaced by `ServerActor`'s detection in ROOT/DiscoveryServiceBuilder.scala
-- [ ] T030 [US2] FINDNODE answers from live nodes of `NodeTable`, never a private address to a public asker; `BystanderEnrTable` and the PING-back removed (FR-006). Spec: a record only heard of is not served; hive `FindnodeResults` green
-- [ ] T031 [US2] Interop: a discv5-only go-ethereum and fukuii share a third node as bootnode, fukuii dials nobody (SC-003); changelog; PR; `prism` review
+- [x] T027 [US2] `LocalRecord`: one record, one sequence number for v4 and v5; sequence number by the rule of plan D7, the 15 s fork poll updates it (FR-007, plan D7) in ROOT/LocalRecord.scala; `ForkIdEnrRefreshSpec` over a block-number and a timestamp fork: both protocols serve the same new record; a restart gives a higher number
+- [x] T028 [P] [US2] Address votes from PONG: 10 statements in 5 minutes, once per /24 outside the LAN; a change of address; spec on an injected clock in ROOT/AddressVotes.scala
+- [x] T029 [US2] The order of address sources; no `ip` or `udp` when none is known; `getLocalHost` gone; the separate HTTP lookup replaced by `ServerActor`'s detection in ROOT/DiscoveryServiceBuilder.scala
+- [x] T030 [US2] FINDNODE answers from live nodes of `NodeTable`, never a private address to a public asker; `BystanderEnrTable` and the PING-back removed (FR-006). Spec: a record only heard of is not served; hive `FindnodeResults` green
+- [x] T031 [US2] Interop: a discv5-only go-ethereum and fukuii share a third node as bootnode, fukuii dials nobody (SC-003); changelog; PR; `prism` review
 
 **Acceptance**: SC-003 in 3 of 3 runs. go-ethereum's `discv5 crawl` finds fukuii with address, port and current fork id; a
 private chain passes a fork and the crawl shows the new id. hive stays at 16 and 11.
@@ -80,7 +80,7 @@ private chain passes a fork and the crawl shows the new id. hive stays at 16 and
 
 - [ ] T032 [US4] Both protocols on by default on every bundled network (FR-008); a spec loads each chain's configuration and checks the switches, that every bootnode parses, and the fork id in the record (FR-012). Both off, and the node allowlist on, bind no UDP port
 - [ ] T033 [P] [US4] `docs/runbooks/peering.md`: both protocols, `enr:` bootnodes, the switches, the warning, the metrics, a node without a public address, running a discv5 bootnode; the configuration reference
-- [ ] T034 [P] [US4] ETC and Mordor fork id in the record reviewed by `forge`; which other ETC clients and bootnodes answer v5.1 (Q1)
+- [ ] T034 [P] [US4] ETC and Mordor fork id in the record reviewed by `forge`; which other ETC clients and bootnodes answer v5.1 (Q1). Fork id reviewed 2026-12-30: pass. Open: which clients and bootnodes answer v5.1, from the live Mordor run
 - [ ] T035 [US4] Mordor, three fukuii nodes: two with discv4 off and the third as their only bootnode find each other (SC-007)
 - [ ] T036 [US4] Mordor, a fresh node beside the previous release: peers after 10 minutes, three starts each (SC-005)
 - [ ] T037 [US1] The finished build on hegota-devnet-1 or its successor, 3 of 3 (SC-008)
