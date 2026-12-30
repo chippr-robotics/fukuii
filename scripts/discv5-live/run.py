@@ -13,24 +13,29 @@
   peers  T036. A fresh node of this build with both protocols, then one of the previous release, in turns so that they
          do not compete for the same peers: how many peers after 10 minutes. About 65 minutes with three starts each.
   soak   T038. One node with both protocols for 24 hours. Every hour: the heap after a full collection, the memory
-         outside of it, what every bounded store holds, and the log lines that repeat.
+         outside of it, what every bounded store holds, the CPU time, messages, lookups and nodes found since the last
+         reading, and the log lines that repeat. Its heap has its full size from the start, so that what the process
+         holds beyond it is outside the heap. No metric counts UDP packets; the messages are those of the peers.
+         Fewer than 24 hours, or hours shorter than 3600 s, are a trial and never a PASS.
 
 JAR is what `sbt assembly` builds, or a folder of a distribution. Each node is a unit `discv5-live-*` of the user's
 systemd with a memory limit, its own folder and its own ports (from --base-port, 30510). It ends with the test, on
-SIGTERM to the script, and after a set time in any case. Tests run one after another: a second one does not start while
-one runs, nor with too little free memory. No node asks the router for a port or for its address, and what is not P2P
+SIGTERM to the script, and after a set time in any case. Tests run one after another: a second one of the same user does
+not start while one runs, nor with too little free memory. No node asks the router for a port or for its address, and what is not P2P
 listens on 127.0.0.1 only.
 
 With --detach the script runs as a unit itself, `discv5-live-run`, and writes to result.txt in the folder of the run.
 With --dry-run it prints the commands. Folders are under --work (~/work/discv5-live), one for each run; the nodes' data
-is deleted at the end, unless --keep-data.
-Exit status: 0 passed, 1 failed, 2 could not run.
+is deleted at the end, unless --keep-data. The tables are written as the readings come: table.txt and a .csv file.
+Exit status: 0 passed, or a trial without a failure; 1 failed; 2 could not run.
 """
 
 import argparse
 import collections
+import contextlib
 import csv
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -42,10 +47,12 @@ import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 PREFIX = "discv5-live"
 RESERVE_MB = 2500  # to leave free for the rest of the host
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 P2P, RPC, ADMIN, METRICS, ENGINE = range(5)
 
 # What a class of objects stands for, and how many of them there may be: the limits in the code. Two of them have none
@@ -66,8 +73,21 @@ CLASSES = {
 STORES = {
     "v5 table": 17 * 26, "v5 ours": 64 + 64, "v5 waiting": 64, "v5 offers": 2 * 256, "v5 offered": 4096, "v5 unreported": 1024,
     "v5 connected": 64, "v4 bonds": None, "v4 bonding": None, "v4 record-requests": None, "v4 elsewhere": None,
-    "v4 callers": None,
+    "v5 callers": 1024, "v4 callers": None,
 }  # fmt: skip
+HEAP, OUTSIDE = "heap in use, MB", "outside the heap, MB"
+# Counters: how much more there is than at the last reading.
+COUNTERS = {
+    "messages sent": "app_network_messages_sent_counter_total",
+    "messages received": "app_network_messages_received_counter_total",
+    "v5 lookups": 'app_network_discovery_lookups_total{protocol="v5"}',
+    "v5 nodes found": 'app_network_discovery_found_total{protocol="v5"}',
+    "v4 nodes found": 'app_network_discovery_found_total{protocol="v4"}',
+}
+COLUMNS = ["hour", "peers", HEAP, OUTSIDE, "of that the JVM, MB", "CPU, s", *COUNTERS,
+           *(store for store, _ in CLASSES.values()), *STORES, "failed"]  # fmt: skip
+# The loggers of discovery, also as logback shortens them: c.c.e.n.d.PeerDiscoveryManager, c.c.s.d.e.v5.DiscoveryService.
+DISCOVERY = re.compile(r"(com|c)\.(chipprbots|c)\.((ethereum|e)\.(network|n)\.(discovery|d)|scalanet|s)\.")
 
 
 def say(text: str) -> None:
@@ -89,10 +109,14 @@ def own_address() -> str:
         return s.getsockname()[0]
 
 
+class Ended(RuntimeError):
+    """The node does not run any more."""
+
+
 class Node:
     """One fukuii node as a unit of systemd."""
 
-    def __init__(self, run: "Run", name: str, build: Path, number: int, heap: int, limit: int, settings: str, seconds: float):
+    def __init__(self, run: "Run", name: str, build: Path, number: int, heap: int, limit: int, settings: str, seconds: float, java: tuple = ()):
         self.name, self.unit, self.dir = name, f"{PREFIX}-{name}", run.dir / name
         self.args, self.limit = run.args, limit
         self.ports = [run.args.base_port + 10 * number + offset for offset in range(5)]
@@ -114,7 +138,7 @@ fukuii {{
 """
         classpath = f"{build}/lib/*" if build.is_dir() else str(build)
         # JDK 25 miscompiles with ReduceAllocationMerges.
-        java = [run.args.java, f"-Xmx{heap}m", "-Xss8M", "-XX:+UseG1GC", "-XX:+UnlockDiagnosticVMOptions", "-XX:-ReduceAllocationMerges",
+        command = [run.args.java, f"-Xmx{heap}m", *java, "-Xss8M", "-XX:+UseG1GC", "-XX:+UnlockDiagnosticVMOptions", "-XX:-ReduceAllocationMerges",
                 "-XX:NativeMemoryTracking=summary", "-XX:+ExitOnOutOfMemoryError", f"-Dfukuii.conf.dir={self.dir}/conf",
                 # As a property, because logging starts before the file above is read.
                 f"-Dlogging.logs-dir={self.dir}/logs",
@@ -123,7 +147,7 @@ fukuii {{
                 "-p", f"MemoryMax={limit}M", "-p", "MemorySwapMax=0", "-p", "TimeoutStopSec=120", "-p", "Nice=5",
                 "-p", f"RuntimeMaxSec={int(seconds)}", "-p", f"StandardOutput=append:{self.dir}/out.log",
                 "-p", f"StandardError=append:{self.dir}/out.log"]  # fmt: skip
-        self.command = [*unit, *java]
+        self.command = [*unit, *command]
 
     def start(self) -> None:
         if self.args.dry_run:
@@ -146,9 +170,10 @@ fukuii {{
 
     def pid(self) -> int:
         """Raises once the node has ended."""
-        pid = int(systemctl("show", "-P", "MainPID", f"{self.unit}.service") or 0)
+        show = ["systemctl", "--user", "show", "-P", "MainPID", f"{self.unit}.service"]
+        pid = int(subprocess.run(show, capture_output=True, text=True, timeout=60, check=True).stdout)
         if not pid:
-            raise RuntimeError(f"{self.name} has ended; see {self.dir}/out.log")
+            raise Ended(f"{self.name} has ended; see {self.dir}/out.log")
         return pid
 
     def rpc(self, method: str):
@@ -195,8 +220,13 @@ class Run:
         if not self.args.dry_run and free_mb() < needed:
             raise RuntimeError(f"{needed} MB of free memory needed, {free_mb()} MB there")
         for node in nodes:
-            self.nodes.append(node)
-            node.start()
+            # No signal between the start of the unit and its place in the list, which has only those that we started.
+            signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+            try:
+                node.start()
+                self.nodes.append(node)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
     def stop(self) -> None:
         while self.nodes:
@@ -243,18 +273,30 @@ def find(run: Run) -> bool:
     return passed == args.rounds
 
 
-def judge_peers(counts: dict[str, list[list[int | None]]]) -> tuple[list[str], bool]:
-    """The table, and whether the new build has at least as many peers as the other at the end."""
-    lines = ["peers   build      start  " + "  ".join(f"{m:>3}" for m in range(1, max(len(r) for s in counts.values() for r in s) + 1)) + "   (minutes)"]
+def peers_table(counts: dict[str, list[list[int | None]]]) -> list[str]:
+    longest = max((len(row) for starts in counts.values() for row in starts), default=0)
+    lines = ["peers   build      start  " + "  ".join(f"{m:>3}" for m in range(1, longest + 1)) + "   (minutes)"]
     for build, starts in counts.items():
         for number, row in enumerate(starts, 1):
-            lines.append(f"peers   {build:<9}  {number:>5}  " + "  ".join(f"{'-' if c is None else c:>3}" for c in row))
-    last = {build: [row[-1] or 0 for row in starts] for build, starts in counts.items()}
-    new, previous = statistics.median(last["new"]), statistics.median(last["previous"])
+            note = "   not valid: a reading failed" if None in row else ""
+            lines.append(f"peers   {build:<9}  {number:>5}  " + "  ".join(f"{'-' if c is None else c:>3}" for c in row) + note)
+    return lines
+
+
+def judge_peers(counts: dict[str, list[list[int | None]]]) -> tuple[list[str], bool]:
+    """The table, and whether the new build has at least as many peers as the other at the end.
+
+    A start with a failed reading does not count. If that leaves half of the starts of a build or fewer, there is no
+    result, which is no PASS.
+    """
+    valid = {build: [row[-1] for row in starts if row and None not in row] for build, starts in counts.items()}
+    if any(2 * len(valid[build]) <= len(starts) for build, starts in counts.items()):
+        return [*peers_table(counts), f"peers   FAIL  too few valid starts: {({b: len(v) for b, v in valid.items()})}"], False
+    new, previous = statistics.median(valid["new"]), statistics.median(valid["previous"])
     # No peers at all says that the test did not work.
     passed = new > 0 and new >= previous
-    lines.append(f"peers   {'PASS' if passed else 'FAIL'}  at the end: new {last['new']}, previous {last['previous']}; the medians count")
-    return lines, passed
+    verdict = f"peers   {'PASS' if passed else 'FAIL'}  at the end: new {valid['new']}, previous {valid['previous']}; the medians count"
+    return [*peers_table(counts), verdict], passed
 
 
 def peers(run: Run) -> bool:
@@ -266,20 +308,38 @@ def peers(run: Run) -> bool:
             node = Node(run, f"peers-{build}{number}", path, 0, 3072, 5120, settings, args.minutes * 60 + 900)
             run.start(node)
             row: list[int | None] = []
+            counts[build].append(row)
             begin = time.monotonic()
             for minute in range(1, 0 if args.dry_run else args.minutes + 1):
                 time.sleep(max(0.0, begin + 60 * minute - time.monotonic()))
                 answer = node.rpc("net_peerCount")
                 row.append(int(answer, 16) if answer else None)
-            counts[build].append(row)
+                with (run.dir / "peers.csv").open("a") as file:
+                    file.write(f"{build},{number},{minute},{'' if row[-1] is None else row[-1]}\n")
+                (run.dir / "table.txt").write_text("\n".join(peers_table(counts)) + "\n")
+                if row[-1] is None:
+                    say(f"peers   {build} build, start {number}: no reading after {minute} minutes, so this start does not count")
             run.stop()
             if row:
-                say(f"peers   {build} build, start {number}: {row[-1]} peers after {args.minutes} minutes")
+                say(f"peers   {build} build, start {number}: {'no reading' if row[-1] is None else row[-1]} after {args.minutes} minutes")
     if args.dry_run:
         return True
     lines, passed = judge_peers(counts)
+    (run.dir / "table.txt").write_text("\n".join(lines) + "\n")
     say("\n".join(lines))
     return passed
+
+
+def check_classes(build: Path) -> None:
+    """Raises if a class of [[CLASSES]] is not in the build: it would count as none for ever."""
+    jars = sorted((build / "lib").glob("*.jar")) if build.is_dir() else [build]
+    there = set()
+    for jar in jars:
+        with zipfile.ZipFile(jar) as archive:
+            there.update(archive.namelist())
+    gone = [name for name in CLASSES if not any(entry.endswith(f"/{name.replace('.', '/')}.class") for entry in there)]
+    if gone:
+        raise RuntimeError(f"not in {build}: {', '.join(gone)}")
 
 
 def read_histogram(text: str) -> tuple[int, dict[str, int]]:
@@ -305,6 +365,12 @@ def read_stores(metrics: str) -> dict[str, int]:
     return found
 
 
+def read_counters(metrics: str) -> dict[str, float]:
+    """Raises KeyError for one that is not there."""
+    values = dict(line.rsplit(" ", 1) for line in metrics.splitlines() if line and not line.startswith("#"))
+    return {name: float(values[key]) for name, key in COUNTERS.items()}
+
+
 def normal(line: str) -> str | None:
     """A log line without what differs from one time to the next; none if it is not a warning or an error."""
     match = re.match(r"\S+ \S+ (WARN|ERROR)\s+\[(\S+)\] - (.*)", line)
@@ -314,93 +380,167 @@ def normal(line: str) -> str | None:
     return f"{match[1]} {match[2]} {re.sub(r'[0-9]+', '#', message)[:140]}"
 
 
-def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int) -> tuple[list[str], bool]:
-    """What there was after the first hours, at the end and at most, with the limit of each.
+def keeps_growing(values: list[float]) -> bool:
+    """Whether this memory grows without levelling off. `values` are the readings of all hours, one after another.
 
-    A number has grown if its median in the last quarter is more than a quarter above the one in the second quarter; in
-    the first the node fills up. Memory outside of discovery grows with the state of the chain too, so only the stores
-    decide, and the log lines of discovery that come in more than half of the hours.
+    Compares the medians of the second, third and last quarter. It keeps growing if the last is above the second by more
+    than 5 % and 32 MB, and at least half as much of that came after the third quarter as before it.
+
+    A node that syncs or follows the chain with stable memory passes: its caches fill in the first quarter, which does not
+    count; what fills later, after a change from syncing to following, slows down once it is full; and the median of six
+    hours leaves out single high readings. Memory that is never freed grows by the same amount in each quarter, so it
+    fails from about 3 MB an hour. Less than that is not told apart from the ups and downs.
+    """
+    quarter = len(values) // 4
+    if quarter == 0:
+        return False
+    second, third = (statistics.median(values[n * quarter : (n + 1) * quarter]) for n in (1, 2))
+    last = statistics.median(values[-quarter:])
+    return last - second > max(0.05 * second, 32) and last - third >= (third - second) / 2
+
+
+def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, every: int = 3600) -> tuple[list[str], bool]:
+    """What there was in the second quarter, in the last and at most, with the limit of each.
+
+    Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit or, where it has none, its median in
+    the last quarter is more than a quarter above the one in the second; if discv4 has no bond or discv5 no node after an
+    hour; if a warning or error of discovery comes in more than half of the hours; or if something was not measured.
     """
     limits = dict(CLASSES.values()) | STORES
     lines = [f"soak    {'':<26}{'2nd quarter':>12}{'last quarter':>13}{'most':>9}{'limit':>8}"]
-    passed = len(rows) >= hours
-    quarter = max(1, len(rows) // 4)
-    for name in rows[0] if rows else []:
-        values = [float(row[name]) for row in rows if row[name] != ""]
-        if name in ("hour", "peers") or not values:
+    good = [row for row in rows if not row["failed"]]
+    failures = [f"no reading in hour {row['hour']}: {row['failed']}" for row in rows if row["failed"]]
+    lines += [f"soak    {failure}" for failure in failures]
+    quarter = max(1, len(good) // 4)
+    problems = []
+    for name in COLUMNS[1:-1]:
+        values = [float(row[name]) for row in good if row.get(name)]
+        if len(values) < len(good):
+            problems.append(f"not measured: {name}")
+        if not values:
             continue
         early, late = statistics.median(values[quarter : 2 * quarter] or values), statistics.median(values[-quarter:])
         limit = limits.get(name)
-        too_many = limit is not None and max(values) > limit
+        problem = ""
+        if limit is not None and max(values) > limit:
+            problem = "over its limit"
+        elif name in (HEAP, OUTSIDE) and keeps_growing(values):
+            problem = "keeps growing"
         # Small numbers go up and down.
-        grows = late > 1.25 * early and late - early > 20
-        fails = name in limits and (too_many or (grows and limit is None))
-        note = "  OVER ITS LIMIT" if too_many else "  grows" if grows else ""
-        lines.append(f"soak    {name:<26}{early:>12.0f}{late:>13.0f}{max(values):>9.0f}{limit or '-':>8}{note}")
-        passed &= not fails
+        elif name in limits and limit is None and late > 1.25 * early and late - early > 20:
+            problem = "grows"
+        if problem:
+            problems.append(f"{problem}: {name}")
+        lines.append(f"soak    {name:<26}{early:>12.0f}{late:>13.0f}{max(values):>9.0f}{limit or '-':>8}{'  ' + problem if problem else ''}")
+    for name in ("v4 bonds", "v5 table"):
+        empty = [row["hour"] for row in good if int(row["hour"]) * every >= 3600 and row.get(name) and float(row[name]) == 0]
+        if empty:
+            problems.append(f"none in hours {', '.join(empty)}: {name}")
     often = {line: count for line, count in repeats.items() if count > max(2, len(rows) / 2)}
     lines += [f"soak    in {count} of {len(rows)} hours: {line}" for line, count in sorted(often.items(), key=lambda e: -e[1])]
-    passed &= not any("iscovery" in line or "scalanet" in line for line in often)
-    missing = [name for name in limits if rows and name not in rows[0]]
-    if missing:
-        passed = False
-        lines.append(f"soak    not measured: {', '.join(missing)}")
-    if not any(int(row["peers"]) for row in rows):
-        passed = False
-        lines.append("soak    no peers at any time, so this says nothing")
-    lines.append(f"soak    {'PASS' if passed else 'FAIL'}  {len(rows)} of {hours} hours")
-    return lines, passed
+    if any(DISCOVERY.match(line.split()[1]) or "iscovery" in line for line in often):
+        problems.append("a line of discovery repeats")
+    if len(rows) < hours:
+        problems.append(f"ended after {len(rows)} hours")
+    if not any(float(row["peers"] or 0) for row in good):
+        problems.append("no peers at any time, so this says nothing")
+    lines += [f"soak    {problem}" for problem in problems]
+    is_trial = hours < 24 or every < 3600
+    verdict = "FAIL" if problems and not is_trial else "PASS" if not is_trial else "TRIAL, not a result;"
+    lines.append(f"soak    {verdict}  {len(rows)} of {hours} readings, one every {every} s, {len(failures)} failed, {len(problems)} problems")
+    return lines, not problems
 
 
-def soak_table(folder: Path, hours: int) -> bool:
+def soak_table(folder: Path) -> tuple[list[str], bool]:
+    """From what a run has written so far."""
+    settings = json.loads((folder / "soak.json").read_text())
     file, log = folder / "soak.csv", folder / "repeats.json"
-    rows = list(csv.DictReader(file.open())) if file.exists() else []
-    lines, passed = judge_soak(rows, json.loads(log.read_text()) if log.exists() else {}, hours)
-    say("\n".join(lines))
-    return passed
+    with file.open() as rows:
+        return judge_soak(list(csv.DictReader(rows)), json.loads(log.read_text()) if log.exists() else {}, **settings)
+
+
+def read_node(node: Node, before: dict[str, float]) -> dict[str, object]:
+    """One reading. Leaves the counters as they are now in `before`."""
+    # Counts what is alive, so it collects everything else first.
+    heap, objects = read_histogram(node.jcmd("GC.class_histogram"))
+    memory = node.jcmd("VM.native_memory", "summary")
+    committed = int(re.search(r"Total:.*committed=(\d+)KB", memory)[1])
+    in_heap = int(re.search(r"Java Heap \(reserved=\d+KB, committed=(\d+)KB", memory)[1])
+    process = Path(f"/proc/{node.pid()}")
+    resident = int(re.search(r"VmRSS:\s+(\d+)", (process / "status").read_text())[1])
+    # After the name of the program, which may have spaces: the 12th and 13th are the ticks in user and system mode.
+    ticks = (process / "stat").read_text().rsplit(")", 1)[1].split()[11:13]
+    metrics = node.metrics()
+    now = {"CPU, s": sum(map(int, ticks)) / os.sysconf("SC_CLK_TCK")} | read_counters(metrics)
+    count = node.rpc("net_peerCount")
+    if count is None:
+        raise ValueError("net_peerCount gave no answer")
+    since = {name: round(value - before.get(name, 0)) for name, value in now.items()}
+    before.update(now)
+    return {
+        "peers": int(count, 16),
+        HEAP: heap // 2**20,
+        OUTSIDE: (resident - in_heap) // 1024,
+        "of that the JVM, MB": (committed - in_heap) // 1024,
+        **since,
+        **objects,
+        **{store: count for store, count in read_stores(metrics).items() if store in STORES},
+    }
+
+
+# What a reading may fail with while the node runs.
+FAILED = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError)
 
 
 def soak(run: Run) -> bool:
     args = run.args
-    node = Node(run, "soak", args.fukuii, 0, 3072, 5632, BOTH, (args.hours + 1) * args.every + 900)
+    heap = 3072
+    full = (f"-Xms{heap}m", "-XX:+AlwaysPreTouch")
+    node = Node(run, "soak", args.fukuii, 0, heap, 5632, BOTH, (args.hours + 1) * args.every + 900, full)
+    if not args.dry_run:
+        check_classes(args.fukuii)
     run.start(node)
     if args.dry_run:
         return True
+    (run.dir / "soak.json").write_text(json.dumps({"hours": args.hours, "every": args.every}))
     repeats: collections.Counter[str] = collections.Counter()
+    before: dict[str, float] = {}
+    failed = 0
     begin, since = time.monotonic(), time.time()
     with (run.dir / "soak.csv").open("w", newline="") as file:
-        writer = None
+        writer = csv.DictWriter(file, COLUMNS)
+        writer.writeheader()
         for hour in range(1, args.hours + 1):
-            while (left := begin + args.every * hour - time.monotonic()) > 0:
-                time.sleep(min(60, left))
-                node.pid()
-            # Counts what is alive, so it collects everything else first.
-            heap, objects = read_histogram(node.jcmd("GC.class_histogram"))
-            memory = node.jcmd("VM.native_memory", "summary")
-            native = re.search(r"Total:.*committed=(\d+)KB", memory)
-            heap_committed = re.search(r"Java Heap \(reserved=\d+KB, committed=(\d+)KB", memory)
-            resident = re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{node.pid()}/status").read_text())
-            in_heap = int(heap_committed[1]) // 1024 if heap_committed else 0
-            row = {
-                "hour": hour,
-                "peers": int(node.rpc("net_peerCount") or "0x0", 16),
-                "heap in use, MB": heap // 2**20,
-                "outside the heap, MB": int(resident[1]) // 1024 - in_heap if resident else "",
-                "of that the JVM, MB": int(native[1]) // 1024 - in_heap if native else "",
-                **objects,
-                **read_stores(node.metrics()),
-            }
-            if writer is None:
-                writer = csv.DictWriter(file, row.keys())
-                writer.writeheader()
+            row: dict[str, object] = {"hour": hour}
+            try:
+                while (left := begin + args.every * hour - time.monotonic()) > 0:
+                    time.sleep(min(60, left))
+                    with contextlib.suppress(*FAILED):  # systemd did not answer; the reading will tell
+                        node.pid()
+                row |= read_node(node, before)
+                failed = 0
+            except Ended as error:
+                say(f"soak    {error}")
+                break
+            except FAILED as error:
+                failed += 1
+                row["failed"] = f"{type(error).__name__}: {error}".replace("\n", " ")[:200]
             writer.writerow(row)
             file.flush()
             repeats.update(lines_since(node.dir / "out.log", since))
             since = time.time()
             (run.dir / "repeats.json").write_text(json.dumps(repeats, indent=1))
-            say(f"soak    hour {hour}: {row['peers']} peers, heap {row['heap in use, MB']} MB, outside {row['outside the heap, MB']} MB")
+            (run.dir / "table.txt").write_text("\n".join(soak_table(run.dir)[0]) + "\n")
+            reading = f"{row['peers']} peers, heap {row[HEAP]} MB, outside {row[OUTSIDE]} MB" if "peers" in row else row["failed"]
+            say(f"soak    hour {hour}: {reading}")
+            if failed == 3:
+                say("soak    three readings in a row failed: the run ends")
+                break
     run.stop()
-    return soak_table(run.dir, args.hours)
+    lines, passed = soak_table(run.dir)
+    (run.dir / "table.txt").write_text("\n".join(lines) + "\n")
+    say("\n".join(lines))
+    return passed
 
 
 def lines_since(log: Path, since: float) -> set[str]:
@@ -431,6 +571,8 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--detach", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    args.work = args.work.resolve()
+    args.run = args.run and args.run.resolve()
     for name in {"find": ["fukuii"], "peers": ["fukuii", "previous"], "soak": ["fukuii"], "report": ["run"]}.get(args.test, []):
         path = getattr(args, name)
         if path is None or not (args.dry_run or path.exists()):
@@ -439,13 +581,29 @@ def arguments() -> argparse.Namespace:
     return args
 
 
+def take_lock():
+    """One for all runs of this user, wherever their folders are. Held for as long as the file is open."""
+    lock = Path(f"/run/user/{os.getuid()}/{PREFIX}.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise RuntimeError("another test runs") from None
+    return lock
+
+
 def detach(run: Run) -> None:
+    take_lock().close()  # the unit takes it for itself
     run.dir.mkdir(parents=True)
     out = run.dir / "result.txt"
     command = [sys.executable, "-I", str(Path(__file__).resolve()), *(a for a in sys.argv[1:] if a != "--detach"), "--run", str(run.dir)]
-    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={PREFIX}-run", "-p", "MemoryMax=300M",
-                    "-p", "TimeoutStopSec=300", "-p", f"StandardOutput=append:{out}", "-p", f"StandardError=append:{out}",
-                    f"--working-directory={Path.cwd()}", f"--setenv=PATH={os.environ['PATH']}", *command], check=True)  # fmt: skip
+    try:
+        subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={PREFIX}-run", "-p", "MemoryMax=300M",
+                        "-p", "TimeoutStopSec=300", "-p", f"StandardOutput=append:{out}", "-p", f"StandardError=append:{out}",
+                        f"--working-directory={Path.cwd()}", f"--setenv=PATH={os.environ['PATH']}", *command], check=True)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        run.dir.rmdir()
+        raise
     say(f"started as {PREFIX}-run; the result will be in {out}")
 
 
@@ -456,29 +614,31 @@ def main() -> int:
         systemctl("stop", f"{PREFIX}-run.service")
         systemctl("stop", f"{PREFIX}-*.service")
         return 0
-    if args.test == "report":
-        return 0 if soak_table(args.run, args.hours) else 1
     run = Run(args)
-    if args.detach and not args.dry_run:
-        detach(run)
-        return 0
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, lambda *_: sys.exit(2))
     lock = None
     try:
+        if args.test == "report":
+            lines, passed = soak_table(args.run)
+            say("\n".join(lines))
+            return 0 if passed else 1
+        if args.detach and not args.dry_run:
+            detach(run)
+            return 0
+        for number in SIGNALS:
+            signal.signal(number, lambda *_: sys.exit(2))
         if not args.dry_run:
+            lock = take_lock()
             run.dir.mkdir(parents=True, exist_ok=True)
-            lock = (args.work / "lock").open("w")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return 0 if {"find": find, "peers": peers, "soak": soak}[args.test](run) else 1
-    except BlockingIOError:
-        print("cannot run: another test runs", file=sys.stderr)
-        return 2
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, http.client.HTTPException, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         print(f"cannot run: {error}", file=sys.stderr)
         return 2
     finally:
         run.stop()
+        if lock:
+            with contextlib.suppress(OSError):
+                run.dir.rmdir()  # only if there is nothing in it
+            lock.close()
 
 
 if __name__ == "__main__":
