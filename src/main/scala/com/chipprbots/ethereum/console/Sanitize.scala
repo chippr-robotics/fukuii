@@ -8,8 +8,10 @@ package com.chipprbots.ethereum.console
   *     PM and APC strings (to BEL or ST), SS2/SS3 and the other two- and three-byte sequences. Otherwise `ESC[2J` would
   *     leave `[2J` on screen.
   *   - Every other C0 control, DEL and C1 control goes; a tab becomes a space, so words do not run together.
-  *   - Format characters (zero-width and joiner characters, bidirectional overrides, the BOM) and variation selectors
-  *     go: a terminal and `WCWidth` count them differently, which would shift the rest of the row.
+  *   - Format characters (zero-width and joiner characters, bidirectional overrides, the BOM), variation selectors and
+  *     every other character Unicode says is not to be drawn (`Default_Ignorable_Code_Point`: the Hangul fillers, the
+  *     combining grapheme joiner, the tag block with its unassigned places) go: a terminal and `WCWidth` count them
+  *     differently, which would shift the rest of the row, and they can carry text that no reader sees.
   *   - A line break (CR, LF, U+2028, U+2029) ends the text: the first line is kept, with the ellipsis when anything but
   *     blanks follows.
   *   - The result is trimmed and capped at [[MaxChars]] code points, the last of them the ellipsis when cut. A
@@ -144,8 +146,20 @@ object Sanitize:
 
   /** Not drawn, or drawn at a width the terminal and `WCWidth` disagree on. */
   private def dropped(cp: Int): Boolean =
-    Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt ||
-      (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)
+    Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt || isIgnorable(cp)
+
+  /** `Default_Ignorable_Code_Point` of Unicode 18.0.0 (DerivedCoreProperties.txt), which Java does not offer. Places that
+    * are not assigned are of it too, so that a later version can put such a character there.
+    */
+  private def isIgnorable(cp: Int): Boolean =
+    if cp < 0x2000 then
+      cp == 0x00ad || cp == 0x034f || cp == 0x061c || cp == 0x115f || cp == 0x1160 || cp == 0x17b4 || cp == 0x17b5 ||
+      (cp >= 0x180b && cp <= 0x180f)
+    else if cp < 0x10000 then
+      (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) ||
+      cp == 0x3164 || (cp >= 0xfe00 && cp <= 0xfe0f) || cp == 0xfeff || cp == 0xffa0 || (cp >= 0xfff0 && cp <= 0xfff8)
+    else
+      (cp >= 0x1bca0 && cp <= 0x1bca3) || (cp >= 0x1d173 && cp <= 0x1d17a) || (cp >= 0xe0000 && cp <= 0xe0fff)
 
   /** The text before the first line break, and whether anything but blanks follows it. */
   private def firstLine(text: String): (String, Boolean) =

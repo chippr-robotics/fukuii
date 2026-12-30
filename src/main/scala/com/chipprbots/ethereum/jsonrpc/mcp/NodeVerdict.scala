@@ -91,8 +91,8 @@ final case class NodeVerdict(
     val thresholds = s"  Checked For: a best block older than $MaxHeadAge s or more than $MaxBehind blocks behind the " +
       s"median of the heads its peers claim (neither while it syncs); fewer than $FewPeers peers; less than " +
       s"${Show.bytes(MinFreeDisk)} of free disk; ERROR lines in the last hour. Only noted, and still healthy: fewer " +
-      s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; an address for peers that hosts on the " +
-      s"internet cannot reach; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
+      s"peers than the configured minimum${minPeers.fold("")(n => s" ($n)")}; a node that does not listen for peers, or " +
+      s"tells them an address that hosts on the internet cannot dial; WARN lines in the last hour${lines.fold("")(_.caveat)}. Log lines that differ only in " +
       "their numbers count once"
     (s"  Verdict: $headline" :: problems.map(p => s"    - $p") :::
       Option.when(notes.nonEmpty)("  Notes:").toList ::: notes.map(n => s"    - $n") :::

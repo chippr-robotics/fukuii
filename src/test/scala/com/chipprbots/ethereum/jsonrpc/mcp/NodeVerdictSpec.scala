@@ -37,7 +37,8 @@ class NodeVerdictSpec extends AnyFlatSpec with Matchers:
         "more than 10 blocks",
         "fewer than 3 peers",
         "minimum (20)",
-        "less than 20.0 GiB"
+        "less than 20.0 GiB",
+        "a node that does not listen for peers"
       )
     do good.text should include(measure)
   }
