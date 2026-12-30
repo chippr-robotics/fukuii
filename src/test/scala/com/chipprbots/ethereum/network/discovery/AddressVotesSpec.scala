@@ -135,6 +135,25 @@ class AddressVotesSpec extends AnyFlatSpec with Matchers:
     f.v4 shouldBe Some(Other)
   }
 
+  it should "drop it when all see another port each, but not at once" taggedAs (UnitTest, NetworkTest) in {
+    val f = new Fixture
+    def sayManyPorts() = (1 to 5).foreach(n => f.say(n to n, at("81.200.1.1", 40000 + n)))
+    f.say(1 to 5, Us)
+    f.v4 shouldBe Some(Us)
+    sayManyPorts()
+    f.advance(ChangeAfter - 1.second)
+    f.v4 shouldBe Some(Us)
+    f.say(6 to 6, Us) // one still sees us there
+    f.advance(1.second)
+    f.v4 shouldBe Some(Us)
+    f.advance(VoteLifetime) // and now nobody says anything
+    f.v4 shouldBe Some(Us)
+    sayManyPorts()
+    f.v4 shouldBe Some(Us)
+    f.advance(ChangeAfter)
+    f.v4 shouldBe None
+  }
+
   it should "not change it on a few votes" taggedAs (UnitTest, NetworkTest) in {
     val f = new Fixture
     f.say(1 to 10, Us)

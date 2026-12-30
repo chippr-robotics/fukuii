@@ -1088,6 +1088,51 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       yield state.kBuckets.contains(localPeer) shouldBe true
   }
 
+  "The service" should "never bond with, ask, store or name itself, however it hears of itself" in test {
+    new Fixture:
+      val called = new java.util.concurrent.ConcurrentLinkedQueue[Peer[InetSocketAddress]]
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = peer => _ => IO(called.add(peer)).as(Some(None)),
+        enrRequest = peer => _ => IO(called.add(peer)).as(Option.when(peer == remotePeer)(remoteENR)),
+        findNode = peer => _ => IO(called.add(peer)).as(Some(List(localNode, remoteNode)))
+      )
+      override lazy val config = defaultConfig.copy(knownPeers = Set(localNode, remoteNode))
+
+      override val test = for
+        _ <- service.enroll
+        _ <- service.addNode(localNode)
+        _ <- service.ping(localPeer)(Some(9L))
+        looked <- service.lookup(localPublicKey)
+        random <- service.getRandomNodes
+        nodes <- service.getNodes
+        named <- service.findNode(remotePeer)(localPublicKey)
+        state <- stateRef.get
+      yield
+        (called.toArray.toSet should not).contain(localPeer)
+        looked.exists(_.id == localPublicKey) shouldBe false
+        random.exists(_.id == localPublicKey) shouldBe false
+        nodes shouldBe Set(remoteNode)
+        named shouldBe Some(List(remoteNode))
+        state.nodeMap.keySet shouldBe Set(remotePublicKey)
+        state.enrMap.keySet shouldBe Set(remotePublicKey)
+  }
+
+  it should "name as many nodes as there is room for in an answer, itself not counted" in test {
+    new LookupFixture:
+      override val expectedTarget = None
+      override val test =
+        for
+          _ <- randomNodes.traverse { case (node, enr) =>
+            stateRef.update(
+              _.withEnrAndAddress(Peer(node.id, nodeAddressToInetSocketAddress(node.address)), enr, node.address)
+            )
+          }
+          state <- stateRef.get
+        yield
+          state.nodeMap.size should be > 3
+          state.closestNodes(localNode.kademliaId, 3) should have size 3
+  }
+
   behavior of "announce"
 
   it should "ping the nodes we are bonded with, with the number our record has now" in test {

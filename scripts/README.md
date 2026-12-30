@@ -41,7 +41,7 @@ See `specs/008-ci-gate-integrity/` for the design and issues
 | Script | Purpose |
 |---|---|
 | `fukuii-test` | Wrapper for targeted or full `sbt` test runs. See `CLAUDE.md` for the test cadence. |
-| `discv5-interop/run.py` | Runs fukuii's discv5 requests (PING, FINDNODE, record request) against go-ethereum on a private Docker network, also after a restart of either side. **Run manually** after a change to discv5; about 20 seconds once built. |
+| `discv5-interop/run.py` | Runs fukuii's discovery against go-ethereum on private Docker networks: discv5 requests, also after a restart of either side; the search for peers over discv5 alone; a whole node that go-ethereum finds and connects to; go-ethereum's own discv4 and discv5 tests against a node with default settings. **Run manually** after a change to discovery; some minutes once built. |
 | `version/version.sh` | Prints fukuii's version, counted from git (`.github/VERSIONING.md`); sbt and the workflows call it. `version/test_version.sh` tests it. |
 | `inject_version.py` | Inject the version from `version.sbt` into build artifacts. |
 | `validate_openapi.py` | Validate the JSON-RPC OpenAPI specification. |

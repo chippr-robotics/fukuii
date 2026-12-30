@@ -309,11 +309,14 @@ these that is known:
 
 1. `fukuii.network.discovery.host`, or else `advertised-address`; nothing else counts then
 2. a public address that was detected as above, or that the node listens on
-3. the address and UDP port at which other nodes see this one: at least five networks (IPv4 /24, IPv6 /24) must agree, and
-   three quarters of those that answered in the last 30 minutes. Another address takes over once it has been ahead like
-   that for 15 minutes. With discv4 alone, a change of address may be noticed only after about 12 hours, as that is how
-   often it asks its nodes
+3. the address and UDP port at which other nodes see this one
 4. a private address that the node listens on or detected
+
+For the third, at least five networks (IPv4 /24, IPv6 /24) must agree, and three quarters of those that answered in the
+last 30 minutes. Another address takes over once it has been ahead like that for 15 minutes. No address does if for as
+long at least five networks answer and none of them sees the old one, as behind a router that shows each node another
+port. With discv4 alone, the node may notice a change of address only after about 12 hours, as that is how often it asks
+its nodes.
 
 If none is known, the record names no address. The node then finds others and connects to them, but they cannot find it
 by discovery. The log says `New node record: ...` for each change. The TCP port in the record is always the one the node

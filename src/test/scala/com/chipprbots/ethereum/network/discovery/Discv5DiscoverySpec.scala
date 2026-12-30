@@ -58,7 +58,8 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
       bootstrap: Option[TestNode] = None,
       chain: Int = 1,
       host: Option[String] = Some("127.0.0.1"),
-      advertised: Option[String] = None
+      advertised: Option[String] = None,
+      votes: AddressVotes = new AddressVotes
   ):
     private val key = crypto.generateKeyPair(new SecureRandom)
     val status: DiscoveryStatus = DiscoveryStatus()
@@ -91,7 +92,8 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
         null.asInstanceOf[KnownNodesStorage], // not used: reuseKnownNodes = false
         forkIdTag = Some(tag(chain)),
         status = status,
-        advertisedAddress = advertised
+        advertisedAddress = advertised,
+        votes = votes
       )
 
   /** What the feeder of this protocol does, until it has found all of these: to dial (true), or not. */
@@ -197,6 +199,23 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     found.map(_.node) should not contain withoutAddress.node
     dialled shouldBe empty
     quiet.status.v5Nodes.table.live should be >= 1
+    quiet.status.v5Nodes.table.bootnodes shouldBe 0
+  }
+
+  it should "take a vote on its address from each PONG, over either protocol" taggedAs (UnitTest, NetworkTest) in {
+    for protocol <- Protocol.values do
+      val heard = new ConcurrentLinkedQueue[(InetAddress, InetSocketAddress)]
+      val votes = new AddressVotes:
+        override def add(voter: InetAddress, endpoint: InetSocketAddress): Unit =
+          val _ = heard.add((voter, endpoint))
+      val bootnode = new TestNode(discv4 = true, discv5 = true)
+      val isV5 = protocol == Protocol.Discv5
+      val asking = new TestNode(discv4 = !isV5, discv5 = isV5, Some(bootnode), votes = votes)
+      bootnode.start
+        .flatMap(_ => asking.start)
+        .use(lookUpUntil(_, protocol)(bootnode.node -> true))
+        .unsafeRunSync()
+      heard.asScala.toSet shouldBe Set((loopback, new InetSocketAddress(loopback, asking.port)))
   }
 
   it should "go on with one protocol if the other cannot start, and release what that had acquired" taggedAs (

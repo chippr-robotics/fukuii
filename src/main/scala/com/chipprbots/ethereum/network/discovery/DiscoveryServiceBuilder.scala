@@ -50,7 +50,8 @@ trait DiscoveryServiceBuilder extends Logger:
       isBlocked: InetAddress => Boolean = _ => false,
       forkIdTag: Option[ForkIdTag] = None,
       status: DiscoveryStatus = DiscoveryStatus(),
-      advertisedAddress: Option[String] = None
+      advertisedAddress: Option[String] = None,
+      votes: AddressVotes = new AddressVotes
   )(using scheduler: IORuntime): Resource[IO, NodeSource] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
@@ -95,7 +96,6 @@ trait DiscoveryServiceBuilder extends Logger:
         discoveryConfig.host.orElse(advertisedAddress).traverse(host => IO.blocking(InetAddress.getByName(host)))
       )
       ownInterface <- Resource.eval(IO.blocking(InetAddress.getByName(discoveryConfig.interface)))
-      votes = new AddressVotes
       endpoints = IO {
         val ofServer = nodeStatusHolder.get.serverStatus match
           case ServerStatus.Listening(address) => Option(address.getAddress)
@@ -282,10 +282,13 @@ trait DiscoveryServiceBuilder extends Logger:
       isBlocked = isBlocked,
       onPong = votes.add
     )
-    val start = v5.DiscoveryService.StartingPoints(
-      bootstrap = config.discoveryStartNodes.toVector.map(NodeSource.toContact),
-      known = knownNodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(NodeSource.toContact)
-    )
+    val start =
+      if config.discv5Enabled then
+        v5.DiscoveryService.StartingPoints(
+          bootstrap = config.discoveryStartNodes.toVector.map(NodeSource.toContact),
+          known = knownNodes.toVector.flatMap(BootstrapNode.fromNode(_).toOption).map(NodeSource.toContact)
+        )
+      else v5.DiscoveryService.StartingPoints(Vector.empty)
     v5.DiscoveryService(localNodeId, network, start, environment, stats, searches = config.discv5Enabled)
       .map(new NodeSource.Discv5(_, filter, stats, config.discv5LookupInterval))
 

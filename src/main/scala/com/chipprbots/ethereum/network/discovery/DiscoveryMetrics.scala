@@ -18,7 +18,7 @@ import com.chipprbots.ethereum.network.discovery.DialFilter.Protocol
   * @param v5
   *   the packets of discv5, also when it only answers
   * @param v5Nodes
-  *   the nodes that discv5 finds
+  *   the nodes that discv5 finds, or, while it is off, those that contact us over it
   */
 final case class DiscoveryStatus(v4: DiscoveryStats, v5: Discv5Counters, v5Nodes: DiscoveryStats):
 

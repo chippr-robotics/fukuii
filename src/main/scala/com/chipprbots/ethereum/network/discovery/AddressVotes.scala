@@ -17,13 +17,14 @@ import scodec.bits.ByteVector
   *
   * An endpoint wins with the votes of [[MinNetworks]] networks, if those are at least three quarters of all. To take
   * the place of another one it must also stay ahead like that for [[ChangeAfter]]. The one that won stays when the
-  * votes run out. IPv4 and IPv6 are counted apart.
+  * votes run out, but not when that many networks see us elsewhere, and none there, for as long. IPv4 and IPv6 are
+  * counted apart.
   *
   * Nodes of the local network have no vote, and nobody can vote for an address that is not public.
   *
   * Thread-safe. Times are in nanoseconds of any steady clock.
   */
-final class AddressVotes(nanoTime: () => Long = () => System.nanoTime()):
+open class AddressVotes(nanoTime: () => Long = () => System.nanoTime()):
   import AddressVotes.*
 
   private var v4 = Count()
@@ -62,13 +63,13 @@ object AddressVotes:
 
   final private case class Vote(endpoint: InetSocketAddress, at: Long)
 
-  /** @param challenger
-    *   another endpoint that is ahead, and since when
+  /** @param next
+    *   what is to take the place of the winner, another endpoint or none, and since when
     */
   final private case class Count(
       votes: Map[ByteVector, Vote] = Map.empty,
       winner: Option[InetSocketAddress] = None,
-      challenger: Option[(InetSocketAddress, Long)] = None
+      next: Option[(Option[InetSocketAddress], Long)] = None
   ):
     def add(voter: InetAddress, endpoint: InetSocketAddress, now: Long): Count =
       val all = votes.updated(ByteVector(voter.getAddress.take(3)), Vote(endpoint, now))
@@ -80,10 +81,10 @@ object AddressVotes:
       val ahead = valid.values.groupMapReduce(_.endpoint)(_ => 1)(_ + _).collectFirst {
         case (endpoint, count) if count >= MinNetworks && count * 4 >= valid.size * 3 => endpoint
       }
-      val next = ahead.filterNot(winner.contains).map { endpoint =>
-        challenger.filter(_._1 == endpoint).getOrElse((endpoint, now))
-      }
-      next match
-        case Some((endpoint, since)) if winner.isEmpty || now - since >= ChangeAfter.toNanos =>
-          Count(valid, Some(endpoint))
-        case _ => Count(valid, winner, next)
+      def isStillSeen(endpoint: InetSocketAddress) =
+        valid.size < MinNetworks || valid.values.exists(_.endpoint == endpoint)
+      val wanted = ahead.orElse(winner.filter(isStillSeen))
+      val since = next.collectFirst { case (`wanted`, time) => time }.getOrElse(now)
+      if wanted == winner then Count(valid, winner)
+      else if winner.isEmpty || now - since >= ChangeAfter.toNanos then Count(valid, wanted)
+      else Count(valid, winner, Some((wanted, since)))
