@@ -1,12 +1,23 @@
 package com.chipprbots.ethereum.network.discovery
 
+import java.net.InetAddress
 import java.util.Base64
 
+import org.apache.pekko.util.ByteString
+
+import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
+import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import scodec.Codec
+import scodec.bits.ByteVector
 
+import com.chipprbots.ethereum.forkid.ForkId
+import com.chipprbots.ethereum.network.discovery.codecs.RLPCodecs
 import com.chipprbots.ethereum.rlp.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.Config
 
 /** Unit tests for ENR parsing in DnsDiscovery.
   *
@@ -16,6 +27,8 @@ import com.chipprbots.ethereum.testing.Tags.*
   * ENR structure: RLP([signature(64), seq, k1, v1, k2, v2, ...]) URL-safe base64 (no padding) after "enr:" prefix.
   */
 class DnsDiscoveryEnrSpec extends AnyFlatSpec with Matchers:
+
+  private given sigalg: SigAlg = new Secp256k1SigAlg
 
   // secp256k1 generator point G in compressed form (33 bytes: 0x02 + x-coordinate).
   // Using G makes every test independent of key generation — it's a canonical valid point.
@@ -213,6 +226,47 @@ class DnsDiscoveryEnrSpec extends AnyFlatSpec with Matchers:
       )
     )
     DnsDiscovery.parseEnrToEnode(enr).toOption shouldBe defined
+  }
+
+  it should "judge the `eth` entry of a record as the discv4 filter does" taggedAs UnitTest in {
+    val genesis = ByteString(Array.fill[Byte](32)(1))
+    val config = Config.blockchains.blockchains("etc")
+    val head = BigInt(22000000)
+    def forkIdAt(block: BigInt): ForkId = ForkId.create(genesis, 0L, config)(block)
+    given Codec[EthereumNodeRecord.Content] = RLPCodecs.codecFromRLPCodec(using RLPCodecs.enrContentRLPCodec)
+
+    def record(ethEntry: Option[ByteVector]): EthereumNodeRecord =
+      val privateKey = sigalg.newKeyPair._2
+      val node = ENode(
+        sigalg.toPublicKey(privateKey),
+        ENode.Address(InetAddress.getByName("192.0.2.1"), udpPort = 30303, tcpPort = 30303)
+      )
+      val eth = ethEntry.map(EthereumNodeRecord.Keys.key("eth") -> _).toSeq
+      EthereumNodeRecord.fromNode(node, privateKey, seq = 1L, eth*).require
+
+    /** Whether a node at block `at` takes the record, from DNS and from discv4. */
+    def accepted(at: BigInt, ethEntry: Option[ByteVector]): (Boolean, Boolean) =
+      val enr = record(ethEntry)
+      val text = "enr:" + Base64.getUrlEncoder.withoutPadding.encodeToString(encode(enr)(using RLPCodecs.enrRLPCodec))
+      val dnsFilter = new DnsDiscovery.EnrForkIdFilter(() => genesis, () => 0L, config, () => at, () => 0L)
+      val tag = new ForkIdTag(() => genesis, () => 0L, config, () => at, () => 0L)
+      val fromDns = DnsDiscovery.parseEnrToEnode(text, Some(dnsFilter))
+      fromDns.left.foreach(_ should startWith("fork-id mismatch"))
+      (fromDns.isRight, tag.toFilter(enr).isRight)
+
+    def entry(forkId: ForkId): Option[ByteVector] = Some(ForkIdTag.encodeEthEntry(forkId))
+    val taken = (true, true)
+    val refused = (false, false)
+    val early = BigInt(10000000)
+    forkIdAt(early) should not be forkIdAt(head)
+
+    accepted(head, None) shouldBe taken
+    accepted(head, entry(forkIdAt(head))) shouldBe taken
+    accepted(head, entry(ForkId(forkIdAt(head).hash + 1, None))) shouldBe refused // another chain
+    accepted(head, entry(forkIdAt(early))) shouldBe taken // behind us, but it knows the next fork
+    accepted(head, entry(forkIdAt(early).copy(next = None))) shouldBe refused // stale: it does not
+    accepted(early, entry(forkIdAt(head))) shouldBe taken // past a fork that we have still to reach
+    accepted(head, Some(ByteVector.fromValidHex("c0"))) shouldBe refused // not a fork id
   }
 
   it should "prefer IPv4 over IPv6 when both present" taggedAs UnitTest in {

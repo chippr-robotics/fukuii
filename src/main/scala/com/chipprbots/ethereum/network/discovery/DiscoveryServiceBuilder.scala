@@ -14,6 +14,7 @@ import scala.concurrent.duration.*
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Content
 import com.chipprbots.scalanet.discovery.ethereum.Node as ENode
@@ -24,7 +25,6 @@ import com.chipprbots.scalanet.discovery.ethereum.v5
 import com.chipprbots.scalanet.peergroup.ExternalAddressResolver
 import com.chipprbots.scalanet.peergroup.InetMultiAddress
 import com.chipprbots.scalanet.peergroup.udp.StaticUDPPeerGroup
-import com.chipprbots.scalanet.peergroup.udp.V5DemuxResponder
 import scodec.Codec
 import scodec.bits.BitVector
 import scodec.bits.ByteVector
@@ -45,7 +45,8 @@ trait DiscoveryServiceBuilder extends Logger:
       nodeStatusHolder: AtomicReference[NodeStatus],
       knownNodesStorage: KnownNodesStorage,
       isBlocked: InetAddress => Boolean = _ => false,
-      forkIdTag: Option[ForkIdTag] = None
+      forkIdTag: Option[ForkIdTag] = None,
+      status: DiscoveryStatus = DiscoveryStatus()
   )(implicit scheduler: IORuntime): Resource[IO, v4.DiscoveryService] =
 
     given sigalg: SigAlg = new Secp256k1SigAlg()
@@ -124,7 +125,7 @@ trait DiscoveryServiceBuilder extends Logger:
         localEnrSeqRef = localEnrSeqRef,
         dedup = pingDedup
       )
-      // Compose the v5 sync responder + demuxer alongside v4. The chain order
+      // Compose the v5 sync responder alongside v4. The chain order
       // matters: v5 first (fast peek that claims v5-shaped packets), v4 second
       // (handles legacy discv4). Non-discv5/v4 bytes return Pass through both
       // and fall to the v4 codec's async decode (where they'll fail with a
@@ -166,7 +167,8 @@ trait DiscoveryServiceBuilder extends Logger:
         v5Sessions,
         v5BystanderTable,
         v5EnrRef,
-        v5OutboundSenderRef
+        v5OutboundSenderRef,
+        status.v5
       )
       // B-288: the operator's IP block reaches discovery. A packet from a blocked address is dropped before either
       // responder or the async path sees it (Stop: no reply, nothing decoded).
@@ -178,7 +180,7 @@ trait DiscoveryServiceBuilder extends Logger:
       udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
       network <- makeDiscoveryNetwork(privateKey, localNode, v4Config, udpConfig, pingDedup, v5OutboundSenderRef)
         .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef)
+      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef, status.v4)
       // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
       _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
         DiscoveryServiceBuilder.forkIdRefreshLoop(
@@ -345,10 +347,6 @@ trait DiscoveryServiceBuilder extends Logger:
     *     deadline)
     *   - [[v5.SessionStore]] and [[v5.BystanderEnrTable]] for the state between packets
     *   - A `Handler` that gives our own record
-    *
-    * Returns the responder wrapped in [[V5DemuxResponder]] for the future v5 dispatch queue side-channel — currently
-    * None (transparent forwarder) because the `DiscoveryNetwork.startHandling` consumer that would read from the queue
-    * isn't started in this minimal build path.
     */
   private def buildV5SyncResponder(
       privateKey: PrivateKey,
@@ -356,11 +354,11 @@ trait DiscoveryServiceBuilder extends Logger:
       sessions: v5.SessionStore,
       bystanders: v5.BystanderEnrTable,
       enrRef: AtomicReference[EthereumNodeRecord],
-      outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]]
+      outboundSenderRef: AtomicReference[Option[v5.Discv5SyncResponder.OutboundSender]],
+      counters: v5.Discv5Counters
   )(implicit
       sigalg: SigAlg,
-      enrContentCodec: Codec[Content],
-      runtime: IORuntime
+      enrContentCodec: Codec[Content]
   ): StaticUDPPeerGroup.SyncResponder =
     import V5RLPCodecs.codecFromRLPCodec
     given v5PayloadCodec: Codec[v5.Payload] = V5RLPCodecs.payloadCodec
@@ -370,15 +368,15 @@ trait DiscoveryServiceBuilder extends Logger:
       def localEnr: EthereumNodeRecord = enrRef.get
       def localEnrSeq: Long = enrRef.get.content.seq
 
-    val responder = v5.Discv5SyncResponder(
+    v5.Discv5SyncResponder(
       privateKey = privateKey,
       localNodeId = localNodeId,
       handler = handler,
       sessions = sessions,
       bystanders = bystanders,
-      outboundSenderRef = outboundSenderRef
+      outboundSenderRef = outboundSenderRef,
+      counters = counters
     )
-    V5DemuxResponder(responder, queue = None)
 
   private def makeDiscoveryService(
       privateKey: PrivateKey,
@@ -386,7 +384,8 @@ trait DiscoveryServiceBuilder extends Logger:
       v4Config: v4.DiscoveryConfig,
       network: v4.DiscoveryNetwork[InetMultiAddress],
       forkIdTag: Option[ForkIdTag],
-      localEnrSeqRef: AtomicReference[Option[Long]]
+      localEnrSeqRef: AtomicReference[Option[Long]],
+      stats: DiscoveryStats
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[EthereumNodeRecord.Content]): Resource[IO, v4.DiscoveryService] =
     v4.DiscoveryService[InetMultiAddress](
       privateKey = privateKey,
@@ -401,7 +400,8 @@ trait DiscoveryServiceBuilder extends Logger:
       // from that perspective it doesn't care whether enrollment is over or not.
       enrollInBackground = true,
       tags = forkIdTag.toList,
-      localEnrSeqRef = Some(localEnrSeqRef)
+      localEnrSeqRef = Some(localEnrSeqRef),
+      stats = stats
     )
 
 object DiscoveryServiceBuilder extends Logger:

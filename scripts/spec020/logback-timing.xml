@@ -168,7 +168,6 @@
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryService" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryNetwork" level="ERROR" />
-    <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.DiscoveryRPC" level="ERROR" />
     <logger name="com.chipprbots.scalanet.discovery.ethereum.v5.Session" level="ERROR" />
     
     <!-- Network - peer connections and communication -->

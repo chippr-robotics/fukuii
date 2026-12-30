@@ -16,7 +16,11 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
+import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.InvalidFrameTransaction
 import com.chipprbots.ethereum.ledger.StxLedger
@@ -27,7 +31,9 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.CallTracer
+import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.ExecutionTracer
+import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.PrestateTracer
 import com.chipprbots.ethereum.vm.StructLogTracer
 
@@ -188,12 +194,37 @@ class DebugTracingService(
     *      chosen tracer 5. Return tracer.getResult
     */
   def traceTransaction(req: TraceTransactionRequest): ServiceResponse[TraceTransactionResponse] =
+    replaying(req.txHash) { (block, txIndex, targetStx, world) =>
+      // the logs of the block's earlier transactions are the receipts' (a block has them stored)
+      val logsBefore =
+        if !req.config.withLog then BigInt(0)
+        else
+          blockchainReader
+            .getReceiptsByHash(block.header.hash)
+            .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
+            .getOrElse(BigInt(0))
+      val tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
+      replayOrInvalid(targetStx, block.header, world, tracer).map(_ => TraceTransactionResponse(tracer.getResult))
+    }
+
+  /** Runs `run` with a mined transaction of the canonical chain, its block and index, and the state just before it,
+    * which `advance` finds. A block `refuse` has an error for is not replayed.
+    */
+  private def replaying[A](
+      txHash: ByteString,
+      refuse: (Block, Int) => Option[JsonRpcError] = (_, _) => None,
+      advance: (BlockHeader, Seq[SignedTransactionWithSender], Int, BlockHeader) => InMemoryWorldStateProxy =
+        stxLedger.advanceWorldToTx(_, _, _, _)
+  )(
+      run: (Block, Int, SignedTransactionWithSender, InMemoryWorldStateProxy) => Either[JsonRpcError, A]
+  ): ServiceResponse[A] =
     StateRead
       .reading {
         for
-          found <- CanonicalTxLookup(transactionMappingStorage, blockchainReader, req.txHash)
+          found <- CanonicalTxLookup(transactionMappingStorage, blockchainReader, txHash)
             .toRight(JsonRpcError.LogicError("Transaction not found"))
           CanonicalTxLookup.Found(block, txIndex) = found
+          _ <- refuse(block, txIndex).toLeft(())
           parentHeader <- blockchainReader
             .getBlockHeaderByHash(block.header.parentHash)
             .toRight(JsonRpcError.LogicError("Parent block not found"))
@@ -203,23 +234,84 @@ class DebugTracingService(
             (),
             JsonRpcError.InvalidParams(s"Transaction index $txIndex out of range")
           )
-          targetStx = stxs(txIndex)
-          world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-          // the logs of the block's earlier transactions are the receipts' (a block has them stored)
-          logsBefore =
-            if !req.config.withLog then BigInt(0)
-            else
-              blockchainReader
-                .getReceiptsByHash(block.header.hash)
-                .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
-                .getOrElse(BigInt(0))
-          tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
-          _ <- replayOrInvalid(targetStx, block.header, world, tracer)
-        yield TraceTransactionResponse(tracer.getResult)
+          // a transaction whose sender does not recover is left out of `stxs`, which moves those after it
+          _ <- Either.cond(
+            stxs(txIndex).tx.hash.value == txHash,
+            (),
+            JsonRpcError.LogicError("the block's transactions could not all be replayed")
+          )
+          world = advance(block.header, stxs, txIndex, parentHeader)
+          result <- run(block, txIndex, stxs(txIndex), world)
+        yield result
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
       }
+
+  /** What a mined transaction failed of (B-1279), found by running it and the block's transactions before it again as
+    * import ran them (`StxLedger.replayAsImported`). `debug_traceTransaction` replays a block before Amsterdam on the
+    * bare VM, where a sender is not refunded and can be too poor for its next transaction.
+    *
+    * It is refused where it would spend more than [[TxFailure.MaxGas]], given up when `clock` says so, wherever in the
+    * block it is by then, and not told where the replay did not end as the receipt says the transaction did.
+    */
+  def failureOf(txHash: ByteString, clock: ReplayClock): ServiceResponse[TxFailure] =
+    def refuse(block: Block, txIndex: Int): Option[JsonRpcError] =
+      clock.check()
+      receiptOf(block, txIndex) match
+        case None => Some(JsonRpcError.LogicError("this node does not hold its receipt"))
+        case Some((_, before)) =>
+          val gas = before + block.body.transactionList(txIndex).tx.gasLimit.value
+          Option.when(gas > TxFailure.MaxGas)(
+            JsonRpcError.LogicError(
+              s"it takes $gas gas to run the block again up to it, more than ${TxFailure.MaxGas}"
+            )
+          )
+
+    def advance(
+        header: BlockHeader,
+        stxs: Seq[SignedTransactionWithSender],
+        txIndex: Int,
+        parent: BlockHeader
+    ): InMemoryWorldStateProxy =
+      val watch = Some(new ClockTracer(clock))
+      stxs.take(txIndex).foldLeft(stxLedger.advanceWorldToTx(header, stxs, 0, parent)) { (world, stx) =>
+        clock.check() // a transfer runs no instruction that would
+        stxLedger.replayAsImported(stx, header, world, watch).worldState
+      }
+
+    replaying(txHash, refuse, advance) { (block, txIndex, stx, world) =>
+      clock.check()
+      val tracer = new FailureTracer(clock)
+      val result = stxLedger.replayAsImported(stx, block.header, world, Some(tracer))
+      val failure =
+        if tracer.frames.nonEmpty then Some(TxFailure(TxFailure.Kind.Frames, "a frame failed", frames = tracer.frames))
+        else
+          result.vmError.map(TxFailure.of(stx.tx.tx, _, result.vmReturnData, tracer, toPrecompile(stx, block.header)))
+      val asRecorded = receiptOf(block, txIndex).exists { (receipt, before) =>
+        val status = receipt.postTransactionStateHash match
+          case FailureOutcome => failure.isDefined
+          case SuccessOutcome => failure.isEmpty
+          case HashOutcome(_) => true // before EIP-658 a receipt has no status
+        status && result.gasUsed == receipt.cumulativeGasUsed - before
+      }
+      if !asRecorded then Left(JsonRpcError.LogicError("run again here it did not end as its receipt says it did"))
+      else failure.toRight(JsonRpcError.LogicError("it did not fail"))
+    }.recover {
+      case TxFailure.TooLong          => Left(JsonRpcError.LogicError(TxFailure.GaveUp))
+      case e: InvalidFrameTransaction => Left(JsonRpcError.LogicError(e.getMessage))
+    }
+
+  private def toPrecompile(stx: SignedTransactionWithSender, header: BlockHeader): Boolean =
+    val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+    stx.tx.tx.receivingAddress.exists(PrecompiledContracts.getContracts(config, header).contains)
+
+  /** The receipt of transaction `txIndex` of `block`, and the gas the block had used before it. */
+  private def receiptOf(block: Block, txIndex: Int): Option[(Receipt, BigInt)] =
+    for
+      receipts <- blockchainReader.getReceiptsByHash(block.header.hash)
+      receipt <- receipts.lift(txIndex)
+    yield (receipt, receipts.lift(txIndex - 1).fold(BigInt(0))(_.cumulativeGasUsed))
 
   /** Implements debug_traceCall.
     *

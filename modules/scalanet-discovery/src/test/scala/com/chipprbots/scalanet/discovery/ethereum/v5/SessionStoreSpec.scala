@@ -42,15 +42,27 @@ class SessionStoreSpec extends AnyFlatSpec with Matchers:
     store.session(id(2)) shouldBe empty
     List(1, 3, 4).foreach(n => store.session(id(n)).map(_.keys) shouldBe Some(keys(n)))
 
-  it should "keep one session per node, at the address of its last handshake" in new Fixture:
+  it should "keep the session with a node when one at another address starts" in new Fixture:
     store.startSession(id(1), keys(1))
     store.session(id(1, "192.0.2.2")) shouldBe empty
-    store.session(id(1)) should not be empty
 
-    store.startSession(id(1, "192.0.2.2"), keys(2))
-    store.session(id(1)) shouldBe empty
+    store.useSession(id(1, "192.0.2.2"), store.newSession(keys(2), None))
+    store.session(id(1)).map(_.keys) shouldBe Some(keys(1))
     store.session(id(1, "192.0.2.2")).map(_.keys) shouldBe Some(keys(2))
-    store.sessionCount shouldBe 1
+
+    store.startSession(id(1), keys(3))
+    store.session(id(1)).map(_.keys) shouldBe Some(keys(3))
+    store.sessionCount shouldBe 2
+
+  it should "hold only a few sessions with one node, the most recently used" in new Fixture(maxSessions = 100):
+    store.startSession(id(2), keys(2))
+    (1 to 50).foreach { n =>
+      store.startSession(id(1, s"192.0.2.$n"), keys(n))
+      store.session(id(1, "192.0.2.1")) should not be empty // in use all the time
+    }
+    store.sessionCount shouldBe SessionStore.MaxSessionsPerNode + 1
+    store.session(id(1, "192.0.2.50")) should not be empty
+    store.session(id(2)) should not be empty
 
   it should "forget a challenge after its time, which looking it up does not extend" in new Fixture:
     store.openChallenge(id(1), challenge(1))

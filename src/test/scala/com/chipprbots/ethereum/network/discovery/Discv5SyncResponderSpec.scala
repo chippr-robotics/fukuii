@@ -6,14 +6,21 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+import cats.effect.unsafe.implicits.global
+
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.*
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.crypto.Signature
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord.Keys
+import com.chipprbots.scalanet.discovery.ethereum.v5.ActiveCalls
 import com.chipprbots.scalanet.discovery.ethereum.v5.BystanderEnrTable
+import com.chipprbots.scalanet.discovery.ethereum.v5.Call
+import com.chipprbots.scalanet.discovery.ethereum.v5.CallEvent
+import com.chipprbots.scalanet.discovery.ethereum.v5.Contact
 import com.chipprbots.scalanet.discovery.ethereum.v5.Discv5Counters
 import com.chipprbots.scalanet.discovery.ethereum.v5.Discv5Limits
 import com.chipprbots.scalanet.discovery.ethereum.v5.Discv5SyncResponder
@@ -32,8 +39,6 @@ import org.scalatest.matchers.should.Matchers
 import scodec.Codec
 import scodec.bits.ByteVector
 
-import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.network.discovery.codecs.RLPCodecs
 import com.chipprbots.ethereum.network.discovery.codecs.V5RLPCodecs
 import com.chipprbots.ethereum.testing.Tags.*
@@ -86,6 +91,7 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
       else new SessionStore(maxSessions = 16, maxChallenges = 16, nanoTime = nanoTime)
     val records = new BystanderEnrTable(localId, maxRecords = 64, maxAge = 1.hour, nanoTime)
     val counters = new Discv5Counters
+    val calls = new ActiveCalls
     // What went out other than as the direct reply: receiver, packet, delay in milliseconds.
     val sentLater: ListBuffer[(InetSocketAddress, ByteVector, Long)] = ListBuffer.empty
 
@@ -109,7 +115,8 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
             requests = new SourceLimiter(requestRate, nanoTime = nanoTime)
           )
       ,
-      counters = counters
+      counters = counters,
+      calls = calls
     )
 
     def receive(from: InetSocketAddress, packet: ByteVector): SyncResult = responder(from, packet.bits)
@@ -183,6 +190,38 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
           payloadCodec.decodeValue(plaintext.bits).require
         case other => fail(s"expected a message, got $other")
 
+      /** Register a request of ours to this node, as if it had just been sent. */
+      def called(request: Payload.Request = ping): Call =
+        val call = Call(Contact(publicKey, addr), request, Packet.randomNonce).unsafeRunSync()
+        calls.register(call) shouldBe true
+        call
+
+      /** This node's challenge to a packet of ours. */
+      def challengeTo(nonce: ByteVector, knownSeq: Long = 0L): Packet.Header.Whoareyou =
+        Packet.Header.Whoareyou(Packet.randomIv, nonce, Session.randomIdNonce, knownSeq)
+
+      def sendChallenge(header: Packet.Header.Whoareyou, from: InetSocketAddress = addr): SyncResult =
+        receive(from, Packet.encode(Packet.WhoareyouPacket(header), localId).require)
+
+      /** Check our handshake as the node that is asked does: the header, the keys as this node uses them, the message.
+        */
+      def accept(
+          challenge: Packet.Header.Whoareyou,
+          packet: ByteVector
+      ): (Packet.Header.Handshake, Session.Keys, Payload) = Packet.decode(packet, id).require match
+        case Packet.HandshakePacket(header, ciphertext) =>
+          val data = Packet.headerData(challenge)
+          val hash = Session.idNonceHash(data, header.ephemeralPubkey, id).bits
+          val signers = List[Byte](0, 1).flatMap { recovery =>
+            sigalg.recoverPublicKeyFromHash(Signature((header.idSignature :+ recovery).bits), hash).toOption
+          }
+          header.srcId shouldBe localId
+          signers should contain(localPublic)
+          val keys = Session.deriveKeys(privateKey.value.bytes, header.ephemeralPubkey, localId, id, data).flip
+          val plaintext = Session.decrypt(keys.readKey, header.nonce, ciphertext, Packet.headerData(header)).get
+          (header, keys, payloadCodec.decodeValue(plaintext.bits).require)
+        case other => fail(s"expected a handshake, got $other")
+
       /** Shake hands and return the keys. */
       def connect(from: InetSocketAddress = addr): Session.Keys =
         val (packet, keys) = handshake(challenge(from = from))
@@ -223,8 +262,7 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
   private val everywhere: List[Int] = (1 to 256).toList
 
   private def signHash(privateKey: PrivateKey, hash: ByteVector): ByteVector =
-    val signature = ECDSASignature.sign(hash.toArray, crypto.keyPairFromPrvKey(privateKey.value.toByteArray))
-    ByteVector.view(signature.toBytes.toArray[Byte]).take(64)
+    sigalg.removeRecoveryId(sigalg.signHash(privateKey, hash.bits)).value.bytes
 
   // ---- Which packets are ours ---------------------------------------------
 
@@ -248,7 +286,7 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     counters.dropped(DropReason.Malformed) shouldBe 1
   }
 
-  it should "claim and drop a challenge" taggedAs (UnitTest, NetworkTest) in {
+  it should "claim and drop a challenge to no request of ours" taggedAs (UnitTest, NetworkTest) in {
     val f = new Fixture
     import f.*
     val header = Packet.Header.Whoareyou(Packet.randomIv, Packet.randomNonce, Session.randomIdNonce, recordSeq = 0L)
@@ -450,6 +488,149 @@ class Discv5SyncResponderSpec extends AnyFlatSpec with Matchers:
     advance(1.second)
     receive(late.addr, latePacket) shouldBe SyncResult.Stop
     counters.dropped(DropReason.NoChallenge) shouldBe 3
+  }
+
+  // ---- Requests of our own ------------------------------------------------
+
+  it should "answer a challenge to our request with a handshake that carries it" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    val peer = new Peer()
+    val request = Payload.FindNode(requestId, List(0, 256))
+    val call = peer.called(request)
+    val challenge = peer.challengeTo(call.nonce)
+    val packet = peer.sendChallenge(challenge) match
+      case SyncResult.ClaimedReply(reply) => reply.bytes
+      case other                          => fail(s"expected a handshake, got $other")
+
+    val (header, keys, message) = peer.accept(challenge, packet)
+    message shouldBe request
+    header.record shouldBe Some(encoded(localRecord))
+    call.next.unsafeRunSync() shouldBe CallEvent.HandshakeSent
+
+    // The session is in use, and the nonce of the handshake counts as its first.
+    val session = sessions.session(peer.sessionId).get
+    session.keys shouldBe keys.flip
+    header.nonce.take(4) shouldBe bytes("00000001")
+    session.nextNonce().take(4) shouldBe bytes("00000002")
+  }
+
+  it should "leave out our record if the node has it, comparing the numbers unsigned" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    for (known, sent) <- List(6L -> true, 7L -> false, 8L -> false, -1L -> false) do
+      val peer = new Peer()
+      val challenge = peer.challengeTo(peer.called().nonce, known)
+      peer.sendChallenge(challenge) match
+        case SyncResult.ClaimedReply(reply) =>
+          peer.accept(challenge, reply.bytes)._1.record.isDefined shouldBe sent
+        case other => fail(s"expected a handshake, got $other")
+  }
+
+  it should "answer a challenge once, only from the address it asked, and only while the request is open" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    val peer = new Peer()
+    val call = peer.called()
+    val challenge = peer.challengeTo(call.nonce)
+
+    peer.sendChallenge(challenge, from = address("81.2.69.9")) shouldBe SyncResult.Stop
+    peer.sendChallenge(challenge, from = address("81.2.69.1", 30304)) shouldBe SyncResult.Stop
+    sessions.sessionCount shouldBe 0
+    peer.sendChallenge(challenge) shouldBe a[SyncResult.ClaimedReply]
+    val session = sessions.session(peer.sessionId)
+    peer.sendChallenge(challenge) shouldBe SyncResult.Stop
+    peer.sendChallenge(peer.challengeTo(call.nonce)) shouldBe SyncResult.Stop
+    sessions.session(peer.sessionId) shouldBe session
+
+    val late = new Peer()
+    val over = late.called()
+    calls.remove(over)
+    late.sendChallenge(late.challengeTo(over.nonce)) shouldBe SyncResult.Stop
+    sessions.session(late.sessionId) shouldBe None
+    counters.dropped(DropReason.UnexpectedChallenge) shouldBe 5
+  }
+
+  it should "keep the session with a node when another address challenges a request to it" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    val peer = new Peer()
+    val keys = peer.connect()
+    // An old address of the node, say, where somebody else is now.
+    val stale = address("81.9.9.9")
+    val call = Call(Contact(peer.publicKey, stale), ping, Packet.randomNonce).unsafeRunSync()
+    calls.register(call) shouldBe true
+    peer.sendChallenge(peer.challengeTo(call.nonce), from = stale) shouldBe a[SyncResult.ClaimedReply]
+    peer.read(keys, replyTo(peer.addr, peer.message(keys, ping))) shouldBe a[Payload.Pong]
+  }
+
+  it should "hand on the answer to our request, and only that, and never let discv4 see it" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val f = new Fixture
+    import f.*
+    val peer = new Peer()
+    val keys = peer.connect()
+    val call = peer.called()
+    val pong = Payload.Pong(requestId, 1L, bytes("51024501"), 30303)
+    val refused = List(
+      pong.copy(requestId = bytes("05")),
+      Payload.Nodes(requestId, total = 1, enrs = Nil),
+      Payload.TalkResponse(requestId, ByteVector.empty)
+    )
+    refused.foreach(answer => receive(peer.addr, peer.message(keys, answer)) shouldBe SyncResult.Stop)
+    counters.dropped(DropReason.UnexpectedAnswer) shouldBe 3
+    // Another node with the same request id, in a session of its own.
+    val other = new Peer(address("81.2.69.2"))
+    receive(other.addr, other.message(other.connect(), pong)) shouldBe SyncResult.Stop
+    counters.dropped(DropReason.UnexpectedAnswer) shouldBe 4
+    receive(peer.addr, ByteVector.low(80)) shouldBe SyncResult.Pass
+
+    receive(peer.addr, peer.message(keys, pong)) shouldBe SyncResult.Stop
+    call.next.unsafeRunSync() shouldBe CallEvent.Answer(pong)
+  }
+
+  it should "serve our own requests when the limits of the network are used up" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val once = Rate(1, burst = 1)
+    val f = new Fixture(challengeRate = once, handshakeRate = once, requestRate = once)
+    import f.*
+    new Peer().connect()
+    val peer = new Peer()
+    receive(peer.addr, peer.unreadable()) shouldBe SyncResult.Stop
+    val call = peer.called()
+    val challenge = peer.challengeTo(call.nonce)
+    val keys = peer.sendChallenge(challenge) match
+      case SyncResult.ClaimedReply(reply) => peer.accept(challenge, reply.bytes)._2
+      case other                          => fail(s"expected a handshake, got $other")
+    val pong = Payload.Pong(requestId, 1L, bytes("51024501"), 30303)
+    receive(peer.addr, peer.message(keys, pong)) shouldBe SyncResult.Stop
+    List.fill(2)(call.next.unsafeRunSync()) shouldBe List(CallEvent.HandshakeSent, CallEvent.Answer(pong))
+  }
+
+  it should "not pass on a record because its node answered a request of ours" taggedAs (UnitTest, NetworkTest) in {
+    val f = new Fixture
+    import f.*
+    val peer = reachable(f, "81.3.1.1")
+    val keys = peer.connect()
+    peer.called()
+    peer.pong(keys, requestId)
+    records.liveCount shouldBe 0
   }
 
   // ---- FINDNODE -----------------------------------------------------------

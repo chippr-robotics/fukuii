@@ -25,8 +25,11 @@ enum DropReason(val label: String):
   /** A handshake whose message cannot be decrypted with the agreed keys. */
   case Undecryptable extends DropReason("undecryptable")
 
-  /** A challenge to us: we send no requests that could be challenged. */
+  /** A challenge that answers no request of ours: made up, too late, a second one, or not from the node we asked. */
   case UnexpectedChallenge extends DropReason("unexpected-challenge")
+
+  /** An answer to no request of ours that is still open, or more packets of one than we take. */
+  case UnexpectedAnswer extends DropReason("unexpected-answer")
 
   /** A discv5 header followed by something that does not parse. */
   case Malformed extends DropReason("malformed")

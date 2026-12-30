@@ -265,12 +265,12 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "replace the control characters of the miner's text (B-897)" taggedAs UnitTest in {
+  it should "take the control characters out of the miner's text (B-897)" taggedAs UnitTest in {
     withMiner(_ =>
       Answer.Reply("{\"STATUS\":[{\"STATUS\":\"E\",\"Code\":45,\"Msg\":\"denied\\u001b[31m\\nforged\"}],\"id\":1}")
     ) { (_, c) =>
       val message = c.restart().left.toOption.get.message
-      message should include("denied?[31m?forged")
+      message should include("denied forged")
       message.exists(Character.isISOControl) shouldBe false
     }
   }

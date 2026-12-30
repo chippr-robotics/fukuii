@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -9,6 +10,9 @@ import cats.effect.Deferred
 import cats.effect.IO
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.Try
+import scala.util.Using
 
 import com.chipprbots.ethereum.consensus.engine.EngineCall
 import com.chipprbots.ethereum.domain.Address
@@ -83,9 +87,22 @@ final case class DiscoveryFacts(knownNodes: Long, blacklisted: Long)
 /** The space of the datadir's file system, in bytes. */
 final case class DiskFacts(total: Long, free: Long)
 
+/** The DAG files of the built-in miner and of the stratum service: how many, and their bytes in all. */
+final case class DagFiles(count: Int, bytes: Long)
+
+/** Memory in bytes: what the process holds of it, native libraries and the DAG's mapped pages included, and the host's
+  * in all and still available. None where the system does not say.
+  */
+final case class MemoryFacts(resident: Option[Long], hostTotal: Option[Long], hostAvailable: Option[Long])
+
 /** The facts about this process that the MCP tools show and that are not the chain's (B-1279), each read when asked for
   * and none of them changed by it. Nothing here holds a key, a path, a JVM argument, an environment variable or a
   * configured secret: whoever can reach the RPC port can read all of it.
+  *
+  * @param network
+  *   the name the configuration gives the chain
+  * @param p2pBind
+  *   the address the configuration binds the peer-to-peer listener to
   */
 final case class McpNodeFacts(
     mining: () => Option[MiningFacts] = () => None,
@@ -93,13 +110,19 @@ final case class McpNodeFacts(
     crypto: () => Seq[String] = () => Nil,
     disk: IO[DiskFacts] = McpNodeFacts.notRead,
     databaseBytes: IO[Option[Long]] = IO.none,
+    dagFiles: IO[Option[DagFiles]] = IO.none,
+    memory: IO[MemoryFacts] = McpNodeFacts.memoryOf(Path.of("/proc")),
+    network: Option[String] = None,
+    p2pBind: Option[InetSocketAddress] = None,
     peerLimits: Option[PeerLimits] = None,
     peerTrouble: () => Option[PeerTrouble] = () => None,
     discovery: () => Option[DiscoveryFacts] = () => None,
     lastForkchoice: () => Option[EngineCall] = () => None,
     activity: Option[ChainActivity] = None,
     logs: Option[RecentLogs] = None
-)
+):
+  /** Whether these tools reach other hosts: they are then not told where the node's listeners are bound. */
+  def servedBeyondHost: Boolean = transports().exists(t => t.servesMcp && !t.loopback)
 
 object McpNodeFacts:
 
@@ -129,6 +152,37 @@ object McpNodeFacts:
         deadline,
         IO.raiseError(new McpToolError(s"$what did not answer within ${deadline.toSeconds} s"))
       )
+
+  /** The memory figures of a Linux `/proc`; elsewhere there are none. */
+  def memoryOf(proc: Path): IO[MemoryFacts] = IO.blocking {
+    // `VmRSS:    123456 kB`
+    def figures(file: Path): Map[String, Long] =
+      Try(Files.readAllLines(file).asScala.toVector)
+        .getOrElse(Vector.empty)
+        .collect { case Figure(name, kib) => name -> kib.toLong * 1024 }
+        .toMap
+    val host = figures(proc.resolve("meminfo"))
+    MemoryFacts(
+      figures(proc.resolve("self").resolve("status")).get("VmRSS"),
+      host.get("MemTotal"),
+      host.get("MemAvailable")
+    )
+  }
+
+  private val Figure = "([A-Za-z]+):\\s+([0-9]{1,15}) kB".r
+
+  /** The DAG files in `directories`, those being made included; a directory that is not there holds none. */
+  def dagFilesOf(directories: => Seq[Path]): IO[Option[DagFiles]] =
+    bounded("the file system") {
+      val sizes = directories.distinct.filter(Files.isDirectory(_)).flatMap { directory =>
+        Using
+          .resource(Files.newDirectoryStream(directory, "full-R*"))(_.asScala.toVector)
+          .flatMap(file => Try(Files.size(file)).toOption)
+      }
+      Option(DagFiles(sizes.size, sizes.sum))
+    }.adaptError { case _: java.io.IOException =>
+      new McpToolError("the DAG directory could not be read")
+    }
 
   def diskOf(datadir: Path): IO[DiskFacts] =
     bounded("the file system") {

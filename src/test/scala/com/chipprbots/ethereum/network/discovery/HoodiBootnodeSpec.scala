@@ -14,9 +14,8 @@ import com.chipprbots.ethereum.utils.Config
   * discovery on N. This spec pins what fukuii does with such an entry, and that decides the shipped list:
   *   - it is accepted by the parser, with TCP 0 and UDP N, so discovery would ping UDP N (DiscoveryServiceBuilder
   *     enrols `knownPeers` with `udpPort = node.udpPort`);
-  *   - it is ALSO handed to the dialler: `PeerDiscoveryManager` serves every bootstrap node in `DiscoveredNodesInfo`,
-  *     and `PeerManagerActor` (`canConnectTo`, then `ConnectToPeerCmd(n.toUri)`) filters on nothing about the port, so
-  *     the connection URI it dials carries port 0, which can never connect.
+  *   - it is not offered for dialling: `PeerDiscoveryManager` leaves nodes without a TCP port out of what it serves
+  *     (`PeerDiscoveryManagerSpec`).
   *
   * Result: ship only the `:30303` enodes (go-ethereum's three legacy EF enodes plus Lodestar) and leave the NodeOps
   * five to DNS discovery (`all.hoodi.ethdisco.net`), which skips ENRs without a TCP port (`DnsDiscovery.scala:515`).
@@ -32,7 +31,7 @@ class HoodiBootnodeSpec extends AnyFlatSpec with Matchers:
     node.udpPort shouldBe 20153
   }
 
-  "a TCP-0 bootstrap node" should "be kept by DiscoveryConfig and handed to the dialler with port 0" taggedAs (
+  "a TCP-0 bootstrap node" should "be kept by DiscoveryConfig with TCP port 0" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
@@ -40,8 +39,8 @@ class HoodiBootnodeSpec extends AnyFlatSpec with Matchers:
 
     val node = config.bootstrapNodes.headOption.getOrElse(fail("the TCP-0 enode was dropped by the parser"))
     node.udpSocketAddress.getPort shouldBe 20153 // where discovery pings
-    node.tcpSocketAddress.getPort shouldBe 0 // what canConnectTo and the dialler use
-    node.toUri.getPort shouldBe 0 // the URI PeerManagerActor dials via ConnectToPeerCmd
+    node.tcpSocketAddress.getPort shouldBe 0
+    node.toUri.getPort shouldBe 0
     node.toUri.getQuery shouldBe "discport=20153"
   }
 

@@ -108,6 +108,33 @@ class StxLedger(
         )
       result
 
+  /** Re-executes a transaction that a stored block carries as block import executed it, on every fork of both chain
+    * families, where [[replayTransaction]] does so from Amsterdam only: the authorization list, the refund of unused
+    * gas, the fee to the coinbase, the calldata floor and the deletions are all done. So the world it hands on is the
+    * one the block's next transaction ran on, and its gas and error are the receipt's (B-1279).
+    *
+    * @param world
+    *   the state just before it: [[advanceWorldToTx]] to index 0, then this for each earlier transaction
+    * @throws InvalidFrameTransaction
+    *   where a frame transaction is invalid here, which no imported block's is
+    */
+  def replayAsImported(
+      stx: SignedTransactionWithSender,
+      blockHeader: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      tracer: Option[ExecutionTracer]
+  ): TxResult =
+    val sender = stx.senderAddress
+    // as BlockPreparator.executeTransactions: the sender exists, but a frame transaction is handed the world as it is
+    val start = stx.tx.tx match
+      case _: FrameTransaction => world
+      case _ =>
+        world.saveAccount(
+          sender,
+          world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+        )
+    blockPreparator.executeTransaction(stx.tx, sender, blockHeader, start, tracer = tracer)
+
   /** Like `simulateTransaction` but threads an optional EVM tracer into the run. Used by `debug_traceTransaction` /
     * `debug_traceCall` to capture per-opcode structLog entries. The sim still honors world / blockHeader so the trace
     * reflects post-block state (historical replay requires archive mode).
