@@ -86,8 +86,15 @@ final class SessionStore(
     challenges.put(id, OpenChallenge(challenge, nanoTime()))
   }
 
-  /** End all sessions. The next request to a node starts a new one, and with it the node gets our record. */
-  def endSessions(): Unit = synchronized(sessions.removeOldestWhile(_ => true))
+  /** The session for a request of ours to this node at this address; counts as a use of it. */
+  def sessionForRequest(id: Session.SessionId): Option[ActiveSession] = synchronized {
+    sessions.get(id).filterNot(_.isOutdated)
+  }
+
+  /** Our next request to each node starts a new session, and with it the node gets our record. Until then the sessions
+    * stay as they are: we read the answers to open requests with them, and answer the requests of others.
+    */
+  def renewSessions(): Unit = synchronized(sessions.values.foreach(_.isOutdated = true))
 
   def sessionCount: Int = synchronized(sessions.size)
 
@@ -137,6 +144,9 @@ object SessionStore:
       randomBytes: Int => ByteVector
   ):
     private val messagesSent = new AtomicInteger(0)
+
+    /** Whether our record has changed since the session started. The store's lock guards it. */
+    private[SessionStore] var isOutdated: Boolean = false
 
     def nextNonce(): ByteVector =
       val counter = ByteVector.fromInt(messagesSent.incrementAndGet())

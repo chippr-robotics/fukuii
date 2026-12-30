@@ -213,10 +213,9 @@ trait DiscoveryServiceBuilder extends Logger:
         else DiscoveryServiceBuilder.startIfPossible(startV5, "Nodes that ask over discv5 are told of no others")
       (v4Service, v5Service) = services
       _ <- Resource.eval(IO(v4Answers.set(v4Service.isDefined)))
-      // discv5 has no way to announce a record: a node may take ours only with a handshake.
-      announce = v4Service.traverse_(_.announce) >> IO(v5Sessions.endSessions())
       _ <- DiscoveryServiceBuilder.keepCurrent(
-        DiscoveryServiceBuilder.refresher(record, forkIdTag, endpoints, announce),
+        DiscoveryServiceBuilder
+          .refresher(record, forkIdTag, endpoints, DiscoveryServiceBuilder.announce(v4Service, v5Sessions)),
         DiscoveryServiceBuilder.RecordRefreshPeriod
       )
       _ <- Resource.eval {
@@ -418,6 +417,12 @@ object DiscoveryServiceBuilder extends Logger:
         record.current.content.attrs.get(EthKey).map(EthKey -> _)
       }
     }
+  /** Our record has changed: tell the others. discv5 has no way to announce a record, and a node may take ours only
+    * with a handshake, so there our next request to each node starts with one.
+    */
+  private[discovery] def announce(discv4: Option[v4.DiscoveryService], discv5: v5.SessionStore): IO[Unit] =
+    discv4.traverse_(_.announce) >> IO(discv5.renewSessions())
+
     for
       eth <- entry
       known <- endpoints

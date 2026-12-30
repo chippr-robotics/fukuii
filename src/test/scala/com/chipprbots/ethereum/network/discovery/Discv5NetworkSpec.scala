@@ -128,7 +128,8 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
     val at: InetSocketAddress = address(host)
     private val (publicKey, privateKey) = keyPair(n)
     val contact: Contact = Contact(publicKey, at)
-    val record: EthereumNodeRecord = signedRecord(n, seq, endpoint(at)*)
+    var record: EthereumNodeRecord = signedRecord(n, seq, endpoint(at)*)
+    def renewRecord(): Unit = record = signedRecord(n, record.content.seq + 1, endpoint(at)*)
     val counters = new Discv5Counters
     private val sentLater = ListBuffer.empty[(InetSocketAddress, ByteVector)]
 
@@ -243,6 +244,31 @@ class Discv5NetworkSpec extends AnyFlatSpec with Matchers:
       records should contain(b.record)
       records.toSet.diff(known.toSet) shouldBe Set(b.record)
       records.size should be > 12
+      a.counters.dropped(DropReason.UnexpectedAnswer) shouldBe 0
+  }
+
+  they should "finish the open requests when our record changes, and give the new one with the next request" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in onVirtualTime {
+    for
+      (a, b) <- endpoints(new Wire(delay = () => 300.millis))
+      _ <- a.network.ping(b.contact)
+      _ <- b.network.ping(a.contact)
+      _ = b.known = (10 until 26).map(n => largeRecord(n, address(s"81.4.$n.1"))).toList
+      announceAt = IO.sleep(100.millis) >> IO(a.renewRecord()) >> DiscoveryServiceBuilder.announce(None, a.sessions)
+      (found, _) <- a.network.findNode(b.contact, (0 to 256).toList).both(announceAt)
+      // Those of others are answered as before.
+      theirs <- b.network.ping(a.contact)
+      before = b.sessions.session(a.contact.sessionId).flatMap(_.record).map(_.content.seq)
+      next <- a.network.ping(b.contact)
+    yield
+      found.map(_.complete) shouldBe CallResult.Answered(true)
+      theirs.map(_.enrSeq) shouldBe CallResult.Answered(6L)
+      before shouldBe Some(5L)
+      next.toOption should not be empty
+      b.sessions.session(a.contact.sessionId).flatMap(_.record) shouldBe Some(a.record)
+      b.counters.handshakesFinished shouldBe 2
       a.counters.dropped(DropReason.UnexpectedAnswer) shouldBe 0
   }
 
