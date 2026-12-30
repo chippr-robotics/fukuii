@@ -394,7 +394,7 @@ services:
       resources:
         limits:
           cpus: '2'
-          memory: 5G # 2 GB heap (JAVA_OPTS), 1 GB RocksDB, 0.5 GB direct memory, 0.5 GB for the JVM itself, and room
+          memory: 6G # the image's 3 GB heap, 1 GB RocksDB, 0.5 GB direct memory, 0.5 GB for the JVM itself, and room
         reservations:
           cpus: '1'
           memory: 2G
