@@ -245,7 +245,8 @@ class HeadReadsBehindAnchorSpec extends ScalaTestWithActorTestKit with AnyFlatSp
   "The MCP account tool and resource" should "read the account at the best block" taggedAs UnitTest in {
     val number = best(node).number.value
     val nonce = nonceAtBest(sender)
-    val tool = GetAccountTool.execute(Some(JObject("address" -> JString(sender.toString))), mcp).map(_.text).unsafeRunSync()
+    val tool =
+      GetAccountTool.execute(Some(JObject("address" -> JString(sender.toString))), mcp).map(_.text).unsafeRunSync()
     withClue(tool) {
       tool should include(s"Block: $number")
       tool should include(s"Nonce: $nonce")

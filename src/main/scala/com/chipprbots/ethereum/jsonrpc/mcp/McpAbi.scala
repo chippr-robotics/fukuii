@@ -318,11 +318,11 @@ object McpAbi:
     case Many(values: List[Value], open: String, close: String)
 
     def text: String = this match
-      case Number(n)               => n.toString
-      case Flag(yes)               => yes.toString
-      case Plain(s)                => s
-      case Quoted(s, cut)          => s"\"$s\"$cut"
-      case Many(vs, open, close)   => vs.map(_.text).mkString(open, ", ", close)
+      case Number(n)             => n.toString
+      case Flag(yes)             => yes.toString
+      case Plain(s)              => s
+      case Quoted(s, cut)        => s"\"$s\"$cut"
+      case Many(vs, open, close) => vs.map(_.text).mkString(open, ", ", close)
 
     /** Numbers as decimal digits in strings, whatever their type's size: one form for a reader to expect. */
     def json: JValue = this match
@@ -405,8 +405,8 @@ object McpAbi:
       if n > data.size then throw new Malformed(s"an $what reaches past the end of the data")
       n.toInt
 
-  /** The parameters of a log of `event`, the indexed ones first, or None where its topics and data are not that event's (its
-    * signature may not say which parameters are indexed).
+  /** The parameters of a log of `event`, the indexed ones first, or None where its topics and data are not that event's
+    * (its signature may not say which parameters are indexed).
     */
   def decodeEvent(event: Signature, topics: Seq[ByteString], data: ByteString): Option[List[Decoded]] =
     val (indexed, plain) = event.inputs.partition(_.indexed)
@@ -418,7 +418,15 @@ object McpAbi:
           case Bytes | Text | _: Sequence | _: Tuple => false
           case _                                     => true
         if single then decode(List(p), topic).toOption
-        else Some(List(Decoded(p.copy(name = p.name.orElse(Some(p.kind.canonical))), Value.Plain(s"hash ${McpNodeReads.hex(topic)}"))))
+        else
+          Some(
+            List(
+              Decoded(
+                p.copy(name = p.name.orElse(Some(p.kind.canonical))),
+                Value.Plain(s"hash ${McpNodeReads.hex(topic)}")
+              )
+            )
+          )
       }
       for
         first <- Option.when(fromTopics.forall(_.isDefined))(fromTopics.flatten.flatten)

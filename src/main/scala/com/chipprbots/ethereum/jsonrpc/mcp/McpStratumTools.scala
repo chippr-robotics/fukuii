@@ -408,7 +408,7 @@ object McpStratumTools:
                 }))
               // -32052: stratum, or its events, are off, starting or stopping: an answer, not a failure
               case Left(e) if e.code == StratumDisabled.code => IO.pure(s"Not available: ${e.message}.")
-              case Left(e) => IO.raiseError(McpToolError.of(e))
+              case Left(e)                                   => IO.raiseError(McpToolError.of(e))
             }
 
   /** A pool URL as the tools show it: any `user:password@` written into it is never shown. The userinfo is everything
@@ -572,8 +572,8 @@ object McpStratumTools:
   private def int(args: Option[JValue], key: String): Int =
     field(args, key) match
       case JInt(n) if n >= 0 && n <= Int.MaxValue => n.toInt
-      case JNothing | JNull                       => throw new McpArgumentError(s"$key is required: a non-negative integer")
-      case _                                      => throw new McpArgumentError(s"$key must be a non-negative integer")
+      case JNothing | JNull => throw new McpArgumentError(s"$key is required: a non-negative integer")
+      case _                => throw new McpArgumentError(s"$key must be a non-negative integer")
 
   /** The pool the caller saw, as the miner's last poll lists it: its URL as cgminer reports it (the caller saw it as
     * [[shown]]) and its user. `ManagedMiners` reads `pools` again and sends nothing where it is another pool by then.
@@ -631,7 +631,7 @@ object McpStratumTools:
       run: (ManagedMiners, Long) => Either[String, String]
   ): IO[String] =
     s.managed match
-      case Left(why)                  => IO.raiseError(new McpToolError(McpErrorCode.NotServed, s"$why Nothing was sent."))
+      case Left(why) => IO.raiseError(new McpToolError(McpErrorCode.NotServed, s"$why Nothing was sent."))
       case Right(_) if !s.minerWrites => IO.raiseError(new McpToolError(McpErrorCode.Refused, McpStratum.WritesOff))
       case Right(managed) =>
         IO.blocking {

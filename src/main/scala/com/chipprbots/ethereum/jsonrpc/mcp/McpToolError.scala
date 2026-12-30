@@ -60,8 +60,7 @@ enum McpErrorCode(val name: String, val next: String, val retriable: Boolean):
         "Do not call it again on this node: only its operator can change its role or configuration.",
         retriable = false
       )
-  case Busy
-      extends McpErrorCode("BUSY", "Wait a few seconds, then make the same call again.", retriable = true)
+  case Busy extends McpErrorCode("BUSY", "Wait a few seconds, then make the same call again.", retriable = true)
   case Timeout
       extends McpErrorCode(
         "TIMEOUT",
@@ -144,7 +143,9 @@ object McpToolError:
       otherwise: McpErrorCode = McpErrorCode.Internal,
       atHead: Boolean = false
   ): McpToolError =
-    val data = error.data.collect { case org.json4s.JsonAST.JString(d) if d.length > 2 => s" (data ${RpcReads.cut(d)})" }
+    val data = error.data.collect {
+      case org.json4s.JsonAST.JString(d) if d.length > 2 => s" (data ${RpcReads.cut(d)})"
+    }
     val message = McpStratumTools.clean(error.message, 1000) + data.getOrElse("")
     new McpToolError(codeOf(error, otherwise, atHead), message)
 

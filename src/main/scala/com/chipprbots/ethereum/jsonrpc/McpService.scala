@@ -96,6 +96,7 @@ object McpService:
   )
 
   case class McpToolsCallRequest(name: String, arguments: Option[JValue])
+
   /** @param structured what `content` says, with exact values: `structuredContent`, of revision 2025-06-18 on */
   case class McpToolsCallResponse(
       content: List[McpTextContent],

@@ -409,6 +409,13 @@ object GetLogsTool:
   private object Shown:
     val None: Shown = Shown("", JObject())
 
+    /** The values under their names; one without a name, or whose name is taken, under its place. */
+    private def named(values: List[McpAbi.Decoded]): JObject =
+      val names = values.flatMap(_.param.name)
+      JObject(values.zipWithIndex.map { (v, i) =>
+        v.param.name.filter(n => names.count(_ == n) == 1).getOrElse(s"arg$i") -> v.value.json
+      })
+
     def apply(log: TxLog, event: Option[McpAbi.Signature]): Shown =
       val decoded = event.flatMap(McpAbi.decodeEvent(_, log.topics, log.data))
       val body = decoded match
@@ -418,12 +425,11 @@ object GetLogsTool:
             s"\n    data: ${RpcReads.cut(log.data)}"
       val hash = McpNodeReads.hex(log.transactionHash)
       val place = ("blockNumber" -> Exact.number(log.blockNumber)) ~
-        ("blockHash" -> McpNodeReads.hex(log.blockHash)) ~
         ("logIndex" -> Exact.number(log.logIndex)) ~
         ("transactionHash" -> hash) ~
         ("address" -> log.address.toString)
       val json = decoded match
-        case Some(values) => place ~ ("args" -> values.map(_.json))
+        case Some(values) => place ~ ("args" -> named(values))
         case _ =>
           place ~ ("topics" -> log.topics.map(McpNodeReads.hex)) ~ ("data" -> RpcReads.cut(log.data)) ~
             ("dataBytes" -> log.data.size)

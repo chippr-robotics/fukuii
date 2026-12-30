@@ -51,7 +51,7 @@ class McpToolErrorSpec extends AnyFlatSpec with Matchers:
     HiddenText.noneIn(secret.text)
     McpToolError.of(new TimeoutException("ask timed out on Actor[/user/x]")).code shouldBe Timeout
     McpToolError.of(new MissingNodeException(ByteString(1))).code shouldBe StateNotHeld
-    McpToolError.of(new StateBusy("moving")).code shouldBe Busy
+    McpToolError.of(new StateBusy("import", "moving")).code shouldBe Busy
     val known = new McpArgumentError("depth must be an integer")
     (McpToolError.of(known) should be).theSameInstanceAs(known)
   }

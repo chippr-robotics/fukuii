@@ -76,7 +76,10 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
     )
 
   private def callWithin(t: Timeout, deps: McpDependencies, tool: String, args: (String, JValue)*): String =
-    McpToolRegistry.executeTool(tool, Option.when(args.nonEmpty)(JObject(args.toList)), deps)(using t).map(_.text).unsafeRunSync()
+    McpToolRegistry
+      .executeTool(tool, Option.when(args.nonEmpty)(JObject(args.toList)), deps)(using t)
+      .map(_.text)
+      .unsafeRunSync()
 
   private def call(deps: McpDependencies, tool: String, args: (String, JValue)*): String =
     callWithin(askTimeout, deps, tool, args*)

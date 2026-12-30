@@ -15,6 +15,7 @@ import scala.concurrent.duration.*
 
 import org.bouncycastle.util.encoders.Hex
 import org.json4s.JsonAST.*
+import org.json4s.jvalue2monadic
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -214,7 +215,10 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
         .unsafeRunSync()
 
     def onReplica: String =
-      GetTransactionTool.execute(Some(JObject("hash" -> JString(hash()))), served(Role.Replica)).map(_.text).unsafeRunSync()
+      GetTransactionTool
+        .execute(Some(JObject("hash" -> JString(hash()))), served(Role.Replica))
+        .map(_.text)
+        .unsafeRunSync()
 
     def listed(args: (String, JValue)*): String =
       GetBlockTool
@@ -283,8 +287,8 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
     )
   }
 
-  /** What a bubbling contract spends beside the call's own gas: 35 to copy 4 words of input, 20 to push, 2,600 for a cold
-    * address, 23 to copy the 4 words back, 5 to revert.
+  /** What a bubbling contract spends beside the call's own gas: 35 to copy 4 words of input, 20 to push, 2,600 for a
+    * cold address, 23 to copy the 4 words back, 5 to revert.
     */
   private val BubblingGas = 35 + 20 + 2600 + 23 + 5
 
@@ -352,7 +356,17 @@ class McpFailedTransactionSpec extends AnyFlatSpec with Matchers:
 
   it should "run it at the price it paid, not at its fee cap" taggedAs (UnitTest, RPCTest) in {
     val tx =
-      TransactionWithDynamicFee(11155111, 0, Gwei, Gwei * 100, GasAmount(100000), Some(PriceTeller), 0, ByteString.empty, Nil)
+      TransactionWithDynamicFee(
+        11155111,
+        0,
+        Gwei,
+        Gwei * 100,
+        GasAmount(100000),
+        Some(PriceTeller),
+        0,
+        ByteString.empty,
+        Nil
+      )
     // GASPRICE 2, two pushes and MSTORE with a word of memory 9, two pushes 6
     val node = new Node(Seq(tx -> (21000 + 2 + 3 + 3 + 3 + 6)), config = prague, base = pragueHeader)
     val out = node.transaction(0)

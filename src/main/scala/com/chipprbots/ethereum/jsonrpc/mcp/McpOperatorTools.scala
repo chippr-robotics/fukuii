@@ -10,7 +10,6 @@ import cats.effect.IO
 import scala.concurrent.duration.*
 
 import org.json4s.JsonAST.*
-import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
 import com.chipprbots.ethereum.consensus.pow.EthashCacheAhead
@@ -106,6 +105,7 @@ final case class MiningView(
       case None => "not made yet: the built-in miner makes an epoch's DAG when it starts on that epoch"
 
 object MiningStatusTool:
+  import org.json4s.JsonDSL.*
   val name = "mcp_mining_status"
 
   val MaxBlocks: Int = 1000
@@ -132,7 +132,8 @@ object MiningStatusTool:
   def view(deps: McpDependencies, blocks: Int = DefaultBlocks): MiningView = view(deps, HeadView(deps), blocks)
 
   def view(deps: McpDependencies, head: HeadView, blocks: Int): MiningView =
-    val facts = deps.facts.mining().getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node's miner cannot be read"))
+    val facts =
+      deps.facts.mining().getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node's miner cannot be read"))
     val next = (head.number + 1).toLong
     val ecip1099 = deps.blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
     val epoch = EthashUtils.epoch(next, ecip1099)
@@ -363,7 +364,8 @@ object RecentLogsTool:
       case Some(_)             => throw new McpArgumentError("level must be warn or error")
     val logger = McpNodeReads.text(args, "logger").map(_.trim.toLowerCase).filter(_.nonEmpty)
     val limit = McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit)
-    val logs = deps.facts.logs.getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node keeps no recent log lines"))
+    val logs =
+      deps.facts.logs.getOrElse(throw new McpToolError(McpErrorCode.NotServed, "this node keeps no recent log lines"))
     val found =
       logs.lines.filter(l => (!errorsOnly || l.level == "ERROR") && logger.forall(l.logger.toLowerCase.contains))
     val lines = found.take(limit).map { l =>

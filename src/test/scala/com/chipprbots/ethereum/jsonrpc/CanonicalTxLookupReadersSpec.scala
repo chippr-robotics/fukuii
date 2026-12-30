@@ -144,6 +144,7 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
     val shown: String =
       GetTransactionTool
         .execute(Some(JObjectHash(ByteStringUtils.hash2string(stx.hash.value))), deps)
+        .map(_.text)
         .unsafeRunSync()(using IORuntime.global)
 
   private val blobHash = BlobVersionedHash(ByteString(1.toByte +: new Array[Byte](31)))

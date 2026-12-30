@@ -492,7 +492,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
       case Left(e: McpToolError) =>
         e.getMessage should include("limit")
         e.code shouldBe McpErrorCode.InvalidInput
-      case other                 => fail(s"expected a refusal, got $other")
+      case other => fail(s"expected a refusal, got $other")
   }
 
   "The answers" should "show no userinfo, however it is written, and no control character" taggedAs UnitTest in {

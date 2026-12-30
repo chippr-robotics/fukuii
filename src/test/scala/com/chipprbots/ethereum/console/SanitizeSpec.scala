@@ -70,7 +70,7 @@ class SanitizeSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
       withClue(f"U+$cp%04X")(Sanitize.line(s"a${Character.toString(cp)}b") shouldBe "ab")
     // letters and marks beside them: Hangul jamo, Khmer, Mongolian, and the compatibility jamo
     for cp <- Seq(0x034e, 0x0350, 0x115e, 0x1161, 0x17b3, 0x17b6, 0x1810, 0x3163, 0x3165, 0xffa1) do
-      withClue(f"U+$cp%04X")(Sanitize.line(s"a${Character.toString(cp)}b") should have length 3)
+      withClue(f"U+$cp%04X")((Sanitize.line(s"a${Character.toString(cp)}b") should have).length(3))
   }
 
   it should "keep every line where asked to, as one, and mark a cut" taggedAs (UnitTest) in {

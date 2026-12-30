@@ -8,9 +8,9 @@ import org.json4s.JsonDSL.*
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 
-/** What a tool answers (B-1288): text for a reader and, where exact values matter, the same facts as a JSON object. Both
-  * are made from one read of the node. Some clients show their model only one of the two, so neither may lack what the
-  * other needs to be understood.
+/** What a tool answers (B-1288): text for a reader and, where exact values matter, the same facts as a JSON object.
+  * Both are made from one read of the node. Some clients show their model only one of the two, so neither may lack what
+  * the other needs to be understood.
   */
 final case class McpAnswer(text: String, structured: Option[JObject] = None)
 
@@ -67,23 +67,24 @@ private[mcp] object BlockJson:
 private[mcp] object OutputSchema:
 
   def apply(required: List[String], properties: (String, JValue)*): JValue =
-    val error = List(
-      "code" -> text("Of an error: why there is no answer, one of " + McpErrorCode.names),
-      "message" -> text("Of an error: what went wrong"),
-      "next" -> text("Of an error: what to do about it"),
-      "retriable" -> flag("Of an error: whether the same call may work later")
-    )
+    // told once, in the server's instructions: every client pays for the size of tools/list
+    val error = List("code" -> bare("string"), "message" -> bare("string"), "next" -> bare("string")) :+
+      ("retriable" -> bare("boolean"))
     ("type" -> "object") ~
       ("properties" -> JObject(properties.toList ++ error)) ~
       ("anyOf" -> List[JValue]("required" -> required, "required" -> error.map(_._1)))
 
+  private def bare(kind: String): JValue = JObject("type" -> JString(kind))
+
   def text(description: String): JValue = Schema.prop("string", description)
   def flag(description: String): JValue = Schema.prop("boolean", description)
-  def amount(description: String): JValue = text(s"$description, in wei, decimal digits")
+  def amount(description: String): JValue = text(s"$description, in wei")
 
   /** [[Exact.number]]. */
   def number(description: String): JValue =
     ("type" -> List("integer", "string")) ~ ("description" -> description)
+
+  private def size: JValue = JObject("type" -> JArray(List(JString("integer"), JString("string"))))
 
   def list(items: JValue, description: String): JValue =
     ("type" -> "array") ~ ("items" -> items) ~ ("description" -> description)
@@ -96,9 +97,9 @@ private[mcp] object OutputSchema:
   val at: JValue = nested(
     "The block it was read at",
     List("number"),
-    "number" -> number("Its number"),
-    "hash" -> text("Its hash"),
-    "timestamp" -> number("When it was made, Unix time"),
-    "ageSeconds" -> number("How long ago that was"),
-    "old" -> flag("Whether the node lacks what came after it")
+    "number" -> size,
+    "hash" -> bare("string"),
+    "timestamp" -> size,
+    "ageSeconds" -> size,
+    "old" -> flag("The node lacks what came after it")
   )

@@ -148,8 +148,8 @@ object Sanitize:
   private def dropped(cp: Int): Boolean =
     Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt || isIgnorable(cp)
 
-  /** `Default_Ignorable_Code_Point` of Unicode 18.0.0 (DerivedCoreProperties.txt), which Java does not offer. Places that
-    * are not assigned are of it too, so that a later version can put such a character there.
+  /** `Default_Ignorable_Code_Point` of Unicode 18.0.0 (DerivedCoreProperties.txt), which Java does not offer. Places
+    * that are not assigned are of it too, so that a later version can put such a character there.
     */
   private def isIgnorable(cp: Int): Boolean =
     if cp < 0x2000 then
@@ -158,8 +158,7 @@ object Sanitize:
     else if cp < 0x10000 then
       (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) ||
       cp == 0x3164 || (cp >= 0xfe00 && cp <= 0xfe0f) || cp == 0xfeff || cp == 0xffa0 || (cp >= 0xfff0 && cp <= 0xfff8)
-    else
-      (cp >= 0x1bca0 && cp <= 0x1bca3) || (cp >= 0x1d173 && cp <= 0x1d17a) || (cp >= 0xe0000 && cp <= 0xe0fff)
+    else (cp >= 0x1bca0 && cp <= 0x1bca3) || (cp >= 0x1d173 && cp <= 0x1d17a) || (cp >= 0xe0000 && cp <= 0xe0fff)
 
   /** The text before the first line break, and whether anything but blanks follows it. */
   private def firstLine(text: String): (String, Boolean) =
