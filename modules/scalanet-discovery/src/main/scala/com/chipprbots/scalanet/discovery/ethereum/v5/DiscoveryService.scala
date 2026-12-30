@@ -151,6 +151,7 @@ object DiscoveryService extends LazyLogging:
   private[v5] val MaxArrivals: Int = 256
   private[v5] val MaxUnreported: Int = 1024
   private[v5] val MaxConnected: Int = 64
+  private[v5] val MaxCallers: Int = 1024
   private val EnrolParallelism = 16
 
   /** The longest sleep between two looks at what has to be checked: a new node may be due before that. */
@@ -256,6 +257,9 @@ object DiscoveryService extends LazyLogging:
     *   nodes to return with the next lookup
     * @param connected
     *   nodes we connected to last, as it may take a while until they answer over discv5
+    * @param callers
+    *   the last nodes that contacted us before we asked them anything, whether or not the table has room for them. The
+    *   table remembers it too, for as long as it has the node.
     */
   final private[v5] case class State(
       table: NodeTable,
@@ -267,7 +271,8 @@ object DiscoveryService extends LazyLogging:
       unreported: Vector[Contact] = Vector.empty,
       bootstrapAnswered: Set[NodeId] = Set.empty,
       bootstrapTurn: BootstrapTurn = BootstrapTurn(),
-      connected: Vector[NodeId] = Vector.empty
+      connected: Vector[NodeId] = Vector.empty,
+      callers: Vector[NodeId] = Vector.empty
   ):
     /** One of our chain that answered. A new one does not push out another. */
     def withOurs(contact: Contact, origin: Origin, now: Long, isBootstrap: Boolean = false): State =
@@ -319,6 +324,12 @@ object DiscoveryService extends LazyLogging:
       val remembered = copy(connected = (connected.filterNot(_ == id) :+ id).takeRight(MaxConnected))
       val known = answered.find(_.id == id)
       known.fold(remembered)(remembered.withOurs(_, Origin.Found, now))
+
+    /** This node contacted us before we asked it anything. */
+    def withCaller(id: NodeId): State =
+      copy(table = table.markCaller(id), callers = (callers.filterNot(_ == id) :+ id).takeRight(MaxCallers))
+
+    def isCaller(id: NodeId): Boolean = table.isCaller(id) || callers.contains(id)
 
     /** Whether the node is in the table or among ours. */
     def knows(id: NodeId): Boolean = table.contains(id) || ours.exists(_.contact.id == id)
@@ -429,7 +440,7 @@ object DiscoveryService extends LazyLogging:
     override def recordsFor(distances: List[Int], limit: Int, asker: InetAddress): List[EthereumNodeRecord] =
       shared.get.unsafeRunSync().table.recordsFor(distances, limit, asker, random)
 
-    override def isCaller(node: NodeId): Boolean = shared.get.unsafeRunSync().table.isCaller(node)
+    override def isCaller(node: NodeId): Boolean = shared.get.unsafeRunSync().isCaller(node)
 
     override def lookup: IO[Vector[Found]] =
       for
@@ -460,6 +471,9 @@ object DiscoveryService extends LazyLogging:
       yield ()
 
     override def arrived(node: Contact, observed: InetSocketAddress): Boolean =
+      // At once, as the other protocol may ask it before the arrival has its turn. We would ask a bootstrap node anyway.
+      if !isBootstrap(node.id) then
+        shared.update(s => if s.knows(node.id) then s else s.withCaller(node.id)).unsafeRunSync()
       arrivals.unsafeTryOffer((node, observed))
 
     override def connected(node: NodeId): IO[Unit] = now.flatMap(time => state.update(_.withConnected(node, time)))
@@ -639,12 +653,12 @@ object DiscoveryService extends LazyLogging:
             case CallResult.NoAnswer => report(answered = false) >> state.update(_.withOursAnswer(contact.id, false))
             case CallResult.Answered(pong) =>
               for
-                // Remembered in the table, as the other protocol may forget the node first.
+                // Remembered here, as the other protocol may forget the node first.
                 calledElsewhere <- IO(hasCalled(contact.publicKey))
-                _ <- updateTable((table, _) => table.markCaller(contact.id)).whenA(calledElsewhere)
+                _ <- state.update(_.withCaller(contact.id)).whenA(calledElsewhere)
                 before <- state.get
                 known = before.hasAnswered(contact)
-                isChosen = !calledElsewhere && !before.table.isCaller(contact.id)
+                isChosen = !before.isCaller(contact.id)
                 _ <- report(answered = true)
                 _ <- pong.observed
                   .traverse_(us => IO(onPong(contact.address.ip, us, isChosen)))
@@ -810,7 +824,8 @@ object DiscoveryService extends LazyLogging:
                     s.preferred.size + s.others.size,
                     s.offered.size,
                     s.unreported.size,
-                    s.connected.size
+                    s.connected.size,
+                    s.callers.size
                   )
                 )
                 .toMap

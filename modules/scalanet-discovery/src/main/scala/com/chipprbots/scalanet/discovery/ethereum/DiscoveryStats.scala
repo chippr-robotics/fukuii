@@ -84,9 +84,11 @@ object DiscoveryStats:
   val RememberedByV4: List[String] = List("bonds", "bonding", "record-requests", "elsewhere", "callers")
 
   /** What discv5 remembers: the nodes of the table with the replacements, those of our own chain and those that wait to
-    * be one, the nodes to ask and those asked, those to return with the next lookup, and those we connected to.
+    * be one, the nodes to ask and those asked, those to return with the next lookup, those we connected to, and those
+    * that contacted us first.
     */
-  val RememberedByV5: List[String] = List("table", "ours", "waiting", "offers", "offered", "unreported", "connected")
+  val RememberedByV5: List[String] =
+    List("table", "ours", "waiting", "offers", "offered", "unreported", "connected", "callers")
 
   object Table:
     val Empty: Table = Table(0, 0, 0, 0, 0, 0)

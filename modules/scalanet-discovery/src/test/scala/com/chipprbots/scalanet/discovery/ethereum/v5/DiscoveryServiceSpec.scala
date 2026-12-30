@@ -404,6 +404,34 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "remember that a node contacted us first, from that moment on and also if the table has no room for it" in {
+    val f = new Fixture(Vector(node(1)))
+    // Silent, so enrolment takes a while.
+    f.network.join(node(1)).reaction = Reaction.Silent
+    // All in one network, which is more than the table takes.
+    val callers = (1 to NodeTable.MaxPerNetwork + 2).toVector.map(n => contact(node(10 + n).id, s"82.1.1.$n"))
+    f.use { service =>
+      for
+        _ <- IO((callers :+ node(1)).foreach(c => service.arrived(c, c.udpAddress)))
+        atOnce = callers.filter(c => service.isCaller(c.id))
+        _ <- IO.sleep(1.minute)
+      yield
+        atOnce shouldBe callers
+        f.stats.table.nodes should be < callers.size
+        callers.filter(c => service.isCaller(c.id)) shouldBe callers
+        // One that we ask in any case.
+        service.isCaller(node(1).id) shouldBe false
+    }
+  }
+
+  it should "forget the first callers when there are too many" in {
+    val ids = (0 to DiscoveryService.MaxCallers).map(idAt(200, _))
+    val state = ids.foldLeft(DiscoveryService.State(NodeTable.empty(LocalId)))(_.withCaller(_))
+    state.callers should have size DiscoveryService.MaxCallers.toLong
+    state.isCaller(ids.head) shouldBe false
+    state.isCaller(ids.last) shouldBe true
+  }
+
   it should "remember that a node contacted us over another protocol, also when that has forgotten it" in {
     val f = new Fixture
     val caller = node(1).copy(publicKey = PublicKey(BitVector.high(512)))
