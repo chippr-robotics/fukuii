@@ -230,8 +230,8 @@ class StructLogTracer(
       }
     else None
 
-  /** Populates the tx-level result fields. Fired once after the top-level transaction returns — see
-    * StxLedger.simulateTransactionWithTracer, which calls this after all onStep calls have completed with exactly the
+  /** Populates the tx-level result fields. Fired once after the top-level transaction returns: for a mined transaction
+    * by BlockPreparator.executeTransaction, for a call by StxLedger.simulateCall, after all onStep calls and with the
     * values go-ethereum's ExecutionResult carries: post-refund gas used, the return/revert data, and the error (if
     * any).
     */
