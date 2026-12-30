@@ -652,7 +652,8 @@ Fukuii provides several command line options for launching the node with differe
 and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` (see
 [Enterprise Deployment](enterprise-deployment.md)).
 
-**Options**: `--tui` starts the terminal dashboard; `--help` lists commands.
+**Options**: `--tui` starts the terminal dashboard; `--help` lists commands; `--version` (or `-V`) prints
+the version and exits, without a datadir or a configuration.
 
 **Chain and role** (spec 023): one process serves one chain in one role. `--chain <network>` (or `--chain=<network>`)
 is the positional network as a flag: `./bin/fukuii mordor` and `./bin/fukuii --chain mordor` are the same launch, and
