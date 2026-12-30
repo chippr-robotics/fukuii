@@ -1544,10 +1544,6 @@ peer is not blacklisted. Four parts, all required:
    - *Hysteresis (PoS).* The message is sent only when the same refusal kind has persisted across
      `state.recovery.escalation-refusals` (64, about 2 epochs) **consecutive** `forkchoiceUpdated` calls with no successful move
      in between; any success resets the count. A consensus client that flip-flops between heads therefore costs nothing.
-     *A node that is catching up (B-1299):* a refusal for a block of the head's chain that is not stored resets the count too
-     when the node came nearer to that chain since the refusal before: its head reached a new height and is not known to be on
-     another chain, or the lowest header stored of the head's chain is lower than any before. Faults and chains that cannot be
-     reached count as above.
 2. **Guards (forge R2.3).**
    - *Cool-down.* At most one escalation per `state.recovery.escalation-cooldown` (6 h). The time of the last one is stored in
      AppState (`state.escalation.last`, written in the batch of part 3) so a restart does not reset it. A refusal inside the
