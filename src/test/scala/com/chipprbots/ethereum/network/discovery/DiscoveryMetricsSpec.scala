@@ -55,6 +55,11 @@ class DiscoveryMetricsSpec extends AnyFlatSpec with Matchers:
     status.v5Nodes.recordRejection(RejectReason.NoEth)
     measured("bootnodes", protocol = "v5") shouldBe 6.0
     measured("lookups", protocol = "v5") shouldBe 0.0
+    status.v5Nodes.publish(DiscoveryStats.Table.Empty.copy(remembered = Map("offers" -> 9)))
+    meters("remembered").map(_.getId.getTag("store")) should contain allElementsOf DiscoveryStats.RememberedByV4
+    meters("remembered")
+      .filter(_.getId.getTag("store") == "offers")
+      .map(_.measure().iterator().next().getValue) shouldBe List(9.0)
     measured("rejected", Some("no-eth"), protocol = "v5") shouldBe 1.0
     measured("rejected", Some("no-eth")) shouldBe 0.0
     meters("dropped") should have size DropReason.values.length.toLong

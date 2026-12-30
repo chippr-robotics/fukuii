@@ -800,7 +800,20 @@ object DiscoveryService extends LazyLogging:
               nodes = contacts.size,
               live = s.table.liveCount,
               withEth = ours.size,
-              withoutTcp = contacts.count(_.address.tcpPort.isEmpty)
+              withoutTcp = contacts.count(_.address.tcpPort.isEmpty),
+              remembered = DiscoveryStats.RememberedByV5
+                .zip(
+                  List(
+                    s.table.sizeWithReplacements,
+                    s.ours.size,
+                    s.waiting.size,
+                    s.preferred.size + s.others.size,
+                    s.offered.size,
+                    s.unreported.size,
+                    s.connected.size
+                  )
+                )
+                .toMap
             )
           )
         }

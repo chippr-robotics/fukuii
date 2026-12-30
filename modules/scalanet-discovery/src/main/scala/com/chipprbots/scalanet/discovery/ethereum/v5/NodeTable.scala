@@ -201,6 +201,8 @@ final case class NodeTable private (
   /** Nodes that have a place, replacements not counted. */
   def size: Int = buckets.map(_.entries.size).sum
 
+  def sizeWithReplacements: Int = buckets.map(_.all.size).sum
+
   /** The nodes with a place that [[addOurs]] marked. */
   def ours: Vector[Contact] = entries.filter(_.ours).map(_.contact)
 

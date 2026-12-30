@@ -947,7 +947,18 @@ object DiscoveryService extends LazyLogging:
                 state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
               ),
               withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
-              withoutTcp = nodes.count(_.address.tcpPort.isEmpty)
+              withoutTcp = nodes.count(_.address.tcpPort.isEmpty),
+              remembered = DiscoveryStats.RememberedByV4
+                .zip(
+                  List(
+                    state.lastPongTimestampMap.size,
+                    state.bondingResultsMap.size,
+                    state.fetchEnrMap.size,
+                    state.elsewhere.size,
+                    callers.size
+                  )
+                )
+                .toMap
             )
           )
         }

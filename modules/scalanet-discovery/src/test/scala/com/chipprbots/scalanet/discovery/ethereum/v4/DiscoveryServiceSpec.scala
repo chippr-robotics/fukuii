@@ -852,6 +852,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.table.bootnodesAnswered shouldBe 1
         stats.table.withoutTcp shouldBe 1
         stats.table.live should be > 0
+        stats.table.remembered.keySet shouldBe DiscoveryStats.RememberedByV4.toSet
+        stats.table.remembered("bonds") should be > 0
         stats.lookups shouldBe 3
         stats.nodesFound should be > 0L
   }

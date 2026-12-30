@@ -115,6 +115,7 @@ class DiscoveryServiceSpec extends AnyFlatSpec with Matchers:
         f.stats.table.bootnodes shouldBe 1
         f.stats.table.bootnodesAnswered shouldBe 1
         f.stats.table.nodes shouldBe 9
+        f.stats.table.remembered.filter(_._2 > 0) shouldBe Map("table" -> 9)
     }
   }
 
