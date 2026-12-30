@@ -93,20 +93,42 @@ class BundledNetworksSpec extends AnyFlatSpec with Matchers with Eventually with
   }
 
   it should "put one there that follows the time on ETH networks" taggedAs (UnitTest, NetworkTest) in {
-    // As go-ethereum has them: the last second before a fork, and its first.
+    // As go-ethereum has them: the hash before a fork, the time of the fork and the hash after it. The forks that follow
+    // it are BPO1, BPO2 and Amsterdam, where they are not part of the genesis.
     val expected = List(
-      ("eth", MainnetGenesis, 0L, 1764798550L, 0xc376cf8bL, 0x5167e2a6L),
-      ("sepolia", SepoliaGenesis, 1633267481L, 1760427359L, 0xed88b5fdL, 0xe2ae4999L),
-      ("hoodi", HoodiGenesis, 1742212800L, 1761677591L, 0x0929e24eL, 0xe7e0e7ffL),
-      ("plataberget", PlatabergetGenesis, 1786622400L, 1787212223L, 0x94ebe4edL, 0x05842a50L)
+      ("eth", MainnetGenesis, 0L, 0xc376cf8bL, 1764798551L, 0x5167e2a6L, List(1765290071L, 1767747671L, 1800974423L)),
+      (
+        "sepolia",
+        SepoliaGenesis,
+        1633267481L,
+        0xed88b5fdL,
+        1760427360L,
+        0xe2ae4999L,
+        List(1761017184L, 1761607008L, 1791294816L)
+      ),
+      (
+        "hoodi",
+        HoodiGenesis,
+        1742212800L,
+        0x0929e24eL,
+        1761677592L,
+        0xe7e0e7ffL,
+        List(1762365720L, 1762955544L, 1797361944L)
+      ),
+      ("plataberget", PlatabergetGenesis, 1786622400L, 0x94ebe4edL, 1787212224L, 0x05842a50L, Nil)
     )
-    for (name, genesis, genesisTime, time, before, after) <- expected do
+    for (name, genesis, genesisTime, before, fork, after, later) <- expected do
       withClue(s"$name: ") {
         chains(name).networkType shouldBe NetworkType.ETH
-        entry(name, genesis, 30000000, time, genesisTime).hash shouldBe before
-        entry(name, genesis, 30000000, time + 1, genesisTime).hash shouldBe after
+        def at(time: Long, number: Int = 30000000) = entry(name, genesis, number, time, genesisTime)
+        at(fork - 1) shouldBe ForkId(before, Some(fork))
         // The number makes no difference.
-        entry(name, genesis, 40000000, time, genesisTime).hash shouldBe before
+        at(fork - 1, number = 40000000) shouldBe at(fork - 1)
+        at(fork) shouldBe ForkId(after, later.headOption.map(BigInt(_)))
+        // Each of the later ones names the next, and the last none.
+        for (time, next) <- later.zip(later.drop(1).map(Some(_)) :+ None) do
+          at(time).next shouldBe next.map(BigInt(_))
+          at(time).hash should not be at(time - 1).hash
       }
   }
 
