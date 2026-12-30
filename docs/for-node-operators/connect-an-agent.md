@@ -28,8 +28,12 @@ The tools that change a mining rig (Ethereum Classic only) are refused unless
 
 ## 2. If the node is on another host
 
-Do not open port 8546 to the network. Bring the node's loopback listener to your own machine, and use
-`http://localhost:8546/mcp` in step 3 as if the node were local.
+Leave the listener on `localhost` and reach it through an SSH tunnel. The one case in which it may listen on the network
+is TLS with `client-auth = "need"`, where nobody connects without a certificate you issued. Either way step 3 uses
+`http://localhost:8546/mcp`, as if the node were local.
+
+Never let other hosts reach the listener over plain HTTP, or over TLS with `client-auth` at `none` or `want`. The
+WebSocket port (8552) and the Engine API (8551) stay closed too: an agent needs neither.
 
 **SSH tunnel.** Keep this running while the agent works:
 
@@ -39,10 +43,10 @@ ssh -N -L 8546:localhost:8546 user@node.example.org
 
 If your own port 8546 is taken, use another one on the left (`-L 18546:localhost:8546`), and `18546` in the URL.
 
-**Client certificate.** For a node that serves TLS with `client-auth = "need"`, set up as in
-[TLS operations](../runbooks/tls-operations.md#a-test-ca-server-and-client-certificates-mtls). We found no
-documented way to give any of the clients below a certificate for an MCP server, so let `socat` hold it and point the client at
-localhost:
+**Client certificate.** Set the node up with `client-auth = "need"` as in
+[TLS operations](../runbooks/tls-operations.md#a-test-ca-server-and-client-certificates-mtls), and let the firewall admit
+only the hosts that need the port. We found no documented way to give any of the clients below a certificate for an MCP
+server, so let `socat` hold it and point the client at localhost:
 
 ```bash
 # once: the certificate and its key in one PEM file that only you can read
@@ -140,8 +144,7 @@ In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project:
 }
 ```
 
-([Cursor: MCP](https://cursor.com/docs/context/mcp); the address now leads to the documentation of Grok Build, which
-reads the same file)
+([Cursor's MCP page, now in the Grok Build documentation](https://docs.grok.com/build/agents-window/mcp))
 
 ### VS Code
 
@@ -186,6 +189,9 @@ mkdir -p ~/.claude/skills/fukuii-mcp-operator
 curl -fsSL -o ~/.claude/skills/fukuii-mcp-operator/SKILL.md \
   https://raw.githubusercontent.com/chippr-robotics/fukuii/main/.claude/skills/fukuii-mcp-operator/SKILL.md
 ```
+
+A 404 means that no release has the file yet: put `staging` in place of `main` in the address, or copy the file from a
+checkout of the repository.
 
 For Codex, put the same file in `~/.agents/skills/fukuii-mcp-operator/`.
 ([Claude Code: skills](https://code.claude.com/docs/en/skills),

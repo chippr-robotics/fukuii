@@ -110,6 +110,9 @@ curl -fsSL -o ~/.claude/skills/fukuii-mcp-operator/SKILL.md \
   https://raw.githubusercontent.com/chippr-robotics/fukuii/main/.claude/skills/fukuii-mcp-operator/SKILL.md
 ```
 
+On a 404 no release has it yet: put `staging` in place of `main`, or copy the
+file from a checkout.
+
 For Codex the directory is `~/.agents/skills/fukuii-mcp-operator`.
 
 ## Output
