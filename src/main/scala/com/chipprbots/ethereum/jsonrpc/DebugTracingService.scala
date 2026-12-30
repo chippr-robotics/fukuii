@@ -159,7 +159,7 @@ object DebugTracingService:
     * subscription ID).
     */
   case class TraceChainRequest(fromBlock: BlockParam, toBlock: BlockParam, config: TraceConfig = TraceConfig())
-  case class TraceChainBlockResult(block: BigInt, blockHash: ByteString, traces: Seq[JValue])
+  case class TraceChainBlockResult(block: BigInt, blockHash: ByteString, traces: Seq[TxTraceResult])
 
 class DebugTracingService(
     val blockchain: Blockchain,
@@ -601,8 +601,7 @@ class DebugTracingService(
           block <- blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, blockNum)
           parentHeader <- blockchainReader.getBlockHeaderByHash(block.header.parentHash)
         yield
-          // a frame transaction that does not run again (no imported block has one) is a null here, and is logged
-          val traces = traceEachTx(block, parentHeader, config).map(_.result)
+          val traces = traceEachTx(block, parentHeader, config)
           TraceChainBlockResult(block.header.number.value, block.header.hash.value, traces)
       Right(found)
     }

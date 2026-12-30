@@ -349,11 +349,15 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     (new Chain(Config.blockchains.blockchainConfig):
       val etcBlock: BlockHeader = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header
       val etcTx: SignedTransaction =
-        legacyTx(Some(payee), value = 0, gasLimit = 79000, payload = nonZeros(1000), config = blockchainConfig)
+        legacyTx(Some(payee), value = 0, gasLimit = 120000, payload = nonZeros(1000), config = blockchainConfig)
       val replayed: TxResult =
         ledger.replayTransaction(withSenders(Seq(etcTx)).head, etcBlock, parent, tracer = None)
       val result: BlockResult = executed(etcBlock, Seq(etcTx))
-      replayed.gasUsed shouldBe result.receipts.head.cumulativeGasUsed
+      // before Phoenix (EIP-2028) a byte that is not zero costs 68: 21,000 + 68,000, and the rest goes back
+      replayed.gasUsed shouldBe BigInt(89000)
+      result.receipts.head.cumulativeGasUsed shouldBe BigInt(89000)
+      replayed.worldState.getBalance(senderAddress).toBigInt shouldBe
+        parent.getBalance(senderAddress).toBigInt - BigInt(89000) * 1_000_000_000
       persistedRoot(replayed.worldState) shouldBe persistedRoot(result.worldState)
       replayed.worldState.getBalance(Address(etcBlock.beneficiary)).toBigInt shouldBe
         replayed.gasUsed * 1_000_000_000

@@ -38,8 +38,11 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.SyncConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.vm.CallTracer
+import com.chipprbots.ethereum.vm.ImportProfile
 import com.chipprbots.ethereum.vm.StructLogTracer
 
 /** Every trace of a mined transaction runs on the state the chain ran it on, and ends as its receipt says (B-1271).
@@ -111,8 +114,19 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       replayProtected: Boolean = true
   ):
     def tip: BigInt = Price - header.baseFee.getOrElse(BigInt(0))
+    private def at = (header.number.value, header.unixTimestamp)
     def cancun: Boolean = config.isCancunTimestamp(header.unixTimestamp)
     def prague: Boolean = config.isPragueTimestamp(header.unixTimestamp)
+    def wasp: Boolean = config.etcForkSchedule.isWaspActive.tupled(at)
+
+    /** EIP-6780: only a contract of the same transaction is destroyed. */
+    def keepsContracts: Boolean = cancun || wasp
+
+    /** EIP-7702. */
+    def delegates: Boolean = config.isEip7702Active.tupled(at)
+
+    /** EIP-7623. */
+    def floors: Boolean = config.isEip7623Active.tupled(at)
 
   private val powHeader = Fixtures.Blocks.ValidBlock.header.copy(
     number = BlockNumber(46),
@@ -124,6 +138,17 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private val frontier =
     Fork("ETC Frontier", etcConfig(early = true), powHeader, typed = false, replayProtected = false)
   private val mystique = Fork("ETC Mystique", etcConfig(early = false), powHeader, typed = false)
+  // ETC's rules after Spiral, on in this configuration alone: no chain schedules them. Stinger is what fukuii has of it,
+  // EIP-7623 and EIP-7825, which no conf can schedule either.
+  private def afterSpiral(name: String, stinger: Option[ForkActivation]): Fork = Fork(
+    name,
+    etcConfig(early = false)
+      .withUpdatedForkBlocks(_.copy(spiralBlockNumber = 0))
+      .copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(0)), stinger = stinger)),
+    powHeader.copy(extraFields = HefPostOlympia(baseFee = 0))
+  )
+  private val wasp = afterSpiral("ETC Wasp", stinger = None)
+  private val stinger = afterSpiral("ETC Stinger", stinger = Some(ForkActivation.AtBlock(0)))
   private val london = Fork(
     "ETH London",
     amsterdamConfig.copy(forkTimestamps = ForkTimestamps()),
@@ -144,18 +169,21 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   )
   private val prague = Fork("ETH Prague", amsterdamConfig, preAmsterdamHeader(46, 130))
   private val amsterdam = Fork("ETH Amsterdam", amsterdamConfig, amsterdamHeader(46, 460))
-  private val forks = Seq(frontier, mystique, london, cancun, prague, amsterdam)
+  private val forks = Seq(frontier, mystique, wasp, stinger, london, cancun, prague, amsterdam)
 
   private case class Tx(
       to: Option[Address],
       gasLimit: BigInt,
       value: BigInt = 0,
       input: ByteString = ByteString.empty,
-      authorizes: Option[AsymmetricCipherKeyPair] = None,
+      authorizes: Seq[AsymmetricCipherKeyPair] = Nil,
       blob: Boolean = false
   )
 
   private val authority: AsymmetricCipherKeyPair = generateKeyPair(setup.secureRandom)
+
+  /** Signs an authorization and holds 7 wei; nothing else in a block has to do with it. */
+  private val quiet: AsymmetricCipherKeyPair = generateKeyPair(setup.secureRandom)
 
   private def authorization(keys: AsymmetricCipherKeyPair, target: Address, chainId: BigInt): SetCodeAuthorization =
     val sigHash = kec256(
@@ -174,7 +202,7 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     val chainId = fork.config.chainId.value
     val gas = GasAmount(tx.gasLimit)
     val unsigned =
-      if tx.authorizes.isDefined then
+      if tx.authorizes.nonEmpty then
         val auths = tx.authorizes.toList.map(authorization(_, Witness, chainId))
         SetCodeTransaction(chainId, nonce, Price, Price, gas, tx.to, tx.value, tx.input, Nil, auths)
       else if tx.blob then
@@ -187,7 +215,7 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   /** What every fork's block holds: gas unspent, then a transfer that needs it back, a self-destruct, a look at the
     * balances and at what is left of the destroyed account, a storage refund, a failure and a creation; from Cancun a
-    * blob transaction, and from Prague a delegation, a call of it and a transaction at the calldata floor.
+    * blob transaction, and from Prague and Wasp a delegation, a call of it and a transaction of much calldata.
     */
   private def busy(fork: Fork): Seq[Tx] =
     Seq(
@@ -199,10 +227,10 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       Tx(Some(Loop), 100_000),
       Tx(None, 400_000, input = code("6001 6000 53 6001 6000 f3"))
     ) ++
-      Option.when(fork.cancun)(Tx(Some(WitnessOfBlob), 400_000, blob = true)) ++
-      (if fork.prague then
+      Option.when(fork.cancun || fork.delegates)(Tx(Some(WitnessOfBlob), 400_000, blob = fork.cancun)) ++
+      (if fork.delegates then
          Seq(
-           Tx(Some(Payee), 400_000, authorizes = Some(authority)),
+           Tx(Some(Payee), 400_000, authorizes = Seq(authority, quiet)),
            Tx(Some(Address(authority)), 400_000),
            Tx(Some(Payee), 200_000, input = ByteString(Array.fill[Byte](1000)(1)))
          )
@@ -215,6 +243,9 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private val DelegationTx = 8
   private val CallOfAuthorityTx = 9
   private val FloorTx = 10
+
+  /** What the creation makes: an address that already held 5 wei. */
+  private val Created = CallErrors.createAddress(senderAddress, CreationTx)
 
   /** A block of `txs`, all of one sender that holds one ether, executed, given its state root, and stored. */
   private class Node(val fork: Fork)(txs: Seq[Tx]) extends EphemBlockchainTestSetup:
@@ -236,6 +267,8 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       val funded = empty
         .saveAccount(senderAddress, Account(UInt256(0), UInt256(Ether)))
         .saveAccount(Payee, Account(UInt256(0), UInt256(1)))
+        .saveAccount(Address(quiet), Account(UInt256(0), UInt256(7)))
+        .saveAccount(Created, Account(UInt256(0), UInt256(5)))
       val deployed = contracts.foldLeft(funded) { case (w, (address, runtime)) =>
         w.saveAccount(address, Account(UInt256(1), UInt256(3), codeHash = CodeHash(kec256(runtime))))
           .saveCode(address, runtime)
@@ -325,7 +358,7 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       debug
         .traceChainBlockRange(BlockParam.WithNumber(45), at, TraceConfig(Some(tracer)))
         .unsafeRunSync()
-        .fold(e => fail(e.message), _.flatMap(_.traces))
+        .fold(e => fail(e.message), _.flatMap(_.traces.map(_.result)))
     def ofTransaction(i: Int, tracer: String): JValue =
       answer(
         debug.traceTransaction(TraceTransactionRequest(transactions(i).hash.value, TraceConfig(Some(tracer))))
@@ -366,19 +399,20 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     // on chain the big transfer went through, the endless loop did not, and the creation made its contract
     node.result.worldState.getBalance(Payee).toBigInt should be > Ether * 6 / 10
     node.gas(FailedTx) shouldBe BigInt(100_000)
-    val created = CallErrors.createAddress(senderAddress, CreationTx)
-    node.result.worldState.getCode(created) shouldBe code("01")
+    node.result.worldState.getCode(Created) shouldBe code("01")
     val Seq(sender, coinbase, sizeOfDead) = node.witnessed(Witness)
     coinbase shouldBe node.gas.take(WitnessTx).sum * fork.tip
     sender shouldBe Ether - Ether * 6 / 10 - (node.gas.take(WitnessTx).sum + 400_000) * Price
-    // from Cancun (EIP-6780) only a contract of the same transaction is destroyed
-    sizeOfDead shouldBe (if fork.cancun then BigInt(4) else BigInt(0))
-    if fork == prague then node.gas(FloorTx) shouldBe BigInt(61_000)
+    sizeOfDead shouldBe (if fork.keepsContracts then BigInt(4) else BigInt(0))
+    if fork == wasp then node.gas(FloorTx) shouldBe BigInt(37_000)
+    if fork == stinger || fork == prague then node.gas(FloorTx) shouldBe BigInt(61_000)
     if fork.cancun then
       // one blob at the least blob fee, 1 wei a gas, is held back before the code runs
       node.witnessed(WitnessOfBlob).head shouldBe
         Ether - Ether * 6 / 10 - (node.gas.take(BlobTx).sum + 400_000) * Price - 131_072
-    if fork.prague then node.result.receipts(CallOfAuthorityTx).logs shouldBe Nil
+    if fork.delegates then
+      val delegation = code("ef0100") ++ Witness.bytes
+      Seq(authority, quiet).foreach(k => node.result.worldState.getCode(Address(k)) shouldBe delegation)
   }
 
   "Every trace of a mined transaction" should "end with the gas and the status of its receipt" taggedAs (
@@ -410,10 +444,10 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         words(node.ofTransaction(BlobTx, "callTracer") \ "output") shouldBe node.witnessed(WitnessOfBlob)
     }
 
-  it should "run a delegated account's code, and charge an authorization, from Prague" taggedAs (
+  it should "run a delegated account's code, and charge an authorization, from Prague and Wasp" taggedAs (
     UnitTest,
     StateTest
-  ) in onEach(Seq(prague, amsterdam)) { node =>
+  ) in onEach(forks.filter(_.delegates)) { node =>
     // the authority's code is the witness's: it returns three words, where the bare replay found no code
     words(node.ofTransaction(CallOfAuthorityTx, "callTracer") \ "output") should have size 3
     number(node.ofTransaction(DelegationTx, "callTracer") \ "gasUsed") shouldBe node.gas(DelegationTx)
@@ -446,7 +480,8 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     roots shouldBe (1 to node.transactions.size).map(n => node.root(node.executed(n).worldState))
     if node.fork == frontier then
       roots shouldBe node.result.receipts.map(_.postTransactionStateHash).collect { case HashOutcome(root) => root }
-    // the header's root is the last of them with the rewards, which go-ethereum and core-geth leave out here too
+    // This header's root is this test's own: the last root with the rewards, which go-ethereum and core-geth leave out
+    // here too. DebugTraceConformanceSpec holds the roots to the headers of a chain go-ethereum made.
     val stxs = node.transactions.map(SignedTransactionWithSender(_, senderAddress))
     val after = node.ledger.advanceWorldToTx(node.block.header, stxs, stxs.size, node.parentHeader)
     node.root(after) shouldBe roots.last
@@ -469,7 +504,7 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     }
   }
 
-  it should "name the miner, and from Prague the authorities and a delegation's target" taggedAs (
+  it should "name the miner, a created address, the authorities and a delegation's target" taggedAs (
     UnitTest,
     StateTest
   ) in onEach() { node =>
@@ -478,11 +513,37 @@ class MinedTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     // go-ethereum leaves out an account that did not exist, which the miner did not before it was paid
     balanceOf(0, Coinbase) shouldBe JNothing
     balanceOf(1, Coinbase) shouldBe hex(node.gas.head * node.fork.tip)
-    if node.fork.prague then
+    balanceOf(CreationTx, Created) shouldBe hex(5)
+    if node.fork.delegates then
+      balanceOf(DelegationTx, Address(quiet)) shouldBe hex(7) // named by its authorization alone
       // the authority had no account before its list was applied, and has the delegation after
       balanceOf(DelegationTx, Address(authority)) shouldBe JNothing
       (node.ofTransaction(CallOfAuthorityTx, "prestateTracer") \ key(Address(authority)) \ "nonce") shouldBe JInt(1)
       balanceOf(CallOfAuthorityTx, Witness) shouldBe hex(3)
+  }
+
+  "A replay" should "leave the figures of a block being imported alone" taggedAs (UnitTest, StateTest) in {
+    val node = new Node(frontier)(busy(frontier))
+    def timed(body: => Any): ImportProfile.Snapshot =
+      ImportProfile.begin() shouldBe true
+      try body
+      finally ()
+      ImportProfile.end()
+    // block execution on the thread that began the block is counted, its persist after each transaction too
+    val imported = timed(node.executed(node.transactions.size))
+    imported.frames should be > 0L
+    imported.txPersistNanos should be > 0L
+    // a trace asked for meanwhile runs on another thread, as every request does, and is not
+    val traced = timed {
+      val rpc = new Thread(() =>
+        node.ofBlock("callTracer")
+        node.intermediateRoots
+        ()
+      )
+      rpc.start()
+      rpc.join()
+    }
+    traced.copy(totalNanos = 0) shouldBe timed(()).copy(totalNanos = 0)
   }
 
   "The first transaction of a block" should "trace as it always did where nothing after it is asked" taggedAs (

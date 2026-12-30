@@ -15,8 +15,15 @@ import org.json4s.native.JsonMethods.render
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.SignedTransactionWithSender
+import com.chipprbots.ethereum.jsonrpc.DebugTracingService.IntermediateRootsRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.jsonrpc.StateRead
+import com.chipprbots.ethereum.ledger.AfterTransactions
+import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** B-609: the debug tracers against execution-apis' conformance vectors for `debug_traceCall`,
   * `debug_traceTransaction`, `debug_traceBlockByHash` and `debug_traceBlockByNumber` (execution-apis #855, #986, #1009,
@@ -150,4 +157,45 @@ class DebugTraceConformanceSpec extends ScalaTestWithActorTestKit with AnyFlatSp
       }
     }
     traced should be > 40
+  }
+
+  // The roots in these headers, and in the receipts before Byzantium, are go-ethereum's.
+  "debug_intermediateRoots" should "end at the root of a go-ethereum header, once what follows the transactions is done" taggedAs (
+    UnitTest,
+    RPCTest,
+    SlowTest
+  ) in {
+    head
+    given BlockchainConfig = RpcCompatNode.chainConfig
+    var atHeader, afterwards, atReceipts = 0
+    RpcCompatNode.blocks.filter(_.body.transactionList.nonEmpty).foreach { block =>
+      withClue(s"block ${block.header.number.value}: ") {
+        val header = block.header
+        val roots = node.debugTracingService
+          .intermediateRoots(IntermediateRootsRequest(header.hash.value))
+          .unsafeRunSync()
+          .fold(e => fail(e.message), _.roots)
+        roots should have size block.body.transactionList.size
+        val receipts = node.blockchainReader.getReceiptsByHash(header.hash).get.map(_.postTransactionStateHash)
+        val inReceipts = receipts.collect { case HashOutcome(root) => root }
+        if inReceipts.nonEmpty then
+          roots shouldBe inReceipts
+          atReceipts += 1
+        // proof of stake pays no reward, and the request queues are not written where nothing is queued
+        if header.isPoS && block.body.withdrawals.forall(_.isEmpty) && roots.last == header.stateRoot.value then
+          atHeader += 1
+        else
+          val stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(header, block.body.transactionList)
+          val parent = node.blockchainReader.getBlockHeaderByHash(header.parentHash).get
+          StateRead.scoped {
+            val last = node.stxLedger.advanceWorldToTx(header, stxs, stxs.size, parent)
+            last.rootOnceSaved shouldBe roots.last
+            AfterTransactions(block, node.mining.blockPreparator, last).rootOnceSaved shouldBe header.stateRoot.value
+          }
+          afterwards += 1
+      }
+    }
+    info(s"at the header $atHeader, once finished $afterwards, at the receipts $atReceipts")
+    atHeader should be > 0
+    afterwards should be > 0
   }
