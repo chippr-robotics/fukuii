@@ -520,8 +520,13 @@ lazy val node = {
       // B-1293: JAVA_OPTS wins over the launcher's own defaults (the -J lines of conf/application.ini), and an argument
       // (-J...) wins over both: the JVM takes the last of two equal options. The template puts the defaults after
       // JAVA_OPTS, so JAVA_OPTS=-Xmx8g was ignored. The other lines of application.ini go the template's way.
+      // With an -Xmx in JAVA_OPTS the default -Xms is left out: the JVM refuses to start with an -Xms above the -Xmx.
       bashScriptExtraDefines += """if [[ -f "$script_conf_file" ]]; then
-  JAVA_OPTS="$(tr -d '\r' < "$script_conf_file" | sed -n -E '/^-J/{s/(^|[[:space:]])-J/\1/g;p;}') ${JAVA_OPTS:-}"
+  launcher_defaults="-XX:+UnlockDiagnosticVMOptions $(tr -d '\r' < "$script_conf_file" | sed -n -E '/^-J/{s/(^|[[:space:]])-J/\1/g;p;}')"
+  case " ${JAVA_OPTS:-} " in
+    *" -Xmx"*) launcher_defaults="$(printf '%s\n' $launcher_defaults | grep -v '^-Xms')" ;;
+  esac
+  JAVA_OPTS="$launcher_defaults ${JAVA_OPTS:-}"
 fi
 loadConfigFile() {
   tr -d '\r' < "$1" | sed '/^#/d;/^-J/d'
@@ -533,17 +538,21 @@ loadConfigFile() {
       // B-1293: as in the bash launcher. SCRIPT_CONF_FILE is emptied so that the template does not read the file again.
       batScriptExtraDefines += """set _DEFAULT_OPTS=
 set _OTHER_ARGS=
+set _USER_XMX=
+set "_USER_OPTS= !_JAVA_OPTS!"
+if not "!_USER_OPTS: -Xmx=!"=="!_USER_OPTS!" set _USER_XMX=1
 if exist "%SCRIPT_CONF_FILE%" (
   for /F "tokens=* eol=# usebackq delims=" %%i in ("%SCRIPT_CONF_FILE%") do (
     set "_CONF_LINE=%%i"
     if "!_CONF_LINE:~0,2!"=="-J" (
-      set "_DEFAULT_OPTS=!_DEFAULT_OPTS! !_CONF_LINE:-J-=-!"
+      if "!_CONF_LINE:~0,6!"=="-J-Xms" if defined _USER_XMX set _CONF_LINE=
+      if defined _CONF_LINE set "_DEFAULT_OPTS=!_DEFAULT_OPTS! !_CONF_LINE:-J-=-!"
     ) else (
       set "_OTHER_ARGS=!_OTHER_ARGS! !_CONF_LINE!"
     )
   )
 )
-set "_JAVA_OPTS=!_DEFAULT_OPTS! !_JAVA_OPTS!"
+set "_JAVA_OPTS=-XX:+UnlockDiagnosticVMOptions !_DEFAULT_OPTS! !_JAVA_OPTS!"
 if defined _OTHER_ARGS call :process_args %_OTHER_ARGS%
 set SCRIPT_CONF_FILE=""",
       // Keep sbt-native-packager Docker builds on the same supported runtime as the hand-written Dockerfiles.
