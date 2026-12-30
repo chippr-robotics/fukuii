@@ -224,7 +224,7 @@ If no bootstrap node answers over a protocol within a minute, there is one warni
 No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
 ```
 
-If the other protocol did reach one, it ends with `Over v4 one did, so these may not speak this protocol` instead. The
+If the other protocol did reach one, it is an INFO line that ends with `Over v4 one did, so these may not speak it.` The
 node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.
 
 The same as metrics, each with the label `protocol` (`v4`, `v5`); the

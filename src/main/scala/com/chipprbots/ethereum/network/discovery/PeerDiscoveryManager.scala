@@ -317,15 +317,11 @@ object PeerDiscoveryManager:
           if bootnodes.nonEmpty then
             val names = bootnodes.take(MaxNodesInLog).map(formatNodeForLogs).mkString(", ")
             val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
-            log.warn(
-              "No bootstrap node answered within {}: protocol={} bootnodes=[{}{}]. {}",
-              EnrolmentGrace,
-              protocol,
-              names,
-              more,
-              if enrolled.isEmpty then "Check that UDP is not blocked."
-              else s"Over ${enrolled.map(_._1).mkString(",")} one did, so these may not speak this protocol."
-            )
+            val message =
+              s"No bootstrap node answered within $EnrolmentGrace: protocol=$protocol bootnodes=[$names$more]."
+            // On a chain whose bootstrap nodes speak only the other protocol this is every start of a healthy node.
+            if enrolled.isEmpty then log.warn("{} Check that UDP is not blocked.", message)
+            else log.info("{} Over {} one did, so these may not speak it.", message, enrolled.map(_._1).mkString(","))
         }
 
       def logStatus(): Unit =
