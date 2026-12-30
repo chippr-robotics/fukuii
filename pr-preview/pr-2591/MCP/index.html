@@ -7184,7 +7184,8 @@ an approval for all as such.</p>
   scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (<code>claims to be "USDC"</code> in the
   text, <code>claimedSymbol</code> in the structure): any contract may call itself anything. Where the state is no longer held, the
   node's role does not serve <code>eth_call</code> or the time is up, only the raw amount is shown.</li>
-<li>An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out. A log with such an event's
+<li>An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which <code>get_logs</code> call
+  shows them. A log with such an event's
   topic but not its standard's exact form is counted as undecoded.</li>
 </ul>
 <h3 id="errors-an-agent-can-act-on">Errors an agent can act on<a class="headerlink" href="#errors-an-agent-can-act-on" title="Permanent link">&para;</a></h3>
@@ -7277,6 +7278,11 @@ the main one.</p>
 <li>Each form is kept under about 40,000 characters, 10,000 tokens: Claude Code warns above that, and moves larger answers
   into a file. <code>get_block</code> and <code>get_logs</code> cut their lists there, below the <code>limit</code> asked for if need be, and
   <code>call_contract</code> cuts a long list of values. The notes, and <code>nextOffset</code>, <code>next</code> or <code>nextInputOffset</code>, say how to go on.</li>
+<li>A decoded array or tuple that is cut says so where it is cut: <code>... 640 more left out]</code> in the text, and a last element
+  <code>{"leftOut": 640}</code> in the structure, which is no value of the contract. <code>valuesLeftOut</code> and <code>argsLeftOut</code> count whole
+  values after the last one shown. <code>call_contract</code> has no second page: call a function that takes an index or a range.</li>
+<li>In the text, a decoded string stands in quotes that it cannot end: quotation marks within it are shown as <code>'</code>, and a
+  backslash as two. The structure has the string as it is, without characters that are not drawn.</li>
 <li>Amounts in wei, difficulties, token amounts and ids are strings of decimal digits; some amounts have a readable form
   beside them (<code>balance</code>, <code>value</code>, <code>fee</code>, <code>gasPrice</code>). Heights, gas, ages and counts are numbers, or such strings above
   2^53 - 1. There are no fractions as JSON numbers. Times are UTC in ISO 8601.</li>
