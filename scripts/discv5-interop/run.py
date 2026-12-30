@@ -11,10 +11,10 @@ Five parts, all by default:
             chain through it. It must find a sixth, of another chain, and not offer it for dialling.
   found     The whole node, which dials nobody, and a go-ethereum node know the same bootstrap node and nothing of each
             other. go-ethereum must find fukuii over discv5 and become its peer. With `discovery.host`, and without.
-  suite     go-ethereum's own tests of discv4 and discv5, against the whole node with its default settings, where
-            discv5 is off. Over both it must give the same record. Then again without `discovery.host`.
-  together  Three whole nodes with default settings on one network: two know the first as an `enode://` bootstrap node.
-            All must become peers, with discv4 alone and with discv5 as well, and again after the first is restarted.
+  suite     go-ethereum's own tests of discv4 and discv5, against the whole node with its default settings.
+            Over both it must give the same record. Then again without `discovery.host`.
+  together  Three whole nodes on one network: two know the first as an `enode://` bootstrap node. All must become peers,
+            with default settings, with discv4 alone and with both, and again after the first is restarted.
 
 go-ethereum runs in Docker with discv5 only, on an internal network without a way out. In the first two parts fukuii's
 side (src/probe, Discv5Interop and Discv5Search) runs on this host and binds the host's address on that network. In the
@@ -409,7 +409,12 @@ def together(cp: str, tmp: Path, host: str) -> bool:
             passed = False
             print(f"FAIL  together: {title}: their peers are {[peers(name) for name in TOGETHER]}", flush=True)
 
-    for title, network in {"discv4": "", "discv4 and discv5": "discovery.discv5-enabled = true"}.items():
+    cases = {
+        "default settings": "",
+        "discv4": "discovery.discv5-enabled = false",
+        "discv4 and discv5": "discovery.discv5-enabled = true",
+    }
+    for title, network in cases.items():
         first, *others = TOGETHER
         key = start_fukuii(cp, tmp, network=network, name=first)
         for name in others:
