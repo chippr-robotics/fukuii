@@ -688,24 +688,11 @@ object DiscoveryService extends LazyLogging:
         case Right(()) =>
           EthereumNodeRecord.validateSignature(enr, publicKey = peer.id) match
             case Attempt.Successful(true) =>
-              // Try to extract the node address from the ENR record and update the node database,
-              // otherwise if there's no address we can use remove the peer.
-              Node.Address.fromEnr(enr) match
-                case None =>
-                  IO(logger.debug(s"Could not extract node address from ENR $enr")) >>
-                    recordRejection(RejectReason.Address) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) if !address.checkRelay(peer) =>
-                  IO(logger.debug(s"Ignoring ENR with $address from $peer because of invalid relay IP.")) >>
-                    recordRejection(RejectReason.Address) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) =>
-                  // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
-                  IO(logger.debug(s"Storing the ENR for $peer")) >>
-                    recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
-                    storePeer(peer, enr, address)
+              val address = Node.Address.ofAnswer(enr, addressable.getAddress(peer.address))
+              // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
+              IO(logger.debug(s"Storing the ENR for $peer")) >>
+                recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
+                storePeer(peer, enr, address)
 
             case Attempt.Successful(false) =>
               IO(logger.debug(s"Could not validate ENR signature from $peer!")) >>

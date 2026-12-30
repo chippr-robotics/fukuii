@@ -164,12 +164,10 @@ trait DiscoveryServiceBuilder extends Logger:
         counters = status.v5,
         calls = v5Calls,
         onHandshake = (checked, observed) =>
-          for
-            service <- v5ServiceRef.get
-            node <- v5.Contact.fromRecord(checked)
-          do
+          v5ServiceRef.get.foreach { service =>
             // If too many wait already, this one is left out; it will shake hands again.
-            val _ = service.arrived(node, observed)
+            val _ = service.arrived(v5.Contact.fromHandshake(checked, observed), observed)
+          }
       )
       // Without discv4, nobody is left to read a packet that is not of discv5.
       v4Answers = new AtomicBoolean(discoveryConfig.discv4Enabled)

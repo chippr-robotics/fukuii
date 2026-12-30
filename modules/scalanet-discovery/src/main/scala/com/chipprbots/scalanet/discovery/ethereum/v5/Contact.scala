@@ -34,9 +34,9 @@ final case class Contact private[v5] (
 
   private[v5] def hasSameEndpoint(other: Contact): Boolean = isAt(other.address.ip, other.address.udpPort)
 
-  /** Whether there is a record, and this is the address in it. */
+  /** Whether there is a record, and this is an address in it. */
   private[v5] def isAtItsRecordsAddress: Boolean =
-    record.flatMap(Node.Address.fromEnr).exists(a => isAt(a.ip, a.udpPort))
+    record.exists(Node.Address.allFromEnr(_).exists(a => isAt(a.ip, a.udpPort)))
 
 object Contact:
 
@@ -49,12 +49,12 @@ object Contact:
     require(!udpAddress.isUnresolved, s"the address of a contact must be resolved: $udpAddress")
     apply(Node(publicKey, Node.Address(udpAddress.getAddress, udpAddress.getPort, None)), None)
 
-  /** The node of a checked record, at the address in it. None if there is no address with a UDP port. */
-  def fromRecord(checked: HandshakeRecord): Option[Contact] =
-    Node.Address.fromEnr(checked.record).map(address => apply(Node(checked.publicKey, address), Some(checked.record)))
+  /** The node that shook hands from `observed` with this record. */
+  def fromHandshake(checked: HandshakeRecord, observed: InetSocketAddress): Contact =
+    apply(Node(checked.publicKey, Node.Address.ofAnswer(checked.record, observed)), Some(checked.record))
 
   private[v5] def mayPassOn(sender: InetAddress, address: Node.Address): Boolean =
-    Node.Address.checkRelay(SourceNetwork.withoutScope(sender), SourceNetwork.withoutScope(address.ip))
+    Node.Address.checkRelay(sender, address.ip)
 
   /** The closest to `target` first. */
   def byDistanceTo(target: NodeId): Ordering[Contact] =

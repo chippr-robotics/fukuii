@@ -42,7 +42,10 @@ object CheckedNode:
     ): (Answer, Option[String]) =
       // The key and the signature cost elliptic-curve operations. So they come last, and only so often.
       val worthChecking = for
-        address <- Node.Address.fromEnr(record).toRight("no address")
+        address <-
+          // The sender's own record. We know where it is.
+          if distances == Set(0) then Right(Node.Address.ofAnswer(record, sender.udpAddress))
+          else Node.Address.fromEnr(record).toRight("no address")
         _ <- Either.cond(address.udpPort > HighestSystemPort, (), s"port ${address.udpPort}")
         _ <- Either.cond(Contact.mayPassOn(sender.address.ip, address), (), "an address the sender may not pass on")
         _ <- Either.cond(checksLeft > 0, (), s"more than $MaxChecks records to check")

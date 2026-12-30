@@ -1,11 +1,11 @@
 package com.chipprbots.scalanet.discovery.ethereum.v5
 
-import java.net.{Inet4Address, InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress}
 
 import scala.concurrent.duration.*
 import scala.util.Random
 
-import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, RejectReason}
+import com.chipprbots.scalanet.discovery.ethereum.{EthereumNodeRecord, Node, RejectReason}
 import com.chipprbots.scalanet.peergroup.InetAddressOps.*
 import scodec.bits.ByteVector
 
@@ -178,9 +178,9 @@ final case class NodeTable private (
       .filter(d => d > 0 && d <= 256)
       .flatMap { distance =>
         val slots = buckets(indexOfDistance(distance)).entries.filter { slot =>
-          slot.live && NodeId.logDistance(localNodeId, slot.contact.id) == distance && slot.contact.mayComeFrom(asker)
+          slot.live && NodeId.logDistance(localNodeId, slot.contact.id) == distance
         }
-        servingOrder(slots, random).flatMap(slot => relayableRecord(slot.contact))
+        servingOrder(slots, random).flatMap(slot => relayableRecord(slot.contact, asker))
       }
       .take(limit)
       .toList
@@ -324,16 +324,18 @@ object NodeTable:
     /** From the NODES answer of the node at `sender`, also if the record is its own. */
     case Relayed(sender: InetAddress)
 
-    /** From the node itself, in a handshake that came from `observed`. The address in its record must be that one. Its
-      * record then counts even if its sequence number went back.
+    /** From the node itself, in a handshake that came from `observed`. If its record names an address, it must be that
+      * one ([[Node.Address.ofAnswer]]). Its record then counts even if its sequence number went back.
       */
     case Inbound(observed: InetSocketAddress)
 
     private[NodeTable] def vouchesFor(contact: Contact): Boolean = this match
-      case Configured        => true
-      case Published         => !SourceNetwork.withoutScope(contact.address.ip).isLAN
-      case Relayed(sender)   => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
-      case Inbound(observed) => contact.isAtItsRecordsAddress && contact.isAt(observed.getAddress, observed.getPort)
+      case Configured      => true
+      case Published       => !SourceNetwork.withoutScope(contact.address.ip).isLAN
+      case Relayed(sender) => contact.isAtItsRecordsAddress && contact.mayComeFrom(sender)
+      case Inbound(observed) =>
+        contact.isAt(observed.getAddress, observed.getPort) &&
+        contact.record.exists(r => Node.Address.ofAnswer(r, observed).ip == observed.getAddress)
 
   /** What became of a node given to the table. */
   enum Added:
@@ -427,18 +429,16 @@ object NodeTable:
 
   private def networkOf(contact: Contact): ByteVector = SourceNetwork.slash24(contact.address.ip)
 
-  /** The record, if it names the address we check the node at, and no other. An address of the other family is one we
-    * did not check, and whoever gets the record may use it. So nodes with an IPv4 and an IPv6 address are not given to
-    * others for now.
+  /** The record, if it names the address we check the node at, and none that `asker` may not hear of. If it names an
+    * IPv4 and an IPv6 address, we have checked one of them.
     */
-  private def relayableRecord(contact: Contact): Option[EthereumNodeRecord] =
+  private def relayableRecord(contact: Contact, asker: InetAddress): Option[EthereumNodeRecord] =
     import EthereumNodeRecord.Keys
     contact.record.filter { record =>
-      val attrs = record.content.attrs
-      val otherIp = contact.address.ip match
-        case _: Inet4Address => Keys.ip6
-        case _               => Keys.ip
-      !attrs.contains(otherIp) && contact.isAtItsRecordsAddress
+      val addresses = Node.Address.allFromEnr(record)
+      contact.isAtItsRecordsAddress && addresses.forall(Contact.mayPassOn(asker, _)) &&
+      // One without a port is not among them.
+      List(Keys.ip, Keys.ip6).count(record.content.attrs.contains) == addresses.size
     }
 
   private def pick[A](from: Vector[A], random: Random): Option[A] =

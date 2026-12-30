@@ -204,6 +204,18 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
     quiet.status.v5Nodes.table.bootnodes shouldBe 0
   }
 
+  it should "find nodes that know no address of their own, over either protocol" taggedAs (UnitTest, NetworkTest) in {
+    for protocol <- Protocol.values do
+      val isV5 = protocol == Protocol.Discv5
+      def node(bootstrap: Option[TestNode]) = new TestNode(!isV5, isV5, bootstrap, host = None)
+      val first = node(None)
+      val second = node(Some(first))
+      first.start
+        .flatMap(source => second.start.map((source, _)))
+        .use((a, b) => lookUpUntil(b, protocol)(first.node -> true) >> lookUpUntil(a, protocol)(second.node -> true))
+        .unsafeRunSync()
+  }
+
   it should "take a vote on its address from each PONG, over either protocol" taggedAs (UnitTest, NetworkTest) in {
     for protocol <- Protocol.values do
       val heard = new ConcurrentLinkedQueue[(InetAddress, InetSocketAddress)]

@@ -949,8 +949,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       val records = List(
         RejectReason.NoEth -> record(),
         RejectReason.ForkId -> record(eth -> ByteVector("other".getBytes)),
-        RejectReason.Signature -> accepted.copy(signature = Signature(accepted.signature.value.reverse)),
-        RejectReason.Address -> EthereumNodeRecord(remotePrivateKey, 1L, ours).require
+        RejectReason.Signature -> accepted.copy(signature = Signature(accepted.signature.value.reverse))
       )
       val answers = Ref.unsafe[IO, List[EthereumNodeRecord]](records.map(_._2))
 
@@ -964,6 +963,35 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         yield
           results.flatten shouldBe empty
           Inspectors.forAll(records) { case (reason, _) => stats.rejected(reason) shouldBe 1 }
+  }
+
+  it should "keep a node whose record names no address it can have, where it answered" in test {
+    new Fixture:
+      override lazy val remoteAddress = new InetSocketAddress("81.1.1.1", 30305)
+      val withoutAddress = EthereumNodeRecord(remotePrivateKey, 1L).require
+      val withPrivateOne = EthereumNodeRecord
+        .fromNode(makeNode(remotePublicKey, new InetSocketAddress("192.168.1.2", 30303)), remotePrivateKey, seq = 2)
+        .require
+      val answers = Ref.unsafe[IO, List[EthereumNodeRecord]](List(withoutAddress, withPrivateOne))
+
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = _ => _ => answers.modify(rest => rest.tail -> rest.headOption)
+      )
+
+      override val test =
+        for
+          _ <- service.fetchEnr(remotePeer)
+          first <- service.getNodes
+          _ <- service.fetchEnr(remotePeer)
+          second <- service.getNodes
+          // The other nodes hear of it.
+          named <- service.findNode(remotePeer)(remotePublicKey)
+        yield
+          first shouldBe Set(remoteNode)
+          val listensAt30303 = remoteNode.copy(address = remoteNode.address.copy(tcpPort = Some(30303)))
+          second shouldBe Set(listensAt30303)
+          named shouldBe Some(List(listensAt30303))
   }
 
   behavior of "getNode"
