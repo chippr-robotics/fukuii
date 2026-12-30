@@ -127,7 +127,7 @@ RUN echo '#!/bin/bash\n\
 # Checks if the process is running and verifies peer count\n\
 \n\
 # Check if process is running\n\
-if ! pgrep -f "com.chipprbots.ethereum.App" > /dev/null; then\n\
+if ! pgrep -f "com.chipprbots.ethereum.App|fukuii-assembly" > /dev/null; then\n\
   echo "Fukuii bootnode process is not running"\n\
   exit 1\n\
 fi\n\
