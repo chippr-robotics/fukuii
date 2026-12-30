@@ -35,6 +35,7 @@ single source of truth.
 | `fukuii-log-triage`          | Set log level at runtime; pattern-triage logs | runbooks/log-triage, operations/LOGGING |
 | `fukuii-mining-operations`   | Validate & control ETC mining via `miner_*`/`eth_*` | runbooks/mining-operations |
 | `fukuii-stratum-operations`  | Enable/check ETC stratum; manage cgminer miners (point-here window, restore); quiet-miner triage | runbooks/stratum, MCP stratum tools, `pool_*` |
+| `fukuii-mcp-operator`        | Answer questions about a node through its MCP server alone: tool choice, triage order, error codes; works without the repository | docs/MCP.md, for-node-operators/connect-an-agent |
 | `fukuii-key-management`      | Generate/encrypt keys & genesis allocs via `fukuii cli` | cli/CliCommands, runbooks/first-start |
 | `fukuii-tls-operations`      | TLS and mTLS on every listener; identity rules; reload; outbound profiles | runbooks/tls-operations, security |
 | `fukuii-checkpoint-service`  | Operate the checkpointing service | runbooks/checkpoint-service |
