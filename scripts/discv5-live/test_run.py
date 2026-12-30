@@ -59,6 +59,10 @@ class Peers(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("too few valid starts", lines[-1])
 
+    def test_the_other_build_without_peers_says_nothing(self):
+        self.assertFalse(run.judge_peers({"new": [[5]], "previous": [[0]]})[1])
+        self.assertTrue(run.judge_peers({"new": [[5]], "previous": [[5]]})[1])
+
     def test_an_interrupted_run_keeps_its_rows(self):
         answers = iter(["0x3", None, KeyboardInterrupt()])
 
@@ -128,6 +132,9 @@ class Soak(unittest.TestCase):
         lines, passed = run.judge_soak(some, {}, 24)
         self.assertTrue(passed)
         self.assertTrue(any("hour 4: TimeoutError" in line for line in lines))
+        for n in (8, 13):
+            some[n] = some[3] | {"hour": str(n + 1)}
+        self.assertFalse(run.judge_soak(some, {}, 24)[1])
 
     def test_lines_that_repeat(self):
         for logger, passed in (
@@ -168,7 +175,7 @@ class Soak(unittest.TestCase):
                 [folder] = Path(work).iterdir()
                 self.assertEqual(len((folder / "soak.csv").read_text().splitlines()), count + 1)
                 self.assertIn(end, (folder / "table.txt").read_text())
-                self.assertEqual(code, 0 if end == "6 of 6" else 1)
+                self.assertEqual(code, 1)  # half of the readings failed, or the run ended early
                 self.assertEqual(stopped, ["discv5-live-soak.service"])
 
     def test_classes_of_the_build(self):

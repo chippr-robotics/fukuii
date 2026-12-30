@@ -293,8 +293,8 @@ def judge_peers(counts: dict[str, list[list[int | None]]]) -> tuple[list[str], b
     if any(2 * len(valid[build]) <= len(starts) for build, starts in counts.items()):
         return [*peers_table(counts), f"peers   FAIL  too few valid starts: {({b: len(v) for b, v in valid.items()})}"], False
     new, previous = statistics.median(valid["new"]), statistics.median(valid["previous"])
-    # No peers at all says that the test did not work.
-    passed = new > 0 and new >= previous
+    # No peers at all, of either build, says that the test did not work.
+    passed = previous > 0 and new >= previous
     verdict = f"peers   {'PASS' if passed else 'FAIL'}  at the end: new {valid['new']}, previous {valid['previous']}; the medians count"
     return [*peers_table(counts), verdict], passed
 
@@ -442,6 +442,8 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
         problems.append("a line of discovery repeats")
     if len(rows) < hours:
         problems.append(f"ended after {len(rows)} hours")
+    if 10 * len(failures) > len(rows):
+        problems.append(f"{len(failures)} of {len(rows)} readings failed")
     if not any(float(row["peers"] or 0) for row in good):
         problems.append("no peers at any time, so this says nothing")
     lines += [f"soak    {problem}" for problem in problems]
