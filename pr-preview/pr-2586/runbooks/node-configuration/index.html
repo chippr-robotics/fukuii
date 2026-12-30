@@ -1186,6 +1186,8 @@
       
         
       
+        
+      
     
     
     
@@ -2018,6 +2020,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -7705,14 +7735,28 @@ the shipped defaults; set only what you change.</p>
 </span><span id="__span-9-21"><a id="__codelineno-9-21" name="__codelineno-9-21" href="#__codelineno-9-21"></a>      # Discovery port (UDP)
 </span><span id="__span-9-22"><a id="__codelineno-9-22" name="__codelineno-9-22" href="#__codelineno-9-22"></a>      port = 30303
 </span><span id="__span-9-23"><a id="__codelineno-9-23" name="__codelineno-9-23" href="#__codelineno-9-23"></a>
-</span><span id="__span-9-24"><a id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a>      # Use the bootstrap nodes and the nodes remembered from earlier runs as peer candidates
-</span><span id="__span-9-25"><a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a>      reuse-known-nodes = true
-</span><span id="__span-9-26"><a id="__codelineno-9-26" name="__codelineno-9-26" href="#__codelineno-9-26"></a>
-</span><span id="__span-9-27"><a id="__codelineno-9-27" name="__codelineno-9-27" href="#__codelineno-9-27"></a>      scan-interval = 2.minutes
-</span><span id="__span-9-28"><a id="__codelineno-9-28" name="__codelineno-9-28" href="#__codelineno-9-28"></a>    }
-</span><span id="__span-9-29"><a id="__codelineno-9-29" name="__codelineno-9-29" href="#__codelineno-9-29"></a>  }
-</span><span id="__span-9-30"><a id="__codelineno-9-30" name="__codelineno-9-30" href="#__codelineno-9-30"></a>}
+</span><span id="__span-9-24"><a id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a>      # Look for nodes over discv4, over discv5, or over both. With both false there is no discovery and no UDP port
+</span><span id="__span-9-25"><a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a>      discv4-enabled = true
+</span><span id="__span-9-26"><a id="__codelineno-9-26" name="__codelineno-9-26" href="#__codelineno-9-26"></a>      discv5-enabled = false
+</span><span id="__span-9-27"><a id="__codelineno-9-27" name="__codelineno-9-27" href="#__codelineno-9-27"></a>
+</span><span id="__span-9-28"><a id="__codelineno-9-28" name="__codelineno-9-28" href="#__codelineno-9-28"></a>      discv5 {
+</span><span id="__span-9-29"><a id="__codelineno-9-29" name="__codelineno-9-29" href="#__codelineno-9-29"></a>        # How long to wait for the next packet of an answer
+</span><span id="__span-9-30"><a id="__codelineno-9-30" name="__codelineno-9-30" href="#__codelineno-9-30"></a>        request-timeout = 700.milliseconds
+</span><span id="__span-9-31"><a id="__codelineno-9-31" name="__codelineno-9-31" href="#__codelineno-9-31"></a>
+</span><span id="__span-9-32"><a id="__codelineno-9-32" name="__codelineno-9-32" href="#__codelineno-9-32"></a>        # The shortest pause between two lookups while the node wants peers; longer than 0
+</span><span id="__span-9-33"><a id="__codelineno-9-33" name="__codelineno-9-33" href="#__codelineno-9-33"></a>        lookup-interval = 1.second
+</span><span id="__span-9-34"><a id="__codelineno-9-34" name="__codelineno-9-34" href="#__codelineno-9-34"></a>      }
+</span><span id="__span-9-35"><a id="__codelineno-9-35" name="__codelineno-9-35" href="#__codelineno-9-35"></a>
+</span><span id="__span-9-36"><a id="__codelineno-9-36" name="__codelineno-9-36" href="#__codelineno-9-36"></a>      # Use the bootstrap nodes and the nodes remembered from earlier runs as peer candidates
+</span><span id="__span-9-37"><a id="__codelineno-9-37" name="__codelineno-9-37" href="#__codelineno-9-37"></a>      reuse-known-nodes = true
+</span><span id="__span-9-38"><a id="__codelineno-9-38" name="__codelineno-9-38" href="#__codelineno-9-38"></a>
+</span><span id="__span-9-39"><a id="__codelineno-9-39" name="__codelineno-9-39" href="#__codelineno-9-39"></a>      scan-interval = 2.minutes
+</span><span id="__span-9-40"><a id="__codelineno-9-40" name="__codelineno-9-40" href="#__codelineno-9-40"></a>    }
+</span><span id="__span-9-41"><a id="__codelineno-9-41" name="__codelineno-9-41" href="#__codelineno-9-41"></a>  }
+</span><span id="__span-9-42"><a id="__codelineno-9-42" name="__codelineno-9-42" href="#__codelineno-9-42"></a>}
 </span></code></pre></div></p>
+<p>discv5 is off by default. The node then still answers others over it, but does not look for nodes with it. Bootstrap
+nodes written as <code>enr:</code> are used by discv5 only.</p>
 <p><strong>Static Nodes Configuration</strong>:</p>
 <p>In addition to bootstrap nodes configured in chain configuration files, Fukuii supports loading static nodes from a <code>static-nodes.json</code> file in the data directory. This allows for dynamic peer configuration without modifying configuration files.</p>
 <p>The <code>static-nodes.json</code> file should be placed in the data directory (e.g., <code>~/.fukuii/etc/static-nodes.json</code>) and contain a JSON array of enode URLs:</p>
@@ -8442,6 +8486,18 @@ validators and consensus (<code>conf/testmode.conf</code>).</p>
 <td><code>fukuii.network.discovery.port</code></td>
 <td><code>30303</code></td>
 <td>Peer discovery port (UDP)</td>
+</tr>
+<tr>
+<td>discv4</td>
+<td><code>fukuii.network.discovery.discv4-enabled</code></td>
+<td><code>true</code></td>
+<td>Look for nodes over discv4</td>
+</tr>
+<tr>
+<td>discv5</td>
+<td><code>fukuii.network.discovery.discv5-enabled</code></td>
+<td><code>false</code></td>
+<td>Look for nodes over discv5</td>
 </tr>
 <tr>
 <td>RPC Port</td>

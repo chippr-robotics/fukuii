@@ -1184,6 +1184,8 @@
       
         
       
+        
+      
     
     
     
@@ -1507,6 +1509,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -6645,6 +6675,8 @@ ethpandaops image builder uses for client teams, whether or not fukuii is listed
 <li><strong>One image per branch.</strong> Every push to a devnet branch builds <code>chipprbots/fukuii:&lt;branch&gt;</code> and
   <code>ghcr.io/chippr-robotics/fukuii:&lt;branch&gt;</code>, plus <code>:&lt;branch&gt;-&lt;commit&gt;</code> (the 7-character commit) to pin a run
   (<code>.github/workflows/devnet-image.yml</code>). The branch tag always runs the branch tip.</li>
+<li><strong>The version names the devnet:</strong> <code>1.0.12-wasp-devnet-0</code>, with the number of the last staging commit the branch holds
+  (<code>.github/VERSIONING.md</code>). Merging staging raises it.</li>
 <li><strong>The devnet stays on its branch.</strong> Its chain config, genesis, launcher config, devnet scripts and any protocol
   change that breaks an earlier devnet live only on the devnet branch. They never go into main's or staging's chain
   lists, and a devnet is never a built-in network of a release.</li>

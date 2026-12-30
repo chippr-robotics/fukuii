@@ -1186,6 +1186,8 @@
       
         
       
+        
+      
     
     
     
@@ -1509,6 +1511,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -3408,6 +3438,17 @@
     <span class="md-ellipsis">
       
         What the bare VM leaves out
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replays-of-a-mined-block" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replays of a mined block
       
     </span>
   </a>
@@ -6642,6 +6683,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#replays-of-a-mined-block" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replays of a mined block
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7157,33 +7209,31 @@ a floor becomes a validity rule, and the pool's choice of fork, which follows th
 <tr>
 <td>Trace and debug replays of a stored block (<code>debug_traceTransaction</code>, <code>debug_traceBlockBy*</code>, <code>debug_intermediateRoots</code>, <code>debug_traceChain</code>, <code>trace_transaction</code>, <code>trace_block</code>, <code>trace_replay*</code>)</td>
 <td>Re-executed as block import executed the block: the EIP-4788 / EIP-2935 system calls, then each transaction through block execution's own path with the tracer attached. The gas each transaction reports, its trace and the state root after it match block execution, and every transaction the block carries is replayed.</td>
-<td>Unchanged: the bare VM, below.</td>
+<td>The same since B-1271, on every fork of ETH and ETC. Until then these ran on the bare VM, below.</td>
 </tr>
 </tbody>
 </table>
 <h3 id="what-the-bare-vm-leaves-out">What the bare VM leaves out<a class="headerlink" href="#what-the-bare-vm-leaves-out" title="Permanent link">&para;</a></h3>
-<p>Two kinds of request still run a transaction on the bare VM (<code>StxLedger.simulateTransaction</code>). The first is a call built
-from RPC arguments, on any fork: <code>eth_call</code>, <code>eth_createAccessList</code>, GraphQL <code>call</code>, <code>debug_traceCall</code>, <code>trace_call</code>,
-<code>trace_callMany</code> and <code>eth_estimateGas</code>'s search. The second is a replay of a block before Amsterdam, or of any ETC
-block. Compared with block execution, that path:</p>
+<p>A call built from RPC arguments runs its message frame alone, on any fork (<code>StxLedger.simulateCall</code>): <code>eth_call</code>,
+<code>eth_createAccessList</code>, GraphQL <code>call</code>, <code>debug_traceCall</code>, <code>trace_call</code>, <code>trace_callMany</code> and <code>eth_estimateGas</code>'s
+search. It applies and charges an EIP-7702 authorization list the call carries, but compared with block execution that
+path:</p>
 <ul>
-<li>does not apply an EIP-7702 authorization list, so a Type-4 transaction's delegations and authority nonce bumps are
-  missing, and at Amsterdam so are EIP-2780's authorization charges (calls built from RPC arguments carry no list);</li>
-<li>does not charge the calldata floor (EIP-7623 from Prague, EIP-7976 / EIP-7981 at Amsterdam). The gas it reports is
-  what execution took, and a gas limit below the floor runs instead of being refused;</li>
-<li>does not refund the sender or pay the coinbase, and does not delete self-destructed or empty touched accounts;</li>
-<li>for replays, starts the block without its EIP-4788 / EIP-2935 preamble and does not persist the world between
-  transactions, so <code>debug_intermediateRoots</code> before Amsterdam does not report the roots block execution reached;</li>
-<li>for replays, recovers a stored block's transactions through the pool's pre-#1430 rules (the latest configured fork up
-  to Osaka), which can drop a valid transaction from the replay. On a chain without Amsterdam, that includes a
-  pre-Prague transaction below EIP-7623's floor.</li>
+<li>does not charge the calldata floor (EIP-7623 from Prague, EIP-7976 / EIP-7981 at Amsterdam) in the gas it reports,
+  which is what execution took;</li>
+<li>does not refund the sender or pay the coinbase, and does not delete self-destructed or empty touched accounts.</li>
 </ul>
 <p>At Amsterdam the bare VM already carries what lives in the frame itself: EIP-2780's recipient-creation and
 delegation-access charges, EIP-8037's state-gas reservoir, and EIP-7708's transfer logs. <code>eth_estimateGas</code> makes up for
 the missing floor by starting its search at <code>max(intrinsic, floor)</code>.</p>
-<p>The pre-Amsterdam and ETC replays keep this path on purpose, so #1430 changes no pre-Amsterdam or ETC trace output, and
-hive's rpc-compat suite checks that output. Moving them to block execution is a separate change, and ETC's side needs
-forge's sign-off.</p>
+<h3 id="replays-of-a-mined-block">Replays of a mined block<a class="headerlink" href="#replays-of-a-mined-block" title="Permanent link">&para;</a></h3>
+<p>A mined transaction is run again by block import's own code on every fork of both chains
+(<code>StxLedger.replayTransaction</code>, <code>BlockPreparator.executeTransaction</code>; B-1271), after the block's preamble
+(<code>StxLedger.advanceWorldToTx</code>). #1430 did so from Amsterdam only and left earlier ETH blocks and every ETC block on the
+bare VM, so a traced transaction could see balances that were not the chain's: the sender had no unused gas back, the
+miner was not paid, and a self-destructed account was still there. <code>debug_intermediateRoots</code> answers the root after each
+transaction; like go-ethereum's and core-geth's it leaves out what follows the last one (rewards, withdrawals and the
+request system calls).</p>
 <p>Not changed by #1430: <code>eth_getBlockByNumber</code> and <code>eth_getBlockByHash</code> do not yet report an Amsterdam header's
 <code>blockAccessListHash</code> and <code>slotNumber</code>, which go-ethereum's <code>RPCMarshalHeader</code> does.</p>
 <h2 id="testing-against-plataberget">Testing against Platåberget<a class="headerlink" href="#testing-against-plataberget" title="Permanent link">&para;</a></h2>

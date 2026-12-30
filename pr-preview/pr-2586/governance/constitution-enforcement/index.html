@@ -1178,6 +1178,8 @@
       
         
       
+        
+      
     
     
     
@@ -1501,6 +1503,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -6825,9 +6855,9 @@ split. <code>ChainIsolationSpec</code> converts it into an enforced invariant.</
 <tbody>
 <tr>
 <td>VII.1</td>
-<td>Semantic versioning, <code>version.sbt</code> the single source</td>
+<td>Semantic versioning: <code>version.sbt</code> names the release line, <code>scripts/version/version.sh</code> counts staging's merges since it</td>
 <td><code>enforced</code></td>
-<td><code>gate:gate-integrity</code> — check C10 fails on a second versioning scheme (FR-019)</td>
+<td><code>gate:gate-integrity</code> — check C10 fails on a second versioning scheme (FR-019), and the job runs <code>scripts/version/test_version.sh</code></td>
 </tr>
 <tr>
 <td>VII.2</td>

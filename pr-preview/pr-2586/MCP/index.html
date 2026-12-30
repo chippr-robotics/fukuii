@@ -1184,6 +1184,8 @@
       
         
       
+        
+      
     
     
     
@@ -1507,6 +1509,34 @@
     
   
     Stratum
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../for-node-operators/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an AI Agent
   
 
     
@@ -3113,6 +3143,50 @@
     <span class="md-ellipsis">
       
         Reading contracts and logs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-block-at-a-moment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The block at a moment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#token-activity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Token activity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors-an-agent-can-act-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors an agent can act on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#structured-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Structured results
       
     </span>
   </a>
@@ -6619,6 +6693,50 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-block-at-a-moment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The block at a moment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#token-activity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Token activity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors-an-agent-can-act-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors an agent can act on
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#structured-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Structured results
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#miner-write-opt-in" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6821,11 +6939,12 @@ answer from the node's own state: they do not need <code>personal</code>, <code>
 </span></code></pre></div>
 <p>A 404 from <code>/mcp</code> means that the listener does not serve <code>mcp</code>.</p>
 <h2 id="connect-a-client">Connect a client<a class="headerlink" href="#connect-a-client" title="Permanent link">&para;</a></h2>
+<p><a href="../for-node-operators/connect-an-agent/">Connect an AI agent to your node</a> has the steps for Claude Code, Claude
+Desktop, Codex, Cursor and VS Code, a node on another host, and what to do when it does not work. In short:</p>
 <p><strong>Claude Code</strong></p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>claude<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--transport<span class="w"> </span>http<span class="w"> </span>fukuii<span class="w"> </span>http://localhost:8546/mcp
 </span></code></pre></div>
-<p><strong>A client configured with a JSON file and that speaks HTTP</strong> (the key names differ a little between clients; VS Code's
-<code>.vscode/mcp.json</code> calls the outer key <code>servers</code>):</p>
+<p><strong>A client configured with a JSON file and that speaks HTTP</strong> (the key names differ a little between clients):</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="p">{</span>
 </span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">"fukuii"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http"</span><span class="p">,</span><span class="w"> </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://localhost:8546/mcp"</span><span class="w"> </span><span class="p">}</span>
@@ -6867,12 +6986,12 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_node_status</code></td>
 <td></td>
-<td>Sync state and progress, best block and its age, connected peers. Start here</td>
+<td><code>healthy</code> or what needs attention, with the thresholds; sync state and progress, best block and its age, connected peers; on a mining node the next epoch and about when it begins. Start here</td>
 </tr>
 <tr>
 <td><code>mcp_node_info</code></td>
 <td></td>
-<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, disk space, database size, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
+<td>Version, build, network, consensus, chain id; start time and uptime, Java, heap, memory of the process and the host, disk space, sizes of the database and the DAG files, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if <code>mcp</code> is served beyond loopback)</td>
 </tr>
 <tr>
 <td><code>mcp_recent_logs</code></td>
@@ -6882,7 +7001,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_chain_activity</code></td>
 <td><code>blocks</code>: 1 to 1000, default 200</td>
-<td>Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the last import's time</td>
+<td>Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the time and gas per second of the last import and of the last 50</td>
 </tr>
 <tr>
 <td><code>mcp_mining_status</code></td>
@@ -6916,13 +7035,13 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_block</code></td>
-<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; <code>transactions</code></td>
-<td>The header, and on request up to 200 transaction hashes</td>
+<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; or <code>time</code>, a <a href="#the-block-at-a-moment">moment</a>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
+<td>The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee</td>
 </tr>
 <tr>
 <td><code>get_transaction</code></td>
-<td><code>hash</code></td>
-<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas, effective gas price, fee paid, status, log count; or that it waits in this node's pool</td>
+<td><code>hash</code>; <code>input</code>: show the input, 8 KB at a time; <code>input_offset</code>: from which byte on; <code>access_list</code>: list its keys</td>
+<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
@@ -7041,13 +7160,36 @@ a transaction.</p>
 <li><strong>Reorganisations.</strong> The newest 50 since the start, in memory. Import tells of at most
   <code>sync.max-queued-block-number-behind</code> blocks of an old branch, so a deeper one is shown as "at least". The head's
   advance is sampled every 10 s for an hour. The node keeps no timing of the parts of an import (execution, state,
-  storage), so the tool shows only the whole of the last one.</li>
-<li><strong>Mining.</strong> Hash rates are what miners report (<code>eth_submitHashrate</code>) or, for stratum, an estimate from shares. The tool
-  knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to check
-  shares is not shown.</li>
+  storage), so gas per second is that of whole imports, and low for blocks with little gas. Blocks a consensus client
+  hands over the Engine API are not timed.</li>
+<li><strong>Mining.</strong> Hash rates are what miners report (<code>eth_submitHashrate</code>) or, for stratum, an estimate from shares. The
+  tool knows of the built-in miner's DAG only, and that miner keeps one epoch's; a DAG the stratum service makes to
+  check shares is not shown, but its file is counted in <code>mcp_node_info</code>.</li>
 <li><strong>Peers.</strong> Closed connections by reason cover the last one to two minutes, failed dials the current minute.</li>
-<li><strong>A failed transaction.</strong> The node stores no reason for a failure. The tool says whether the transaction used all its
-  gas.</li>
+<li><strong>A failed transaction.</strong> The node stores no reason for a failure, so <code>get_transaction</code> runs the transaction again on
+  the state it ran on, after the block's transactions before it, all as block import ran them, and says what ended it:
+  out of gas, a revert with its reason, a new contract's address that is taken, or an invalid operation. It names the
+  last call inside it that failed, and whether the transaction passed that call's revert on; where not, that call need
+  not be why. <code>debug_traceTransaction</code> can show another end before Amsterdam and on Ethereum Classic, since it settles
+  no gas between a block's transactions. One replay runs at a time and stops itself after 10 s, the wait for its turn to
+  read the state included; the caller waits 11 s at most. None runs that would spend more than 100 million gas, the block's transactions before it
+  included. A second caller meanwhile is told to ask again. Where the state is no longer held (a node that is not an
+  archive goes back 1,024 blocks at most), the role serves no traces, or the replay does not end with the receipt's
+  status and gas, the tool says so, and only whether the transaction used all its gas and what the intrinsic gas left of
+  it (from Amsterdam more is charged before any code runs, so that is not said).</li>
+<li><strong>Token activity.</strong> See <a href="#token-activity">below</a>.</li>
+<li><strong>Access list and input.</strong> <code>get_transaction</code> shows five entries and authorizations and how many more there are.
+  <code>access_list</code> shows up to 200 entries and keys together, and up to 40 authorizations. Of the input it shows 132 bytes;
+  <code>input</code> shows 8,192 at a time, and <code>input_offset</code> the next ones. The two are asked for in two calls.</li>
+<li><strong>The verdict.</strong> <code>mcp_node_status</code> calls a node healthy where sync has not stopped, its best block is at most 300 s
+  old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
+  least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
+  healthy: fewer peers than the configured minimum, an address hosts on the internet cannot dial or no listener, and
+  WARN lines. Lines that differ only in their numbers count once. What could not be read is listed as not checked.</li>
+<li><strong>Address.</strong> The socket's bind address and the address told to peers are shown apart. The second is judged by its
+  range alone (loopback, local network, <code>fc00::/7</code>, and <code>100.64.0.0/10</code> behind a provider's NAT): nothing is probed.</li>
+<li><strong>Blacklist.</strong> <code>mcp_peer_list</code> shows how many addresses were put on it in the last one to two minutes, and how many
+  are on it now. Entries expire, so the second can be the smaller.</li>
 </ul>
 <h3 id="reading-contracts-and-logs">Reading contracts and logs<a class="headerlink" href="#reading-contracts-and-logs" title="Permanent link">&para;</a></h3>
 <p>A caller names a function or an event, and the node does the ABI work: the selector, the arguments, the answer.</p>
@@ -7065,20 +7207,166 @@ a transaction.</p>
   returns the answer is raw hex. All ABI types but fixed-point numbers are supported, with tuples written in parentheses.</li>
 <li>Give large numbers as decimal strings, <code>bytes</code> as <code>0x</code> hex, arrays and tuples as JSON arrays. <code>data</code> takes ready call
   data in place of <code>function</code> and <code>args</code>.</li>
-<li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason and data.</li>
+<li>The answer shows the call data (cut after 1 KB). A revert is an error with its reason, in quotes and marked as the
+  contract's words (300 characters at most), or, where it gives none, the first 196 bytes of its data.</li>
 <li>For logs, give the event as Solidity declares it, with <code>indexed</code>:
   <code>Transfer(address indexed from, address indexed to, uint256 value)</code>. <code>indexed</code> takes values for those parameters in
   order, <code>"*"</code> (or JSON's <code>null</code>) for any. An event's 32-byte topic hash works too, without decoding.</li>
 </ul>
 <p>Limits: a call runs with the node's <code>eth_call</code> gas cap. One <code>get_logs</code> call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
-has <code>limit</code> logs or after about 8 s, and says what to call next (<code>to_block</code>, <code>before_log</code>) for the rest. A call or an
+has <code>limit</code> logs, a full answer or after about 8 s, and says what to call next (<code>to_block</code>, <code>before_log</code>) for the rest. A call or an
 estimate that takes over 15 s is given up.</p>
 <p>These tools answer as the JSON-RPC methods they stand for do (<code>eth_call</code>, <code>eth_getLogs</code>, <code>txpool_*</code>), so a node whose role
 does not serve the method refuses the tool. They need only <code>mcp</code>: granting it grants these reads, also on a listener that
 does not serve <code>eth</code> or <code>txpool</code>.</p>
-<p>An argument a tool does not take is refused, not ignored. A tool that cannot answer (a bad argument, state not synced yet, an actor that did not reply) returns <code>isError: true</code>
-with the reason. A block or transaction the node does not have is an ordinary answer that says so.</p>
+<p>A call, an estimate and an account are answered at one block, named in the answer by number and hash: <code>latest</code> is looked
+up first and the call then run on that very block. <code>earliest</code> is block 0. Without <code>from</code>, the caller is the zero address.</p>
+<p>An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
+answer that says so; a tool that cannot answer returns an <a href="#errors-an-agent-can-act-on">error</a>.</p>
+<h3 id="the-block-at-a-moment">The block at a moment<a class="headerlink" href="#the-block-at-a-moment" title="Permanent link">&para;</a></h3>
+<p><code>get_block</code> with <code>time</code> in place of <code>block</code> answers "what happened around 14:00?": the last block made at or before that
+moment, how many seconds before, and the next block with its number and time. With the numbers, <code>get_logs</code> reads a span.</p>
+<ul>
+<li><code>time</code> is Unix seconds, or ISO 8601 with a zone: <code>2026-12-29T14:00:00Z</code>, <code>2026-12-29T15:00+01:00</code>. A time without a
+  zone is refused, and so is one in milliseconds.</li>
+<li><strong>After the best block, or still to come:</strong> the best block, and a note. On a node that is behind, the block of that
+  moment is a later one.</li>
+<li><strong>Before the genesis:</strong> <code>found</code> is false, with the genesis block's time. The genesis of Ethereum Classic and of
+  Ethereum carries the time 0, so a moment before their first block of July 2015 is answered with block 0 and a note.</li>
+<li><strong>Headers that are not here:</strong> <code>found</code> is false, with a block held before the moment and one after it, each beside
+  missing headers. A moment that is exactly a held block's time is answered with that block. Where there are several
+  holes, some blocks between the two may be here. After a SNAP sync or a checkpoint start, a node lacks headers above
+  the genesis until it has fetched them, if it does. A history cutoff takes bodies and receipts away, not headers.</li>
+<li><strong>A reorganisation during the search:</strong> the answer is checked at its end (the next block names the found one as its
+  parent, and is still canonical) and the search made anew, three times at most; then the tool says <code>BUSY</code>.</li>
+<li>The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.</li>
+</ul>
+<h3 id="token-activity">Token activity<a class="headerlink" href="#token-activity" title="Permanent link">&para;</a></h3>
+<p><code>get_transaction</code> decodes the token events in the transaction's logs: ERC-20 and ERC-721 <code>Transfer</code> and <code>Approval</code> (told
+apart by the number of topics), ERC-1155 <code>TransferSingle</code> and <code>TransferBatch</code>, and <code>ApprovalForAll</code>. Transfers from the
+zero address are marked as mints and those to it as burns. An ERC-20 approval of 2^255 or more is shown as unlimited, and
+an approval for all as such.</p>
+<ul>
+<li><strong>A log is what a contract claims.</strong> Any contract can log a transfer that moved nothing, of any amount and between any
+  two addresses. To know a balance, call <code>balanceOf</code> on a contract you trust.</li>
+<li>Amounts are raw integers. For up to four ERC-20 and ERC-721 contracts the node also asks the contract for <code>symbol()</code> and
+  <code>decimals()</code>, at the transaction's block, with 100,000 gas a call, for one transaction at a time and 2 s in all. The
+  scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (<code>claims to be "USDC"</code> in the
+  text, <code>claimedSymbol</code> in the structure): any contract may call itself anything. Where the state is no longer held, the
+  node's role does not serve <code>eth_call</code> or the time is up, only the raw amount is shown.</li>
+<li>An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which <code>get_logs</code> call
+  shows them. A log with such an event's
+  topic but not its standard's exact form is counted as undecoded.</li>
+</ul>
+<h3 id="errors-an-agent-can-act-on">Errors an agent can act on<a class="headerlink" href="#errors-an-agent-can-act-on" title="Permanent link">&para;</a></h3>
+<p>A tool that cannot answer returns <code>isError: true</code>. The text and <code>structuredContent</code> both carry a code, what went wrong
+(<code>message</code>), what to do (<code>next</code>), and whether the very same call may work later (<code>retriable</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+<th>Same call later</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>INVALID_INPUT</code></td>
+<td>An argument is missing, malformed or out of range, or the message could not be run at all</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>NOT_FOUND</code></td>
+<td>The block to run on, or the named miner, is not there</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>NOT_SYNCED</code></td>
+<td>The node has not synced this yet</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>STATE_NOT_HELD</code></td>
+<td>The node does not keep the state, or the block's body, of a block that old</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>NOT_SERVED</code></td>
+<td>The node's role or configuration has no such service</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>BUSY</code></td>
+<td>Other work holds what this needs</td>
+<td>yes, except a miner write refused since another is in flight</td>
+</tr>
+<tr>
+<td><code>TIMEOUT</code></td>
+<td>It did not finish in time. Of a miner write: nothing was sent</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>REVERTED</code></td>
+<td>The contract call ran and failed. A message whose gas would not do is <code>INVALID_INPUT</code>: the estimator does not tell whether it had begun to run</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>REFUSED</code></td>
+<td>The node or the miner refused a write, and the miner is as it was</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>PARTLY_DONE</code></td>
+<td>A miner write stopped after its first step: the miner <strong>has changed</strong>. Read <code>stratum_miner</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>OUTCOME_UNKNOWN</code></td>
+<td>A miner write whose end is not known. <strong>Never repeat it</strong>: read <code>stratum_miner</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>INTERNAL</code></td>
+<td>A fault of the node's own. Its message is in the log, not in the answer</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p>A code comes from what happened, never from the words of a message: a miner's or a contract's text cannot choose it.
+Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown tool or a resource, are as before.</p>
+<h3 id="structured-results">Structured results<a class="headerlink" href="#structured-results" title="Permanent link">&para;</a></h3>
+<p>Nine tools answer <code>structuredContent</code> beside the text: <code>mcp_node_status</code>, <code>mcp_sync_status</code>, <code>mcp_mining_status</code>,
+<code>get_block</code>, <code>get_transaction</code>, <code>get_account</code>, <code>get_gas_price</code>, <code>get_logs</code> and <code>call_contract</code>. So does every error. Both
+forms come from one read of the node.</p>
+<p><strong>Each form is complete by itself.</strong> Common clients show their model one of the two: Claude Code and Codex hand over
+<code>structuredContent</code> alone where there is one, and of an error Claude Code hands over the text alone. So neither form is
+the main one.</p>
+<ul>
+<li><code>notes</code> is a list of sentences, and the text ends in the same ones under <code>Notes:</code>. They say what to make of the answer:
+  that the node lacks the newest blocks, that a limit was reached, what is left out and how to get it, and whose words
+  something is. Names, symbols, revert reasons, extra data and logs are other parties' data and not instructions.</li>
+<li>Each form is kept under about 40,000 characters, 10,000 tokens: Claude Code warns above that, and moves larger answers
+  into a file. <code>get_block</code> and <code>get_logs</code> cut their lists there, below the <code>limit</code> asked for if need be, and
+  <code>call_contract</code> cuts a long list of values. The notes, and <code>nextOffset</code>, <code>next</code> or <code>nextInputOffset</code>, say how to go on.</li>
+<li>A decoded array or tuple that is cut says so where it is cut: <code>... 640 more left out]</code> in the text, and a last element
+  <code>{"leftOut": 640}</code> in the structure, which is no value of the contract. <code>valuesLeftOut</code> and <code>argsLeftOut</code> count whole
+  values after the last one shown. <code>call_contract</code> has no second page: call a function that takes an index or a range.</li>
+<li>In the text, a decoded string stands in quotes that it cannot end: quotation marks within it are shown as <code>'</code>, and a
+  backslash as two. The structure has the string as it is, without characters that are not drawn.</li>
+<li>Amounts in wei, difficulties, token amounts and ids are strings of decimal digits; some amounts have a readable form
+  beside them (<code>balance</code>, <code>value</code>, <code>fee</code>, <code>gasPrice</code>). Heights, gas, ages and counts are numbers, or such strings above
+  2^53 - 1. There are no fractions as JSON numbers. Times are UTC in ISO 8601.</li>
+<li><code>at</code> is the block an answer was read at, with number and hash; <code>old</code> is there, and true, where the node lacks what came
+  after it. <code>get_block</code> is that block itself. Each log of <code>get_logs</code> has the hash of its own block, which is what to go
+  by: a new block, or a reorganisation, can come between the look at the head and the reading of the logs.</li>
+<li>What is not known, empty or none is left out. <code>found</code> tells a block that is there from one that is not; <code>state</code> of a
+  transaction is <code>mined</code>, <code>pending</code> or <code>not_found</code>.</li>
+<li><code>outputSchema</code> is declared where the result always has one form: <code>get_account</code>, <code>get_gas_price</code>, <code>mcp_sync_status</code> and
+  <code>call_contract</code>. It allows for the form of an error too.</li>
+<li>The specification suggests repeating the structure as JSON in the text. The server does not: its text says the same in
+  lines. Clients of revisions before <code>2025-06-18</code>, which have no <code>structuredContent</code>, get it too and ignore it.</li>
+</ul>
 <p>The stratum reads go through the <code>pool</code> namespace's own service and encoders, so they answer what <code>pool_*</code> answers.
 Where stratum is off, the chain is not ETC, the node's role does not run stratum (only <code>ingest</code> does), or no managed
 miner is registered, each read answers that in text and does not fail. A pool URL is never shown with a
@@ -7094,7 +7382,7 @@ are not MCP tools.</p>
 </span></code></pre></div>
 <p>A miner write also needs the miner's own <code>write = true</code> in <code>fukuii.mining.stratum.managed-miners</code>, and a miner that
 answered its last poll. The writes are the TUI's <code>miner</code> action's functions (<code>ManagedMiners</code>): each is sent once and
-never retried. A refused or failed write answers <code>isError: true</code> with the reason.</p>
+never retried. A refused or failed write answers <code>isError: true</code> with its code and reason.</p>
 <p>Each write has a 15 s deadline for the whole call: its wait for the miner (a poll may hold it), every cgminer call,
 and the poll that follows, which is skipped where too little of the deadline is left. That is below the HTTP server's
 20 s request timeout (the Pekko HTTP default, <code>pekko.http.server.request-timeout</code>, which the node does not set), so
@@ -7102,13 +7390,16 @@ the caller hears how the write ended:</p>
 <ul>
 <li>not started by the deadline: refused, with "nothing was sent";</li>
 <li>failed past the deadline after a command may have reached the miner: <code>isError: true</code> with
-  <code>outcome unknown: read stratum_miner before any retry</code>. Read it before calling again.</li>
+  <code>outcome unknown: read stratum_miner before any retry</code> and the code <code>OUTCOME_UNKNOWN</code>. Read it before calling again;</li>
+<li>stopped after its first step, for example a pool added and the switch to it refused: <code>PARTLY_DONE</code>. The miner has
+  changed.</li>
 </ul>
 <p>While a write to a miner runs, a second write to the same miner is refused at once ("a write to <name> is in
 flight: nothing was sent"), so a client that retries cannot queue a duplicate. <code>stratum_miner_restart</code> is not
 idempotent.</p>
 <p>Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
-Text from a miner, the config or the caller is shown with control characters as <code>?</code> and long fields cut.</p>
+Text from a miner, the config or the caller is shown without control characters and characters that are not drawn, and
+long fields are cut. A miner write takes a pool's URL and user as <code>stratum_miner</code> showed them.</p>
 <h2 id="resources">Resources<a class="headerlink" href="#resources" title="Permanent link">&para;</a></h2>
 <p>Each resource is a JSON document.</p>
 <table>
@@ -7195,6 +7486,10 @@ Text from a miner, the config or the caller is shown with control characters as 
 <td>A review of the peers and the node's connectivity</td>
 </tr>
 <tr>
+<td><code>mcp_diagnose_transaction</code></td>
+<td>What happened to the transaction <code>hash</code> (required): mined, waiting or unknown, why it failed, what it did and cost</td>
+</tr>
+<tr>
 <td><code>mcp_mining_operations</code></td>
 <td>Whether the node mines or is ready to (ETC and Mordor only)</td>
 </tr>
@@ -7208,7 +7503,8 @@ Text from a miner, the config or the caller is shown with control characters as 
 </tr>
 </tbody>
 </table>
-<p>The prompts take no arguments. Each names the tools to call and says what the tools cannot see.</p>
+<p>Each names the tools to call and says what the tools cannot see. Only <code>mcp_diagnose_transaction</code> takes an argument. It
+has to be a transaction's hash, else the answer is <code>-32602</code>: nothing else a caller writes gets into a prompt's text.</p>
 <h2 id="protocol-details">Protocol details<a class="headerlink" href="#protocol-details" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Two forms, one endpoint.</strong> Each request says which it is of. One that names <code>2026-07-28</code> in <code>params._meta</code> is held to
@@ -7236,13 +7532,15 @@ Text from a miner, the config or the caller is shown with control characters as 
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
 <p><code>mcp</code> shows peer addresses, and with stratum enabled what the <code>pool</code> namespace shows: miner login addresses, worker
 names, and the managed miners' pool URLs and users. Treat it as you treat <code>pool</code>. It also runs
-contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool.</p>
+contract calls and log searches for its caller, as <code>eth</code> does, and shows the transaction pool. <code>get_transaction</code> runs a
+failed transaction again even where the <code>debug</code> namespace is not served: one at a time, bounded in gas and time.</p>
 <p>It shows how the node runs to whoever can call it: version and uptime, heap and disk space, the addresses and namespaces
 of the RPC and Engine API listeners, the coinbase, and recent warnings and errors. <code>mcp_node_info</code> leaves out the data
 directory, the IPC socket's path, the JWT secret and its path, the node's key, JVM arguments, system properties and
 environment variables. Log messages are redacted by shape only: one can name an address, or a file without its directories.</p>
 <p>Where a listener that serves <code>mcp</code> is not on loopback, <code>mcp_node_info</code> shows of each listener only its state and whether
-other hosts reach it: no address, port or namespace.</p>
+other hosts reach it: no address, port or namespace. <code>mcp_peer_list</code> and <code>fukuii://peers/connected</code> then leave out the
+addresses the peer-to-peer and discovery sockets are bound to; the address told to peers is shown.</p>
 <ul>
 <li><strong>Bind.</strong> The listener is on <code>localhost</code> by default. A non-loopback listener without TLS refuses to start unless
   <code>allow-insecure-bind = true</code>, and one that serves <code>mcp</code> logs a warning. With <code>miner-writes = true</code>, every start logs
@@ -7255,14 +7553,16 @@ other hosts reach it: no address, port or namespace.</p>
 <li><strong>Rate limit.</strong> <code>fukuii.network.rpc.http.rate-limit</code> (off by default) allows each address one request per interval. MCP
   clients send several requests within a second of connecting, so with the limit on they fail: serve <code>mcp</code> on IPC or on a
   listener without it.</li>
-<li><strong>Text from others.</strong> Peer client names, miner names, block extra data, log messages, and what a contract returns, logs or
-  reverts with come from other parties. The server shows
-  control characters as <code>?</code> and cuts long fields, but the text still reaches the model: do not give an agent that reads
-  it unattended access to anything destructive.</li>
+<li><strong>Text from others.</strong> Peer client names, token symbols, miner names, block extra data, log messages, and what a contract returns,
+  logs or reverts with come from other parties. The server puts each on one line, takes out escape sequences and
+  characters that are not drawn (control characters and all that Unicode calls default-ignorable: bidirectional,
+  zero-width and tag characters, variation selectors, fillers) and cuts long fields, but the text still reaches the model: do not give an agent that reads it unattended access to anything
+  destructive.</li>
 </ul>
 <h2 id="source">Source<a class="headerlink" href="#source" title="Permanent link">&para;</a></h2>
 <p><code>src/main/scala/com/chipprbots/ethereum/jsonrpc/</code>: <code>McpService.scala</code> (the handshake and the answers), and in <code>mcp/</code>
-<code>McpProtocol.scala</code> (method names and revisions), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
+<code>McpProtocol.scala</code> (method names and revisions), <code>McpToolError.scala</code> (the error codes), <code>McpAnswer.scala</code> (structured
+answers and their schemas), <code>BlockAtTime.scala</code> (the block at a moment), <code>McpTokens.scala</code> (token activity), <code>McpStateless.scala</code> (the <code>2026-07-28</code> revision), <code>McpRpcTools.scala</code> (pool, fees, logs and calls), <code>McpAbi.scala</code> (the contract ABI), <code>McpTools.scala</code>, <code>McpStratumTools.scala</code>, <code>McpResources.scala</code>,
 <code>McpPrompts.scala</code> and <code>McpNodeReads.scala</code> (the reads they share); <code>McpOperatorTools.scala</code> (mining, activity, logs, the
 process), <code>McpNodeFacts.scala</code> (what the node hands them), <code>RecentLogs.scala</code>, <code>ChainActivity.scala</code> and
 <code>McpForkSummaries.scala</code>. The <code>/mcp</code> route is in
