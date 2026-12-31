@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
@@ -9,6 +10,7 @@ import cats.effect.unsafe.implicits.global
 
 import scala.concurrent.duration.*
 
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
 import org.json4s.native.JsonMethods.compact
@@ -20,10 +22,12 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
+import com.chipprbots.ethereum.jsonrpc.EthSimulateService
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
@@ -527,6 +531,8 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     read shouldBe 0
     find("status" -> JString("frame_failed")) shouldBe 1
     read shouldBe 1
+    find("from" -> JString(shop.toString), "status" -> JString("failed")) shouldBe 0
+    read shouldBe 1
     // the payer is read from the receipt the rest of the line is made of
     find("sponsored" -> JBool(true), "status" -> JString("failed")) shouldBe 0
     read shouldBe 2
@@ -612,15 +618,155 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
   it should "say what to give" taggedAs (UnitTest, RPCTest) in {
     val chain = new Chain(Seq(Nil))
     def refused(args: (String, JValue)*): String = the[McpArgumentError].thrownBy(chain.find(args*)).getMessage
-    refused() should include("give type, status, action, sponsored=true or several")
+    refused() should include("give type, status, action, from, sponsored=true or several")
     refused("type" -> JInt(5)) should include("6 (frames)")
     refused("status" -> JString("pending")) should include("success, failed or frame_failed")
     val actions = refused("action" -> JString("vote"))
     actions should startWith("action must be one of create_contract (creates a contract), delegate (")
     TxAction.values.foreach(a => actions should include(a.name))
     actions should include("give sponsored=true")
+    for bad <- Seq("0x1234", "shop", "", "0x" + "g" * 40, "0x" + "1" * 42) do
+      withClue(bad)(refused("from" -> JString(bad)) should include("(expected 20 bytes of hex)"))
     compact(render(FindTransactionsTool.inputSchema)) should include(TxAction.All)
     refused("type" -> JInt(1), "to_block" -> JInt(9)) should include("above the best block, 1")
+  }
+
+  private def keyed(): (AsymmetricCipherKeyPair, Address) =
+    val pair = generateKeyPair(new SecureRandom)
+    pair -> Address(pair)
+  private val (aliceKey, alice) = keyed()
+  private val (bobKey, _) = keyed()
+
+  /** A transaction signed with `key`: a legacy one, or with its fee caps where `typed`. */
+  private def signed(
+      key: AsymmetricCipherKeyPair,
+      n: Int,
+      ok: Boolean = true,
+      typed: Boolean = false,
+      to: Option[Address] = Some(shop)
+  ): (SignedTransaction, Receipt) =
+    val tx =
+      if typed then TransactionWithDynamicFee(11155111, n, 1, 1, GasAmount(21000), to, 0, ByteString.empty, Nil)
+      else LegacyTransaction(n, GasPrice(1), GasAmount(21000), to, 0, ByteString.empty)
+    SignedTransaction.sign(tx, key, Some(11155111)) -> receiptOf(ok)
+
+  private def matches(answer: McpAnswer): (JValue, JValue, JValue) =
+    val told = answer.structured.get \ "matches"
+    (told \ "count", told \ "exact", told \ "wholeRange")
+
+  it should "find what one address sent, and count it" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(
+      Seq(
+        Seq(signed(aliceKey, 0), signed(bobKey, 0), signed(aliceKey, 1, typed = true)),
+        Seq(signed(bobKey, 1, typed = true)),
+        Seq(signed(aliceKey, 2, ok = false), signed(aliceKey, 3, to = None), signed(bobKey, 2, to = None))
+      )
+    )
+    def sentBy(from: String, more: (String, JValue)*): McpAnswer =
+      chain.find(Seq("from" -> JString(from), "from_block" -> JInt(1)) ++ more*)
+    val all = List(3 -> 1, 3 -> 0, 1 -> 2, 1 -> 0).map((n, i) => (JInt(n): JValue) -> (JInt(i): JValue))
+    val lower = "0x" + alice.toUnprefixedString.toLowerCase
+    for text <- Seq(lower, EthSimulateService.checksumAddress(alice), "0x" + alice.toUnprefixedString.toUpperCase) do
+      withClue(text)(places(sentBy(text)) shouldBe all)
+    val out = sentBy(lower)
+    out.text should startWith(s"4 transaction(s) of sender $alice in blocks 1 to 3")
+    out.text should include("\nMatches: 4 in the whole range, blocks 1 to 3\n")
+    matches(out) shouldBe (JInt(4), JBool(true), JBool(true))
+    (out.structured.get \ "transactions").children.map(_ \ "from").distinct shouldBe List(JString(alice.toString))
+    // with the other filters
+    places(sentBy(lower, "type" -> JInt(2))) shouldBe List(all(2))
+    places(sentBy(lower, "status" -> JString("failed"))) shouldBe List(all(1))
+    places(sentBy(lower, "action" -> JString("create_contract"))) shouldBe List(all(0))
+    places(sentBy(lower, "action" -> JString("create_contract"), "status" -> JString("failed"))) shouldBe Nil
+    // and one that sent nothing
+    val none = sentBy(shop.toString)
+    places(none) shouldBe Nil
+    none.text should include("\nMatches: 0 in the whole range, blocks 1 to 3\n")
+    none.text should include("The whole range was searched, blocks 1 to 3")
+    matches(none) shouldBe (JInt(0), JBool(true), JBool(true))
+  }
+
+  it should "recover a sender by the chain's own id, on Ethereum Classic" taggedAs (UnitTest, RPCTest) in {
+    val etc = McpTestConfigs.etc
+    val tx = LegacyTransaction(0, GasPrice(1), GasAmount(21000), Some(shop), 0, ByteString.empty)
+    val own = SignedTransaction.sign(tx, aliceKey, Some(etc.chainId.value)) -> receiptOf(ok = true)
+    val unprotected = SignedTransaction.sign(tx.copy(nonce = 1), aliceKey, None) -> receiptOf(ok = false)
+    val chain = new Chain(Seq(Seq(own, unprotected, signed(bobKey, 0, typed = true))), etc)
+    val out = chain.find("from" -> JString(alice.toString), "from_block" -> JInt(1))
+    places(out).map(_._2) shouldBe List(JInt(1), JInt(0))
+    matches(out) shouldBe (JInt(2), JBool(true), JBool(true))
+  }
+
+  it should "take a frame transaction for its sender's, not its payer's" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq(Seq(paidBy(sponsor), paidBy(sender, 1), signed(aliceKey, 0))))
+    def sentBy(from: Address, more: (String, JValue)*): List[JValue] =
+      places(chain.find(Seq("from" -> JString(from.toString), "from_block" -> JInt(1)) ++ more*)).map(_._2)
+    sentBy(sender) shouldBe List(JInt(1), JInt(0))
+    sentBy(sender, "sponsored" -> JBool(true)) shouldBe List(JInt(0))
+    sentBy(sponsor) shouldBe Nil
+  }
+
+  it should "count every match, beyond those it lists, and keep the sender in what it goes on with" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val chain =
+      new Chain(Seq.tabulate(5)(b => Seq(signed(bobKey, b), signed(aliceKey, 2 * b), signed(aliceKey, 2 * b + 1))))
+    val asked = Seq("from" -> JString(alice.toString), "from_block" -> JInt(1), "limit" -> JInt(3))
+    val pages = followed(chain, chain.find(asked*))
+    pages.map(places(_).size) shouldBe List(3, 3, 3, 1)
+    pages.flatMap(places) shouldBe (5 to 1 by -1).toList.flatMap(n => List(JInt(n) -> JInt(2), JInt(n) -> JInt(1)))
+    pages.head.text should include("\nMatches: 10 in the whole range, blocks 1 to 5\n")
+    // each that goes on counts from where it does
+    pages.map(matches(_)._1) shouldBe List(10, 7, 4, 1).map(JInt(_))
+    pages(1).text should include("\nMatches: 7 in the whole range, blocks 1 to 4 (of block 4 only below index 2)\n")
+    pages.head.structured.get \ "next" \ "from" shouldBe JString(alice.toString)
+    pages.head.structured.get \ "complete" shouldBe JBool(false)
+    // the other filters count too, those a receipt tells among them
+    for filter <- Seq("type" -> JInt(0), "status" -> JString("success")) do
+      matches(chain.find(filter, "from_block" -> JInt(1), "limit" -> JInt(1)))._1 shouldBe JInt(15)
+  }
+
+  it should "call its count a lower bound where a part was not read or is missing" taggedAs (UnitTest, RPCTest) in {
+    val long = new Chain(
+      Seq.tabulate(FindTransactionsTool.MaxBlocks + 5)(n => if n % 500 == 2 then Seq(plain(n, true)) else Nil)
+    )
+    val cut = long.find("type" -> JInt(0), "from_block" -> JInt(1), "limit" -> JInt(1))
+    cut.text should include("\nMatches: at least 2 in the part that was read, blocks 6 to 1005\n")
+    matches(cut) shouldBe (JInt(2), JBool(false), JBool(false))
+    // the next row, and the rest of the count, are two things to go on with
+    cut.structured.get \ "next" \ "to_block" shouldBe JString("1003")
+    cut.text should include("call again with to_block 5 and from_block 1 to count what matches there")
+
+    val lacking = new Chain(Seq.tabulate(2)(n => Seq(plain(n, ok = true))))
+    val header = lacking.blockchainReader.getBlockHeaderByNumber(1).get
+    lacking.storagesInstance.storages.receiptStorage.remove(header.hash.value).commit()
+    val out = lacking.find("status" -> JString("success"), "from_block" -> JInt(1))
+    out.text should include("\nMatches: at least 1 in the whole range, blocks 1 to 2\n")
+    matches(out) shouldBe (JInt(1), JBool(false), JBool(true))
+  }
+
+  it should "stop within a block when its time is up, and go on there" taggedAs (UnitTest, RPCTest) in {
+    val size = 2 * FindTransactionsTool.SendersAtOnce + 20
+    val block = Seq.tabulate(size)(n => signed(if n % 10 == 0 then aliceKey else bobKey, n))
+    val chain = new Chain(Seq(Nil, block))
+    val asked = List("from" -> JString(alice.toString), "from_block" -> JInt(1))
+    // 5 s from one look at the clock to the next: the start, before the block, and within it
+    def slowly(args: List[(String, JValue)]): McpAnswer =
+      var read = 0
+      val clock = IO { read += 1; (read * 5).seconds }
+      FindTransactionsTool.find(Some(JObject(args)), chain.server(), clock).unsafeRunSync()
+    val first = slowly(asked)
+    first.text should include("Blocks 1 to 1, and block 2 below index 70, were not read")
+    first.text should include("\nMatches: at least 5 in the part that was read, blocks 2 to 2\n")
+    def pages(answer: McpAnswer): List[McpAnswer] = answer :: (answer.structured.get \ "next" match
+      case JObject(next) => pages(slowly(next))
+      case _             => Nil
+    )
+    val all = pages(first)
+    all.size should be > 2
+    all.flatMap(places) shouldBe places(chain.find(asked*))
+    all.flatMap(places) should have size 12
   }
 
   /** One account, whose code is `code`, at the best block. */
