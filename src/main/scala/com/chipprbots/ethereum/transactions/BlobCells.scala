@@ -104,8 +104,8 @@ object BlobCells:
     val needsKzg = needsParity(mask)
     blobs.flatMap { blob =>
       if needsKzg then
-        val (all, _) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray[Byte])
-        wanted.map(i => ByteString(all(i)))
+        val all = ByteString(KzgCellProofs.computeCells(blob.toArray[Byte]))
+        wanted.map(i => all.slice(i * CellSize, (i + 1) * CellSize).compact)
       else wanted.map(i => blob.slice(i * CellSize, (i + 1) * CellSize))
     }
 
@@ -119,10 +119,9 @@ object BlobCells:
   /** Whether `mask` selects a cell past the data half: serving it costs a KZG computation per blob. */
   def needsParity(mask: ByteString): Boolean = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
 
-  /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a full c-kzg
-    * `compute_cells_and_kzg_proofs` of its blob (the JNI has no cells-only call), however few cells the mask asks for,
-    * so cells alone cannot bound the work: one parity bit over every blob tx would cost one computation per blob. Two
-    * six-blob txs.
+  /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a c-kzg `compute_cells`
+    * of its whole blob, however few cells the mask asks for, so cells alone cannot bound the work: one parity bit over
+    * every blob tx would cost one computation per blob. Two six-blob txs.
     */
   val MaxParityBlobsPerReply: Int = 12
 

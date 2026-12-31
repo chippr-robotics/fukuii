@@ -591,7 +591,7 @@ object TxAdmission:
       sender <- senderOf(stx)
       _ <- check(statelessRejection(stx, head))
       _ <- check(tipRejection(tx, Some(head)))
-      _ <- check(blobRejection(tx, sidecar, head.unixTimestamp))
+      _ <- check(blobShapeRejection(tx, sidecar, head.unixTimestamp))
       _ <- check(if blobFrames then frameSidecarRejection(tx, sidecar, head.unixTimestamp) else None)
       _ <- check(tx match
         case sct: SetCodeTransaction if sct.authorizationList.isEmpty => Some(Rejection.EmptyAuthList)
@@ -607,6 +607,8 @@ object TxAdmission:
         case ft: FrameTransaction => FramePoolAdmission.stateRejection(ft, account, head, accountAt)
         case _                    => stateRejection(tx, sender, account, at, codeByHash)
       )
+      // a blob transaction's KZG proofs, once every cheaper rule has passed
+      _ <- check(blobProofRejection(tx, sidecar, head.unixTimestamp))
       // EIP-8141 step 6: a prefix that runs code is simulated against the head (slice P5)
       deps <- (tx, prefix) match
         case (ft: FrameTransaction, Some(p)) =>
@@ -714,8 +716,16 @@ object TxAdmission:
     * `preCheck` (validation.go:158-207, blobpool.go:1647-1680): at least one blob, at most `params.BlobTxMaxBlobs`, the
     * blob and commitment counts against the hashes, then the proofs of the sidecar's version verified, and a version-1
     * sidecar refused.
+    *
+    * Two parts, so that a caller can put its other rules between them: [[blobShapeRejection]], cheap, then
+    * [[blobProofRejection]], the KZG arithmetic, which assumes the first has passed.
     */
   private def blobRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    blobShapeRejection(tx, sidecar, headTimestamp).orElse(blobProofRejection(tx, sidecar, headTimestamp))
+
+  private def blobShapeRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
       cfg: BlockchainConfig
   ): Option[Rejection] =
     tx match
@@ -725,8 +735,16 @@ object TxAdmission:
           case None => Some(Rejection.MissingSidecar)
           case Some(sc) =>
             val hashes = bt.blobVersionedHashes.map(_.value)
-            if cfg.isOsakaTimestamp(headTimestamp) then osakaSidecarRejection(hashes, sc)
-            else legacySidecarRejection(hashes, sc)
+            if cfg.isOsakaTimestamp(headTimestamp) then osakaShapeRejection(hashes, sc)
+            else legacyShapeRejection(hashes, sc)
+      case _ => None
+
+  private def blobProofRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    (tx, sidecar) match
+      case (_: BlobTransaction, Some(sc)) =>
+        if cfg.isOsakaTimestamp(headTimestamp) then osakaProofRejection(sc) else legacyProofRejection(sc)
       case _ => None
 
   /** The sidecar checks of [[blobRejection]] for a blob transaction a peer delivered in a PooledTransactions reply,
@@ -738,6 +756,28 @@ object TxAdmission:
       cfg: BlockchainConfig
   ): Option[Rejection] =
     blobRejection(tx, sidecar, headTimestamp)
+
+  /** The part of [[peerSidecarRejection]] that does no KZG arithmetic: the blob fee cap, a sidecar present, its version
+    * and counts, and its commitments against the versioned hashes. The pool applies it before it has the proofs
+    * verified ([[SidecarVerifier]]).
+    */
+  def peerSidecarShapeRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    blobShapeRejection(tx, sidecar, headTimestamp)
+
+  /** Why a sidecar whose proofs were found good at an earlier head is not taken at a head with `headTimestamp`: the
+    * rules of the fork active there, no proof verified again. A version-1 sidecar is refused before Osaka, as
+    * [[peerSidecarRejection]] refuses one whose proofs hold.
+    */
+  def verifiedSidecarRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    blobShapeRejection(tx, sidecar, headTimestamp).orElse(
+      Option.when(!cfg.isOsakaTimestamp(headTimestamp) && sidecar.exists(_.version == BlobSidecar.Version1))(
+        Rejection.CellProofNotSupported
+      )
+    )
 
   /** The checks go-ethereum's handler makes on a blob transaction a peer delivers in a PooledTransactions reply, before
     * the pool sees it (eth/handler_eth.go handleTransactions): a sidecar present, its commitments matching the
@@ -767,10 +807,11 @@ object TxAdmission:
 
   /** The shape of the sidecar of a blob transaction an eth/72 peer delivered without its blobs (EIP-8070), checked
     * before its cells are fetched, so that a peer cannot make this node fetch cells the sidecar could never verify:
-    * between one and [[MaxBlobsPerTx]] blobs' worth of commitments, a known version, and the proof count the version
-    * calls for (one per blob for version 0, `CellProofsPerBlob` per blob for version 1). Every failure is a sidecar
-    * format error, which drops the peer ([[dropsPeer]]), as go-ethereum's pool treats `ErrSidecarFormatError`. Whether
-    * the version suits the fork is decided when the whole sidecar is checked ([[peerSidecarRejection]]).
+    * between one and [[MaxBlobsPerTx]] blobs' worth of commitments, a known version, the proof count the version calls
+    * for (one per blob for version 0, `CellProofsPerBlob` per blob for version 1), and each of its size. Every failure
+    * is a sidecar format error, which drops the peer ([[dropsPeer]]), as go-ethereum's pool treats
+    * `ErrSidecarFormatError`. Whether the version suits the fork is decided when the whole sidecar is checked
+    * ([[peerSidecarRejection]]).
     */
   def bloblessSidecarRejection(tx: BlobTransaction, sc: BlobSidecar): Option[Rejection] =
     val n = tx.blobVersionedHashes.size
@@ -780,7 +821,7 @@ object TxAdmission:
       Some(Rejection.SidecarFormat(s"unexpected sidecar version ${sc.version}"))
     else if sc.proofs.size != wantProofs then
       Some(Rejection.SidecarFormat(s"invalid number of ${sc.proofs.size} blob proofs expected $wantProofs"))
-    else None
+    else sizeRejection(sc)
 
   /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
     *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and
@@ -820,7 +861,7 @@ object TxAdmission:
   /** kzg4844.CellProofsPerBlob. */
   private val CellProofsPerBlob: Int = 128
 
-  private def osakaSidecarRejection(hashes: Seq[ByteString], sc: BlobSidecar): Option[Rejection] =
+  private def osakaShapeRejection(hashes: Seq[ByteString], sc: BlobSidecar): Option[Rejection] =
     val commitments = sc.commitments.size
     commitmentHashRejection(hashes, sc.commitments)
       .orElse(Option.when(hashes.size > MaxBlobsPerTx)(Rejection.BlobLimitExceeded(hashes.size, MaxBlobsPerTx)))
@@ -842,13 +883,15 @@ object TxAdmission:
           Rejection.BlobCountMismatch(s"invalid number of ${sc.blobs.size} blobs compared to $commitments commitments")
         )
       )
-      .orElse(kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
-        case Right(true)   => None
-        case Right(false)  => Some(Rejection.KzgVerification("invalid proof"))
-        case Left(failure) => Some(failure.rejection(Rejection.KzgVerification(_)))
-      )
+      .orElse(sizeRejection(sc))
 
-  private def legacySidecarRejection(hashes: Seq[ByteString], sc: BlobSidecar): Option[Rejection] =
+  private def osakaProofRejection(sc: BlobSidecar): Option[Rejection] =
+    kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
+      case Right(true)   => None
+      case Right(false)  => Some(Rejection.KzgVerification("invalid proof"))
+      case Left(failure) => Some(failure.rejection(Rejection.KzgVerification(_)))
+
+  private def legacyShapeRejection(hashes: Seq[ByteString], sc: BlobSidecar): Option[Rejection] =
     val n = hashes.size
     Option
       .when(n == 0)(Rejection.BloblessBlobTx)
@@ -859,38 +902,34 @@ object TxAdmission:
         )
       )
       .orElse(commitmentHashRejection(hashes, sc.commitments))
-      .orElse(
-        if sc.version == BlobSidecar.Version1 then
-          // v1.16 verifies the cell proofs in ValidateTxBasics, before preCheck refuses the version
-          Option
-            .when(sc.proofs.size != n * CellProofsPerBlob)(
-              Rejection.BlobProofCount(sc.proofs.size, n * CellProofsPerBlob)
+      .orElse {
+        val wanted = if sc.version == BlobSidecar.Version1 then n * CellProofsPerBlob else n
+        Option.when(sc.proofs.size != wanted)(Rejection.BlobProofCount(sc.proofs.size, wanted))
+      }
+      .orElse(sizeRejection(sc))
+
+  private def legacyProofRejection(sc: BlobSidecar): Option[Rejection] =
+    if sc.version == BlobSidecar.Version1 then
+      // v1.16 verifies the cell proofs in ValidateTxBasics, before preCheck refuses the version
+      kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
+        case Right(true)   => Some(Rejection.CellProofNotSupported)
+        case Right(false)  => Some(Rejection.CellProofVerification("invalid proof"))
+        case Left(failure) => Some(failure.rejection(Rejection.CellProofVerification(_)))
+    else
+      sc.blobs.indices.iterator
+        .map { i =>
+          kzg(
+            KzgCellProofs.verifyBlobProof(
+              sc.blobs(i).toArray[Byte],
+              sc.commitments(i).toArray[Byte],
+              sc.proofs(i).toArray[Byte]
             )
-            .orElse(kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
-              case Right(true)   => Some(Rejection.CellProofNotSupported)
-              case Right(false)  => Some(Rejection.CellProofVerification("invalid proof"))
-              case Left(failure) => Some(failure.rejection(Rejection.CellProofVerification(_)))
-            )
-        else
-          Option
-            .when(sc.proofs.size != n)(Rejection.BlobProofCount(sc.proofs.size, n))
-            .orElse(
-              sc.blobs.indices.iterator
-                .map { i =>
-                  kzg(
-                    KzgCellProofs.verifyBlobProof(
-                      sc.blobs(i).toArray[Byte],
-                      sc.commitments(i).toArray[Byte],
-                      sc.proofs(i).toArray[Byte]
-                    )
-                  ) match
-                    case Right(true)   => None
-                    case Right(false)  => Some(Rejection.InvalidBlobProof(i, "invalid proof"))
-                    case Left(failure) => Some(failure.rejection(Rejection.InvalidBlobProof(i, _)))
-                }
-                .collectFirst { case Some(r) => r }
-            )
-      )
+          ) match
+            case Right(true)   => None
+            case Right(false)  => Some(Rejection.InvalidBlobProof(i, "invalid proof"))
+            case Left(failure) => Some(failure.rejection(Rejection.InvalidBlobProof(i, _)))
+        }
+        .collectFirst { case Some(r) => r }
 
   /** The shape a sidecar must have for a blobs bundle to be built from it (B-754), whichever type carries it: a type-3
     * blob transaction, or a type-6 frame transaction with blob versioned hashes (EIP-8141 @ 2a8d5a46 "Networking": the
@@ -907,10 +946,6 @@ object TxAdmission:
     */
   def sidecarShapeRejection(hashes: Seq[ByteString], sc: BlobSidecar, maxBlobs: Int): Option[Rejection] =
     val n = hashes.size
-    def sizes(items: Seq[ByteString], size: Int, what: String): Option[Rejection] =
-      items.indexWhere(_.size != size) match
-        case -1 => None
-        case i  => Some(Rejection.SidecarFormat(s"$what $i is ${items(i).size} bytes, not $size"))
     Option
       .when(n == 0)(Rejection.BloblessBlobTx)
       .orElse(Option.when(n > maxBlobs)(Rejection.BlobLimitExceeded(n, maxBlobs)))
@@ -929,7 +964,15 @@ object TxAdmission:
           )
         else Some(Rejection.SidecarFormat(s"unexpected sidecar version ${sc.version}"))
       )
-      .orElse(sizes(sc.blobs, CKZG4844JNI.BYTES_PER_BLOB, "blob"))
+      .orElse(sizeRejection(sc))
+
+  /** Every blob, commitment and proof there is, of its c-kzg size: they are fixed-length on the wire. */
+  private def sizeRejection(sc: BlobSidecar): Option[Rejection] =
+    def sizes(items: Seq[ByteString], size: Int, what: String): Option[Rejection] =
+      items.indexWhere(_.size != size) match
+        case -1 => None
+        case i  => Some(Rejection.SidecarFormat(s"$what $i is ${items(i).size} bytes, not $size"))
+    sizes(sc.blobs, CKZG4844JNI.BYTES_PER_BLOB, "blob")
       .orElse(sizes(sc.commitments, CKZG4844JNI.BYTES_PER_COMMITMENT, "commitment"))
       .orElse(sizes(sc.proofs, CKZG4844JNI.BYTES_PER_PROOF, "proof"))
 
@@ -1003,9 +1046,10 @@ object TxAdmission:
 
   private def hex(b: ByteString): String = "0x" + Hex.toHexString(b.toArray[Byte])
 
-  /** Why a c-kzg-4844 call gave no answer: its exceptions (malformed input, trusted setup not loaded) are `Invalid`;
-    * the LinkageError of a node that skipped loading the native library is `Unavailable`. Either way the reason text is
-    * the exception's message, as go-ethereum reports a KZG error.
+  /** Why a c-kzg-4844 call gave no answer: `Invalid` when c-kzg refused its input (`C_KZG_BADARGS`), or our own code
+    * did before it; `Unavailable` when the node could not run it: c-kzg failing otherwise (no memory, no trusted setup)
+    * or its native library not loaded. Either way the reason text is the exception's message, as go-ethereum reports a
+    * KZG error.
     */
   private[transactions] enum KzgFailure(val cause: String):
     case Invalid(text: String) extends KzgFailure(text)
@@ -1021,8 +1065,14 @@ object TxAdmission:
   private[transactions] def kzg[A](f: => A): Either[KzgFailure, A] =
     try Right(f)
     catch
-      case e: Exception    => Left(KzgFailure.Invalid(Option(e.getMessage).getOrElse(e.getClass.getSimpleName)))
-      case e: LinkageError => Left(KzgFailure.Unavailable(Option(e.getMessage).getOrElse(e.getClass.getSimpleName)))
+      case e @ (_: Exception | _: LinkageError) =>
+        val cause = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
+        val badInput = e match
+          case kzg: ethereum.ckzg4844.CKZGException =>
+            kzg.getError == ethereum.ckzg4844.CKZGException.CKZGError.C_KZG_BADARGS
+          case _: IllegalArgumentException | _: IndexOutOfBoundsException => true
+          case _                                                          => false
+        Left(if badInput then KzgFailure.Invalid(cause) else KzgFailure.Unavailable(cause))
 
   // ---------------------------------------------------------------------------------------------------------------
   // Pool state: the rules that read what the pool already holds (legacypool add/validateTx, blobpool validateTx)
