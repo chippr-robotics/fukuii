@@ -84,6 +84,11 @@ final case class PeerTrouble(churn: PeerChurnStats.Snapshot, tcpFailed: Int, aut
 /** What peer discovery holds: the nodes it knows, and the addresses blacklisted now. */
 final case class DiscoveryFacts(knownNodes: Long, blacklisted: Long)
 
+/** An archive node: why it waits for its operator with work on its chain stopped (`ArchiveHolds.reason`), where it
+  * does.
+  */
+final case class ArchiveFacts(hold: Option[String])
+
 /** The space of the datadir's file system, in bytes. */
 final case class DiskFacts(total: Long, free: Long)
 
@@ -103,6 +108,8 @@ final case class MemoryFacts(resident: Option[Long], hostTotal: Option[Long], ho
   *   the name the configuration gives the chain
   * @param p2pBind
   *   the address the configuration binds the peer-to-peer listener to
+  * @param archive
+  *   whether an archive waits for its operator; None on a node that is no archive, which never does
   */
 final case class McpNodeFacts(
     mining: () => Option[MiningFacts] = () => None,
@@ -119,7 +126,9 @@ final case class McpNodeFacts(
     discovery: () => Option[DiscoveryFacts] = () => None,
     lastForkchoice: () => Option[EngineCall] = () => None,
     activity: Option[ChainActivity] = None,
-    logs: Option[RecentLogs] = None
+    logs: Option[RecentLogs] = None,
+    checkpoints: () => Checkpoints = () => Checkpoints(),
+    archive: () => Option[ArchiveFacts] = () => None
 ):
   /** Whether these tools reach other hosts: they are then not told where the node's listeners are bound. */
   def servedBeyondHost: Boolean = transports().exists(t => t.servesMcp && !t.loopback)

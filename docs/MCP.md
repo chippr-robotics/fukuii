@@ -95,17 +95,17 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `mcp_node_status` | | `healthy` or what needs attention, with the thresholds; sync state and progress, best block and its age, connected peers; on a mining node the next epoch and about when it begins. Start here |
+| `mcp_node_status` | | `healthy` or what needs attention, with the thresholds; sync state and progress, best block and its age, the [safe and finalized blocks](#what-is-settled), connected peers; on a mining node the next epoch and about when it begins. Start here |
 | `mcp_node_info` | | Version, build, network, consensus, chain id; start time and uptime, Java, heap, memory of the process and the host, disk space, sizes of the database and the DAG files, crypto libraries; each RPC listener's address, TLS, state and namespaces (less if `mcp` is served beyond loopback) |
 | `mcp_recent_logs` | `level`: `warn` (default) or `error`; `logger`; `limit`: 1 to 50, default 20 | The newest WARN and ERROR log lines since the start, repeats counted, secrets redacted |
 | `mcp_chain_activity` | `blocks`: 1 to 1000, default 200 | Reorganisations since the start; ommers and block time in recent blocks; how fast the head advances; the time and gas per second of the last import and of the last 50 |
 | `mcp_mining_status` | `blocks`: 1 to 1000, default 100 | Whether and by whom the node mines, hash rate, coinbase and its share of recent blocks, the current and next epoch with their DAGs. On Ethereum: that there is no mining, and when the consensus client last called |
-| `mcp_sync_status` | | While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason |
+| `mcp_sync_status` | | While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason. On proof of stake also the [safe and finalized blocks](#what-is-settled) |
 | `mcp_peer_list` | | The connected peers, with address, direction, client, eth protocol, SNAP support and head; those still being dialled; the limits; why connections closed or failed in the last minutes; discovery and the P2P address |
 | `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
-| `get_chain_config` | | Chain and network ids, code size limit; on ETC the monetary policy |
+| `get_chain_config` | | Chain and network ids, the limits on code and init code in force at the best block; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
-| `get_block` | `block`: number, `0x` number, hash, `latest` (default) or `earliest`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
+| `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
 | `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
@@ -179,7 +179,9 @@ a transaction.
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
   least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
   healthy: fewer peers than the configured minimum, an address hosts on the internet cannot dial or no listener, and
-  WARN lines. Lines that differ only in their numbers count once. What could not be read is listed as not checked.
+  WARN lines. ERROR lines that say an archive cannot follow its chain (`[STATE-HOLD]`, `[STATE-ESCALATION]`) are not
+  judged by themselves: the hold is, while it is on, and once it has ended a note says so. A node that is no archive does
+  not record whether that lasts, and there they count. Lines that differ only in their numbers count once. What could not be read is listed as not checked.
 - **Address.** The socket's bind address and the address told to peers are shown apart. The second is judged by its
   range alone (loopback, local network, `fc00::/7`, and `100.64.0.0/10` behind a provider's NAT): nothing is probed.
 - **Blacklist.** `mcp_peer_list` shows how many addresses were put on it in the last one to two minutes, and how many
@@ -225,6 +227,22 @@ up first and the call then run on that very block. `earliest` is block 0. Withou
 An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
 answer that says so; a tool that cannot answer returns an [error](#errors-an-agent-can-act-on).
 
+### What is settled
+
+On proof of stake, `mcp_node_status` and `mcp_sync_status` tell the safe and the finalized block (number, hash, how far
+behind the head) and how long ago the consensus client last spoke; `get_block` takes `safe` and `finalized`. The node
+keeps neither over a restart: until the consensus client names them again they are "not known". On proof of work there is
+none, and the tools say so.
+
+`get_block` also tells:
+
+- **Burnt fees**: the base fee times the gas the transactions paid for, and the blob fees. From Amsterdam on that gas is
+  not the header's gas used (EIP-7778, EIP-8037), so it is read from the receipts; without them the sum is "unknown". On
+  Ethereum Classic nothing is burnt: a block without a base fee pays its miner everything, and a base fee goes to the
+  treasury (ECIP-1111).
+- **Withdrawals**: how many, the total, and the first 16.
+- **Consensus layer requests** (EIP-7685): whether there were any, and their hash. The node does not store the list.
+
 ### The block at a moment
 
 `get_block` with `time` in place of `block` answers "what happened around 14:00?": the last block made at or before that
@@ -258,6 +276,8 @@ an approval for all as such.
   scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (`claims to be "USDC"` in the
   text, `claimedSymbol` in the structure): any contract may call itself anything. Where the state is no longer held, the
   node's role does not serve `eth_call` or the time is up, only the raw amount is shown.
+- From Amsterdam on the protocol logs each transfer of ether itself, from the system address `0xffff…fffe` (EIP-7708).
+  That is shown as an ether transfer: it is no token and no claim. `get_logs` says it of such a log too.
 - An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which `get_logs` call
   shows them. A log with such an event's
   topic but not its standard's exact form is counted as undecoded.
@@ -366,7 +386,7 @@ Each resource is a JSON document.
 | URI | Content |
 |---|---|
 | `fukuii://node/status` | Sync state, best block and age, connected and pending peers |
-| `fukuii://node/config` | Version, network, consensus, chain ids, monetary policy (ETC) |
+| `fukuii://node/config` | Version, network, consensus, chain ids, code size limits in force, monetary policy (ETC) |
 | `fukuii://sync/status` | Sync state and progress |
 | `fukuii://peers/connected` | The connected and pending peers, the limits, the P2P and discovery addresses |
 | `fukuii://blockchain/latest` | The best block's header |

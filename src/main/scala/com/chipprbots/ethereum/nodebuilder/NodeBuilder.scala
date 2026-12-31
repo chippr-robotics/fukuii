@@ -1745,7 +1745,7 @@ trait FukuiiServiceBuilder:
 trait McpNodeFactsBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
     InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
-    PeerManagerActorBuilder & SyncConfigBuilder =>
+    PeerManagerActorBuilder & SyncConfigBuilder & EthBlocksServiceBuilder & ConsensusBuilder =>
 
   import com.chipprbots.ethereum.jsonrpc.RpcCallStats
   import com.chipprbots.ethereum.jsonrpc.mcp.*
@@ -1818,7 +1818,14 @@ trait McpNodeFactsBuilder:
           )
           .flatten,
       activity = chainActivity,
-      logs = Option.when(mcpServing.any)(RecentLogs.Node)
+      logs = Option.when(mcpServing.any)(RecentLogs.Node),
+      checkpoints = () =>
+        // as eth_getBlockByNumber resolves the tags: a safe block of another branch is its ancestor on this chain
+        import com.chipprbots.ethereum.jsonrpc.BlockParam
+        def named(tag: BlockParam) = ethBlocksService.resolveHeader(tag).toOption.map(_.header)
+        Checkpoints(safe = named(BlockParam.Safe), finalized = named(BlockParam.Finalized))
+      ,
+      archive = () => archiveHolds.map(holds => ArchiveFacts(holds.reason))
     )
 
   /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */
