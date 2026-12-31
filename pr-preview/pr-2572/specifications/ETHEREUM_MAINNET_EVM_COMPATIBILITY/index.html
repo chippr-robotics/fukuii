@@ -6934,8 +6934,8 @@ open. Read from the code on <code>staging</code> on <strong>2026-12-31</strong>,
 <p><strong>In short:</strong> every opcode, precompile and transaction type of mainnet's fork schedule through Osaka and its two
 blob-parameter forks (BPO1, BPO2) is implemented, and so is Amsterdam, which activates on mainnet on 2027-01-26. The
 open points are not missing EVM features. They are listed under <a href="#open-gaps">Open gaps</a>: fukuii has not yet followed
-Ethereum mainnet at its head, the CI job for the Osaka fixtures is new and not required, and an import that executes
-mainnet from genesis stops at London.</p>
+Ethereum mainnet at its head, the CI job for the Osaka fixtures is new and not required, and mainnet's history from
+block 2,703,359 to the merge has not been imported by execution.</p>
 <p>This page covers mainnet through Osaka. For Amsterdam's EIPs, Engine API and networking see
 <a href="../GLAMSTERDAM/">Glamsterdam</a>; for EIP-8141 see <a href="../FRAME-TRANSACTIONS/">Frame transactions</a>.</p>
 <div class="admonition note">
@@ -6962,12 +6962,12 @@ of that chain, not a gap in the client. See <a href="#differences-on-ethereum-cl
 <tr>
 <td>London</td>
 <td>block 12,965,000</td>
-<td>Implemented, except its difficulty-bomb delay (<a href="#open-gaps">gap 3</a>)</td>
+<td>Implemented</td>
 </tr>
 <tr>
 <td>Arrow Glacier, Gray Glacier</td>
 <td>blocks 13,773,000 and 15,050,000</td>
-<td>In the fork id; their bomb delays are not implemented (<a href="#open-gaps">gap 3</a>)</td>
+<td>Implemented</td>
 </tr>
 <tr>
 <td>Paris (the Merge)</td>
@@ -7078,12 +7078,12 @@ overlays).</p>
 <tr>
 <td><a href="https://eips.ethereum.org/EIPS/eip-3554">3554</a></td>
 <td>Bomb delay (London)</td>
-<td><strong>Not implemented</strong> (<a href="#open-gaps">gap 3</a>)</td>
+<td><code>consensus/pow/difficulty/EthashDifficultyCalculator.scala</code> (after 1.0.1)</td>
 </tr>
 <tr>
 <td><a href="https://eips.ethereum.org/EIPS/eip-4345">4345</a>, <a href="https://eips.ethereum.org/EIPS/eip-5133">5133</a></td>
 <td>Bomb delays (Arrow and Gray Glacier)</td>
-<td><strong>Not implemented</strong> (<a href="#open-gaps">gap 3</a>)</td>
+<td><code>consensus/pow/difficulty/EthashDifficultyCalculator.scala</code> (after 1.0.1)</td>
 </tr>
 <tr>
 <td><a href="https://eips.ethereum.org/EIPS/eip-3675">3675</a></td>
@@ -7554,9 +7554,10 @@ block 2,703,359.</p>
    covers Amsterdam and the transition into it, and Hive's shard plan uses a fixture release that ends at Prague. The
    required <code>consume-rlp</code> job is cut off by its time limit, and the two runs looked at contained only Amsterdam tests
    (B-1314).</li>
-<li><strong>Executing mainnet from genesis stops at London (B-1315).</strong> The difficulty-bomb delays of EIP-3554, EIP-4345 and
-   EIP-5133 are not implemented, so the header check refuses block 12,965,000. This was found by reading the code; no
-   recorded import has reached that block. SNAP sync, the default on mainnet, does not make this check.</li>
+<li><strong>Mainnet's proof-of-work history has not been executed past block 2,703,359 (B-1316).</strong> Up to and including 1.0.1 such
+   an import would have stopped at London, because the bomb delays of EIP-3554, 4345 and 5133 were missing (B-1315). With
+   them the calculated difficulty equals mainnet's at every proof-of-work block, but no import has run the blocks. SNAP
+   sync, the default on mainnet, does not execute this history.</li>
 <li><strong>Block execution is slow at the head (B-1256, B-1266).</strong> On Sepolia, 1.0.0 took 1.25 s for a median block. Running
    a block's transactions in parallel from its Amsterdam access list is not built.</li>
 <li><strong>Engine API edge cases.</strong> A fork choice to a payload that a reorganisation overtook is answered <code>SYNCING</code> at first
