@@ -459,7 +459,8 @@ gates:
       from the release's own block RLP through the import path (EestFixtureCorpusSpec). Fails on any divergence, on
       fewer than 34,443 tests and on a missing corpus; no expected failures. The payload builder is not replayed.
     status_note: >-
-      New 2026-12-31 (B-1313). Not in any ruleset and not a required context. No run has completed yet, in CI or locally.
+      New 2026-12-31 (B-1313). Not in any ruleset and not a required context. No CI run yet. A local run on 2026-12-31
+      (JDK 25, native library, staging 7076c9a9's client code) passed 34,443 / 34,443 in 94 s of replay.
       Runs on PRs into main and pushes to main, and skips its job by `if:` when the PR changes nothing it depends on, so
       it can be made required after its first green run on main.
 

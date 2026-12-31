@@ -198,8 +198,11 @@ which only report. The runs below were made by hand, so they describe one build 
 | Osaka | 18,304 / 18,304 |
 | BPO1, BPO2 | 190 / 190 each |
 
-This run came before 1.0.0's new state storage and before the native BN254 code. No repeat of it on a later build is
-recorded.
+This run came before 1.0.0's new state storage and before the native BN254 code.
+
+**2026-12-31, block import again, on `staging` after 1.0.1.** The fixtures of the `EEST Osaka` job, from execution-specs
+release `tests@v21.0.0`, replayed by hand with the native library: 34,443 of 34,443 (Osaka 17,547, Prague 16,787, and the
+Prague to Osaka, Osaka to BPO1 and BPO1 to BPO2 transitions 109). Paris, Shanghai and Cancun were not repeated.
 
 **2026-12, the first 1.0.0 candidate** ([release notes](../releases/1.0.0.md#validation)): Hive `engine` 383 of 383,
 one shard of `consume-engine` 874 of 874, `rpc-compat` 471 of 471, and an import of Ethereum mainnet from genesis to
