@@ -503,21 +503,22 @@ object ETHPackets:
     private[messages] def isBlobTxNetworkWrapperSize(size: Int): Boolean =
       size == BlobTxWrapperSizeEip4844 || size == BlobTxWrapperSizeEip7594
 
-    /** Validate the EIP-7594 wrapper version byte. Fails loudly on anything other than `0x01`: an unknown wrapper
-      * version means the blob/commitment/proof layout that follows is not the one we are about to parse, and accepting
-      * it would let us re-broadcast a sidecar we never actually validated.
+    /** Validate the EIP-7594 wrapper version. Fails loudly on anything other than the single byte `0x01`, `0x0001`
+      * included: go-ethereum decodes it as a canonical uint8, and the network form is served as it came. An unknown
+      * wrapper version means the blob/commitment/proof layout that follows is not the one we are about to parse, and
+      * accepting it would let us re-broadcast a sidecar we never actually validated.
       */
     private[messages] def validateBlobTxWrapperVersion(versionField: RLPEncodeable): Unit =
-      val version = versionField match
-        case RLPValue(bs) => ByteUtils.bytesToBigInt(bs)
+      versionField match
+        case RLPValue(v) if v.length == 1 && v(0) == BlobTxWrapperVersionEip7594.toByte => ()
+        case RLPValue(v) =>
+          throw new RuntimeException(
+            s"Blob tx network wrapper version must be the byte 0x01, got 0x${Hex.toHexString(v)}"
+          )
         case other =>
           throw new RuntimeException(
             s"Blob tx network wrapper version must be a scalar, got ${other.getClass.getSimpleName}"
           )
-      if version != BlobTxWrapperVersionEip7594 then
-        throw new RuntimeException(
-          s"Unsupported blob tx network wrapper version $version (only $BlobTxWrapperVersionEip7594 is defined by EIP-7594)"
-        )
 
     /** EIP-4844: a sidecar belongs to its tx only if commitment i hashes to the tx's versioned hash i —
       * `kzg_to_versioned_hash(c) = 0x01 || sha256(c)[1:]` — with one commitment per hash. A sidecar that fails this is
@@ -560,7 +561,6 @@ object ETHPackets:
       *
       * The version must be the single byte `0x01`: go-ethereum decodes `wrapper_version` as a canonical uint8, so a
       * leading zero (`0x0001`) or `0x00` for zero is refused, and fukuii serves the network form it took byte for byte.
-      * (Type 3's [[validateBlobTxWrapperVersion]] reads it as an integer and accepts `0x0001`; not changed here.)
       *
       * NOT VALIDATED HERE (the pool refuses a peer's whatever its sidecar): beyond the version, the wrapper's shape is
       * checked only by [[validateBlobCommitments]] (one commitment per versioned hash, each hashing to it). The number

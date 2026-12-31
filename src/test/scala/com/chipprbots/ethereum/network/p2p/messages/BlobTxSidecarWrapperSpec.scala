@@ -9,6 +9,7 @@ import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.rlp.rawDecode
+import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.utils.Hex
 
 /** Regression cover for the EIP-7594 (PeerDAS / Osaka) blob-transaction network wrapper.
@@ -226,4 +227,29 @@ class BlobTxSidecarWrapperSpec extends AnyFlatSpec with Matchers:
     Hex.toHexString(poolWrap(noBlobs).toPooledTransactions.txs.head.hash.value.toArray) shouldBe ExpectedTxHash
     val thrown = intercept[RuntimeException](poolWrap(noBlobsMismatched).toPooledTransactions)
     thrown.getMessage should include("does not match versioned hash 0")
+  }
+
+  // ── the version is one byte ─────────────────────────────────────────────────────
+
+  "Every decoder of a wrapped blob tx" should "take the version as the single byte 0x01 and nothing else (B-755)" in {
+    val items = outerItems
+    val decoders: Seq[(String, Array[Byte] => Any)] = Seq(
+      "toSignedTransactionWithSidecar" -> (_.toSignedTransactionWithSidecar),
+      "toSignedTransaction" -> (_.toSignedTransaction),
+      "toPooledTransactions" -> (poolWrap(_).toPooledTransactions),
+      "BlobSidecar.fromNetworkForm" -> (BlobSidecar
+        .fromNetworkForm(_)
+        .fold(e => throw new RuntimeException(e), identity))
+    )
+    def withVersion(version: Array[Byte]) = reWrap(items.head, RLPValue(version), items(2), items(3), items(4))
+
+    for (name, decode) <- decoders do
+      withClue(s"$name: ") {
+        noException should be thrownBy decode(withVersion(Array(1.toByte)))
+        for wrong <- Seq(Seq(0, 1), Nil, Seq(0), Seq(2), Seq(1, 0), Seq.fill(33)(1)) do
+          withClue(s"$wrong: ") {
+            val thrown = intercept[RuntimeException](decode(withVersion(wrong.map(_.toByte).toArray)))
+            thrown.getMessage should include("wrapper version")
+          }
+      }
   }
