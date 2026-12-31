@@ -7138,7 +7138,7 @@ proposing), <a href="https://eips.ethereum.org/EIPS/eip-8061">8061</a> (increase
 <tr>
 <td><code>engine_forkchoiceUpdatedV4</code></td>
 <td>Takes <code>PayloadAttributesV4</code> and <code>custodyColumns</code></td>
-<td>Implemented. <code>custodyColumns</code> must be 16-byte DATA or null (else <code>-32602</code>) and is otherwise ignored: fukuii does not sample blobs</td>
+<td>Implemented. <code>custodyColumns</code> must be 16-byte DATA or null (else <code>-32602</code>) and has no part in the fork choice. The transaction pool notes it, for a sampler role it does not have yet: every blob is fetched whole</td>
 </tr>
 <tr>
 <td><code>engine_getPayloadBodiesByHashV2</code> / <code>ByRangeV2</code></td>
