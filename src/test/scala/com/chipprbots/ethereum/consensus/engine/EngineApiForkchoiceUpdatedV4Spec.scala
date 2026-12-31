@@ -70,6 +70,8 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
   private class RecordingService extends EngineApiService(null, null, null, null, None)(using null, null):
     val calls = new ConcurrentLinkedQueue[(ForkChoiceState, Option[PayloadAttributes])]()
     val custody = new ConcurrentLinkedQueue[ByteString]()
+    val payloadsAsked = new java.util.concurrent.atomic.AtomicInteger(0)
+    override def noteBuildsBlocks(): Unit = payloadsAsked.incrementAndGet(): Unit
     override def noteCustody(columns: ByteString): Unit =
       custody.add(columns): Unit
     override def forkchoiceUpdated(
@@ -157,6 +159,15 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       call(3, List(fcsJson(), JNull), service)
       service.custody.asScala.toSeq shouldBe
         Seq(ByteString(10) ++ ByteString(new Array[Byte](15)), ByteString(new Array[Byte](16)))
+    }
+
+    "tell the pool that this node builds blocks, once it is asked for a payload" taggedAs (UnitTest, ConsensusTest) in {
+      val service = new RecordingService
+      call(4, List(fcsJson(), JNull), service)
+      call(4, List(fcsJson(), JInt(5)), service)
+      service.payloadsAsked.get() shouldBe 0
+      call(4, List(fcsJson(), attrsJson(AmsterdamTs)), service).error shouldBe None
+      service.payloadsAsked.get() shouldBe 1
     }
 
     "answer -32602 for a custodyColumns that is not 16 bytes of DATA, applying nothing" taggedAs (

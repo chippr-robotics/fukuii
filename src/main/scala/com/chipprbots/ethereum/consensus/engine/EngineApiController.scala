@@ -315,6 +315,7 @@ class EngineApiController(
 
             attributes match
               case Right(payloadAttrs) =>
+                if payloadAttrs.isDefined then engineApiService.noteBuildsBlocks()
                 engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
               // The attributes are judged AFTER the forkchoice state is applied, and only on a VALID head
               // (paris.md engine_forkchoiceUpdatedV1 points 7 and 8, which shanghai.md, cancun.md and amsterdam.md
