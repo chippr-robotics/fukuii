@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.testing.Tags.UnitTest
+import com.chipprbots.ethereum.transactions.TxAdmission.KzgFailure
 
 /** EIP-8070 (eth/72 sparse blobpool): the custody bitmap, the blob-less form, the cells that stand in for the blobs,
   * and the cell messages' wire bytes.
@@ -74,6 +75,98 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val sparse =
       BlobCells.cellsOf(Seq(ByteString(blob)), ByteString(Array.tabulate[Byte](16)(i => if i == 8 then 0x01 else 0)))
     sparse shouldBe Seq(ByteString(allCells(64)))
+  }
+
+  // ---- blobs from part of their cells ---------------------------------------------------------------------------
+
+  /** Another blob, whose cells at every index differ from those of `blob`. */
+  private lazy val second: Array[Byte] =
+    val b = blob.clone()
+    (0 until 64).foreach(i => b(i * BlobCells.CellSize + 1) = (b(i * BlobCells.CellSize + 1) + 1 + i).toByte)
+    b
+  private lazy val (secondCells, secondProofs) = KzgCellProofs.computeCellsAndKzgProofs(second)
+  private lazy val twoBlobs = Seq(ByteString(blob), ByteString(second))
+  private lazy val twoCommitments = Seq(ByteString(commitment), ByteString(CKZG4844JNI.blobToKzgCommitment(second)))
+  private lazy val twoBlobsProofs = (allProofs ++ secondProofs).map(ByteString(_)).toSeq
+
+  /** Those cells of both blobs. */
+  private def cellsAt(indices: Int*): Map[Int, Seq[ByteString]] =
+    indices.map(i => i -> Seq(ByteString(allCells(i)), ByteString(secondCells(i)))).toMap
+
+  /** `cells` with one byte of the second blob's cell `index` changed; still a field element. */
+  private def spoiled(cells: Map[Int, Seq[ByteString]], index: Int): Map[Int, Seq[ByteString]] =
+    val bytes = cells(index)(1).toArray[Byte]
+    bytes(31) = (bytes(31) ^ 1).toByte
+    cells.updated(index, cells(index).updated(1, ByteString(bytes)))
+
+  "blobsFromAnyCells" should "rebuild the blobs from any 64 cells, or more" taggedAs UnitTest in {
+    Seq[(String, Seq[Int])](
+      "data only" -> (0 until 64),
+      "parity only" -> (64 until 128),
+      "every other one" -> (0 until 128 by 2),
+      "all but one data cell, and one parity cell" -> ((0 until 63) :+ 127),
+      "all" -> (0 until 128),
+      "65, past the data cells" -> (30 until 95)
+    ).foreach((name, indices) =>
+      withClue(name)(BlobCells.blobsFromAnyCells(cellsAt(indices*), 2) shouldBe Right(twoBlobs))
+    )
+  }
+
+  it should "refuse fewer than 64 distinct cells, or cells that are not of every blob or not of their size" taggedAs UnitTest in {
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 63)*), 2) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+    // an index that is no cell's does not count as one
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 63)*) + (128 -> cellsAt(0)(0)), 2) should matchPattern {
+      case Left(_: KzgFailure.Invalid) =>
+    }
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 64)*), 1) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+    val mixed = cellsAt((1 until 65)*)
+    BlobCells.blobsFromAnyCells(mixed.updated(64, mixed(64).map(_.drop(1))), 2) should matchPattern {
+      case Left(_: KzgFailure.Invalid) =>
+    }
+  }
+
+  it should "give other blobs when one of the lowest 64 cells is wrong, and read no other" taggedAs UnitTest in {
+    def rebuilt(cells: Map[Int, Seq[ByteString]]): Seq[ByteString] =
+      BlobCells.blobsFromAnyCells(cells, 2).toOption.get
+    Seq(spoiled(cellsAt((64 until 128)*), 70), spoiled(cellsAt((0 until 64)*), 3)).foreach { cells =>
+      rebuilt(cells).head shouldBe twoBlobs.head
+      rebuilt(cells)(1) should not be twoBlobs(1)
+    }
+    rebuilt(spoiled(cellsAt((30 until 95)*), 94)) shouldBe twoBlobs
+  }
+
+  it should "call cells that are not field elements invalid, not this node unable" taggedAs UnitTest in {
+    val cells = cellsAt((64 until 128)*)
+    val tooLarge = cells.updated(70, cells(70).updated(0, ByteString(Array.fill[Byte](BlobCells.CellSize)(-1))))
+    BlobCells.blobsFromAnyCells(tooLarge, 2) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+  }
+
+  "cellsVerified" should "accept the cells of the blobs, whichever they are, and no cells" taggedAs UnitTest in {
+    Seq(Seq(0), Seq(127), Seq(3, 64, 90), 0 until 128, Seq.empty).foreach { indices =>
+      BlobCells.cellsVerified(cellsAt(indices*), twoCommitments, twoBlobsProofs) shouldBe Right(true)
+    }
+  }
+
+  it should "refuse a wrong cell, a cell at another's index, and a wrong proof of one asked about, only" taggedAs UnitTest in {
+    val cells = cellsAt(3, 64, 90)
+    BlobCells.cellsVerified(spoiled(cells, 64), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(Map(3 -> cells(64)), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(cells.view.mapValues(_.reverse).toMap, twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    // the second blob's proof 64 is that of its cell 65
+    val wrongAt64 = twoBlobsProofs.updated(128 + 64, twoBlobsProofs(128 + 65))
+    BlobCells.cellsVerified(cells, twoCommitments, wrongAt64) shouldBe Right(false)
+    BlobCells.cellsVerified(cellsAt(3, 90), twoCommitments, wrongAt64) shouldBe Right(true)
+  }
+
+  it should "fail on a proof that is no curve point, and on counts that do not fit" taggedAs UnitTest in {
+    val cells = cellsAt(3)
+    val noPoint = twoBlobsProofs.updated(3, ByteString(Array.fill[Byte](48)(1)))
+    Seq(
+      BlobCells.cellsVerified(cells, twoCommitments, noPoint),
+      BlobCells.cellsVerified(cells, twoCommitments, twoBlobsProofs.drop(1)),
+      BlobCells.cellsVerified(Map(3 -> cells(3).take(1)), twoCommitments, twoBlobsProofs),
+      BlobCells.cellsVerified(Map(128 -> cells(3)), twoCommitments, twoBlobsProofs)
+    ).foreach(_ should matchPattern { case Left(_: KzgFailure.Invalid) => })
   }
 
   // ---- the blob-less form ---------------------------------------------------------------------------------------

@@ -75,6 +75,29 @@ class KzgCellProofsSpec extends AnyFunSuite with BeforeAndAfterAll with Matchers
     KzgCellProofs.verifyCellProofs(Seq(blobs(0), flipped), commitments, proofs) shouldBe false
   }
 
+  test("verifyCells and recoverBlob refuse counts, sizes and an order that do not fit", SlowTest, CryptoTest) {
+    val blob = patterned(1)
+    val commitment = CKZG4844JNI.blobToKzgCommitment(blob)
+    val (cells, proofs) = KzgCellProofs.computeCellsAndKzgProofs(blob)
+    val two = Seq(commitment, commitment)
+    val (c, p) = (cells.toSeq.take(2), proofs.toSeq.take(2))
+    KzgCellProofs.verifyCells(two, Seq(0, 1), c, p) shouldBe true
+    KzgCellProofs.verifyCells(two, Seq(1, 0), c, p) shouldBe false
+    // the same bytes in all, one a byte short and the next a byte long
+    def moved(of: Seq[Array[Byte]]): Seq[Array[Byte]] = Seq(of(0).init, of(0).last +: of(1))
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.verifyCells(moved(two), Seq(0, 1), c, p)
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.verifyCells(two, Seq(0, 1), moved(c), p)
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.verifyCells(two, Seq(0, 1), c, moved(p))
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.verifyCells(two, Seq(0), c, p)
+
+    val last = 64 until 128
+    KzgCellProofs.recoverBlob(last, last.map(cells(_))).toSeq shouldBe blob.toSeq
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.recoverBlob(last.reverse, last.reverse.map(cells(_)))
+    an[IllegalArgumentException] should be thrownBy KzgCellProofs.recoverBlob(last.drop(1), last.map(cells(_)))
+    an[ethereum.ckzg4844.CKZGException] should be thrownBy
+      KzgCellProofs.recoverBlob(last.drop(1), last.drop(1).map(cells(_)))
+  }
+
   test("CELLS_PER_EXT_BLOB constant is 128", UnitTest, CryptoTest) {
     KzgCellProofs.CELLS_PER_EXT_BLOB shouldBe 128
   }
