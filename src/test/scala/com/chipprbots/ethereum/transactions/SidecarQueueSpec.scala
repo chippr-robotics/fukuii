@@ -62,6 +62,19 @@ class SidecarQueueSpec extends AnyFlatSpec with Matchers:
     Iterator.continually(queue.next()).takeWhile(_.isDefined).flatten.toSeq shouldBe Seq(a(0), b(0), a(1), b(1), a(2))
   }
 
+  it should "start one job at a time that recovers blobs, and the others beside it" taggedAs UnitTest in {
+    val queue = new SidecarQueue(3)
+    val parity = (64 until 128).map(_ -> BlobFetchPlanner.Given(PeerId("p"), Nil)).toMap
+    val slow = Seq(job("a", 0), job("b", 1)).map(_.copy(cells = parity))
+    val quick = job("c", 2)
+    (slow :+ quick).foreach(queue.offer(_) shouldBe true)
+    queue.next() shouldBe Some(slow.head)
+    queue.next() shouldBe Some(quick)
+    queue.next() shouldBe None
+    queue.finish(slow.head)
+    queue.next() shouldBe Some(slow(1))
+  }
+
   it should "hold no more blobs than its limits, in all and for one peer, and free them with their job" taggedAs UnitTest in {
     val queue = new SidecarQueue(1, maxBlobs = 10, maxBlobsPerPeer = 6)
     val first = job("a", 0, blobs = 6)

@@ -1792,8 +1792,9 @@ class PendingTransactionsManagerSpec
   class CellSetup(
       headTimestamp: Long,
       state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
-      clock: () => Long = () => System.currentTimeMillis()
-  ) extends BlobDeliverySetup(headTimestamp, state, clock = clock):
+      clock: () => Long = () => System.currentTimeMillis(),
+      sidecarExecutor: Option[scala.concurrent.ExecutionContext] = None
+  ) extends BlobDeliverySetup(headTimestamp, state, clock = clock, sidecarExecutor = sidecarExecutor):
     /** The GetCells the pool sent peer1 next. */
     def expectGetCells(): ETHPackets.GetCells =
       val sent = etcPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd]
@@ -2422,6 +2423,337 @@ class PendingTransactionsManagerSpec
       answerCells(request, hash, RealSidecar.blob, request.mask)
       pooled shouldBe empty
       peerManager.expectNoMessage(200.millis)
+    )
+
+  // ---- cells from several peers (EIP-8070), none of which has them all ---------------------------------------------------
+
+  private def cellMask(cells: Range): ByteString = BlobCells.maskOf(cells)
+
+  /** Three eth/72 peers, and a blob tx whose every cell differs. */
+  private class PartHolders(
+      val now: CellClock = new CellClock,
+      sidecarExecutor: Option[scala.concurrent.ExecutionContext] = None
+  ) extends CellSetup(headTimestamp = 200L, clock = () => now.get(), sidecarExecutor = sidecarExecutor):
+    private val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
+    private val peers = Seq(peer1, peer2, peer3)
+    peers.foreach(handshake(pendingTransactionsManager, _, eth72))
+
+    lazy val proofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.patterned)
+    lazy val blob: SignedTransaction = realBlobTx(RealSidecar.patternedHash)
+    lazy val hash: ByteString = blob.hash.value
+    lazy val whole: ByteString =
+      RealSidecar.version1(blob, Seq(RealSidecar.patterned), proofs, RealSidecar.patternedCommitment)
+    def body(proofs: Seq[Array[Byte]] = proofs): ByteString =
+      RealSidecar.version1(blob, Nil, proofs, RealSidecar.patternedCommitment)
+
+    def announces(peer: Peer, cells: Range, of: ByteString = hash, size: Int = body().length): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets
+            .NewPooledTransactionHashes72(
+              Seq(Transaction.Type03),
+              Seq(BigInt(size)),
+              Seq(of),
+              cellMask(cells)
+            ),
+          peer.id
+        )
+      )
+
+    private def sent(): (Peer, Any) =
+      val next = etcPeerManager.expectMsgType[SendMessageCmd]
+      (peers.find(_.id == next.peerId).get, next.message.underlyingMsg)
+
+    var lastBodyRequest: Map[Peer, BigInt] = Map.empty
+
+    /** Who is asked for the body next, and the request's id. */
+    def bodyRequest(): (Peer, BigInt) = sent() match
+      case (peer, ETHPackets.GetPooledTransactions(id, Seq(`hash`))) =>
+        lastBodyRequest += peer -> id
+        (peer, id)
+      case other => fail(s"expected GetPooledTransactions, got $other")
+
+    def cellRequest(): (Peer, ETHPackets.GetCells) = sent() match
+      case (peer, request: ETHPackets.GetCells) =>
+        request.hashes shouldBe Seq(hash)
+        (peer, request)
+      case other => fail(s"expected GetCells, got $other")
+
+    def serves(peer: Peer, id: BigInt, form: ByteString): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(hash -> form)),
+          peer.id
+        )
+      )
+
+    def gives(peer: Peer, request: ETHPackets.GetCells, of: Array[Byte] = RealSidecar.patterned): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.Cells(
+            request.requestId,
+            Seq(hash),
+            Seq(BlobCells.cellsOf(Seq(ByteString(of)), request.mask)),
+            request.mask
+          ),
+          peer.id
+        )
+      )
+
+    /** After the pool has read what it was sent. */
+    def later(): Unit =
+      pooled shouldBe empty
+      now.addAndGet(2000)
+
+    /** Everyone asked gives what it is asked for, `wrong` cells of another blob. */
+    def fetchCellsFrom(requests: Int, wrong: Peer*): Map[PeerId, Seq[Int]] =
+      (1 to requests).map { _ =>
+        val (peer, request) = cellRequest()
+        gives(peer, request, if wrong.contains(peer) then RealSidecar.blob else RealSidecar.patterned)
+        peer.id -> BlobCells.indices(request.mask)
+      }.toMap
+
+    def dropped(peer: Peer): Unit =
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer.id))
+    def nobodyDropped(): Unit = peerManager.expectNoMessage(200.millis)
+
+  it should "put a blob tx together from two peers with half of its data cells each" taggedAs UnitTest in
+    (new PartHolders:
+      announces(peer1, 0 until 32)
+      later()
+      etcPeerManager.expectNoMessage(1500.millis) // not enough yet
+      announces(peer2, 32 until 64)
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      fetchCellsFrom(2) shouldBe Map(peer1.id -> (0 until 32), peer2.id -> (32 until 64))
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "recover a blob tx from any 64 of its cells" taggedAs UnitTest in
+    (new PartHolders:
+      announces(peer1, 10 until 40)
+      announces(peer2, 80 until 128)
+      later()
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      fetchCellsFrom(2) shouldBe Map(peer1.id -> (10 until 40), peer2.id -> (80 until 114))
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "leave a blob tx to a peer that has all its cells for a while, and not ask the others then" taggedAs UnitTest in
+    (new PartHolders:
+      announces(peer1, 0 until 40)
+      announces(peer2, 30 until 64)
+      etcPeerManager.expectNoMessage(1500.millis) // the clock stands still
+      announces(peer3, 0 until 128)
+      val (source, id) = bodyRequest()
+      source shouldBe peer3
+      later()
+      serves(source, id, body())
+      fetchCellsFrom(1) shouldBe Map(peer3.id -> (0 until 64))
+      eventually(sidecars shouldBe Map(hash -> whole))
+    )
+
+  /** peer1's body, with cells of peer1 and peer2, where `wrong` lies; the wrong cells do not fit peer1's proofs. */
+  private class Disputed(form: PartHolders => ByteString, wrong: PartHolders => Seq[Peer]) extends PartHolders:
+    announces(peer1, 0 until 32)
+    pooled shouldBe empty // read before the others' announcements
+    announces(peer2, 32 until 64)
+    now.addAndGet(2000)
+    private val (first, firstId) = bodyRequest()
+    // whichever is asked first: the other's turn comes with no answer from it
+    if first == peer1 then serves(peer1, firstId, form(this))
+    else
+      serves(peer2, firstId, body(RealSidecar.cellProofs(RealSidecar.blob)))
+      fail("peer1 announced first and is to be asked first")
+    fetchCellsFrom(2, wrong(this)*)
+
+  it should "drop nobody when one peer's cells do not fit another's proofs, but hold it to its own" taggedAs UnitTest in
+    (new Disputed(_.body(), s => Seq(s.peer2)):
+      nobodyDropped()
+      // its own body is asked for, and its cells
+      val (second, id) = bodyRequest()
+      second shouldBe peer2
+      serves(peer2, id, body())
+      fetchCellsFrom(2, wrong = peer2)
+      dropped(peer2)
+      nobodyDropped()
+      pooled shouldBe empty
+    )
+
+  it should "drop the peer whose cells were wrong once the blob tx is here from another" taggedAs UnitTest in
+    (new Disputed(_.body(), s => Seq(s.peer2)):
+      val (second, _) = bodyRequest() // left unanswered
+      second shouldBe peer2
+      announces(peer3, 0 until 128)
+      now.addAndGet(6000)
+      val (third, id) = bodyRequest()
+      third shouldBe peer3
+      serves(peer3, id, body())
+      fetchCellsFrom(1).keySet shouldBe Set(peer3.id)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      dropped(peer2)
+      nobodyDropped()
+    )
+
+  // peer1 cannot have checked the proofs of cells it does not have
+  it should "drop nobody when proofs are wrong for cells their sender does not have, and use another's body" taggedAs UnitTest in
+    (new Disputed(
+      s => s.body(s.proofs.patch(32, RealSidecar.cellProofs(RealSidecar.otherBlob).slice(32, 64), 32)),
+      _ => Nil
+    ):
+      nobodyDropped()
+      val (second, id) = bodyRequest()
+      second shouldBe peer2
+      serves(peer2, id, body())
+      fetchCellsFrom(2)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "drop the peer whose own cells do not fit its own proofs, though others gave cells too" taggedAs UnitTest in
+    (new Disputed(_.body(), s => Seq(s.peer1)):
+      dropped(peer1)
+      nobodyDropped()
+      pooled shouldBe empty
+    )
+
+  /** peer1 announces first; peer2 and peer3 have the data cells between them. */
+  private class OneInTheWay(cells: Range, size: PartHolders => Int = _.body().length) extends PartHolders:
+    announces(peer1, cells, size = size(this))
+    announces(peer2, 0 until 32)
+    announces(peer3, 32 until 64)
+
+    /** The next body asked for is one of the two's, and the tx is put together from their cells. */
+    def restPutsItTogether(cellRequests: Int = 2): Unit =
+      val (source, id) = bodyRequest()
+      Set(peer2, peer3) should contain(source)
+      serves(source, id, body())
+      fetchCellsFrom(cellRequests)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+
+  it should "put a blob tx together though a peer with all its data cells sent a bad proof" taggedAs UnitTest in
+    (new OneInTheWay(0 until 127):
+        val (first, id) = bodyRequest()
+        first shouldBe peer1
+        serves(peer1, id, body(proofs.updated(127, proofs.head)))
+        fetchCellsFrom(1) shouldBe Map(peer1.id -> (0 until 64))
+        restPutsItTogether(1) // its cells were right
+    )
+
+  it should "put a blob tx together though a peer that announced all of it does not answer" taggedAs UnitTest in
+    (new OneInTheWay(0 until 128):
+      bodyRequest()._1 shouldBe peer1
+      pooled shouldBe empty
+      now.addAndGet(6000)
+      restPutsItTogether()
+    )
+
+  it should "put a blob tx together though a peer that announced all of it says it does not have it" taggedAs UnitTest in
+    (new OneInTheWay(0 until 128):
+      val (first, id) = bodyRequest()
+      first shouldBe peer1
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(id, Nil), peer1.id)
+      )
+      restPutsItTogether()
+    )
+
+  it should "put a blob tx together though the peer asked for its body leaves" taggedAs UnitTest in
+    (new OneInTheWay(0 until 128):
+      bodyRequest()._1 shouldBe peer1
+      pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.PeerDisconnected(peer1.id))
+      restPutsItTogether()
+    )
+
+  it should "ask peers for a blob tx again a while after they did not answer" taggedAs UnitTest in
+    (new PartHolders:
+      announces(peer2, 0 until 32)
+      announces(peer3, 32 until 64)
+      later()
+      // neither answers
+      Set(bodyRequest(), { pooled shouldBe empty; now.addAndGet(6000); bodyRequest() })
+        .map(_._1) shouldBe Set(peer2, peer3)
+      pooled shouldBe empty
+      now.addAndGet(6000)
+      etcPeerManager.expectNoMessage(1500.millis)
+      now.addAndGet(60000)
+      // they may be asked for something again once they are heard
+      Seq(peer2, peer3).foreach { peer =>
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(lastBodyRequest(peer), Nil), peer.id)
+        )
+      }
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      fetchCellsFrom(2)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "put a blob tx together though one with a part of its cells sent no cell proofs" taggedAs UnitTest in
+    (new OneInTheWay(0 until 1, s => withoutCellProofs(s.blob).length):
+      later()
+      val (first, id) = bodyRequest()
+      first shouldBe peer1
+      serves(peer1, id, withoutCellProofs(blob))
+      restPutsItTogether()
+    )
+
+  private def withoutCellProofs(blob: SignedTransaction): ByteString =
+    val proof = RealSidecar.blobProof(RealSidecar.patterned)
+    RealSidecar.version0(blob, Nil, Seq(proof), RealSidecar.patternedCommitment)
+
+  // verified on the pool's own thread, so that the verdicts are in when it answers
+  it should "ask others for a blob tx when too many of its sender's bodies were of no use" taggedAs UnitTest in
+    (new PartHolders(sidecarExecutor = Some(scala.concurrent.ExecutionContext.parasitic)):
+      /** peer1 sends the body of `tx` with a proof that is wrong, of a cell it does not have. */
+      private def misled(tx: SignedTransaction): ETHPackets.GetCells =
+        val form = RealSidecar.version1(tx, Nil, proofs.updated(127, proofs.head), RealSidecar.patternedCommitment)
+        announces(peer1, 0 until 127, tx.hash.value, form.length)
+        etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+          case ETHPackets.GetPooledTransactions(id, _) =>
+            pendingTransactionsManager ! WrappedPeerEvent(
+              PeerEvent.MessageFromPeer(
+                ETHPackets.PooledTransactions(id, Seq(tx), blobTxRawBytes = Map(tx.hash.value -> form)),
+                peer1.id
+              )
+            )
+          case other => fail(s"expected GetPooledTransactions, got $other")
+        etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+          case request: ETHPackets.GetCells => request
+          case other                        => fail(s"expected GetCells, got $other")
+
+      private def settle(request: ETHPackets.GetCells): Unit =
+        val gave = BlobCells.cellsOf(Seq(ByteString(RealSidecar.patterned)), request.mask)
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.Cells(request.requestId, request.hashes, Seq(gave), request.mask),
+            peer1.id
+          )
+        )
+        // the cells, and then the verdict on them
+        (pooled ++ pooled) shouldBe empty
+        now.addAndGet(100) // a peer is asked for cells only so often in a second
+
+      // begun before the others are judged, and judged after them
+      private val last = misled(blob)
+      (1 to CellDisputes.MaxPerSource).foreach(_ => settle(misled(realBlobTx(RealSidecar.patternedHash))))
+      announces(peer2, 0 until 128)
+      settle(last)
+      private val (source, id) = bodyRequest()
+      source shouldBe peer2
+      // nor is peer1 asked for another
+      private val another = realBlobTx(RealSidecar.patternedHash)
+      announces(peer1, 0 until 127, another.hash.value)
+      serves(peer2, id, body())
+      private val (_, cells) = cellRequest()
+      gives(peer2, cells)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
     )
 
   it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(

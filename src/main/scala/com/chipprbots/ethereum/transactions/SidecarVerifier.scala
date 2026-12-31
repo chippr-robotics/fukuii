@@ -17,10 +17,10 @@ import com.chipprbots.ethereum.network.PeerId
   * message.
   */
 trait SidecarVerifier:
-  /** The proofs of `job`'s sidecar: `None` if they hold, else why not. The future fails if the verifier itself could
-    * not run the check, which is no fault of the peer's. It always completes.
+  /** Whether the proofs of `job`'s sidecar hold. The future fails if the verifier itself could not run the check, which
+    * is no fault of the peer's. It always completes.
     */
-  def verify(job: SidecarVerifier.Job): Future[Option[TxAdmission.Rejection]]
+  def verify(job: SidecarVerifier.Job): Future[SidecarVerifier.Verdict]
 
 object SidecarVerifier:
 
@@ -53,6 +53,11 @@ object SidecarVerifier:
     *   its blobs came as cells (EIP-8070)
     * @param alternates
     *   other peers that announced it
+    * @param cells
+    *   where they came from several peers, by index: `form` is then without its blobs, which are joined or recovered
+    *   here
+    * @param evidence
+    *   the cells peers gave of it that did not fit another's proofs, to be told from its blobs
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -63,21 +68,102 @@ object SidecarVerifier:
       head: Timestamp,
       fromCells: Boolean,
       alternates: Vector[PendingAnnouncements.Announcement],
+      cells: Map[Int, BlobFetchPlanner.Given] = Map.empty,
+      evidence: Map[PeerId, Set[CellDisputes.Evidence]] = Map.empty,
       ticket: Long = nextTicket()
   ):
     def hash: ByteString = stx.tx.hash.value
+
+    /** Whether its blobs are to be recovered from other cells than the data cells: some twenty times the work of a
+      * check.
+      */
+    def recovers: Boolean = cells.nonEmpty && !BlobFetchPlanner.Data.forall(cells.contains)
 
   /** Tickets are drawn process-wide, so that a verdict from a pool's previous incarnation matches no job of the next.
     */
   private val ticketSource = new java.util.concurrent.atomic.AtomicLong(0L)
   private def nextTicket(): Long = ticketSource.incrementAndGet()
 
+  enum Verdict:
+    /** The proofs hold: `form` is the whole network form, and `liars` gave cells that are not its blobs'. */
+    case Good(form: ByteString, liars: Set[PeerId])
+
+    /** Refused, for a fault of the job's peer where the rejection is one ([[TxAdmission.dropsPeer]]). */
+    case Refused(why: TxAdmission.Rejection)
+
+    /** The job's peer sent proofs that fit its own cells but not all the others': of no use, and nobody's proven fault.
+      * It may have only a part of the cells itself, and not have been able to check the other proofs.
+      *
+      * @param wrong
+      *   whose cells did not fit; none if they all did, and it is another proof that is bad
+      */
+    case Disputed(wrong: Map[PeerId, CellDisputes.Evidence])
+
+  /** The verdict on `job`, where `check` is that on a whole sidecar. */
+  def judge(job: Job)(check: BlobSidecar => Option[TxAdmission.Rejection]): Verdict =
+    import TxAdmission.KzgFailure
+    import TxAdmission.Rejection
+    def parsed(form: ByteString): Either[String, BlobSidecar] =
+      try BlobSidecar.fromNetworkForm(form.toArray)
+      catch case NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+
+    def checked(form: ByteString): Verdict = parsed(form) match
+      case Left(error) => Verdict.Refused(Rejection.SidecarFormat(error))
+      case Right(sidecar) =>
+        check(sidecar) match
+          case Some(why) => Verdict.Refused(why)
+          // that a peer lied cannot be told if this node cannot compute the cells
+          case None => Verdict.Good(form, CellDisputes.liars(job.evidence, sidecar.blobs).getOrElse(Set.empty))
+
+    def unavailable(cause: String): Verdict = Verdict.Refused(Rejection.KzgUnavailable(cause))
+
+    /** Whose cells do not fit the proofs of `sidecar`, some of them being wrong for `cause`. */
+    def blamed(sidecar: BlobSidecar, cause: String): Verdict =
+      val byPeer = job.cells.groupMap(_._2.peer)((index, cell) => index -> cell.ofBlobs).transform((_, of) => of.toMap)
+      val fits = byPeer.transform((_, of) => BlobCells.cellsVerified(of, sidecar.commitments, sidecar.proofs))
+      fits.valuesIterator.collectFirst { case Left(KzgFailure.Unavailable(of)) => of } match
+        case Some(of) => unavailable(of)
+        case None =>
+          val wrong = byPeer.filterNot((peer, _) => fits(peer) == Right(true))
+          if wrong.contains(job.peer) then Verdict.Refused(Rejection.CellProofVerification(cause))
+          else Verdict.Disputed(wrong.transform((_, of) => CellDisputes.Evidence.of(of)))
+
+    /** The cells of several peers: first whether they are the commitments', which 64 of each blob settle for the whole
+      * of it, and only then the costly part.
+      */
+    def joined(sidecar: BlobSidecar): Verdict =
+      val cells = job.cells.transform((_, cell) => cell.ofBlobs)
+      BlobCells.cellsVerified(cells, sidecar.commitments, sidecar.proofs) match
+        case Left(KzgFailure.Unavailable(cause)) => unavailable(cause)
+        case Left(KzgFailure.Invalid(cause))     => blamed(sidecar, cause)
+        case Right(false)                        => blamed(sidecar, "invalid proof")
+        case Right(true) =>
+          val whole = BlobCells.sidecarFromAnyCells(cells, job.blobs).map { (blobs, proofs) =>
+            // recovery gives every proof: those of the body, for cells its sender may not have had, are not needed
+            BlobCells.withBlobs(job.form, blobs, proofs)
+          }
+          whole match
+            case Left(KzgFailure.Unavailable(cause)) => unavailable(cause)
+            case Left(KzgFailure.Invalid(cause))     => unavailable(cause) // they are verified: not a peer's fault
+            case Right(Left(error))                  => Verdict.Refused(Rejection.SidecarFormat(error))
+            case Right(Right(form)) =>
+              checked(form) match
+                // the cells are right, so it is another of the proofs
+                case Verdict.Refused(why) if TxAdmission.dropsPeer(why) => Verdict.Disputed(Map.empty)
+                case verdict                                            => verdict
+
+    if job.cells.isEmpty then checked(job.form)
+    else
+      parsed(job.form) match
+        case Left(error)    => Verdict.Refused(Rejection.SidecarFormat(error))
+        case Right(sidecar) => joined(sidecar)
+
   /** `check` on `ec`. */
-  def onExecutor(ec: ExecutionContext)(check: Job => Option[TxAdmission.Rejection]): SidecarVerifier =
+  def onExecutor(ec: ExecutionContext)(check: Job => Verdict): SidecarVerifier =
     new SidecarVerifier:
-      def verify(job: Job): Future[Option[TxAdmission.Rejection]] =
+      def verify(job: Job): Future[Verdict] =
         // not `Future.apply`, which leaves the future incomplete on a fatal throwable: the job's slot would never free
-        val promise = Promise[Option[TxAdmission.Rejection]]()
+        val promise = Promise[Verdict]()
         val task: Runnable = () =>
           try promise.success(check(job))
           catch
@@ -150,8 +236,12 @@ final class SidecarQueue(
     if running.size >= parallelism then None
     else
       val busy = running.valuesIterator.map(_.stx.senderAddress).toSet
+      // one recovery at a time, so that the other threads go on with the rest
+      val recovering = running.valuesIterator.exists(_.recovers)
       waiting.iterator
-        .flatMap { case (owner, jobs) => jobs.find(j => !busy(j.stx.senderAddress)).map(owner -> _) }
+        .flatMap { case (owner, jobs) =>
+          jobs.find(j => !busy(j.stx.senderAddress) && !(recovering && j.recovers)).map(owner -> _)
+        }
         .nextOption()
         .map { case (owner, job) =>
           val left = waiting(owner).filterNot(_.hash == job.hash)

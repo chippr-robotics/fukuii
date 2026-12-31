@@ -260,6 +260,50 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     step.planner.answers(step.asks.head, Data).next(1).asks.map(_.hashes) shouldBe Seq(Vector(hash(2)))
   }
 
+  "the body" should "be asked of those with all the data cells, else of any once they have enough between them" taggedAs UnitTest in {
+    val halves = fresh().hears(ann, lower, tx)
+    halves.bodySources(tx, Set.empty, 0) shouldBe empty
+    val both = halves.hears(bob, parity, tx)
+    both.bodySources(tx, Set.empty, 0).keySet shouldBe Set(ann, bob)
+    both.bodySources(tx, behind = Set(bob), 0) shouldBe empty
+    both.hears(cat, All, tx).bodySources(tx, behind = Set(cat), 0).keySet shouldBe Set(ann, bob, cat)
+    halves.hears(cat, All, tx).bodySources(tx, behind = Set(cat), 0).keySet shouldBe Set(cat)
+    halves.hears(cat, Whole, tx).bodySources(tx, Set.empty, 0).keySet shouldBe Set(cat)
+    // one that may not be asked, or did not give it, does not stand before the others
+    val full = both.hears(cat, All, tx)
+    full.bodySources(tx, Set.empty, 0).keySet shouldBe Set(cat)
+    full.bodySources(tx, Set.empty, 0, _ != cat).keySet shouldBe Set(ann, bob)
+    val unserved = full.bodyUnserved(tx, cat, 0)
+    unserved.bodySources(tx, Set.empty, 0).keySet shouldBe Set(ann, bob)
+    unserved.hears(cat, All, tx).bodySources(tx, Set.empty, 0).keySet shouldBe Set(ann, bob)
+    unserved.bodySources(tx, Set.empty, Limits().unservedMillis).keySet shouldBe Set(cat)
+  }
+
+  "a holder in doubt" should "be asked after the others, unless the body is its own" taggedAs UnitTest in {
+    val known = fresh().hears(ann, lower, tx).hears(bob, upper, tx).hears(cat, All, tx).doubt(tx, cat)
+    asked(known.begins(tx, ann).next(0)) shouldBe Map(ann -> lower, bob -> upper)
+    asked(known.begins(tx, cat).next(0)) shouldBe Map(cat -> Data)
+    // but for what nobody else has
+    asked(known.gone(bob).begins(tx, ann).next(0)) shouldBe Map(ann -> lower, cat -> upper)
+  }
+
+  "a fetch begun again" should "ask nobody for what it failed to give before" taggedAs UnitTest in {
+    val step = fresh().hears(ann, lower, tx).hears(bob, upper, tx).doubt(tx, bob).begins(tx, ann).next(0)
+    val short = step.asks.foldLeft(step.planner)((p, ask) => p.answers(ask, ask.cells - 40)).next(1)
+    val over = short.gaveUp.head
+    val again = short.planner.restored(over)
+    again.fetchable(tx) shouldBe false
+    again.holders(tx).byPeer(bob).cells shouldBe upper - 40
+    again.holders(tx).byPeer(bob).doubted shouldBe true
+    again.hears(cat, BitSet(40), tx).fetchable(tx) shouldBe true
+  }
+
+  "a transaction with as many holders as it may have" should "take one with all the data in the place of one with a part" taggedAs UnitTest in {
+    val full = fresh(Limits(holdersPerHash = 2)).hears(ann, lower, tx).hears(bob, Whole, tx)
+    full.hears(cat, All, tx).holders(tx).byPeer.keySet shouldBe Set(bob, cat)
+    full.hears(cat, upper, tx).holders(tx).byPeer.keySet shouldBe Set(ann, cat)
+  }
+
   "a holder withdrawn" should "be a stranger until it announces again" taggedAs UnitTest in {
     val left = fresh().hears(ann, All, tx).hears(bob, All, tx).withdrawn(tx, ann)
     left.holders(tx).byPeer.keySet shouldBe Set(bob)

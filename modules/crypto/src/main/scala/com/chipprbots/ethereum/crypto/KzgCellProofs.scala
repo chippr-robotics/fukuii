@@ -109,11 +109,15 @@ object KzgCellProofs:
     * @throws java.lang.IllegalArgumentException
     *   if there is not one index per cell, they are not ascending, or a cell is not of its size.
     */
-  def recoverBlob(indices: Seq[Int], cells: Seq[Array[Byte]]): Array[Byte] =
+  def recoverBlob(indices: Seq[Int], cells: Seq[Array[Byte]]): Array[Byte] = recoverBlobAndProofs(indices, cells)._1
+
+  /** [[recoverBlob]], with the proofs of all the blob's cells, which c-kzg computes with it. */
+  def recoverBlobAndProofs(indices: Seq[Int], cells: Seq[Array[Byte]]): (Array[Byte], Seq[Array[Byte]]) =
     require(indices.size == cells.size, "not one index per cell")
     require(indices.zip(indices.drop(1)).forall(_ < _), "the cell indices are not ascending")
     require(cells.forall(_.length == BYTES_PER_CELL), s"a cell is not $BYTES_PER_CELL bytes")
-    CKZG4844JNI
-      .recoverCellsAndKzgProofs(indices.map(_.toLong).toArray, cells.toArray.flatten)
-      .getCells()
-      .take(CKZG4844JNI.BYTES_PER_BLOB)
+    val whole = CKZG4844JNI.recoverCellsAndKzgProofs(indices.map(_.toLong).toArray, cells.toArray.flatten)
+    (
+      whole.getCells().take(CKZG4844JNI.BYTES_PER_BLOB),
+      whole.getProofs().grouped(CKZG4844JNI.BYTES_PER_PROOF).toSeq
+    )

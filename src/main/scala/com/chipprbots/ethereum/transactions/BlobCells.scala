@@ -71,7 +71,11 @@ object BlobCells:
     case 5 => Some(2)
     case _ => None
 
-  private def withBlobItem(networkForm: ByteString, blobs: Seq[ByteString]): Either[String, ByteString] =
+  private def withBlobItem(
+      networkForm: ByteString,
+      blobs: Seq[ByteString],
+      proofs: Option[Seq[ByteString]] = None
+  ): Either[String, ByteString] =
     if networkForm.isEmpty then Left("empty network form")
     else
       scala.util
@@ -83,7 +87,10 @@ object BlobCells:
           case l: RLPList =>
             blobsIndex(l.items.size) match
               case Some(at) =>
-                val items = l.items.updated(at, RLPList(blobs.map(b => RLPValue(b.toArray[Byte]))*))
+                def values(of: Seq[ByteString]) = RLPList(of.map(b => RLPValue(b.toArray[Byte]))*)
+                val withBlobs = l.items.updated(at, values(blobs))
+                // the proofs are the last item of both
+                val items = proofs.fold(withBlobs)(of => withBlobs.updated(l.items.size - 1, values(of)))
                 Right(ByteString(networkForm.head) ++ ByteString(rlp.encode(RLPList(items*))))
               case None => Left("not a blob transaction network wrapper")
           case _ => Left("not a blob transaction network wrapper")
@@ -97,6 +104,13 @@ object BlobCells:
   /** The full network form of the blob-less `bloblessForm`, once its blobs are known. */
   def withBlobs(bloblessForm: ByteString, blobs: Seq[ByteString]): Either[String, ByteString] =
     withBlobItem(bloblessForm, blobs)
+
+  /** The same, with these cell proofs, if any, in the place of its own. */
+  private[transactions] def withBlobs(
+      bloblessForm: ByteString,
+      blobs: Seq[ByteString],
+      proofs: Option[Seq[ByteString]]
+  ): Either[String, ByteString] = withBlobItem(bloblessForm, blobs, proofs)
 
   /** The cells `mask` selects of every blob, blob-major (all of a blob's cells, ascending, then the next blob's): the
     * order of a `Cells` entry. A data cell is a slice of the blob, so a request for data cells alone needs no KZG work;
@@ -141,7 +155,14 @@ object BlobCells:
   private[transactions] def blobsFromAnyCells(
       cells: Map[Int, Seq[ByteString]],
       blobCount: Int
-  ): Either[TxAdmission.KzgFailure, Seq[ByteString]] =
+  ): Either[TxAdmission.KzgFailure, Seq[ByteString]] = sidecarFromAnyCells(cells, blobCount).map(_._1)
+
+  /** [[blobsFromAnyCells]], and where they were recovered every cell proof too, blob by blob: right if the cells are.
+    */
+  private[transactions] def sidecarFromAnyCells(
+      cells: Map[Int, Seq[ByteString]],
+      blobCount: Int
+  ): Either[TxAdmission.KzgFailure, (Seq[ByteString], Option[Seq[ByteString]])] =
     import TxAdmission.KzgFailure.Invalid
     val held = cells.keys.toVector.sorted.take(DataCellsPerBlob)
     if cells.keys.exists(i => i < 0 || i >= CellsPerBlob) then Left(Invalid("no such cell"))
@@ -151,11 +172,13 @@ object BlobCells:
     else
       val byBlob = (0 until blobCount).map(blob => held.map(cells(_)(blob)))
       // the lowest are taken, so these are the data cells if all of them are there
-      if held.last < DataCellsPerBlob then Right(byBlob.map(_.foldLeft(ByteString.empty)(_ ++ _)))
+      if held.last < DataCellsPerBlob then Right(byBlob.map(_.foldLeft(ByteString.empty)(_ ++ _)) -> None)
       else
-        TxAdmission.kzg(
-          byBlob.map(of => ByteString.fromArrayUnsafe(KzgCellProofs.recoverBlob(held, of.map(_.toArray[Byte]))))
-        )
+        TxAdmission.kzg {
+          val recovered = byBlob.map(of => KzgCellProofs.recoverBlobAndProofs(held, of.map(_.toArray[Byte])))
+          recovered.map((blob, _) => ByteString.fromArrayUnsafe(blob)) ->
+            Some(recovered.flatMap((_, proofs) => proofs.map(ByteString.fromArrayUnsafe(_))))
+        }
 
   /** Whether `cells`, as [[blobsFromAnyCells]] takes them, are those of the blobs of `commitments`, by `proofs`
     * ([[CellsPerBlob]] per blob, in blob order). True for no cells, and says nothing of the proofs of others. A failure

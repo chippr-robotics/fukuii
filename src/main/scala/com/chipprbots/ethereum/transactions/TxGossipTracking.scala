@@ -251,6 +251,7 @@ final class PendingAnnouncements(
         if entry != null then
           entry.announcers -= peerId
           if entry.requestedFrom.contains(peerId) then
+            undelivered += hash -> peerId
             inFlight.remove(hash)
             entry.requestedFrom = None
           if entry.announcers.isEmpty then remove(hash)
@@ -265,6 +266,8 @@ final class PendingAnnouncements(
     * reads it.
     */
   def unansweredRequests: Long = unanswered
+
+  private val undelivered = mutable.ArrayBuffer.empty[(ByteString, PeerId)]
 
   /** Hashes requested longer ago than the fetch timeout: each requester stops announcing the hash (it is not asked for
     * it again), and the hash goes to its other announcers, or is forgotten when there are none. The requester's request
@@ -290,7 +293,21 @@ final class PendingAnnouncements(
           }
     next.toSeq
 
+  /** The hashes requested and not delivered, in time, by the answer or before the peer left, and by whom, since this
+    * was last read.
+    */
+  def takeUndelivered(): Seq[(ByteString, PeerId)] =
+    val taken = undelivered.toSeq
+    undelivered.clear()
+    taken
+
+  /** The peers whose request is still in flight though nothing is awaited of it any more: they are asked for nothing
+    * until they answer.
+    */
+  def stalled: Set[PeerId] = requests.iterator.collect { case (peer, r) if r.hashes.isEmpty => peer }.toSet
+
   def clear(): Unit =
+    undelivered.clear()
     entries.clear()
     byPeer.clear()
     requests.clear()
@@ -304,6 +321,7 @@ final class PendingAnnouncements(
     * is forgotten when there are none).
     */
   private def giveUp(hash: ByteString, entry: Entry, from: PeerId, next: mutable.LinkedHashSet[PeerId]): Unit =
+    undelivered += hash -> from
     entry.requestedFrom = None
     entry.announcers -= from
     unindex(hash, from)
