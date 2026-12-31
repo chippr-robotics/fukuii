@@ -324,13 +324,10 @@ case class ForkBlockNumbers(
     mergeNetsplitBlockNumber: BigInt = Long.MaxValue,
     // EIP-4345 (Arrow Glacier) and EIP-5133 (Gray Glacier): ETH difficulty-bomb delays.
     //
-    // They carry NO EVM or state semantics here and must not be wired into any consensus
-    // path — fukuii never implemented ETH's bomb schedule, and ETH is post-merge PoS where
-    // difficulty is irrelevant. They exist for exactly one reason: go-ethereum's
-    // `gatherForks` enumerates every `*Block` field of ChainConfig, so both numbers enter
-    // the EIP-2124 fork-id checksum chain. Omitting them makes our fork hash diverge from
-    // every geth peer on any chain that declares them, and the handshake is then rejected
-    // with "wrong fork ID in status".
+    // They change no EVM or state rule. `EthashDifficultyCalculator` reads them for the total bomb delay (B-1315), and
+    // go-ethereum's `gatherForks` enumerates every `*Block` field of ChainConfig, so both numbers also enter the
+    // EIP-2124 fork-id checksum chain. Omitting them makes our fork hash diverge from every geth peer on any chain that
+    // declares them, and the handshake is then rejected with "wrong fork ID in status".
     //
     // Measured on hive's rpc-compat fixture (arrowGlacierBlock 30, grayGlacierBlock 33,
     // mergeNetsplitBlock 36): with all three present the checksum is 0xe272ecbe, which is
@@ -511,6 +508,15 @@ object BlockchainConfig extends Logger:
     }
     ()
 
+  /** An optional fork block: `None` when the key is absent, refused when it is not a non-negative number. */
+  private def readOptionalBlockNumber(chainConfig: TypesafeConfig, key: String): Option[BigInt] =
+    Option.when(chainConfig.hasPath(key)) {
+      val raw = Try(chainConfig.getString(key)).getOrElse("<not a string>").trim
+      Try(BigInt(raw)).toOption.filter(_ >= 0).getOrElse {
+        throw new IllegalArgumentException(s"$key must be a non-negative block number, found '$raw'")
+      }
+    }
+
   /** ETH London's activation block of a chain conf (spec 032 FR-008).
     *
     *   - ETH-family: London is `london-block-number`. A conf that still names it `olympia-block-number`, the key that
@@ -527,13 +533,7 @@ object BlockchainConfig extends Logger:
     * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled.
     */
   private[utils] def readLondonBlockNumber(chainConfig: TypesafeConfig, networkType: NetworkType): BigInt =
-    def strict(key: String): Option[BigInt] =
-      Option.when(chainConfig.hasPath(key)) {
-        val raw = Try(chainConfig.getString(key)).getOrElse("<not a string>").trim
-        Try(BigInt(raw)).toOption.filter(_ >= 0).getOrElse {
-          throw new IllegalArgumentException(s"$key must be a non-negative block number, found '$raw'")
-        }
-      }
+    def strict(key: String): Option[BigInt] = readOptionalBlockNumber(chainConfig, key)
     val unscheduled = BigInt(Long.MaxValue)
     networkType match
       case NetworkType.ETC =>
@@ -651,10 +651,11 @@ object BlockchainConfig extends Logger:
       Try(BigInt(blockchainConfig.getString("merge-netsplit-block-number"))).getOrElse(BigInt(Long.MaxValue))
     // Absent key → Long.MaxValue sentinel → filtered out of the fork-id chain. ETC/Mordor
     // never declare these, so their checksums are unaffected.
+    // A malformed value is refused, not read as unscheduled: both forks change the difficulty a header must carry.
     val arrowGlacierBlockNumber: BigInt =
-      Try(BigInt(blockchainConfig.getString("arrow-glacier-block-number"))).getOrElse(BigInt(Long.MaxValue))
+      readOptionalBlockNumber(blockchainConfig, "arrow-glacier-block-number").getOrElse(BigInt(Long.MaxValue))
     val grayGlacierBlockNumber: BigInt =
-      Try(BigInt(blockchainConfig.getString("gray-glacier-block-number"))).getOrElse(BigInt(Long.MaxValue))
+      readOptionalBlockNumber(blockchainConfig, "gray-glacier-block-number").getOrElse(BigInt(Long.MaxValue))
     val spiralGasTarget: Option[BigInt] =
       Try(BigInt(blockchainConfig.getString("spiral-gas-target"))).toOption
     // Absent key → None → no one-shot gas-limit scaling at the fork block (ETC default).

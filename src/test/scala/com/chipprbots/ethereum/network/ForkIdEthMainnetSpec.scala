@@ -16,9 +16,9 @@ import com.chipprbots.ethereum.utils.Config.*
   *
   * WHY THIS SPEC EXISTS. `eth-chain.conf` declared no Arrow Glacier (EIP-4345, block 13773000) and no Gray Glacier
   * (EIP-5133, block 15050000), and `ForkBlockNumbers` had no fields to hold them. Both are difficulty-bomb delays with
-  * no EVM or state effect — and fukuii never implemented ETH's bomb schedule, which is presumably why they were left
-  * out — but go-ethereum's `gatherForks` enumerates every `*Block` field of ChainConfig, so both enter the checksum
-  * chain regardless.
+  * no EVM or state effect — and fukuii did not implement ETH's bomb schedule past Muir Glacier until B-1315, which is
+  * presumably why they were left out — but go-ethereum's `gatherForks` enumerates every `*Block` field of ChainConfig,
+  * so both enter the checksum chain regardless.
   *
   * The consequence was not subtle: at a Prague head fukuii computed 0x8e91a3e4 where every mainnet peer computes
   * 0xc376cf8b, so the ETH status exchange was rejected with "wrong fork ID in status". fukuii could not peer on ETH
