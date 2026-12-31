@@ -70,6 +70,104 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     step.planner.answers(step.asks.head, step.asks.head.cells).isDone(tx) shouldBe true
   }
 
+  // ---- some cells only -----------------------------------------------------------------------------------------------
+
+  private val kept = BitSet(3, 70)
+  private def sampling(planner: Planner, source: PeerId, seed: Int = 1): Planner =
+    planner
+      .start(tx, source, ByteString(1), 1L, 1, split = false, 0L, Some(Sample(kept, ByteString(seed), until = 2000L)))
+      .toOption
+      .get
+
+  it should "ask one of two peers with every cell for a sample, and one cell more" taggedAs UnitTest in {
+    val planner = fresh().hears(ann, All, tx).hears(bob, All, tx)
+    val asks = (1 to 64).map { seed =>
+      val step = sampling(planner, cat, seed).next(0)
+      step.asks should have size 1
+      val ask = step.asks.head
+      (ask.cells & kept) shouldBe kept
+      ask.cells should have size 3
+      step.planner.next(1).asks shouldBe empty
+      step.planner.answers(ask, ask.cells).completed.map(_._2.cells.keySet) shouldBe Vector(ask.cells)
+      ask
+    }
+    // neither the peer nor the cell is always the same
+    asks.map(_.peer).toSet shouldBe Set(ann, bob)
+    asks.map(_.cells -- kept).toSet.size should be > 16
+  }
+
+  it should "wait for a second peer with every cell, then take the whole of the first" taggedAs UnitTest in {
+    val one = sampling(fresh().hears(ann, All, tx).hears(bob, Data, tx), ann)
+    val waiting = one.next(1999)
+    waiting.asks shouldBe empty
+    waiting.gaveUp shouldBe empty
+    waiting.planner.hears(cat, All, tx).next(1999).asks.map(_.cells.size) shouldBe Vector(3)
+    asked(waiting.planner.next(2000)) shouldBe Map(ann -> Data)
+  }
+
+  it should "take a sample of the next peer where one does not give all of it, and then the whole" taggedAs UnitTest in {
+    val first = sampling(fresh().hears(ann, All, tx).hears(bob, All, tx).hears(cat, All, tx), cat).next(0)
+    val ask = first.asks.head
+    val second = first.planner.answers(ask, ask.cells - 3).next(1)
+    second.asks.map(_.peer) should have size 1
+    second.asks.head.peer should not be ask.peer
+    second.asks.head.cells should have size 3
+    second.planner.completed shouldBe empty
+    // one is left that did not fail, too few: once the time to wait for more is over it gives the whole
+    val failed = second.planner.answers(second.asks.head, BitSet.empty)
+    failed.next(1999).asks shouldBe empty
+    val third = failed.next(2000)
+    if Set(ask.peer, second.asks.head.peer)(cat) then third.gaveUp.map(_.hash) shouldBe Vector(tx)
+    else asked(third) shouldBe Map(cat -> Data)
+  }
+
+  it should "take a sample of the next peer where one does not answer in time" taggedAs UnitTest in {
+    val first = sampling(fresh().hears(ann, All, tx).hears(bob, All, tx).hears(cat, All, tx), cat).next(0)
+    val second = first.planner.next(Limits().requestMillis)
+    second.asks should have size 1
+    second.asks.head.peer should not be first.asks.head.peer
+    // what the first gives late is of use, and the fetch is done when the second is given up
+    val late = second.planner.answers(first.asks.head, first.asks.head.cells)
+    late.completed shouldBe empty
+    late.next(2 * Limits().requestMillis).planner.completed.map(_._1) shouldBe Vector(tx)
+  }
+
+  it should "not wait for a sample of peers that are behind with other requests" taggedAs UnitTest in {
+    val limits = Limits(hashesPerRequest = 1)
+    val busy = (0 until 2 * limits.requestsPerPeer).foldLeft(
+      fresh(limits).hears(ann, All, tx).hears(bob, All, tx)
+    ) { (p, n) =>
+      val peer = if n % 2 == 0 then ann else bob
+      p.hears(peer, All, hash(10 + n)).begins(hash(10 + n), peer, split = false)
+    }
+    val asks = busy.next(0)
+    asks.asks should have size (2L * limits.requestsPerPeer)
+    val late = limits.requestMillis
+    val begun = asks.planner
+      .hears(cat, lower, tx)
+      .hears(PeerId("d"), upper, tx)
+      .start(tx, cat, ByteString(1), 1L, 1, split = true, late, Some(Sample(kept, ByteString(1), until = late + 2000)))
+      .toOption
+      .get
+    begun.next(late + 1999).asks shouldBe empty
+    asked(begun.next(late + 2000)) shouldBe Map(cat -> lower, PeerId("d") -> upper)
+  }
+
+  it should "ask a peer for cells it has to compute in one request at a time" taggedAs UnitTest in {
+    val planner = Seq(ann, bob).foldLeft(fresh())((p, peer) => p.hears(peer, All, hash(1), hash(2), hash(3)))
+    val begun = (1 to 3).foldLeft(planner)((p, n) =>
+      p.start(hash(n), cat, ByteString(1), 1L, 1, split = false, 0L, Some(Sample(kept, ByteString(n), until = 2000L)))
+        .toOption
+        .get
+    )
+    val first = begun.next(0)
+    first.asks.map(_.peer).toSet shouldBe Set(ann, bob)
+    first.asks should have size 2
+    first.planner.next(1).asks shouldBe empty
+    val again = first.planner.answers(first.asks.head, first.asks.head.cells).next(2)
+    again.asks.map(_.peer) shouldBe Vector(first.asks.head.peer)
+  }
+
   it should "ask the body's sender only, for all the data cells, where others may not be asked" taggedAs UnitTest in {
     val parts = fresh().hears(ann, lower, tx).hears(bob, All, tx).begins(tx, ann, split = false).next(0)
     parts.asks shouldBe empty

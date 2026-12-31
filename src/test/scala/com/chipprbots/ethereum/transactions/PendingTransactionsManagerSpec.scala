@@ -2840,6 +2840,125 @@ class PendingTransactionsManagerSpec
       )
     )
 
+  // ---- some cells only, where others have the rest (EIP-8070, the sampler role) -------------------------------------
+
+  /** A consensus client that keeps cells 3, 70 and 90, and a pool that takes no more where that is enough. */
+  private class SampleHolders extends PartHolders:
+    override def blobFullFetchPercent: Int = 0
+    val kept: Seq[Int] = Seq(3, 70, 90)
+    pendingTransactionsManager ! BlobCustody(BlobCells.maskOf(kept))
+
+    /** `count` peers with every cell, the first of which gives the body when asked. */
+    def startWith(count: Int, proofs: Seq[Array[Byte]] = proofs): Peer =
+      Seq(peer1, peer2, peer3).take(count).foreach(announces(_, 0 until 128))
+      val (source, id) = bodyRequest()
+      serves(source, id, body(proofs))
+      source
+
+    /** Who is asked for a sample next, which is held to be one. */
+    def sampleRequest(): (Peer, ETHPackets.GetCells) =
+      val (peer, request) = cellRequest()
+      val asked = BlobCells.indices(request.mask)
+      asked should have size 4
+      asked should contain allElementsOf kept
+      (peer, request)
+    def inPart: Set[ByteString] = pool(this, pendingTransactionsManager).sampled
+
+  it should "take the cells its consensus client keeps, and one more, of a peer that has them all" taggedAs UnitTest in
+    (new SampleHolders:
+      startWith(2)
+      val (peer, request) = sampleRequest()
+      gives(peer, request)
+      eventually(inPart shouldBe Set(hash))
+      sidecars shouldBe empty
+      // told to the one peer that did not have it, without the cell more
+      etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg shouldBe
+        ETHPackets.NewPooledTransactionHashes72(
+          Seq(Transaction.Type03),
+          Seq(BigInt(body().length)),
+          Seq(hash),
+          BlobCells.maskOf(kept)
+        )
+      nobodyDropped()
+    )
+
+  it should "take a blob tx whole that only one peer has every cell of, after a while" taggedAs UnitTest in
+    (new SampleHolders:
+      val source: Peer = startWith(1)
+      etcPeerManager.expectNoMessage(1500.millis)
+      later()
+      val (peer, request) = cellRequest()
+      peer shouldBe source
+      request.mask shouldBe BlobCells.DataMask
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      inPart shouldBe empty
+    )
+
+  it should "ask for a sample as soon as a second peer has every cell" taggedAs UnitTest in
+    (new SampleHolders:
+      startWith(1)
+      etcPeerManager.expectNoMessage(200.millis)
+      announces(peer2, 0 until 128)
+      sampleRequest()
+    )
+
+  it should "ask another peer for a sample where one does not give all of it" taggedAs UnitTest in
+    (new SampleHolders:
+      startWith(3)
+      val (peer, request) = sampleRequest()
+      gives(peer, request.copy(mask = BlobCells.maskOf(BlobCells.indices(request.mask).tail)))
+      val (next, again) = sampleRequest()
+      next should not be peer
+      gives(next, again)
+      eventually(inPart shouldBe Set(hash))
+      nobodyDropped()
+    )
+
+  it should "take a sample given late, once the peer asked after it does not answer either" taggedAs UnitTest in
+    (new SampleHolders:
+      startWith(3)
+      val (peer, request) = sampleRequest()
+      now.addAndGet(txPoolConfig.announcementFetchTimeout.toMillis)
+      sampleRequest()
+      gives(peer, request)
+      pooled shouldBe empty
+      now.addAndGet(txPoolConfig.announcementFetchTimeout.toMillis)
+      eventually(inPart shouldBe Set(hash))
+    )
+
+  it should "take a blob tx whole where a sample does not fit the proofs, and drop only who gave both" taggedAs UnitTest in
+    (new SampleHolders:
+      val source: Peer = startWith(2)
+      val (peer, request) = sampleRequest()
+      gives(peer, request, RealSidecar.blob)
+      if peer == source then dropped(peer)
+      val (next, id) = bodyRequest()
+      serves(next, id, body())
+      // whole now, or as a sample no more
+      if peer != source then
+        val (_, whole) = cellRequest()
+        whole.mask shouldBe BlobCells.DataMask
+        nobodyDropped()
+      else later()
+    )
+
+  it should "fetch blob txs whole where the consensus client keeps no cells, or half of them" taggedAs UnitTest in {
+    Seq(BlobCells.NoMask, BlobCells.DataMask, BlobCells.AllMask).foreach { custody =>
+      new SampleHolders:
+        pendingTransactionsManager ! BlobCustody(custody)
+        startWith(2)
+        withClue(BlobCells.indices(custody).size)(cellRequest()._2.mask shouldBe BlobCells.DataMask)
+    }
+  }
+
+  it should "fetch every blob tx whole unless told otherwise" taggedAs UnitTest in
+    (new SampleHolders:
+      override def blobFullFetchPercent: Int = 100
+      startWith(2)
+      cellRequest()._2.mask shouldBe BlobCells.DataMask
+    )
+
   it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(
     headTimestamp = 200L
   ):
@@ -3763,6 +3882,18 @@ class PendingTransactionsManagerSpec
     shouldHold(high, better)
     inPart shouldBe Set(high.hash.value, better.hash.value)
 
+  it should "not give a place held whole or by a tx submitted here to one held in part" taggedAs UnitTest in new PartRoomSetup:
+    val mine: SignedTransaction = blobTx(first)
+    submit(mine) shouldBe Right(())
+    addPart(blobTx(first, fees = 4))
+    val part: SignedTransaction = blobTx(second)
+    addPart(part)
+    shouldHold(mine, part)
+    // another in part takes the place of one in part
+    val better: SignedTransaction = blobTx(second, fees = 4)
+    addPart(better)
+    shouldHold(mine, better)
+
   it should "hold a blob tx whole once it is submitted here with its blobs, and tell of it once" taggedAs UnitTest in new PartRoomSetup:
     val told: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewPendingTransaction] =
       testKit.createTestProbe[NewPendingTransaction]()
@@ -4619,6 +4750,9 @@ class PendingTransactionsManagerSpec
     val bodyHeld: java.util.concurrent.atomic.AtomicBoolean = new java.util.concurrent.atomic.AtomicBoolean(true)
     def gossipGate: TxGossipGate = TxGossipGate.alwaysOpen
 
+    /** Of a hundred blob txs, how many are fetched whole. */
+    def blobFullFetchPercent: Int = 100
+
     /** The check itself: the real one, unless a spec stands in for the KZG library. */
     def sidecarVerdict(
         tx: Transaction,
@@ -4675,7 +4809,8 @@ class PendingTransactionsManagerSpec
         blobIndex = blobIndex,
         finalizedNumber = () => finalizedNumber.get(),
         blobStore = blobStore,
-        txGossipGate = gossipGate
+        txGossipGate = gossipGate,
+        blobFullFetchPercent = blobFullFetchPercent
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )

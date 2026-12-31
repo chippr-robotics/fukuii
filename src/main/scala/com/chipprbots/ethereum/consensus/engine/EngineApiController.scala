@@ -276,7 +276,7 @@ class EngineApiController(
               JsonRpcError.InvalidParams(s"invalid forkchoice state: $msg")
             )
             // engine_forkchoiceUpdatedV4's third parameter, validated like the forkchoice state (-32602, nothing
-            // applied) and otherwise ignored: see EngineApiController.custodyColumnsError. Earlier versions have none.
+            // applied): see EngineApiController.custodyColumnsError. Earlier versions have none.
             _ <- Option
               .when(version >= 4)(EngineApiController.custodyColumnsError(params.lift(2)))
               .flatten
@@ -286,6 +286,9 @@ class EngineApiController(
         state match
           case Left(error) => IO.pure(JsonRpcResponse("2.0", None, Some(error), reqId(request)))
           case Right(fcs)  =>
+            // told to the pool alone, whatever becomes of the fork choice
+            if version >= 4 then
+              params.lift(2).collect { case JString(hex) => hexToByteString(hex) }.foreach(engineApiService.noteCustody)
             // The attributes, or why they are refused. Absent and null are no attributes. Anything that is not the
             // PayloadAttributes structure (not an object, a field missing, null or not of its type) is -38003
             // (B-1206); attributes that decode are judged for the method's version and fork.
@@ -1394,13 +1397,12 @@ object EngineApiController:
     code == InvalidPayloadAttributesCode || (code == UnsupportedForkCode && version >= 2)
 
   /** Why `custodyColumns`, engine_forkchoiceUpdatedV4's third parameter, is unacceptable, or None when it is fine:
-    * absent or null (the CL provides no custody), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit
-    * bitarray (amsterdam.md engine_forkchoiceUpdatedV4 point 3.1: "MUST be a 16-byte DATA value", else -32602;
-    * go-ethereum `types.CustodyBitmap`). Lighthouse omits it or sends null when it has no custody set.
+    * absent or null (nothing new: EIP-8070), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit bitarray
+    * (amsterdam.md engine_forkchoiceUpdatedV4 point 3.1: "MUST be a 16-byte DATA value", else -32602; go-ethereum
+    * `types.CustodyBitmap`). Lighthouse omits it or sends null when it has no custody set.
     *
-    * A valid value is otherwise ignored. Adopting the set is required "when acting as a sampler for type 3
-    * transactions" (point 3.2), and fukuii's blob pool does not sample (no EIP-8070 cell custody), so there is nothing
-    * to adopt; and the custody update must not affect the fork choice (point 3.4), which ignoring guarantees.
+    * A valid value goes to the transaction pool, for the blob transactions it holds in part ("when acting as a sampler
+    * for type 3 transactions", point 3.2). It must not affect the fork choice (point 3.4), which never sees it.
     */
   def custodyColumnsError(param: Option[JValue]): Option[String] =
     param match

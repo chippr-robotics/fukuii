@@ -116,6 +116,13 @@ class EngineApiService(
       case NonFatal(e) =>
         log.error(s"[ENGINE-API] the tx pool was not reset onto ${hexOf(head)}: ${e.getMessage}", e)
 
+  /** engine_forkchoiceUpdatedV4's custodyColumns, for the pool, where there are any: without, the consensus client
+    * keeps what it said before (EIP-8070: null is a no-op). It has no part in the fork choice (amsterdam.md, point
+    * 3.4).
+    */
+  def noteCustody(columns: ByteString): Unit =
+    pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.BlobCustody(columns))
+
   /** The pool reset of a fork choice ([[resetThePool]]), for a head this service's pool follows that was set without
     * one: `testing_commitBlockV1`, which commits the block it built and makes it the head through the fork choice
     * manager directly (B-498). From the head the pool was last reset to, recorded in the node's one record of it, so
@@ -1473,7 +1480,7 @@ class EngineApiService(
 
   /** engine_forkchoiceUpdatedV1..V4 — Update fork choice state, optionally start payload building. Returns
     * Left(errorMessage) for JSON-RPC error responses (e.g. invalid forkchoice state), Right(response) for normal
-    * payload status responses. V4's `custodyColumns` never reaches here: the controller validates it and drops it.
+    * payload status responses. V4's `custodyColumns` does not reach here: see [[noteCustody]].
     */
   def forkchoiceUpdated(
       forkChoiceState: ForkChoiceState,
