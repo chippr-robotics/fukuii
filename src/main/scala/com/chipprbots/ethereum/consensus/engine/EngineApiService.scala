@@ -2148,7 +2148,8 @@ class EngineApiService(
     // the bundle must cover every versioned hash in the block. go-ethereum's blob pool never holds one without its
     // sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run. This is
     // the one place that decides it, so buildBlobsBundle never meets a sidecar it cannot use (B-754).
-    val withSidecars = onChain.filter { ptx =>
+    // One the pool holds only some cells of is left out for good, and there is nothing in it to tell the operator.
+    val withSidecars = onChain.filterNot(ptx => response.sampled(ptx.stx.tx.hash.value)).filter { ptx =>
       unbundleable(ptx.stx.tx, response.blobTxNetworkBytes, timestamp) match
         case None         => true
         case Some(reason) =>

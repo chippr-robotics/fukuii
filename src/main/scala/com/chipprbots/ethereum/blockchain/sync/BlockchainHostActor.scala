@@ -43,6 +43,7 @@ import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.rlp.rawDecode
 import com.chipprbots.ethereum.transactions.BlobCells
+import com.chipprbots.ethereum.transactions.BlobHolding
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.ByteStringUtils
 
@@ -141,9 +142,9 @@ object BlockchainHostActor:
 
     /** ETH72 GetCells (EIP-8070): the requested cells of the blob txs the pool holds, from their stored sidecars. As
       * go-ethereum's answerGetCells: a tx this node holds no blobs of is left out of the reply, the rest keep their
-      * request order, and the mask is echoed. The reply stops after about 2 MiB of cells (go-ethereum
-      * `softResponseLimit / cell size`) and after [[MaxCellsServe]] hashes looked at, so one request cannot cost
-      * unbounded KZG work.
+      * request order, and the mask is echoed, or narrowed to what is held in part ([[BlobHolding.servedMask]]). The
+      * reply stops after about 2 MiB of cells (go-ethereum `softResponseLimit / cell size`) and after [[MaxCellsServe]]
+      * hashes looked at, so one request cannot cost unbounded KZG work.
       */
     def handleGetCells(
         requestId: BigInt,
@@ -165,6 +166,11 @@ object BlockchainHostActor:
             PendingTransactionsManager.GetBlobSidecarsReq(asked, ref)
           )
           .foreach { response =>
+            val budget = CellsSoftLimitBytes / BlobCells.CellSize
+            val served =
+              BlobHolding.servedMask(mask, response.networkForms.nonEmpty, asked.flatMap(response.sampled.get))
+            def answer(): Vector[(ByteString, Seq[ByteString])] =
+              BlobCells.answer(asked, response.networkForms, served, budget, sampled = response.sampled)
             def reply(answered: Seq[(ByteString, Seq[ByteString])]): Unit =
               log.debug(
                 "HOST_CELLS: requestId={} requested={} returned={} cells={}",
@@ -174,13 +180,12 @@ object BlockchainHostActor:
                 answered.iterator.map(_._2.size).sum
               )
               networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(
-                ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), mask),
+                ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), served),
                 peerId
               )
-            val budget = CellsSoftLimitBytes / BlobCells.CellSize
-            if !BlobCells.needsParity(mask) then
-              // Data cells are slices of the blob, no KZG: answered here, whatever the executor below is busy with.
-              reply(BlobCells.answer(asked, response.networkForms, mask, budget))
+            if !BlobCells.needsParity(mask) || response.networkForms.isEmpty then
+              // Data cells are slices of the blob, and those of a tx held in part are stored, no KZG: answered here, whatever the executor below is busy with.
+              reply(answer())
             else if !parityPeers.add(peerId) then
               // One parity request per peer at a time: it is how a peer keeps the executor full.
               log.debug("HOST_CELLS: peer {} already has a parity request queued, answering with none", peerId)
@@ -193,7 +198,7 @@ object BlockchainHostActor:
                   try
                     // no native KZG library: a LinkageError, which Try does not take; the peer is answered all the same
                     val answered =
-                      try BlobCells.answer(asked, response.networkForms, mask, budget)
+                      try answer()
                       catch case _: LinkageError => Nil
                     reply(answered)
                   finally parityPeers.remove(peerId)
