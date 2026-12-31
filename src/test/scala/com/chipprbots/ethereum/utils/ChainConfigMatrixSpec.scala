@@ -379,6 +379,18 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  it should "refuse a malformed glacier block instead of reading it as unscheduled (B-1315)" taggedAs (UnitTest) in {
+    Seq("arrow-glacier-block-number", "gray-glacier-block-number").foreach { key =>
+      Seq("13_773_000", "-1", "").foreach { value =>
+        withClue(s"$key = '$value': ") {
+          (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(
+            mainnetWith(s"$key = \"$value\"")
+          ) should have).message(s"$key must be a non-negative block number, found '$value'")
+        }
+      }
+    }
+  }
+
   it should "skip the optional forks before London when they are not scheduled" taggedAs (UnitTest) in {
     val skipped = BlockchainConfig.fromRawConfig(
       mainnetWith(

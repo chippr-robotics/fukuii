@@ -305,7 +305,7 @@ object TestConverter:
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0
         )
-      case "london" | "arrowglacier" | "grayglacier" =>
+      case fork @ ("london" | "arrowglacier" | "grayglacier") =>
         ForkBlockNumbers.Empty.copy(
           frontierBlockNumber = 0,
           homesteadBlockNumber = 0,
@@ -318,7 +318,9 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          londonBlockNumber = 0 // London = EIP-1559 (spec 032 FR-008: its own field)
+          londonBlockNumber = 0, // London = EIP-1559 (spec 032 FR-008: its own field)
+          arrowGlacierBlockNumber = if fork == "london" then Long.MaxValue else 0,
+          grayGlacierBlockNumber = if fork == "grayglacier" then 0 else Long.MaxValue
         )
       case "merge" | "paris" | "themerge" =>
         ForkBlockNumbers.Empty.copy(
