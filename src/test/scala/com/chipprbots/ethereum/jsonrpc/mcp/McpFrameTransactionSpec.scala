@@ -5,7 +5,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
 
+import cats.effect.Deferred
 import cats.effect.IO
+import cats.effect.std.Semaphore
 import cats.effect.unsafe.implicits.global
 
 import scala.concurrent.duration.*
@@ -346,6 +348,11 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       withClue(name)(places(out) shouldBe List(JInt(1) -> JInt(i)))
       out.text should startWith(s"1 transaction(s) of action $name in blocks 1 to 2")
       out.text should include(s", asks for $name")
+      out.text.contains("(only where the sender had no code, else an ordinary call to itself)") shouldBe
+        (name == "set_delegate")
+      out.text.contains("Where it had, the frame is an ordinary call to itself") shouldBe (name == "set_delegate")
+      out.text.contains("contracts that other contracts or frames made are not among them") shouldBe
+        (name == "create_contract")
       (out.structured.get \ "transactions")(0) \ "actions" shouldBe JArray(List(JString(name)))
       (out.structured.get \ "notes").children should contain(
         JString("An action is what a transaction asks for: get_transaction says whether it took effect")
@@ -436,7 +443,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     // newest first: the plain one, the sponsored one, the one its sender paid
     (out.structured.get \ "transactions").children.map(_ \ "feePayer") shouldBe
       List(JNothing, JString(sponsor.toString), JString(sender.toString))
-    val own = chain.find("type" -> JInt(6), "from_block" -> JInt(1), "before_index" -> JInt(1))
+    val own = chain.find("type" -> JInt(6), "from_block" -> JInt(1), "to_block" -> JInt(1), "before_index" -> JInt(1))
     own.text should include("- Every fee listed was paid by the transaction's sender")
     (chain.find("type" -> JInt(0), "from_block" -> JInt(1)).text should not).include("fee listed was paid")
     val block = GetBlockTool.execute(Some(JObject("transactions" -> JBool(true))), chain.server()).unsafeRunSync()
@@ -463,7 +470,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val empty = none.find("sponsored" -> JBool(true), "from_block" -> JInt(1))
     empty.text should startWith("0 transaction(s) of a fee another account paid in blocks 1 to 3")
     val searched =
-      "The whole range was searched, blocks 1 to 3, and no transaction that this node can tell of matches"
+      "The whole range was searched, blocks 1 to 3, and no transaction matches"
     empty.structured.get \ "notes" shouldBe JArray(List(JString(searched)))
     empty.text should include(searched)
     empty.structured.get \ "complete" shouldBe JBool(true)
@@ -527,7 +534,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
         .map(a => (a.structured.get \ "transactions").children.size)
         .unsafeRunSync()
     find("action" -> JString("set_delegate"), "status" -> JString("failed")) shouldBe 0
-    find("type" -> JInt(0), "status" -> JString("frame_failed")) shouldBe 0
+    find("action" -> JString("deadline"), "status" -> JString("frame_failed")) shouldBe 0
     read shouldBe 0
     find("status" -> JString("frame_failed")) shouldBe 1
     read shouldBe 1
@@ -622,7 +629,9 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     refused("type" -> JInt(5)) should include("6 (frames)")
     refused("status" -> JString("pending")) should include("success, failed or frame_failed")
     val actions = refused("action" -> JString("vote"))
-    actions should startWith("action must be one of create_contract (creates a contract), delegate (")
+    actions should startWith(
+      "action must be one of create_contract (is itself a contract creation: contracts that other contracts or"
+    )
     TxAction.values.foreach(a => actions should include(a.name))
     actions should include("give sponsored=true")
     for bad <- Seq("0x1234", "shop", "", "0x" + "g" * 40, "0x" + "1" * 42) do
@@ -650,9 +659,9 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       else LegacyTransaction(n, GasPrice(1), GasAmount(21000), to, 0, ByteString.empty)
     SignedTransaction.sign(tx, key, Some(11155111)) -> receiptOf(ok)
 
-  private def matches(answer: McpAnswer): (JValue, JValue, JValue) =
+  private def matches(answer: McpAnswer): (JValue, JValue) =
     val told = answer.structured.get \ "matches"
-    (told \ "count", told \ "exact", told \ "wholeRange")
+    (told \ "count", told \ "exact")
 
   it should "find what one address sent, and count it" taggedAs (UnitTest, RPCTest) in {
     val chain = new Chain(
@@ -671,7 +680,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val out = sentBy(lower)
     out.text should startWith(s"4 transaction(s) of sender $alice in blocks 1 to 3")
     out.text should include("\nMatches: 4 in the whole range, blocks 1 to 3\n")
-    matches(out) shouldBe (JInt(4), JBool(true), JBool(true))
+    matches(out) shouldBe (JInt(4), JBool(true))
     (out.structured.get \ "transactions").children.map(_ \ "from").distinct shouldBe List(JString(alice.toString))
     // with the other filters
     places(sentBy(lower, "type" -> JInt(2))) shouldBe List(all(2))
@@ -683,7 +692,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     places(none) shouldBe Nil
     none.text should include("\nMatches: 0 in the whole range, blocks 1 to 3\n")
     none.text should include("The whole range was searched, blocks 1 to 3")
-    matches(none) shouldBe (JInt(0), JBool(true), JBool(true))
+    matches(none) shouldBe (JInt(0), JBool(true))
   }
 
   it should "recover a sender by the chain's own id, on Ethereum Classic" taggedAs (UnitTest, RPCTest) in {
@@ -694,7 +703,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val chain = new Chain(Seq(Seq(own, unprotected, signed(bobKey, 0, typed = true))), etc)
     val out = chain.find("from" -> JString(alice.toString), "from_block" -> JInt(1))
     places(out).map(_._2) shouldBe List(JInt(1), JInt(0))
-    matches(out) shouldBe (JInt(2), JBool(true), JBool(true))
+    matches(out) shouldBe (JInt(2), JBool(true))
   }
 
   it should "take a frame transaction for its sender's, not its payer's" taggedAs (UnitTest, RPCTest) in {
@@ -733,7 +742,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     )
     val cut = long.find("type" -> JInt(0), "from_block" -> JInt(1), "limit" -> JInt(1))
     cut.text should include("\nMatches: at least 2 in the part that was read, blocks 6 to 1005\n")
-    matches(cut) shouldBe (JInt(2), JBool(false), JBool(false))
+    matches(cut) shouldBe (JInt(2), JBool(false))
     // the next row, and the rest of the count, are two things to go on with
     cut.structured.get \ "next" \ "to_block" shouldBe JString("1003")
     cut.text should include("call again with to_block 5 and from_block 1 to count what matches there")
@@ -742,8 +751,130 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val header = lacking.blockchainReader.getBlockHeaderByNumber(1).get
     lacking.storagesInstance.storages.receiptStorage.remove(header.hash.value).commit()
     val out = lacking.find("status" -> JString("success"), "from_block" -> JInt(1))
-    out.text should include("\nMatches: at least 1 in the whole range, blocks 1 to 2\n")
-    matches(out) shouldBe (JInt(1), JBool(false), JBool(true))
+    out.text should include("\nMatches: at least 1 in blocks 1 to 2, without what is not known in 1 block(s)\n")
+    matches(out) shouldBe (JInt(1), JBool(false))
+  }
+
+  /** Takes the transactions of blocks `from` to `to` away, and says that the history begins behind them. */
+  private def prune(chain: Chain, from: Int, to: Int): Unit =
+    val storages = chain.storagesInstance.storages
+    (from to to).foreach { n =>
+      val hash = chain.blockchainReader.getBlockHeaderByNumber(n).get.hash.value
+      storages.blockBodiesStorage.remove(hash).and(storages.receiptStorage.remove(hash)).commit()
+    }
+    storages.appStateStorage.putHistoryEarliest(BigInt(to + 1)).commit()
+    val _ = storages.appStateStorage.historyRange.refresh()
+
+  it should "not say it searched what this node does not hold" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq.tabulate(6)(n => Seq(plain(n, ok = true))))
+    prune(chain, 1, 4)
+    val never = Seq("whole range", "no transaction matches")
+    def ask(filter: (String, JValue), more: (String, JValue)*): McpAnswer =
+      val out = chain.find(Seq(filter, "from_block" -> JInt(1)) ++ more*)
+      never.foreach(words => (out.text should not).include(words))
+      never.foreach(words => (compact(render(out.structured.get)) should not).include(words))
+      (out.structured.get \ "complete", out.structured.get \ "matches" \ "exact") shouldBe (JBool(false), JBool(false))
+      out.structured.get \ "matches" \ "blocksNotHeld" shouldBe JInt(4)
+      out.structured.get \ "matches" \ "heldFromBlock" shouldBe JInt(5)
+      out.text should include("This node holds the transactions and receipts of the blocks from 5 on")
+      out
+    val some = ask("type" -> JInt(0))
+    some.text should include("\nMatches: at least 2 in blocks 1 to 6, without 4 block(s) this node does not hold\n")
+    val none = ask("type" -> JInt(3))
+    none.text should include("No match was found in the 2 of the 6 blocks read that this node holds")
+    for more <- Seq(Nil, Seq("before_index" -> JInt(0)), Seq("before_index" -> JInt(1))) do
+      val nothing = ask("type" -> JInt(0), (("to_block" -> JInt(4)) +: more)*)
+      nothing.text should include("\nMatches: not known, this node holds none of the 4 blocks read\n")
+      nothing.text should include("does not hold 4 of the 4 blocks read")
+  }
+
+  it should "not say it searched blocks whose receipts it lacks" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq.fill(3)(Seq(plain(1, ok = true))))
+    (1 to 3).foreach { n =>
+      val hash = chain.blockchainReader.getBlockHeaderByNumber(n).get.hash.value
+      chain.storagesInstance.storages.receiptStorage.remove(hash).commit()
+    }
+    val out = chain.find("status" -> JString("failed"), "from_block" -> JInt(1))
+    (out.text should not).include("whole range")
+    out.text should include("\nMatches: at least 0 in blocks 1 to 3, without what is not known in 3 block(s)\n")
+    out.structured.get \ "matches" \ "blocksNotKnown" shouldBe JInt(3)
+    matches(out) shouldBe (JInt(0), JBool(false))
+    // what needs no receipt is known all the same
+    matches(chain.find("type" -> JInt(0), "from_block" -> JInt(1))) shouldBe (JInt(3), JBool(true))
+  }
+
+  it should "say which part of the last block it searched" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq.fill(2)(Seq(plain(1, ok = true), creating(2))))
+    def upTo(index: Int): McpAnswer =
+      chain.find("type" -> JInt(1), "from_block" -> JInt(1), "to_block" -> JInt(2), "before_index" -> JInt(index))
+    upTo(1).text should include("The whole range was searched, blocks 1 to 2 (of block 2 only below index 1), and no")
+    upTo(0).text should include("The whole range was searched, blocks 1 to 2 (of block 2 none), and no")
+    upTo(0).text should include("\nMatches: 0 in the whole range, blocks 1 to 2 (of block 2 none)\n")
+  }
+
+  it should "run a few searches at once, refuse one more, and be free again however one ends" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val chain = new Chain(Seq(Seq(plain(1, ok = true))))
+    val args = Some(JObject("type" -> JInt(0), "from_block" -> JInt(1)))
+    val most = FindTransactionsTool.MaxSearches
+    val test = for
+      permits <- Semaphore[IO](most.toLong)
+      go <- Deferred[IO, Unit]
+      begun <- Semaphore[IO](0)
+      // the clock is first read once a search has its permit
+      held = FindTransactionsTool.find(args, chain.server(), begun.release *> go.get *> IO.monotonic, permits)
+      now = FindTransactionsTool.find(args, chain.server(), IO.monotonic, permits)
+      running <- held.start.replicateA(most)
+      _ <- begun.acquireN(most.toLong)
+      refused <- now.attempt
+      wrong <- FindTransactionsTool.find(Some(JObject()), chain.server(), IO.monotonic, permits).attempt
+      _ <- running.head.cancel
+      afterCancel <- now.attempt
+      _ <- go.complete(())
+      _ <- running.tail.map(_.joinWithNever).foldLeft(IO.unit)((all, one) => all <* one)
+      failed <- FindTransactionsTool
+        .find(args, chain.server(), IO.raiseError(new IllegalStateException("no clock")), permits)
+        .attempt
+        .replicateA(most + 1)
+      thrown <- FindTransactionsTool
+        .find(args, chain.server(), IO(throw new IllegalStateException("no clock")), permits)
+        .attempt
+        .replicateA(most + 1)
+      free <- permits.available
+      after <- now.attempt
+    yield
+      val busy = refused.left.toOption.get.asInstanceOf[McpToolError]
+      busy.code shouldBe McpErrorCode.Busy
+      busy.retriable shouldBe true
+      busy.getMessage should include(s"$most searches for transactions run already")
+      busy.next should include("Make the same call again when one has ended, in 8 s at most")
+      // a call that is wrong is told so, also then
+      wrong.left.toOption.get shouldBe a[McpArgumentError]
+      afterCancel.isRight shouldBe true
+      (failed ++ thrown).foreach(_.left.toOption.get shouldBe an[IllegalStateException])
+      free shouldBe most.toLong
+      after.isRight shouldBe true
+    test.timeout(30.seconds).unsafeRunSync()
+  }
+
+  it should "refuse filters that no transaction can meet together" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq(Seq(creating(1))))
+    def refused(args: (String, JValue)*): String = the[McpArgumentError].thrownBy(chain.find(args*)).getMessage
+    refused("type" -> JString("legacy"), "status" -> JString("frame_failed")) shouldBe
+      "no transaction can match: type 0 is of type 0 (legacy) only, and status frame_failed of type 6 (frames)"
+    refused("type" -> JInt(2), "action" -> JString("deadline")) should include("action deadline of type 6 (frames)")
+    refused("type" -> JInt(6), "action" -> JString("create_contract")) should
+      include("action create_contract of type 0 (legacy), 1 (access_list), 2 (fee_cap)")
+    refused("type" -> JInt(4), "sponsored" -> JBool(true)) should include("sponsored=true of type 6 (frames)")
+    refused("action" -> JString("delegate"), "status" -> JString("frame_failed")) should include("no transaction can")
+    // each action goes with its own types
+    for
+      (action, types) <- Seq("create_contract" -> Seq(0, 1, 2), "delegate" -> Seq(4), "set_delegate" -> Seq(6));
+      t <- types
+    do chain.find("action" -> JString(action), "type" -> JInt(t), "status" -> JString("failed"))
+    refused("type" -> JInt(0), "before_index" -> JInt(1)) should include("give to_block too")
   }
 
   it should "stop within a block when its time is up, and go on there" taggedAs (UnitTest, RPCTest) in {
@@ -758,7 +889,11 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       FindTransactionsTool.find(Some(JObject(args)), chain.server(), clock).unsafeRunSync()
     val first = slowly(asked)
     first.text should include("Blocks 1 to 1, and block 2 below index 70, were not read")
-    first.text should include("\nMatches: at least 5 in the part that was read, blocks 2 to 2\n")
+    first.text should include(
+      "\nMatches: at least 5 in the part that was read, blocks 2 to 2 (of block 2 only from index 70 on)\n"
+    )
+    val told = first.structured.get \ "matches"
+    (told \ "fromBlock", told \ "fromIndex") shouldBe (JInt(2), JInt(70))
     def pages(answer: McpAnswer): List[McpAnswer] = answer :: (answer.structured.get \ "next" match
       case JObject(next) => pages(slowly(next))
       case _             => Nil

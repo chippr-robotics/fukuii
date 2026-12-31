@@ -282,12 +282,16 @@ transaction that failed the two lookups share 10 s.
 `find_transactions` reads at most 1,000 blocks a call and for 8 s, and says how to go on: its `next` has all the
 arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
 skipped in silence. Every answer has the number of matches (`matches`), also of those it does not list, with the blocks
-that were counted: the count is `exact` where the whole range was read and nothing was missing, and else a lower bound.
-An answer to `next` counts from where it goes on. So a question of how many needs one call for up to 1,000 blocks, if
-they are read within the 8 s.
+that were counted: the count is `exact` where the whole range was read and nothing was missing, and else a lower bound,
+with how many blocks this node does not hold and from which block on it does. An answer to `next` counts from where it
+goes on, on the chain as it is then: after a reorg between two pages a transaction can be missing or stand twice. So a question of how many needs one call for up to 1,000 blocks, if
+they are read within the 8 s. Two searches run at once; one more is refused as `BUSY`. So are filters that no
+transaction can meet together, such as `type` `legacy` with `status` `frame_failed`, as `INVALID_INPUT`.
 
-Its `action` names what a transaction asks for: `create_contract`; `delegate`, an EIP-7702 authorization; `set_delegate`,
-a frame that delegates its sender's account (EIP-7851); `deadline`, a frame that has the transaction expire. It is read
+Its `action` names what a transaction asks for: `create_contract`, a transaction that is itself a creation (contracts that
+other contracts or frames make are not found); `delegate`, an EIP-7702 authorization; `set_delegate`, a frame that
+delegates its sender's account and ends its key's use (EIP-7851), but only where the sender had no code: where it had, the
+same frame is an ordinary call to itself, and the transaction does not tell which; `deadline`, a frame that has the transaction expire. It is read
 from the transaction, so it does not say that the action took effect. `status` `failed` includes a frame transaction of
 which only a part failed, and each line says how many frames did; `frame_failed` finds only frame transactions with a
 failed frame.
@@ -298,7 +302,7 @@ fee.
 Only a frame transaction can have its fee paid by another account than its sender. `find_transactions` and `get_block`
 name that account at the transaction, and say in one line that the sender paid every other fee; `structuredContent` has
 the payer of each frame transaction. `sponsored=true` finds only those another account paid for. An answer without a
-match says that the whole range was searched, or which blocks were not read.
+match says that the whole range was searched, or which blocks were not read or are not held.
 
 ### Fees of a transaction
 

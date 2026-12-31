@@ -1,6 +1,9 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
 import cats.effect.IO
+import cats.effect.Resource
+import cats.effect.SyncIO
+import cats.effect.std.Semaphore
 
 import scala.concurrent.duration.*
 
@@ -32,6 +35,13 @@ object FindTransactionsTool:
 
   /** When to stop reading and answer with what there is. */
   private val Budget: FiniteDuration = 8.seconds
+
+  /** How many searches run at once. Each holds a thread of the blocking pool, and most of a core where it recovers
+    * senders, for up to [[Budget]]; one beyond these is refused, not queued.
+    */
+  val MaxSearches: Int = 2
+
+  private lazy val searches: Semaphore[IO] = Semaphore.in[SyncIO, IO](MaxSearches.toLong).unsafeRunSync()
 
   /** How many senders are recovered between two looks at the clock. */
   private[mcp] val SendersAtOnce: Int = 50
@@ -75,7 +85,8 @@ object FindTransactionsTool:
     ),
     "before_index" -> Schema.prop(
       "integer",
-      "With to_block: only that block's transactions with a lower index. A cut answer says what to give to go on"
+      "Only with to_block: of that block only the transactions with a lower index. A cut answer says what to give to " +
+        "go on"
     ),
     "limit" -> Schema.prop("integer", s"The most transactions to answer, 1 to $MaxLimit (default $DefaultLimit)")
   )
@@ -95,6 +106,37 @@ object FindTransactionsTool:
       case Failed  => McpNodeReads.succeeded(receipt).map(!_)
       case FrameFailed =>
         Some(receipt).collect { case r: FrameTxReceipt => r.frames.exists(_.status == FrameReceipt.Failure) }
+
+  /** The types a transaction that does `action` can have. */
+  private def typesOf(action: TxAction): Set[Int] = action match
+    case TxAction.CreateContract                  => Set(0, 1, 2)
+    case TxAction.Delegate                        => Set(4)
+    case TxAction.SetDelegate | TxAction.Deadline => Set(FrameType)
+
+  private def typeNames(types: Set[Int]): String =
+    Types.collect { case (name, n) if types(n) => s"$n ($name)" }.mkString(", ")
+
+  /** Refuses filters no transaction can meet together, by their types: a search would find none, at its full cost. */
+  private def refuseContradiction(
+      kind: Option[Int],
+      outcome: Option[Outcome],
+      action: Option[TxAction],
+      sponsored: Boolean
+  ): Unit =
+    val asked = List(
+      kind.map(k => s"type $k" -> Set(k)),
+      outcome.filter(_ == Outcome.FrameFailed).map(o => s"status ${o.name}" -> Set(FrameType)),
+      action.map(a => s"action ${a.name}" -> typesOf(a)),
+      Option.when(sponsored)("sponsored=true" -> Set(FrameType))
+    ).flatten
+    for
+      (one, types) <- asked
+      (other, others) <- asked
+      if types.intersect(others).isEmpty
+    do
+      throw new McpArgumentError(
+        s"no transaction can match: $one is of type ${typeNames(types)} only, and $other of type ${typeNames(others)}"
+      )
 
   final private case class Query(
       kind: Option[Int],
@@ -177,6 +219,9 @@ object FindTransactionsTool:
         "give type, status, action, from, sponsored=true or several of them: get_block lists all transactions of a " +
           "block"
       )
+    refuseContradiction(kind, outcome, action, sponsored)
+    if McpNodeReads.text(args, "before_index").isDefined && McpNodeReads.text(args, "to_block").isEmpty then
+      throw new McpArgumentError("before_index is of the block to_block: give to_block too")
     val head = HeadView(deps)
     // 'latest' is the head this answer is made at: one read anew may be higher by now
     def number(block: String): BigInt =
@@ -303,16 +348,40 @@ object FindTransactionsTool:
 
   def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = find(args, deps, IO.monotonic)
 
-  /** [[execute]] by the time `clock` tells. */
-  private[mcp] def find(args: Option[JValue], deps: McpDependencies, clock: IO[FiniteDuration]): IO[McpAnswer] =
+  /** `search` where one of `permits` is free, else a refusal. The permit is given back however the search ends. */
+  private def ifFree[A](permits: Semaphore[IO])(search: IO[A]): IO[A] =
+    Resource
+      .make(permits.tryAcquire)(got => IO.whenA(got)(permits.release))
+      .use { got =>
+        if got then search
+        else
+          IO.raiseError(
+            new McpToolError(
+              McpErrorCode.Busy,
+              s"$MaxSearches searches for transactions run already, the most at once",
+              Some(
+                s"Make the same call again when one has ended, in ${Budget.toSeconds} s at most: make such calls one " +
+                  "after the other."
+              )
+            )
+          )
+      }
+
+  /** [[execute]] by the time `clock` tells, as one of the searches that `permits` allows at once. */
+  private[mcp] def find(
+      args: Option[JValue],
+      deps: McpDependencies,
+      clock: IO[FiniteDuration],
+      permits: Semaphore[IO] = searches
+  ): IO[McpAnswer] =
     for
       q <- IO(query(args, deps))
-      found <- read(q, deps, clock)
+      found <- ifFree(permits)(read(q, deps, clock))
     yield
       val entries = found.txs.take(q.limit).map { t =>
         McpAnswer.Entry(
           s"\n  Block ${t.header.number}: ${McpTxText.line(t, deps)}" +
-            (if t.actions.isEmpty then "" else s", asks for ${t.actions.map(_.name).mkString(", ")}"),
+            (if t.actions.isEmpty then "" else s", asks for ${t.actions.map(_.asked).mkString(", ")}"),
           ("blockNumber" -> Exact.number(t.header.number.value)) ~
             ("blockHash" -> McpNodeReads.hex(t.header.hash.value)) ~
             ("type" -> t.payment.kind) ~
@@ -324,8 +393,14 @@ object FindTransactionsTool:
       val more = found.matches > shown.size
       // the first block all matches of which are counted, but for those the cut left out
       val counted = found.next.fold(q.from)(cut => if cut.beforeIndex.isDefined then cut.block else cut.block + 1)
-      val whole = found.next.isEmpty
-      val exact = whole && found.noBody == 0 && found.noStatus == 0
+      val exact = found.next.isEmpty && found.noBody == 0 && found.noStatus == 0
+      val fromIndex = found.next.flatMap(_.beforeIndex)
+      // the blocks that were counted, and of those at the ends which part
+      val parts = List(
+        fromIndex.map(i => s"of block $counted only from index $i on"),
+        q.beforeIndex.map(i => if i == 0 then s"of block ${q.to} none" else s"of block ${q.to} only below index $i")
+      ).flatten
+      val within = s"blocks $counted to ${q.to}" + (if parts.isEmpty then "" else parts.mkString(" (", ", ", ")"))
       val unread = found.next.map { cut =>
         val what = cut.beforeIndex match
           case None                           => s"Blocks ${q.from} to ${cut.block} were"
@@ -347,30 +422,52 @@ object FindTransactionsTool:
               "the next ones" :: unread.toList
           )
         else (counted, found.next.map(cut => q.next(cut.block, cut.beforeIndex)), unread.toList)
-      val matches =
-        s"\nMatches: ${if exact then "" else "at least "}${found.matches} in " +
-          (if whole then "the whole range, " else "the part that was read, ") + s"blocks $counted to ${q.to}" +
-          q.beforeIndex.fold("")(i => s" (of block ${q.to} only below index $i)")
+      val gaps = List(
+        Option.when(found.noBody > 0)(s"${found.noBody} block(s) this node does not hold"),
+        Option.when(found.noStatus > 0)(s"what is not known in ${found.noStatus} block(s)")
+      ).flatten
+      val matches = "\nMatches: " + (
+        if found.noBody == found.blocks then s"not known, this node holds none of the ${found.blocks} blocks read"
+        else if exact then s"${found.matches} in the whole range, $within"
+        else
+          s"at least ${found.matches} in ${if found.next.isDefined then "the part that was read, " else ""}$within" +
+            (if gaps.isEmpty then "" else gaps.mkString(", without ", " and ", ""))
+      )
+      // where the node's records say its history begins, if that is what the range reaches below
+      val heldFrom = Some(deps.blockchainReader.historyRange.current.earliest)
+        .filter(first => (found.noBody > 0 || found.noStatus > 0) && first > q.from && first <= q.head.number)
       McpAnswer(
         s"${shown.size} transaction(s) of ${q.what} in blocks $covered to ${q.to}, newest first (${q.head.place}):" +
           matches + shown.map(_.text).mkString,
         ("fromBlock" -> Exact.number(covered)) ~
           ("toBlock" -> Exact.number(q.to)) ~
-          ("matches" -> (("count" -> found.matches) ~ ("exact" -> exact) ~ ("wholeRange" -> whole) ~
+          ("matches" -> (("count" -> found.matches) ~ ("exact" -> exact) ~
             ("fromBlock" -> Exact.number(counted)) ~ ("toBlock" -> Exact.number(q.to)) ~
-            ("beforeIndex" -> q.beforeIndex))) ~
+            ("fromIndex" -> fromIndex) ~ ("beforeIndex" -> q.beforeIndex) ~
+            ("blocksNotHeld" -> Option.when(found.noBody > 0)(found.noBody)) ~
+            ("blocksNotKnown" -> Option.when(found.noStatus > 0)(found.noStatus)) ~
+            ("heldFromBlock" -> heldFrom.map(Exact.number)))) ~
           ("transactions" -> shown.map(_.json)) ~
           ("complete" -> (next.isEmpty && exact)) ~
           ("next" -> next) ~
           ("at" -> q.head.json),
         rest ++ List(
-          Option.when(shown.isEmpty && next.isEmpty)(
-            s"The whole range was searched, blocks ${q.from} to ${q.to}, and no transaction that this node can tell of " +
-              "matches"
+          Option.when(shown.isEmpty && exact)(s"The whole range was searched, $within, and no transaction matches"),
+          Option.when(shown.isEmpty && found.noBody > 0 && found.noBody < found.blocks)(
+            s"No match was found in the ${found.blocks - found.noBody} of the ${found.blocks} blocks read that this " +
+              "node holds"
           ),
           McpTxText.payersNote(found.txs.take(shown.size)),
           Option.when(shown.nonEmpty && q.action.isDefined)(
             "An action is what a transaction asks for: get_transaction says whether it took effect"
+          ),
+          Option.when(q.action.contains(TxAction.CreateContract))(
+            "These are only the transactions that are themselves a contract creation: contracts that other contracts or " +
+              "frames made are not among them"
+          ),
+          Option.when(found.txs.take(shown.size).exists(_.actions.contains(TxAction.SetDelegate)))(
+            "set_delegate is an operation of the protocol only where the sender had no code. Where it had, the frame is " +
+              "an ordinary call to itself: it need not delegate anything, and the key's use does not end by it"
           ),
           Option.when(q.outcome.contains(Outcome.Failed) && found.txs.exists(_.frameReceipt.isDefined))(
             "A frame transaction counts as failed where one of its frames did not succeed: what the others did may " +
@@ -382,6 +479,7 @@ object FindTransactionsTool:
           Option.when(found.noStatus > 0)(
             s"What became of transactions in ${found.noStatus} of the ${found.blocks} blocks read is not known (their " +
               "receipts are not here, or are of before EIP-658): those are not listed"
-          )
+          ),
+          heldFrom.map(first => s"This node holds the transactions and receipts of the blocks from $first on")
         ).flatten ++ q.head.note
       )
