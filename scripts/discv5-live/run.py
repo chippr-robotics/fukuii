@@ -74,6 +74,10 @@ STORES = {
     "v5 connected": 64, "v5 callers": 1024, "v4 nodes": 16384, "v4 bonds": 32768, "v4 bonding": 1024, "v4 record-requests": 1024,
     "v4 elsewhere": 16384, "v4 callers": 32768,
 }  # fmt: skip
+# The age of the oldest bond of discv4. A bond lasts 12 hours. After that it leaves with the next search in the
+# background, one every two minutes and the time that a search takes; 5 minutes are enough for both.
+OLDEST = "oldest v4 bond, s"
+OLDEST_LIMIT = 12 * 3600 + 300
 HEAP, OUTSIDE = "heap in use, MB", "outside the heap, MB"
 # Counters: how much more there is than at the last reading.
 COUNTERS = {
@@ -84,7 +88,7 @@ COUNTERS = {
     "v4 nodes found": 'app_network_discovery_found_total{protocol="v4"}',
 }
 COLUMNS = ["hour", "peers", HEAP, OUTSIDE, "of that the JVM, MB", "CPU, s", *COUNTERS,
-           *(store for store, _ in CLASSES.values()), *STORES, "failed"]  # fmt: skip
+           *(store for store, _ in CLASSES.values()), *STORES, OLDEST, "failed"]  # fmt: skip
 # The loggers of discovery, also as logback shortens them: c.c.e.n.d.PeerDiscoveryManager, c.c.s.d.e.v5.DiscoveryService.
 DISCOVERY = re.compile(r"(com|c)\.(chipprbots|c)\.((ethereum|e)\.(network|n)\.(discovery|d)|scalanet|s)\.")
 
@@ -361,6 +365,8 @@ def read_stores(metrics: str) -> dict[str, int]:
         if line.startswith("app_network_discovery_remembered{"):
             labels = dict(re.findall(r'(\w+)="([^"]*)"', line))
             found[f"{labels['protocol']} {labels['store']}"] = int(float(line.rsplit(" ", 1)[1]))
+        elif line.startswith("app_network_discovery_oldest_bond_seconds{"):
+            found[OLDEST] = int(float(line.rsplit(" ", 1)[1]))
     return found
 
 
@@ -402,10 +408,11 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
     """What there was in the second quarter, in the last and at most, with the limit of each.
 
     Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit; if discv4 has no bond or
-    discv5 no node after an hour; if a warning or error of discovery comes in more than half of the hours; or if something
+    discv5 no node after an hour; if after the first 12 hours a reading does not show that the oldest bond is one that has
+    not expired, or there is no reading; if a warning or error of discovery comes in more than half of the hours; or if something
     was not measured.
     """
-    limits = dict(CLASSES.values()) | STORES
+    limits = dict(CLASSES.values()) | STORES | {OLDEST: OLDEST_LIMIT}
     lines = [f"soak    {'':<26}{'2nd quarter':>12}{'last quarter':>13}{'most':>9}{'limit':>8}"]
     good = [row for row in rows if not row["failed"]]
     failures = [f"no reading in hour {row['hour']}: {row['failed']}" for row in rows if row["failed"]]
@@ -432,6 +439,10 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
         empty = [row["hour"] for row in good if int(row["hour"]) * every >= 3600 and row.get(name) and float(row[name]) == 0]
         if empty:
             problems.append(f"none in hours {', '.join(empty)}: {name}")
+    kept = [row["hour"] for row in rows
+            if int(row["hour"]) * every >= 13 * 3600 and not 0 < float(row.get(OLDEST) or 0) <= OLDEST_LIMIT]  # fmt: skip
+    if kept:
+        problems.append(f"not between 0 and {OLDEST_LIMIT} in hours {', '.join(kept)}: {OLDEST}")
     often = {line: count for line, count in repeats.items() if count > max(2, len(rows) / 2)}
     lines += [f"soak    in {count} of {len(rows)} hours: {line}" for line, count in sorted(often.items(), key=lambda e: -e[1])]
     if any(DISCOVERY.match(line.split()[1]) or "iscovery" in line for line in often):
@@ -482,7 +493,7 @@ def read_node(node: Node, before: dict[str, float]) -> dict[str, object]:
         "of that the JVM, MB": (committed - in_heap) // 1024,
         **since,
         **objects,
-        **{store: count for store, count in read_stores(metrics).items() if store in STORES},
+        **{store: count for store, count in read_stores(metrics).items() if store in COLUMNS},
     }
 
 

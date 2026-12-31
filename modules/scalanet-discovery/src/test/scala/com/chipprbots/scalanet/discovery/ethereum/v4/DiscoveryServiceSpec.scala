@@ -1192,16 +1192,17 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
 
   behavior of "the memory of the service"
 
-  import DiscoveryService.{MaxBonding, MaxBonds, MaxCallers, MaxEnrFetches, MaxNodes, State}
+  import DiscoveryService.{MaxBonding, MaxBondingForCaller, MaxBonds, MaxCallers, MaxEnrFetches, MaxNodes}
+  import DiscoveryService.{ReservedBonds, ReservedNodes, Shares}
 
   private val Now = 1000L * 3600 * 24 * 365
 
-  /** The `n`th of many peers, each with its own key and address. */
+  /** The `n`th of many peers, each with its own key and network. */
   private def peerNo(n: Int): Peer[InetSocketAddress] =
     Peer(
       PublicKey(BitVector.fromInt(n).padLeft(512)),
       new InetSocketAddress(
-        InetAddress.getByAddress(Array[Byte](5, (n >> 16).toByte, (n >> 8).toByte, n.toByte)),
+        InetAddress.getByAddress(Array[Byte]((20 + (n >> 16)).toByte, (n >> 8).toByte, n.toByte, 1)),
         30303
       )
     )
@@ -1209,29 +1210,48 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
   private def addressOf(peer: Peer[InetSocketAddress]) =
     Node.Address(peer.address.getAddress, peer.address.getPort, Some(peer.address.getPort))
 
-  trait MemoryFixture extends Fixture:
-    val since: Long = Now - config.bondExpiration.toMillis
-    val fresh: Long = since + 1000
+  /** With the key of number `n`, at this address. */
+  private def peerAt(n: Int, ip: String, port: Int = 30303): Peer[InetSocketAddress] =
+    Peer(peerNo(n).id, new InetSocketAddress(ip, port))
 
-    /** Knows the record of each of these, outside the k-buckets, and has a bond of this age with it. */
+  trait MemoryFixture extends Fixture:
+    val bootstrap: Peer[InetSocketAddress] = peerNo(3)
+    override lazy val config: DiscoveryConfig =
+      defaultConfig.copy(knownPeers = Set(Node(bootstrap.id, addressOf(bootstrap))))
+    val expired: Long = Now - config.bondExpiration.toMillis
+
+    /** Knows the record of each of these, outside the k-buckets, and has a bond of this time with it. */
     def withNodes(state: State[InetSocketAddress], nodes: Iterable[(Peer[InetSocketAddress], Long)]) =
       nodes.foldLeft(state) { case (s, (peer, bond)) =>
         s.withEnrAndAddress(peer, remoteENR, addressOf(peer), addToBucket = false).withLastPongTimestamp(peer, bond)
       }
 
-    def withRoomForNode(state: State[InetSocketAddress], peer: Peer[InetSocketAddress], addToBucket: Boolean = false) =
-      state.withRoomForNode(peer, addToBucket, since, Set(peerNo(3).id), nodeAddressToInetSocketAddress)
+    def hasRoomForNode(state: State[InetSocketAddress], peer: Peer[InetSocketAddress], hasPlace: Boolean = false) =
+      state.hasRoomForNode(peer.id, peer.address.getAddress, hasPlace, Set(bootstrap))
+
+    def hasRoomForBond(state: State[InetSocketAddress], peer: Peer[InetSocketAddress]) =
+      state.hasRoomForBond(peer, Set(bootstrap), nodeAddressToInetSocketAddress)
+
+    def withoutExpired(state: State[InetSocketAddress]) =
+      expiredOf(state).foldLeft(state)((s, change) => change(s))
+
+    def expiredOf(state: State[InetSocketAddress]) =
+      state.expired(expired, Set(bootstrap), nodeAddressToInetSocketAddress)
 
     /** Shows the differences only: printing thousands of nodes takes minutes. */
     def checkChange[K](before: Set[K], after: Set[K])(gone: K*)(added: K*) =
       before.diff(after) shouldBe gone.toSet
       after.diff(before) shouldBe added.toSet
 
-    /** Every other map of nodes has those of `nodeMap` only. */
-    def checkNodes(state: State[InetSocketAddress]) =
+    /** Every other map of nodes has those of `nodeMap` only, and the tallies count what is there. */
+    def checkMaps(state: State[InetSocketAddress]) =
       checkChange(state.nodeMap.keySet, state.enrMap.keySet)()()
       checkChange(state.nodeMap.keySet, state.kademliaIdToNodeId.values.toSet)()()
       state.elsewhere.keySet.diff(state.nodeMap.keySet) shouldBe empty
+      val nodes = state.nodeMap.values.foldLeft(Shares.empty)((t, node) => t.add(node.address.ip))
+      val bonds = state.lastPongTimestampMap.keys.foldLeft(Shares.empty)((t, peer) => t.add(peer.address.getAddress))
+      (state.nodeTally == nodes) shouldBe true
+      (state.bondTally == bonds) shouldBe true
 
   it should "forget a bond once it has expired, without a further contact" in {
     val (publicKey, privateKey) = sigalg.newKeyPair
@@ -1259,12 +1279,16 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         _ <- (2 to 11).toList.traverse_(n => IO.defer(handler.ping(peerNo(n))(None)))
         _ <- IO.sleep(config.bondExpiration - 1.minute)
         before <- bonds
+        oldest = stats.table.oldestBondSeconds
         _ <- IO.sleep(3.minutes)
         after <- bonds
       yield
         before shouldBe 12
-        after shouldBe 2
+        oldest should ((be > 43000L).and(be < 43200L))
+        after shouldBe 1
         stats.table.bootnodesAnswered shouldBe 1
+        // The bond of the bootstrap node is left out.
+        stats.table.oldestBondSeconds shouldBe 0
     }
     TestControl.executeEmbed(program).unsafeRunSync()
   }
@@ -1285,7 +1309,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
             .withLastPongTimestamp(bondedElsewhere, now)
             .copy(elsewhere = List(movedTo, bondedElsewhere).map(peer => peer.id -> peer.address.getAddress).toMap)
         )
-        _ <- service.forgetExpiredBonds
+        _ <- service.forgetExpired
         state <- stateRef.get
         _ <- List(atRecord, moved, stranger).traverse_(service.bondWithCaller)
       yield
@@ -1294,83 +1318,92 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         List(atRecord, moved, stranger).filter(callers.contains) shouldBe List(stranger)
   }
 
-  it should "remember no more than the most bonds, and forget the oldest first" in test {
+  it should "have no more than the most bonds, and forget the oldest ones to make room" in test {
     new MemoryFixture:
-      override lazy val config = defaultConfig.copy(knownPeers = Set(Node(peerNo(3).id, addressOf(peerNo(3)))))
-      private val newcomer = peerNo(MaxBonds + 1)
+      private val most = MaxBonds - ReservedBonds
+      // One in the k-buckets, one of which it only has the record, and one of which it knows nothing.
+      private val (placed, recorded, newcomer) = (peerNo(1), peerNo(2), peerNo(MaxBonds + 1))
       override val test = for
-        // The first ones are the oldest. It has a record of the first two.
+        now <- service.currentTimeMillis
+        // The first ones are the oldest.
         _ <- stateRef.update { empty =>
-          (3 to MaxBonds).foldLeft(withNodes(empty, List(peerNo(1) -> 1L, peerNo(2) -> 2L))) { (s, n) =>
-            s.withLastPongTimestamp(peerNo(n), n.toLong)
-          }
+          (1 to most)
+            .foldLeft(empty)((s, n) => s.withLastPongTimestamp(peerNo(n), now - MaxBonds + n))
+            .withEnrAndAddress(placed, remoteENR, addressOf(placed))
+            .withEnrAndAddress(recorded, remoteENR, addressOf(recorded), addToBucket = false)
         }
-        _ <- service.updateLastPongTime(peerNo(MaxBonds))
-        same <- stateRef.get
+        full <- stateRef.get
         _ <- service.updateLastPongTime(newcomer)
-        state <- stateRef.get
+        refused <- stateRef.get
+        _ <- service.updateLastPongTime(peerNo(most))
+        renewed <- stateRef.get
+        _ <- service.forgetExpired
+        swept <- stateRef.get
+        _ <- service.updateLastPongTime(newcomer)
+        after <- stateRef.get
       yield
-        same.lastPongTimestampMap.size shouldBe MaxBonds
-        state.lastPongTimestampMap.size shouldBe MaxBonds - MaxBonds / 8 + 1
-        val gone = (4 until 4 + MaxBonds / 8).map(peerNo)
-        gone.filter(state.lastPongTimestampMap.contains) shouldBe empty
-        (List(1, 2, 3, 4 + MaxBonds / 8).map(peerNo) :+ newcomer).filterNot(
-          state.lastPongTimestampMap.contains
-        ) shouldBe empty
+        (refused == full) shouldBe true
+        renewed.lastPongTimestampMap(peerNo(most)) should be >= now
+        val gone = 2 +: (4 to MaxBonds / 8 + 2)
+        checkChange(full.lastPongTimestampMap.keySet, swept.lastPongTimestampMap.keySet)(gone.map(peerNo)*)()
+        checkMaps(swept)
+        after.lastPongTimestampMap.contains(newcomer) shouldBe true
+
+        // Bootstrap nodes and those in the k-buckets have places of their own, up to the hard limit.
+        val without =
+          full.clearLastPongTimestamp(placed).clearLastPongTimestamp(recorded).clearLastPongTimestamp(bootstrap)
+        val others = (1 to 3).foldLeft(without)((s, n) => s.withLastPongTimestamp(peerNo(most + n), now))
+        List(placed, bootstrap, recorded).map(hasRoomForBond(others, _)) shouldBe List(true, true, false)
+        val hard = (most + 4 to MaxBonds + 3).foldLeft(others)((s, n) => s.withLastPongTimestamp(peerNo(n), now))
+        hard.lastPongTimestampMap.size shouldBe MaxBonds
+        List(placed, bootstrap, peerNo(most)).map(hasRoomForBond(hard, _)) shouldBe List(false, false, true)
   }
 
-  it should "have no new bond if none of the others can go" in test {
+  it should "have no more than the most nodes, and forget those without a bond to make room" in test {
     new MemoryFixture:
-      override val test = stateRef.get.map { empty =>
-        val full = (1 to MaxBonds).foldLeft(empty)((s, n) => s.withLastPongTimestamp(peerNo(n), n.toLong))
-        val bootstrap = (1 to MaxBonds).map(peerNo(_).id).toSet
-        def bond(n: Int) = full.withBond(peerNo(n), Now, bootstrap, nodeAddressToInetSocketAddress)
-        (bond(MaxBonds + 1) == full) shouldBe true
-        bond(1).lastPongTimestampMap(peerNo(1)) shouldBe Now
-      }
-  }
-
-  it should "remember no more than the most nodes, and take a new one only if another can go" in test {
-    new MemoryFixture:
+      private val most = MaxNodes - ReservedNodes
       private val newcomer = peerNo(MaxNodes + 1)
       override val test = stateRef.get.map { empty =>
-        val full = withNodes(empty, (1 to MaxNodes).map(n => peerNo(n) -> (fresh + n)))
-        full.nodeMap.size shouldBe MaxNodes
-
-        // All of them have answered lately.
-        withRoomForNode(full, newcomer).isEmpty shouldBe true
-        // One that is there already needs no room.
-        withRoomForNode(full, peerNo(7)).contains(full) shouldBe true
-        // One with a place in the k-buckets gets in for the one that answered longest ago.
-        val placed = withRoomForNode(full, newcomer, addToBucket = true).get
-        checkChange(full.nodeMap.keySet, placed.nodeMap.keySet)(peerNo(1).id)()
+        val full = withNodes(empty, (1 to most).map(n => peerNo(n) -> Now))
+        // All of them have answered lately, so they stay.
+        hasRoomForNode(full, newcomer) shouldBe false
+        hasRoomForNode(full, newcomer, hasPlace = true) shouldBe true
+        hasRoomForNode(full, peerNo(7)) shouldBe true
+        checkChange(full.nodeMap.keySet, withoutExpired(full).nodeMap.keySet)()()
 
         // Expired: a bootstrap node, one in the k-buckets, one that has answered elsewhere since, and two others.
         val ip = InetAddress.getByName("82.1.1.1")
-        val expired = List(3 -> 1L, 4 -> 2L, 5 -> 3L, 8 -> 5L, 9 -> 4L)
-          .foldLeft(full) { case (s, (n, bond)) => s.withLastPongTimestamp(peerNo(n), bond) }
-          .withLastPongTimestamp(Peer(peerNo(5).id, new InetSocketAddress(ip, 30303)), fresh)
-        val state = expired.copy(
-          kBuckets = expired.kBuckets.add(peerNo(4)),
+        val old = List(3, 4, 5, 8, 9)
+          .foldLeft(full)((s, n) => s.withLastPongTimestamp(peerNo(n), expired))
+          .withLastPongTimestamp(Peer(peerNo(5).id, new InetSocketAddress(ip, 30303)), Now)
+        val state = old.copy(
+          kBuckets = old.kBuckets.add(peerNo(4)),
           elsewhere = Map(peerNo(5).id -> ip, peerNo(9).id -> ip)
         )
-        val room = withRoomForNode(state, newcomer).get
-        checkChange(state.nodeMap.keySet, room.nodeMap.keySet)(peerNo(9).id)()
-        checkNodes(room)
-        checkNodes(withNodes(room, List(newcomer -> fresh)))
+        val swept = withoutExpired(state)
+        checkChange(state.nodeMap.keySet, swept.nodeMap.keySet)(peerNo(8).id, peerNo(9).id)()
+        checkMaps(swept)
+        hasRoomForNode(swept, newcomer) shouldBe true
+
+        // With room for more, the record of a node outlives the bond.
+        val some = withNodes(empty, List(peerNo(8) -> expired))
+        withoutExpired(some).nodeMap.keySet shouldBe Set(peerNo(8).id)
+
+        val hard = withNodes(full, (most + 1 to MaxNodes).map(n => peerNo(n) -> Now))
+        hasRoomForNode(hard, newcomer, hasPlace = true) shouldBe false
+        hasRoomForNode(hard, peerNo(7)) shouldBe true
       }
   }
 
   it should "store no record without room for it" in test {
     new MemoryFixture:
-      private val newcomer = Peer(remotePublicKey, new InetSocketAddress("5.0.0.200", 30303))
+      private val newcomer = peerAt(MaxNodes + 1, "20.0.1.200")
       override val test = for
         now <- service.currentTimeMillis
         // Its network has as many nodes in the k-buckets as it may have.
         limits = SubnetLimits(prefixLength = 24, forBucket = 1, forTable = 1)
         _ <- stateRef.update { _ =>
-          val nodes = withNodes(State(localPublicKey, limits), (2 to MaxNodes).map(n => peerNo(n) -> now))
-          nodes
+          withNodes(State(localPublicKey, limits), (2 to MaxNodes - ReservedNodes).map(n => peerNo(n) -> now))
             .withEnrAndAddress(peerNo(1), remoteENR, addressOf(peerNo(1)))
             .withLastPongTimestamp(peerNo(1), now)
         }
@@ -1379,6 +1412,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         state <- stateRef.get
         // Now one can go.
         _ <- stateRef.update(_.withLastPongTimestamp(peerNo(2), 1L))
+        _ <- service.forgetExpired
         storedThen <- service.storePeer(newcomer, remoteENR, addressOf(newcomer))
         after <- stateRef.get
       yield
@@ -1387,45 +1421,43 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         stats.rejected(RejectReason.Limit) should be > 0L
         storedThen shouldBe Some(remoteENR)
         checkChange(full.nodeMap.keySet, after.nodeMap.keySet)(peerNo(2).id)(newcomer.id)
-        checkNodes(after)
+        checkMaps(after)
   }
 
   it should "bond with no more peers and fetch no more records at the same time than it may" in test {
     new MemoryFixture:
       val pinged = new AtomicInteger(0)
-      override lazy val rpc = unimplementedRPC.copy(ping = _ => _ => IO(pinged.incrementAndGet()).as(None))
+      override lazy val rpc = unimplementedRPC.copy(ping = _ => _ => IO(pinged.incrementAndGet()) >> IO.never)
       private def bondingWith(count: Int) =
-        stateRef.update(s =>
-          s.copy(
-            bondingResultsMap = (1 to count).map(peerNo(_) -> DiscoveryService.BondingResults.unsafe()).toMap,
-            hasEnrolled = true
+        IO(pinged.set(0)) >> stateRef.update(
+          _.copy(bondingResultsMap =
+            (1 to count).map(n => peerNo(1000 + n) -> DiscoveryService.BondingResults.unsafe()).toMap
           )
         )
+      // As many as there is room for wait for an answer. The others end at once.
+      private def refused(count: Int, bond: Peer[InetSocketAddress] => IO[Unit]) =
+        for
+          ended <- IO.ref(0)
+          fibers <- (10 until 10 + count).toList.parTraverse(n => (bond(peerNo(n)) >> ended.update(_ + 1)).start)
+          _ <- AwaitCondition.until((ended.get, IO(pinged.get)).mapN(_ + _))(_ >= count)
+          result <- ended.get
+          _ <- fibers.traverse_(_.cancel)
+        yield result
       override val test = for
-        _ <- bondingWith(MaxBonding)
-        refused <- service.bond(remotePeer)
-        size <- stateRef.get.map(_.bondingResultsMap.size)
-        // Half of it is for those that contact us.
-        _ <- bondingWith(MaxBonding / 2)
-        _ <- service.bondWithCaller(remotePeer)
-        toCaller = pinged.get
-        _ <- service.bond(remotePeer)
-        asked = pinged.get
-        _ <- stateRef.update(s =>
-          s.copy(fetchEnrMap =
+        _ <- bondingWith(MaxBonding - 3)
+        asked <- refused(50, service.bond(_).void)
+        _ <- bondingWith(MaxBondingForCaller - 3)
+        callers <- refused(50, service.bondWithCaller)
+        _ <- stateRef.update(
+          _.copy(fetchEnrMap =
             (1 to MaxEnrFetches).map(peerNo(_) -> Deferred.unsafe[IO, Option[EthereumNodeRecord]]).toMap
           )
         )
         fetched <- service.fetchEnr(remotePeer)
-        state <- stateRef.get
       yield
-        refused shouldBe false
-        size shouldBe MaxBonding
-        toCaller shouldBe 0
-        asked shouldBe 1
+        asked shouldBe 47
+        callers shouldBe 47
         fetched shouldBe None
-        pinged.get shouldBe 1
-        state.fetchEnrMap.size shouldBe MaxEnrFetches
   }
 
   it should "remember no more than the most callers, and bond with no other until there is room" in test {
@@ -1438,10 +1470,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       private val (bonded, recorded, newcomer) = (peerNo(1), peerNo(2), peerNo(MaxCallers + 1))
       override val test = for
         now <- service.currentTimeMillis
-        _ <- stateRef.update(empty =>
-          empty.setEnrolled
-            .withLastPongTimestamp(bonded, now)
-            .withEnrAndAddress(recorded, remoteENR, addressOf(recorded))
+        _ <- stateRef.update(
+          _.withLastPongTimestamp(bonded, now).withEnrAndAddress(recorded, remoteENR, addressOf(recorded))
         )
         added = (1 to MaxCallers).forall(n => callers.add(peerNo(n)))
         again = callers.add(bonded)
@@ -1449,7 +1479,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         size = callers.size
         _ <- service.bondWithCaller(newcomer)
         asked = pinged.get
-        _ <- service.forgetExpiredBonds
+        _ <- service.forgetExpired
         left = callers.size
         _ <- service.bondWithCaller(newcomer)
       yield
@@ -1461,6 +1491,129 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         left shouldBe 2
         pinged.get shouldBe 1
         List(bonded, recorded, newcomer).filterNot(callers.contains) shouldBe empty
+  }
+
+  trait SharesFixture extends MemoryFixture:
+    override lazy val rpc = unimplementedRPC.copy(
+      ping = _ => _ => IO.pure(Some(None)),
+      enrRequest = _ => _ => IO.none
+    )
+
+    /** How many of these it has bonded with and answers, after each has contacted it. */
+    def answered(peers: Seq[Peer[InetSocketAddress]]): IO[Int] =
+      peers.toList.parTraverse_(service.bondWithCaller) >>
+        peers.toList.traverse(service.findNode(_)(localPublicKey)).map(_.count(_.isDefined))
+
+  it should "bond with some of one address and of one network, and with others beside them" in test {
+    new SharesFixture:
+      private val ofAddress = (101 to 120).map(n => peerAt(n, "82.1.1.1", n))
+      private val ofNetwork = (201 to 220).map(n => peerAt(n, s"82.1.1.$n"))
+      private val hosts6 = (301 to 320).map(n => peerAt(n, s"2a01:4f8:1:1::$n"))
+      private val networks6 = (401 to 420).map(n => peerAt(n, s"2a01:4f8:1:$n::1"))
+      override val test = for
+        address <- answered(ofAddress)
+        network <- answered(ofNetwork)
+        other <- answered(List(peerAt(1, "82.1.2.1")))
+        address6 <- answered(hosts6)
+        network6 <- answered(networks6)
+        other6 <- answered(List(peerAt(2, "2a01:4f8:2:1::1")))
+        state <- stateRef.get
+      yield
+        List(address, network, other) shouldBe List(5, 5, 1)
+        List(address6, network6, other6) shouldBe List(5, 5, 1)
+        callers.size shouldBe 22
+        checkMaps(state)
+
+        // A bootstrap node has a place all the same, and so has a node in the k-buckets.
+        val crowded =
+          (1 to 10).foldLeft(state)((s, n) => s.withLastPongTimestamp(peerAt(500 + n, s"20.0.3.${n + 1}"), 1L))
+        hasRoomForBond(crowded, peerAt(600, "20.0.3.100")) shouldBe false
+        hasRoomForBond(crowded, bootstrap) shouldBe true
+        val node = peerAt(601, "20.0.3.101")
+        hasRoomForBond(crowded.withEnrAndAddress(node, remoteENR, addressOf(node)), node) shouldBe true
+  }
+
+  it should "bond with all nodes of the local network, on one address or many" in test {
+    new SharesFixture:
+      private val peers = (101 to 150).flatMap(n =>
+        List(peerAt(n, "127.0.0.1", n), peerAt(200 + n, "10.0.0.2", n), peerAt(400 + n, s"192.168.1.$n"))
+      )
+      override val test = for
+        bonded <- answered(peers)
+        _ <- peers.toList.traverse_(peer => service.storePeer(peer, remoteENR, addressOf(peer)))
+        state <- stateRef.get
+      yield
+        bonded shouldBe 150
+        state.nodeMap.size shouldBe 150
+  }
+
+  it should "make room for a new caller, bond or record of a network once others have expired" in test {
+    new SharesFixture:
+      private def peers(numbers: Range) = numbers.map(n => peerAt(n, s"82.1.1.$n"))
+      override val test = for
+        now <- service.currentTimeMillis
+        _ <- stateRef.update { _ =>
+          val limits = SubnetLimits(prefixLength = 24, forBucket = 1, forTable = 1)
+          withNodes(State(localPublicKey, limits), peers(101 to 110).map(_ -> now))
+        }
+        _ = peers(101 to 110).foreach(callers.add(_))
+        newcomer = peerAt(120, "82.1.1.120")
+        // It could have the one place in the k-buckets.
+        _ <- stateRef.update(
+          _.withEnrAndAddress(peerAt(100, "82.1.1.100"), remoteENR, addressOf(peerAt(100, "82.1.1.100")))
+        )
+        _ <- service.forgetExpired
+        before <- answered(List(newcomer))
+        stored <- service.storePeer(newcomer, remoteENR, addressOf(newcomer))
+        _ <- stateRef.update(s => peers(101 to 104).foldLeft(s)(_.withLastPongTimestamp(_, 1L)))
+        _ <- service.forgetExpired
+        after <- answered(List(newcomer))
+        storedThen <- service.storePeer(newcomer, remoteENR, addressOf(newcomer))
+        state <- stateRef.get
+      yield
+        (before, stored) shouldBe (0, None)
+        (after, storedThen) shouldBe (1, Some(remoteENR))
+        peers(101 to 104).filter(callers.contains) shouldBe empty
+        state.nodeMap.keySet shouldBe (peers(105 to 110).map(_.id).toSet + newcomer.id + peerNo(100).id)
+        checkMaps(state)
+  }
+
+  it should "keep what was renewed while it forgets what has expired" in test {
+    new MemoryFixture:
+      private val (renewed, silent) = (peerAt(1, "82.1.1.1"), peerAt(2, "82.1.1.2"))
+      private val others = (11 to 20).map(n => peerAt(n, s"82.1.1.$n"))
+      private val movedTo = InetAddress.getByName("82.2.1.1")
+      override val test = stateRef.get.map { empty =>
+        val state = withNodes(empty, (others :+ renewed :+ silent).map(_ -> expired))
+          .copy(elsewhere = Map(renewed.id -> movedTo, silent.id -> movedTo))
+        val changes = expiredOf(state)
+        val after = changes.foldLeft(state.withLastPongTimestamp(renewed, Now))((s, change) => change(s))
+        after.nodeMap.keySet shouldBe Set(renewed.id)
+        after.lastPongTimestampMap.keySet shouldBe Set(renewed)
+        after.elsewhere.keySet shouldBe Set(renewed.id)
+        checkMaps(after)
+      }
+  }
+
+  it should "count the bonds and nodes of each network right after any change" in test {
+    new MemoryFixture:
+      private val random = new Random(7)
+      private def peer() = peerAt(1 + random.nextInt(30), s"82.1.${random.nextInt(3)}.${1 + random.nextInt(4)}")
+      private def change(state: State[InetSocketAddress]) =
+        val one = peer()
+        random.nextInt(7) match
+          case 0 | 1 => state.withLastPongTimestamp(one, if random.nextBoolean() then Now else expired)
+          case 2 | 3 => state.withEnrAndAddress(one, remoteENR, addressOf(one), addToBucket = random.nextBoolean())
+          case 4     => state.clearLastPongTimestamp(one)
+          case 5 =>
+            if random.nextBoolean() then state.removePeer(one, nodeAddressToInetSocketAddress)
+            else state.removePeer(one.id, nodeAddressToInetSocketAddress)
+          case _ => if random.nextInt(5) == 0 then withoutExpired(state) else state
+      override val test = stateRef.get.map { empty =>
+        val states = Iterator.iterate(empty)(change).take(2000).toList
+        states.foreach(checkMaps)
+        states.exists(_.nodeMap.size > 9) shouldBe true
+      }
   }
 
   behavior of "announce"

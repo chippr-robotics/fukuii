@@ -20,7 +20,7 @@ enum RejectReason(val label: String):
   /** The record has no usable address, or one that the peer it came from cannot vouch for. */
   case Address extends RejectReason("address")
 
-  /** Too many nodes from the same network are in the table already. */
+  /** There are too many nodes already, from the same network or in all. */
   case Limit extends RejectReason("limit")
 
 /** What one discovery protocol did and knows, for logs and metrics. Safe to use from several threads.
@@ -67,6 +67,9 @@ object DiscoveryStats:
     *   those of them that cannot be dialled, as their record has no TCP port
     * @param remembered
     *   how much the service remembers, for each of [[RememberedByV4]] or [[RememberedByV5]]
+    * @param oldestBondSeconds
+    *   discv4 only: how long ago the node answered that answered longest ago, of those that we are bonded with and that
+    *   are not among `bootnodes`; 0 if there is none
     */
   final case class Table(
       bootnodes: Int,
@@ -75,7 +78,8 @@ object DiscoveryStats:
       live: Int,
       withEth: Int,
       withoutTcp: Int,
-      remembered: Map[String, Int] = Map.empty
+      remembered: Map[String, Int] = Map.empty,
+      oldestBondSeconds: Long = 0L
   )
 
   /** What discv4 remembers: the nodes of which it has a record, when each node answered our PING, the PINGs and record

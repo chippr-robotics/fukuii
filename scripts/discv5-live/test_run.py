@@ -94,6 +94,29 @@ class Soak(unittest.TestCase):
         self.assertFalse(passes(rows(24, v4_elsewhere=lambda n: 16385)))
         self.assertTrue(all(run.STORES.values()))
 
+    def test_an_expired_bond_that_stays(self):
+        name = run.OLDEST.replace(" ", "_")
+        never_forgotten, fine = rows(24, **{name: lambda n: 3600 * n - 60}), rows(24, **{name: lambda n: min(3600 * n, 43260)})
+        self.assertTrue(passes(fine))
+        for hour, value, passed in ((12, "0", True), (13, "0", False), (13, "43500", True), (24, "43501", False), (20, "", False)):
+            with self.subTest(hour=hour, value=value):
+                changed = [dict(row) for row in fine]
+                changed[hour - 1][run.OLDEST] = value
+                self.assertEqual(passes(changed), passed)
+        # A reading that failed shows nothing either.
+        self.assertFalse(passes(fine[:19] + [dict.fromkeys(run.COLUMNS, "") | {"hour": "20", "failed": "x"}] + fine[20:]))
+        # From a file, as the run writes it.
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "soak.json").write_text(json.dumps({"hours": 24, "every": 3600}))
+            with Path(folder, "soak.csv").open("w", newline="") as file:
+                writer = run.csv.DictWriter(file, run.COLUMNS)
+                writer.writeheader()
+                writer.writerows(never_forgotten)
+            lines, passed = run.soak_table(Path(folder))
+        self.assertFalse(passed)
+        problems = [line for line in lines if "not between" in line or "over its limit" in line]
+        self.assertTrue(any("in hours 13, 14, 15," in line for line in problems), problems)
+
     def test_memory(self):
         for name in ("heap", "outside"):
             for title, passed, change in (
