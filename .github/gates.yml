@@ -444,6 +444,26 @@ gates:
       required check always reports. Hive consume-rlp / consume-engine against an
       Amsterdam-capable fixture release is #1419's open remainder, outside this gate.
 
+  # No `evidence:` yet: an informational gate needs none, and there is no CI run of this workflow yet.
+  - id: eest-osaka
+    workflow: eest-osaka.yml
+    context: EEST Osaka
+    tier: informational
+    owner: realcodywburns
+    issue: B-1313
+    promote_by: 2027-03-31
+    min_tests: 34443
+    covers: >-
+      The forks Ethereum mainnet runs today: execution-specs tests@v21.0.0 blockchain_tests for Osaka (17,547), Prague
+      (16,787) and the Prague->Osaka (62), Osaka->BPO1 (24) and BPO1->BPO2 (23) transitions, 34,443 in all, replayed
+      from the release's own block RLP through the import path (EestFixtureCorpusSpec). Fails on any divergence, on
+      fewer than 34,443 tests and on a missing corpus; no expected failures. The payload builder is not replayed.
+    status_note: >-
+      New 2026-12-31 (B-1313). Not in any ruleset and not a required context. No CI run yet. A local run on 2026-12-31
+      (JDK 25, native library, staging 7076c9a9's client code) passed 34,443 / 34,443 in 94 s of replay.
+      Runs on PRs into main and pushes to main, and skips its job by `if:` when the PR changes nothing it depends on, so
+      it can be made required after its first green run on main.
+
   # Spec 033 T002. `issue` is the backlog item: there is no GitHub issue for spec 033. No `evidence:` (an
   # informational gate needs none, and there is no run of this workflow yet).
   - id: eest-hegota
@@ -645,8 +665,9 @@ first_required_slice:
 #   runs all 13 shards to completion weekly on staging; both go through _hive-sim.yml.
 #   Osaka had no coverage to lose: it needs a fixture release with Osaka in it,
 #   which is #1419's remaining Hive item for consume-engine and consume-rlp.
-#   Until then no CI job runs fork_Osaka fixtures; `eest-amsterdam` (outside
-#   Hive) covers the Amsterdam and BPO2->Amsterdam ones.
+#   Outside Hive, `eest-osaka` (since 2026-12-31, B-1313) replays the Osaka,
+#   Prague and BPO blockchain_tests through the import path, and
+#   `eest-amsterdam` the Amsterdam and BPO2->Amsterdam ones.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
