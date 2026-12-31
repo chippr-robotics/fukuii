@@ -1222,10 +1222,15 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
     def withRoomForNode(state: State[InetSocketAddress], peer: Peer[InetSocketAddress], addToBucket: Boolean = false) =
       state.withRoomForNode(peer, addToBucket, since, Set(peerNo(3).id), nodeAddressToInetSocketAddress)
 
+    /** Shows the differences only: printing thousands of nodes takes minutes. */
+    def checkChange[K](before: Set[K], after: Set[K])(gone: K*)(added: K*) =
+      before.diff(after) shouldBe gone.toSet
+      after.diff(before) shouldBe added.toSet
+
     /** Every other map of nodes has those of `nodeMap` only. */
     def checkNodes(state: State[InetSocketAddress]) =
-      state.enrMap.keySet shouldBe state.nodeMap.keySet
-      state.kademliaIdToNodeId.values.toSet shouldBe state.nodeMap.keySet
+      checkChange(state.nodeMap.keySet, state.enrMap.keySet)()()
+      checkChange(state.nodeMap.keySet, state.kademliaIdToNodeId.values.toSet)()()
       state.elsewhere.keySet.diff(state.nodeMap.keySet) shouldBe empty
 
   it should "forget a bond once it has expired, without a further contact" in {
@@ -1305,8 +1310,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         _ <- service.updateLastPongTime(newcomer)
         state <- stateRef.get
       yield
-        same.lastPongTimestampMap should have size MaxBonds.toLong
-        state.lastPongTimestampMap should have size (MaxBonds - MaxBonds / 8 + 1).toLong
+        same.lastPongTimestampMap.size shouldBe MaxBonds
+        state.lastPongTimestampMap.size shouldBe MaxBonds - MaxBonds / 8 + 1
         val gone = (4 until 4 + MaxBonds / 8).map(peerNo)
         gone.filter(state.lastPongTimestampMap.contains) shouldBe empty
         (List(1, 2, 3, 4 + MaxBonds / 8).map(peerNo) :+ newcomer).filterNot(
@@ -1320,7 +1325,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         val full = (1 to MaxBonds).foldLeft(empty)((s, n) => s.withLastPongTimestamp(peerNo(n), n.toLong))
         val bootstrap = (1 to MaxBonds).map(peerNo(_).id).toSet
         def bond(n: Int) = full.withBond(peerNo(n), Now, bootstrap, nodeAddressToInetSocketAddress)
-        bond(MaxBonds + 1) shouldBe full
+        (bond(MaxBonds + 1) == full) shouldBe true
         bond(1).lastPongTimestampMap(peerNo(1)) shouldBe Now
       }
   }
@@ -1330,15 +1335,15 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       private val newcomer = peerNo(MaxNodes + 1)
       override val test = stateRef.get.map { empty =>
         val full = withNodes(empty, (1 to MaxNodes).map(n => peerNo(n) -> (fresh + n)))
-        full.nodeMap should have size MaxNodes.toLong
+        full.nodeMap.size shouldBe MaxNodes
 
         // All of them have answered lately.
-        withRoomForNode(full, newcomer) shouldBe None
+        withRoomForNode(full, newcomer).isEmpty shouldBe true
         // One that is there already needs no room.
-        withRoomForNode(full, peerNo(7)) shouldBe Some(full)
+        withRoomForNode(full, peerNo(7)).contains(full) shouldBe true
         // One with a place in the k-buckets gets in for the one that answered longest ago.
-        withRoomForNode(full, newcomer, addToBucket = true).get.nodeMap.keySet shouldBe
-          full.nodeMap.keySet - peerNo(1).id
+        val placed = withRoomForNode(full, newcomer, addToBucket = true).get
+        checkChange(full.nodeMap.keySet, placed.nodeMap.keySet)(peerNo(1).id)()
 
         // Expired: a bootstrap node, one in the k-buckets, one that has answered elsewhere since, and two others.
         val ip = InetAddress.getByName("82.1.1.1")
@@ -1350,7 +1355,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
           elsewhere = Map(peerNo(5).id -> ip, peerNo(9).id -> ip)
         )
         val room = withRoomForNode(state, newcomer).get
-        room.nodeMap.keySet shouldBe state.nodeMap.keySet - peerNo(9).id
+        checkChange(state.nodeMap.keySet, room.nodeMap.keySet)(peerNo(9).id)()
         checkNodes(room)
         checkNodes(withNodes(room, List(newcomer -> fresh)))
       }
@@ -1378,10 +1383,10 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         after <- stateRef.get
       yield
         stored shouldBe None
-        state shouldBe full
+        (state == full) shouldBe true
         stats.rejected(RejectReason.Limit) should be > 0L
         storedThen shouldBe Some(remoteENR)
-        after.nodeMap.keySet shouldBe full.nodeMap.keySet - peerNo(2).id + newcomer.id
+        checkChange(full.nodeMap.keySet, after.nodeMap.keySet)(peerNo(2).id)(newcomer.id)
         checkNodes(after)
   }
 
@@ -1420,7 +1425,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         asked shouldBe 1
         fetched shouldBe None
         pinged.get shouldBe 1
-        state.fetchEnrMap should have size MaxEnrFetches.toLong
+        state.fetchEnrMap.size shouldBe MaxEnrFetches
   }
 
   it should "remember no more than the most callers, and bond with no other until there is room" in test {
