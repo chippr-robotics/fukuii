@@ -120,7 +120,7 @@ From [execution-apis `src/engine/amsterdam.md`](https://github.com/ethereum/exec
 | `engine_getPayloadV6` | Returns `ExecutionPayloadV4` | Implemented: serves the Amsterdam payloads fukuii builds, block access list included (see below) |
 | `engine_forkchoiceUpdatedV4` | Takes `PayloadAttributesV4` and `custodyColumns` | Implemented. `custodyColumns` must be 16-byte DATA or null (else `-32602`) and is otherwise ignored: fukuii does not sample blobs |
 | `engine_getPayloadBodiesByHashV2` / `ByRangeV2` | `ExecutionPayloadBodyV2` adds `blockAccessList` (`null` pre-Amsterdam or pruned) | Implemented ([#1428](https://github.com/chippr-robotics/fukuii/issues/1428)): serves the stored list |
-| `engine_getBlobsV3` / `engine_getBlobsV4` | Blob cells and proofs, partial responses allowed | **Not implemented** ([#1431](https://github.com/chippr-robotics/fukuii/issues/1431)); `engine_getBlobsV1` and `V2` are served |
+| `engine_getBlobsV3` / `engine_getBlobsV4` | Blob cells and proofs, partial responses allowed | Served from the transaction pool, as `V1` and `V2` are; `V4` reads its cell bitarray as go-ethereum and Lighthouse do |
 
 `engine_newPayloadV4`, `engine_getPayloadV5` and `engine_forkchoiceUpdatedV3` reject Amsterdam timestamps with
 `-38005 Unsupported fork`. `engine_exchangeCapabilities` advertises `engine_newPayloadV5`,

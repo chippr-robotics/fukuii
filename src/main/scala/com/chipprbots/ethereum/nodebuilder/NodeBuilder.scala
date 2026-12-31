@@ -870,6 +870,10 @@ trait PendingTransactionsManagerBuilder:
     */
   lazy val txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead =
     new com.chipprbots.ethereum.transactions.TxPoolHead
+
+  /** The pooled blobs by versioned hash: written by the pool, read by `engine_getBlobs` (B-1281). */
+  lazy val blobIndex: com.chipprbots.ethereum.transactions.BlobIndex =
+    new com.chipprbots.ethereum.transactions.BlobIndex
   // Alias kept for callers that reference the Typed ref by the old name.
   def pendingTransactionsManagerTyped: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
     pendingTransactionsManager
@@ -899,7 +903,8 @@ object PendingTransactionsManagerBuilder:
                   blockchainReader,
                   storagesInstance.storages.evmCodeStorage
                 )
-              )
+              ),
+              blobIndex = blobIndex
             )
           )
           .onFailure[Throwable](
@@ -2344,7 +2349,8 @@ trait EngineApiBuilder extends Logger:
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
       builderExtraData = mining.config.generic.headerExtraData,
       // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
-      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait,
+      blobIndex = blobIndex
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which

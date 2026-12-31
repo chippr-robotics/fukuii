@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -504,7 +505,9 @@ object PendingTransactionsManager:
       // Where the proofs of a peer's blob txs are verified, off this actor (B-1281). None: on threads of the pool's own
       // (`txPool.blob-verify-threads`), started at the first such tx and stopped with the pool. A spec passes one it
       // runs by hand.
-      sidecarExecutor: Option[ExecutionContext] = None
+      sidecarExecutor: Option[ExecutionContext] = None,
+      // The blobs of the pooled transactions by versioned hash, written here and read by the Engine API (B-1281).
+      blobIndex: BlobIndex = new BlobIndex
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -905,6 +908,7 @@ object PendingTransactionsManager:
       blobTxNetworkBytes.get(hash).foreach { networkForm =>
         blobTxNetworkBytes -= hash
         blobSidecarBytes -= networkForm.length
+        blobIndex.remove(hash)
       }
 
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
@@ -1128,6 +1132,9 @@ object PendingTransactionsManager:
         dropSidecar(hash)
         blobTxNetworkBytes = blobTxNetworkBytes.updated(hash, networkForm)
         blobSidecarBytes += networkForm.length
+        Option(pendingTransactions.getIfPresent(hash)).foreach { p =>
+          blobIndex.put(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), networkForm)
+        }
         while blobSidecarBytes > budget do
           val (oldest, _) = blobTxNetworkBytes.head
           context.log.debug("Blob sidecar budget of {} bytes reached: evicting blob tx {}", budget, oldest.toHex)
@@ -4747,6 +4754,7 @@ object PendingTransactionsManager:
           cellFetches = Map.empty
           cellsInFlight = Set.empty
           blobTxNetworkBytes = VectorMap.empty
+          blobIndex.clear()
           blobSidecarBytes = 0L
           // frame transactions waiting for verification go; those running come back and are decided as usual. A peer's
           // validation debt is about the peer, not the pool, and stays.
@@ -4781,6 +4789,8 @@ object PendingTransactionsManager:
         // and the revalidation's (B-858 S5); a batch still running is not waited for, and its result goes nowhere
         ownRevalidationExecutor.foreach(_.shutdownNow())
         ownSidecarExecutor.foreach(_.shutdownNow())
+        // the next incarnation of the pool starts empty, and so does what the Engine API reads of it
+        blobIndex.clear()
         Behaviors.same
       }
     // scalastyle:on method.length

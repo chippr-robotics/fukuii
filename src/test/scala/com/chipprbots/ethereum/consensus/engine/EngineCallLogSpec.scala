@@ -103,7 +103,7 @@ class EngineCallLogSpec extends AnyFlatSpec with Matchers with OptionValues with
   "A method's name" should "be kept as it was called for a method this node answers, version and all" taggedAs (
     UnitTest
   ) in {
-    EngineCallLog.Methods should have size 23
+    EngineCallLog.Methods should have size 25
     for method <- EngineCallLog.Methods do
       val l = log()
       l.observe(method, request(method), ok("null"), 0L)
@@ -114,7 +114,7 @@ class EngineCallLogSpec extends AnyFlatSpec with Matchers with OptionValues with
     val l = log()
     val hostile = "engine_\u001b[2J" + "x" * 5_000
     l.observe(hostile, JObject("method" -> JString(hostile)), error(-32601), 0L)
-    l.observe("engine_getBlobsV3", request("engine_getBlobsV3"), error(-32601), 0L)
+    l.observe("engine_getBlobsV9", request("engine_getBlobsV9"), error(-32601), 0L)
     l.snapshot.calls.map(_.method) shouldBe Seq(EngineCallLog.OtherMethod, EngineCallLog.OtherMethod)
     l.snapshot.calls.map(_.status) shouldBe Seq(Some("error -32601"), Some("error -32601"))
   }
