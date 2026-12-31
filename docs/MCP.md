@@ -106,11 +106,12 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `get_chain_config` | | Chain and network ids, the limits on code and init code in force at the best block; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
-| `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool |
-| `get_account` | `address` | Balance, nonce and whether it has code, at the best block |
+| `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys, all frames and more authorizations | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, [authorizations and whether each applied](#frame-transactions-and-delegations), [frames](#frame-transactions-and-delegations), status, why it failed, log count and token activity; or that it waits in this node's pool |
+| `get_account` | `address` | Balance, nonce and whether it has code or is a [delegation](#frame-transactions-and-delegations), at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
 | `get_logs` | `address`, `event`, `indexed`, `from_block`, `to_block`, `before_log`, `limit`: 1 to 200, default 25 | Event logs, newest first, decoded where the event's declaration is given |
+| `find_transactions` | `type`: 0 to 4 or 6, or its name; `status`: `success` or `failed`; `from_block` (default 100 blocks), `to_block`, `before_index`, `limit`: 1 to 100, default 25 | The mined transactions of a type, a status or both, newest first, a line each. At least one of the two is needed |
 | `call_contract` | `to`, `function`, `args`, `data`, `from`, `value`, `block` | What a contract's function returns, decoded. Nothing is sent |
 | `estimate_gas` | as `call_contract` | The gas a transfer or call needs, and its cost |
 | `check_chain_links` | `depth`: 1 to 1000, default 20 | Whether recent canonical blocks are all present and linked |
@@ -173,7 +174,7 @@ a transaction.
   it (from Amsterdam more is charged before any code runs, so that is not said).
 - **Token activity.** See [below](#token-activity).
 - **Access list and input.** `get_transaction` shows five entries and authorizations and how many more there are.
-  `access_list` shows up to 200 entries and keys together, and up to 40 authorizations. Of the input it shows 132 bytes;
+  `access_list` shows up to 200 entries and keys together, and up to 30 authorizations. Of the input it shows 132 bytes;
   `input` shows 8,192 at a time, and `input_offset` the next ones. The two are asked for in two calls.
 - **The verdict.** `mcp_node_status` calls a node healthy where sync has not stopped, its best block is at most 300 s
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
@@ -262,6 +263,26 @@ moment, how many seconds before, and the next block with its number and time. Wi
   parent, and is still canonical) and the search made anew, three times at most; then the tool says `BUSY`.
 - The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.
 
+### Frame transactions and delegations
+
+A frame transaction (type 6, EIP-8141) has no recipient of its own. `get_transaction` lists its frames in order: mode,
+target, gas used of its limit, status, logs, and why one failed. It names the payer and the frame that approved the
+payment; the receipt has the payer alone, so the frame is told by the flags and targets. Where a frame failed it says what
+stayed: a failed frame undoes itself, one of an atomic batch the whole batch, also frames whose receipts say success. The
+first 16 frames are shown, and up to 16 later ones that did not succeed; `access_list` shows all. Each reason stands once,
+at its frame, shortened: to 300 characters, and to less where more than 20 frames failed.
+
+`get_account` says whether an account's code is a delegation, and to whom: by EIP-7702 the account's key still counts, by
+EIP-7851 it is disabled, and `ecrecover` no longer gives the address (EIP-8151).
+
+`get_transaction` says of each authorization (EIP-7702) whether it applied, and why not. That is found by running the
+transaction again, within the limits of a failed transaction's lookup and 4 s at most; else it is "not known". For a
+transaction that failed the two lookups share 10 s.
+
+`find_transactions` reads at most 1,000 blocks a call and for 8 s, and says how to go on: its `next` has all the
+arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
+skipped in silence.
+
 ### Token activity
 
 `get_transaction` decodes the token events in the transaction's logs: ERC-20 and ERC-721 `Transfer` and `Approval` (told
@@ -307,8 +328,8 @@ Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown to
 
 ### Structured results
 
-Nine tools answer `structuredContent` beside the text: `mcp_node_status`, `mcp_sync_status`, `mcp_mining_status`,
-`get_block`, `get_transaction`, `get_account`, `get_gas_price`, `get_logs` and `call_contract`. So does every error. Both
+Ten tools answer `structuredContent` beside the text: `mcp_node_status`, `mcp_sync_status`, `mcp_mining_status`,
+`get_block`, `get_transaction`, `get_account`, `get_gas_price`, `get_logs`, `find_transactions` and `call_contract`. So does every error. Both
 forms come from one read of the node.
 
 **Each form is complete by itself.** Common clients show their model one of the two: Claude Code and Codex hand over

@@ -177,7 +177,10 @@ object GetTxPoolTool:
   /** What a pool transaction is, on one line. */
   def line(pending: PendingTransaction): String =
     val tx = pending.stx.tx.tx
-    val to = tx.receivingAddress.fold(if tx.isContractInit then "creates a contract" else "no recipient")(a => s"to $a")
+    val to = tx match
+      case t: FrameTransaction => s"runs ${McpFrames.summary(t)}"
+      case _ =>
+        tx.receivingAddress.fold(if tx.isContractInit then "creates a contract" else "no recipient")(a => s"to $a")
     val call = selector(tx).fold("")(s => s", selector $s")
     s"${McpNodeReads.hex(pending.stx.tx.hash.value)}: from ${pending.stx.senderAddress} nonce ${tx.nonce}, $to, " +
       s"${tx.value} wei, gas limit ${tx.gasLimit}, ${offer(tx)}$call"
