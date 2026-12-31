@@ -7,7 +7,7 @@ import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.vm.FrameDefaultCode
 
 /** A public key as an EIP-8141 verifier reads it: what a proof is of, and what authenticates a keyed account. */
-final private[mcp] case class FrameKey(verifier: Address, key: ByteString):
+final private[ethereum] case class FrameKey(verifier: Address, key: ByteString):
 
   /** The secp256k1 verifier's key is an address, padded to a word. */
   val address: Option[Address] =
@@ -16,7 +16,7 @@ final private[mcp] case class FrameKey(verifier: Address, key: ByteString):
       Address(key.drop(pad))
     )
 
-private[mcp] object FrameKey:
+private[ethereum] object FrameKey:
 
   def verifierName(a: Address): Option[String] =
     if a == FrameTransaction.Secp256k1Verifier then Some("the secp256k1 verifier")

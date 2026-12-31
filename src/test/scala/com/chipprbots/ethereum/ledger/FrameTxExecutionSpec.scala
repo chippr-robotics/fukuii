@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.jsonrpc.mcp.FrameKey
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -1199,6 +1200,35 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     // 23 + 3 x 64 state bytes at 1,530, less the 64 of the word the second frame cleared
     receipt.frames(4).stateGasUsed shouldBe BigInt(328950 - 97920)
     receipt.frames(5).stateGasUsed shouldBe BigInt(0)
+  }
+
+  it should "store a key the MCP tools read back, of any length and over a longer one" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // a contract verifier that accepts every claim, so the keys need no signature
+    val verifier = Address(0xacce)
+    val w = withCode(world, verifier, code("00"))
+    def key(size: Int) = ByteString(Array.tabulate[Byte](size)(i => (size + i).toByte))
+    def proofOf(k: ByteString) =
+      frame(Frame.ModeProof, 0, Some(verifier), 10000, 0)
+        .copy(data = FrameTransaction.encodeClaim(k, ByteString(new Array[Byte](32))))
+    def setTo(k: ByteString) =
+      setKeyFrame(exec = 60000, state = 400000)
+        .copy(data = ByteString(FrameDefaultCode.SetKeySelector) ++ verifier.bytes ++ k)
+    // the last one leaves the third word of the key before it
+    Seq(Seq(32), Seq(43), Seq(44), Seq(64), Seq(64, 40)).foreach { sizes =>
+      val keys = sizes.map(key)
+      val t = signed((proofPlaceholder +: keys.map(proofOf).toVector :+ selfApprove) ++ keys.map(setTo))
+      val result = preparator
+        .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+        .fold(e => fail(e.reason), identity)
+      only(result).frames.map(_.status).toSet shouldBe Set(1)
+      val storage = result.worldState.getStorage(senderAddress)
+      FrameKey.stored(FrameKey.Slots.map(slot => UInt256(storage.load(slot)).bytes)) shouldBe
+        Some(FrameKey(verifier, keys.last))
+      if sizes == Seq(64, 40) then storage.load(FrameKey.Slots(2)) should not be BigInt(0)
+    }
   }
 
   "The default code" should "do nothing for data that names no operation, or for none" taggedAs (
