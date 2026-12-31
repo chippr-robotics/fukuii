@@ -100,13 +100,16 @@ class EthMainnetDifficultyBombSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "pin each new delay to the block" taggedAs (UnitTest, ConsensusTest) in {
+  it should "compute the bomb's doubling on both sides of a step under each new delay" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
     // The bomb steps where `number - delay` is a multiple of 100,000: the block before the step has half its bomb.
     def bomb(number: Int): BigInt =
       val v = mainnet.find(_.number == number).get
       val parent = BigInt(v.parentDifficulty)
       val ommers = if v.parentHasOmmers then 2 else 1
-      BigInt(v.difficulty) - (parent + parent / 2048 * (ommers - (v.time - v.parentTime) / 9).max(-99))
+      computed(v).value - (parent + parent / 2048 * (ommers - (v.time - v.parentTime) / 9).max(-99))
     Seq(13_700_000, 15_000_000, 15_100_000).foreach { step =>
       withClue(s"step at $step: ")(bomb(step) shouldBe bomb(step - 1) * 2)
     }

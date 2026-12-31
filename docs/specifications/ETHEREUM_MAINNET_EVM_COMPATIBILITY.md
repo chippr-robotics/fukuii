@@ -211,8 +211,11 @@ block 2,703,359.
 
 **2026-12-31, mainnet's own headers, London to the merge.** All 2,572,394 headers from block 12,965,000 to 15,537,393
 pass the import validator's rules, the seal excepted: difficulty, gas limit, base fee, timestamp and the rest. The
-Ethash seal passes for 181 of them, at least two in each of the 86 epochs. The run was made by hand on the code after
-1.0.1; nine of the headers are in the test suite. It executed no transactions.
+Ethash seal passes for 181 headers, at least two in each of the 86 epochs. The headers come from the AWS public
+blockchain dataset, which rounds large difficulties and has no `mixHash`: the difficulties were recomputed from
+genesis with go-ethereum's rules and match the dataset's rounded values, and fukuii computed the 181 mix hashes, each
+confirmed by the block hash. The run was made by hand on the code after 1.0.1; ten of these headers are in the test
+fixtures. It executed no transactions.
 
 ## Open gaps
 

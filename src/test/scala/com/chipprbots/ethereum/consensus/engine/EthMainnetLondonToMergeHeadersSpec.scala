@@ -23,8 +23,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * ([[TransitionBlockHeaderValidator]]) on the shipped config, Ethash seals included (B-1316).
   *
   * These headers stand for a whole-range run made by hand on 2026-12-31: all 2,572,394 headers from 12,965,000 to
-  * 15,537,393 passed every rule but the seal, and the seals of 181 of them, at least two in each of the 86 epochs,
-  * passed.
+  * 15,537,393 passed every rule but the seal, and the seals of 181 headers passed, at least two in each of the 86 epochs.
   */
 class EthMainnetLondonToMergeHeadersSpec extends AnyFlatSpec with Matchers:
 
@@ -70,15 +69,18 @@ class EthMainnetLondonToMergeHeadersSpec extends AnyFlatSpec with Matchers:
     check(london, parent)(using undoubled) shouldBe Left(HeaderGasLimitError)
   }
 
-  it should "refuse a real header with its difficulty, base fee or nonce altered" taggedAs (
+  it should "refuse a real header with its difficulty, base fee, nonce or mix hash altered" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val (child, parent) = at(12_965_001)
+    // The terminal block: its Ethash cache is the one the test before last built.
+    val child = PosHeaderFixtures.at(PosHeaderFixtures.mainnet, 15_537_393)
+    val parent = PosHeaderFixtures.at(PosHeaderFixtures.mainnet, 15_537_392)
     val baseFee = child.baseFee.get
     check(child.copy(difficulty = child.difficulty + Difficulty(1)), parent) shouldBe Left(HeaderDifficultyError)
     check(child.copy(extraFields = HefPostOlympia(baseFee + 1)), parent) should matchPattern {
       case Left(HeaderBaseFeeError(_)) =>
     }
     check(child.copy(nonce = ByteString(new Array[Byte](8))), parent) shouldBe Left(HeaderPoWError)
+    check(child.copy(mixHash = parent.mixHash), parent) shouldBe Left(HeaderPoWError)
   }

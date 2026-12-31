@@ -51,7 +51,9 @@ object PosHeaderFixtures:
     */
   lazy val mainnet: IndexedSeq[BlockHeader] = load("eth/headers-merge-and-forks.txt")
 
-  /** Mainnet proof of work: one block either side of London, Arrow Glacier and Gray Glacier, and each fork block. */
+  /** Mainnet proof of work: one block either side of London, Arrow Glacier and Gray Glacier, and each fork block. Not
+    * from `eth_getBlockByNumber` but from the AWS public blockchain dataset; the file says how it was completed.
+    */
   lazy val mainnetLondonToMerge: IndexedSeq[BlockHeader] = load("eth/headers-london-to-merge.txt")
 
   /** Sepolia: 1,450,407 to 1,450,410 (the merge), and the first block of Shanghai, Cancun, Prague, Osaka, BPO1, BPO2
