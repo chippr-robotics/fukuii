@@ -1789,8 +1789,11 @@ class PendingTransactionsManagerSpec
 
   // ---- eth/72 sparse blobpool (EIP-8070): a blob tx delivered without its blobs, and its cells --------------------------
 
-  class CellSetup(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
-      extends BlobDeliverySetup(headTimestamp, state):
+  class CellSetup(
+      headTimestamp: Long,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
+      clock: () => Long = () => System.currentTimeMillis()
+  ) extends BlobDeliverySetup(headTimestamp, state, clock = clock):
     /** The GetCells the pool sent peer1 next. */
     def expectGetCells(): ETHPackets.GetCells =
       val sent = etcPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd]
@@ -2261,6 +2264,165 @@ class PendingTransactionsManagerSpec
     answerCells(again, leftOut, RealSidecar.blob, again.mask)
     eventually(pooled.toSet shouldBe Set(first.hash.value, second.hash.value))
     peerManager.expectNoMessage(200.millis)
+
+  /** The time of [[TwoProviders]], in milliseconds: it passes only when the test says so. */
+  private class CellClock extends java.util.concurrent.atomic.AtomicLong(1_000_000L)
+
+  /** peer1 and peer2 both announced two blob txs; peer1 delivered them without their blobs, one after the other. */
+  private class TwoProviders(val now: CellClock = new CellClock)
+      extends CellSetup(headTimestamp = 200L, clock = () => now.get()):
+    private val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
+    connect(eth72)
+    handshake(pendingTransactionsManager, peer2, eth72)
+
+    /** The GetCells for a new blob tx, sent to peer1. */
+    def fetchFromPeer1(): (ByteString, ETHPackets.GetCells) =
+      val blob = realBlobTx()
+      val hash = blob.hash.value
+      val form = RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+      announceFrom(pendingTransactionsManager, peer1, hash, form.length)
+      announceFrom(pendingTransactionsManager, peer2, hash, form.length)
+      val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+      sent.peerId shouldBe peer1.id
+      val id = sent.message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(id, Seq(`hash`)) => id
+        case other                                             => fail(s"expected GetPooledTransactions, got $other")
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(hash -> form)),
+          peer1.id
+        )
+      )
+      val request = expectGetCells()
+      request.hashes shouldBe Seq(hash)
+      hash -> request
+
+    /** A blob tx that peer1 announces, and nobody else, with its form without blobs. */
+    def onlyPeer1Has(): (SignedTransaction, ByteString) =
+      val blob = realBlobTx()
+      val form = RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+      announceFrom(pendingTransactionsManager, peer1, blob.hash.value, form.length)
+      (blob, form)
+
+    /** The id of the GetPooledTransactions for `hash` that `peer` is sent next. */
+    def pooledRequest(peer: Peer, hash: ByteString): BigInt =
+      val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+      sent.peerId shouldBe peer.id
+      sent.message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(id, Seq(`hash`)) => id
+        case other                                             => fail(s"expected GetPooledTransactions, got $other")
+
+    /** `peer`'s answer to request `id`: `blob`, without its blobs. */
+    def serve(peer: Peer, id: BigInt, blob: SignedTransaction, form: ByteString): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
+          peer.id
+        )
+      )
+
+    /** What peer2 is asked for next, whole. */
+    def askedOfPeer2(): Seq[ByteString] =
+      val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+      sent.peerId shouldBe peer2.id
+      sent.message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(_, hashes) => hashes
+        case other                                       => fail(s"expected GetPooledTransactions, got $other")
+
+  it should "ask another provider for all a peer still owed cells of, once it is dropped over some" taggedAs UnitTest in
+    (new TwoProviders:
+      val (first, request) = fetchFromPeer1()
+      val (second, _) = fetchFromPeer1()
+      // no cells for a mask that says there are
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Seq(first), Seq(Nil), request.mask), peer1.id)
+      )
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+      // before it has left, and before any timeout
+      askedOfPeer2().toSet shouldBe Set(first, second)
+    )
+
+  it should "not ask a peer that is behind with cells for the same tx again and again" taggedAs UnitTest in
+    (new TwoProviders:
+      (1 to 4).foreach(_ => fetchFromPeer1())
+      now.addAndGet(1000)
+      val (blob, form) = onlyPeer1Has()
+      val id: BigInt = etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(id, Seq(hash)) if hash == blob.hash.value => id
+        case other => fail(s"expected GetPooledTransactions, got $other")
+      // the four are late, and go to peer2, which does not answer; the fifth's body comes in time
+      now.addAndGet(4000)
+      askedOfPeer2() should not be empty
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
+          peer1.id
+        )
+      )
+      pooled shouldBe empty
+      etcPeerManager.expectNoMessage(300.millis)
+    )
+
+  it should "ask a peer that is behind with cells for its next blob tx once it has caught up" taggedAs UnitTest in
+    (new TwoProviders:
+      val (hash, request) = fetchFromPeer1()
+      (1 to 3).foreach(_ => fetchFromPeer1())
+      now.addAndGet(5000)
+      askedOfPeer2() should not be empty
+      val (blob, _) = onlyPeer1Has()
+      pooled shouldBe empty
+      etcPeerManager.expectNoMessage(300.millis)
+      answerCells(request, hash, RealSidecar.blob, request.mask)
+      val sent: SendMessageCmd = etcPeerManager.expectMsgType[SendMessageCmd]
+      sent.peerId shouldBe peer1.id
+      sent.message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(_, hashes) => hashes shouldBe Seq(blob.hash.value)
+        case other                                       => fail(s"expected GetPooledTransactions, got $other")
+    )
+
+  it should "ask a provider that was behind, once it has caught up, for what another did not send" taggedAs UnitTest in
+    (new TwoProviders:
+      private def request72(to: Peer): ETHPackets.GetCells =
+        val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+        sent.peerId shouldBe to.id
+        sent.message.underlyingMsg match
+          case r: ETHPackets.GetCells => r
+          case other                  => fail(s"expected GetCells, got $other")
+      // four that only peer1 has, whose cells it owes
+      private val owed = (1 to 4).map { _ =>
+        val (blob, form) = onlyPeer1Has()
+        val id = pooledRequest(peer1, blob.hash.value)
+        serve(peer1, id, blob, form)
+        request72(peer1)
+      }
+      // and one that peer2 delivers, and then has no cells of
+      val (blob, form) = onlyPeer1Has()
+      val fromPeer1: BigInt = pooledRequest(peer1, blob.hash.value)
+      announceFrom(pendingTransactionsManager, peer2, blob.hash.value, form.length)
+      serve(peer1, fromPeer1, blob, form)
+      now.addAndGet(5000)
+      val fromPeer2: BigInt = pooledRequest(peer2, blob.hash.value)
+      announceFrom(pendingTransactionsManager, peer1, blob.hash.value, form.length)
+      serve(peer2, fromPeer2, blob, form)
+      val noCells: GetCells = request72(peer2)
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.Cells(noCells.requestId, Nil, Nil, noCells.mask), peer2.id)
+      )
+      pooled shouldBe empty
+      etcPeerManager.expectNoMessage(300.millis)
+      answerCells(owed.head, owed.head.hashes.head, RealSidecar.blob, owed.head.mask)
+      pooledRequest(peer1, blob.hash.value)
+    )
+
+  it should "ask another provider for the cells a peer did not send in time, and take a late reply for nothing" taggedAs UnitTest in
+    (new TwoProviders:
+      val (hash, request) = fetchFromPeer1()
+      now.addAndGet(5000)
+      askedOfPeer2() shouldBe Seq(hash)
+      answerCells(request, hash, RealSidecar.blob, request.mask)
+      pooled shouldBe empty
+      peerManager.expectNoMessage(200.millis)
+    )
 
   it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(
     headTimestamp = 200L

@@ -24,21 +24,24 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
   private val upper = cells(32 until 64)
   private val parity = cells(64 until 128)
 
-  private def fresh(limits: Limits = Limits(), salt: Int = 7): BlobFetchPlanner = BlobFetchPlanner(limits, salt)
+  /** The body is a byte. */
+  private type Planner = BlobFetchPlanner[ByteString]
 
-  extension (planner: BlobFetchPlanner)
-    private def hears(peer: PeerId, of: BitSet, hashes: ByteString*): BlobFetchPlanner =
+  private def fresh(limits: Limits = Limits(), salt: Int = 7): Planner = BlobFetchPlanner(limits, salt)
+
+  extension (planner: Planner)
+    private def hears(peer: PeerId, of: BitSet, hashes: ByteString*): Planner =
       hashes.foldLeft(planner)(_.announced(peer, _, BigInt(100), of))
     private def begins(of: ByteString, source: PeerId, now: Long = 0L, blobs: Int = 1, split: Boolean = true) =
-      planner.start(of, source, ByteString(1), blobs, split, now).toOption.get
-    private def answers(ask: Ask, of: BitSet): BlobFetchPlanner =
+      planner.start(of, source, ByteString(1), 1L, blobs, split, now).toOption.get
+    private def answers(ask: Ask, of: BitSet): Planner =
       planner.replied(ask.peer, ask.id, ask.hashes.map(_ -> gives(of)).toMap)
     private def isDone(of: ByteString): Boolean = planner.completed.exists(_._1 == of)
 
   private def gives(of: BitSet): Map[Int, Seq[ByteString]] = of.iterator.map(i => i -> Seq(ByteString(i.toByte))).toMap
 
   /** Who is asked for what. */
-  private def asked(step: Step): Map[PeerId, BitSet] = step.asks.map(ask => ask.peer -> ask.cells).toMap
+  private def asked(step: Step[ByteString]): Map[PeerId, BitSet] = step.asks.map(ask => ask.peer -> ask.cells).toMap
 
   "a fetch" should "ask one holder of every cell for the data cells, the body's sender first" taggedAs UnitTest in {
     val planner = fresh().hears(ann, All, tx).hears(bob, All, tx).begins(tx, source = bob)
@@ -67,12 +70,14 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     step.planner.answers(step.asks.head, step.asks.head.cells).isDone(tx) shouldBe true
   }
 
-  it should "not ask for the parts of a sidecar without cell proofs" taggedAs UnitTest in {
-    val parts = fresh().hears(ann, lower, tx).hears(bob, upper, tx).begins(tx, ann, split = false).next(0)
+  it should "ask the body's sender only, for all the data cells, where others may not be asked" taggedAs UnitTest in {
+    val parts = fresh().hears(ann, lower, tx).hears(bob, All, tx).begins(tx, ann, split = false).next(0)
     parts.asks shouldBe empty
     parts.gaveUp.map(_.hash) shouldBe Seq(tx)
-    val whole = fresh().hears(ann, lower, tx).hears(bob, All, tx).begins(tx, ann, split = false).next(0)
+    val whole = fresh().hears(ann, All, tx).hears(bob, All, tx).begins(tx, bob, split = false).next(0)
     asked(whole) shouldBe Map(bob -> Data)
+    // nor recovered from other cells
+    fresh().hears(ann, All - 5, tx).begins(tx, ann, split = false).next(0).asks shouldBe empty
   }
 
   it should "ask for several transactions at once where the cells are the same" taggedAs UnitTest in {
@@ -184,11 +189,11 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     val one = BlobCells.BlobSize + 1L
     val planner =
       fresh(Limits(bytes = 3 * one, bytesPerSource = 2 * one)).begins(tx, ann).begins(hash(2), ann)
-    planner.start(tx, bob, ByteString(1), 1, true, 0) shouldBe Left(NotStarted.UnderWay)
-    planner.start(hash(3), ann, ByteString(1), 1, true, 0) shouldBe Left(NotStarted.NoRoom)
-    fresh(Limits(fetchesPerSource = 1)).begins(tx, ann).start(hash(2), ann, ByteString(1), 1, true, 0) shouldBe
+    planner.start(tx, bob, ByteString(1), 1L, 1, true, 0) shouldBe Left(NotStarted.UnderWay)
+    planner.start(hash(3), ann, ByteString(1), 1L, 1, true, 0) shouldBe Left(NotStarted.NoRoom)
+    fresh(Limits(fetchesPerSource = 1)).begins(tx, ann).start(hash(2), ann, ByteString(1), 1L, 1, true, 0) shouldBe
       Left(NotStarted.NoRoom)
-    planner.begins(hash(3), bob).start(hash(4), cat, ByteString(1), 1, true, 0) shouldBe Left(NotStarted.NoRoom)
+    planner.begins(hash(3), bob).start(hash(4), cat, ByteString(1), 1L, 1, true, 0) shouldBe Left(NotStarted.NoRoom)
   }
 
   "announcements" should "push out only their own peer's oldest, and never one being fetched" taggedAs UnitTest in {
@@ -204,7 +209,7 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     val parts = (1 to 3).map(n => hash(n) -> (Data + (64 + n)))
     val holding = parts.foldLeft(fresh(limits)) { case (p, (h, _)) => p.hears(ann, All, h).begins(h, ann) }
     // answered at once, one transaction at a time
-    def turn(planner: BlobFetchPlanner, now: Long): (BlobFetchPlanner, Int) =
+    def turn(planner: Planner, now: Long): (Planner, Int) =
       val step = planner.next(now)
       val answered =
         step.asks.foldLeft(step.planner)((p, ask) => p.replied(ann, ask.id, Map(ask.hashes.head -> gives(Data))))
@@ -255,6 +260,12 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     step.planner.answers(step.asks.head, Data).next(1).asks.map(_.hashes) shouldBe Seq(Vector(hash(2)))
   }
 
+  "a holder withdrawn" should "be a stranger until it announces again" taggedAs UnitTest in {
+    val left = fresh().hears(ann, All, tx).hears(bob, All, tx).withdrawn(tx, ann)
+    left.holders(tx).byPeer.keySet shouldBe Set(bob)
+    left.hears(ann, All, tx).holders(tx).byPeer(ann).available shouldBe All
+  }
+
   "a refused peer" should "not be asked again when it comes back" taggedAs UnitTest in {
     val step = fresh().hears(ann, All, tx).hears(bob, All, tx).begins(tx, ann).next(0)
     val back = step.planner.answers(step.asks.head, Data).checking(tx).gone(ann).discard(tx, ann).hears(ann, All, tx)
@@ -269,11 +280,28 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     planner.begins(tx, ann).next(0).gaveUp.map(_.hash) shouldBe Seq(tx)
   }
 
-  "a sidecar without cell proofs" should "come from one peer, all or nothing" taggedAs UnitTest in {
+  "a fetch given up" should "name the other holders, those too far behind to be asked now too" taggedAs UnitTest in {
+    val limits = Limits(requestsPerPeer = 1)
+    val late = fresh(limits).hears(ann, All, hash(2)).begins(hash(2), ann).next(0).planner.next(5000).planner
+    late.behind(ann, blobs = 1, now = 5000) shouldBe true
+    late.behind(bob, blobs = 1, now = 5000) shouldBe false
+    // not the source, where it alone was to be asked
+    val alone = late.hears(ann, All, tx).begins(tx, ann, 5000, split = false).next(5000)
+    alone.gaveUp shouldBe Seq(GaveUp(tx, Map.empty, Map.empty))
+    val other = late.hears(ann, All, tx).hears(bob, All, tx).begins(tx, bob, 5000, split = false).next(5000)
+    val (_, ask) = (other.gaveUp shouldBe empty, other.asks.head)
+    other.planner.replied(bob, ask.id, Map.empty).next(5001).gaveUp.map(_.parts.keySet) shouldBe Seq(Set(ann))
+  }
+
+  "cells of one peer only" should "come from it, all or nothing, or the fetch is over" taggedAs UnitTest in {
     val step = fresh().hears(ann, All, tx).hears(bob, All, tx).begins(tx, ann, split = false).next(0)
     val part = step.planner.answers(step.asks.head, lower)
     part.fetches(tx).cells shouldBe empty
-    asked(part.next(1)) shouldBe Map(bob -> Data)
+    // the others are left to begin again with
+    part.next(1).gaveUp.map(over => over.hash -> over.parts.keySet) shouldBe Seq(tx -> Set(bob))
+    // a late reply is not taken for another's
+    val late = step.planner.next(5000).planner.hears(bob, All, tx).begins(tx, bob, 5000, split = false)
+    late.answers(step.asks.head, Data).fetches(tx).cells shouldBe empty
   }
 
   "a cancelled request" should "be asked again, of the same peer too, and its late reply be unknown" taggedAs UnitTest in {
@@ -383,7 +411,7 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
       requestsPerPeer = 2
     )
     def peer(n: Int): PeerId = PeerId(s"p$n")
-    def holds(p: BlobFetchPlanner): Unit =
+    def holds(p: Planner): Unit =
       p.reserved should be <= limits.bytes
       p.fetches.values.groupBy(_.source).values.foreach(_.size should be <= limits.fetchesPerSource)
       p.requests.groupBy(_._1._1).values.foreach { all =>
@@ -416,7 +444,7 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
         val moved = m match
           case Move.Hear(n, h, of) => p.announced(peer(n), hash(h), 100, of)
           case Move.Start(h, n, blobs, split) =>
-            p.start(hash(h), peer(n), ByteString.empty, blobs, split, at).getOrElse(p)
+            p.start(hash(h), peer(n), ByteString.empty, 0L, blobs, split, at).getOrElse(p)
           case Move.Reply(which, keep, hashes) if p.requests.nonEmpty =>
             val ((from, id), request) = p.requests.toVector.sortBy(_._1._2).apply(which % p.requests.size)
             p.replied(from, id, request.blobs.keys.take(hashes).map(_ -> gives(request.cells & keep)).toMap)
