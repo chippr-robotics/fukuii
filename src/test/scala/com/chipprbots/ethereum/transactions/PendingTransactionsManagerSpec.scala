@@ -2225,6 +2225,9 @@ class PendingTransactionsManagerSpec
       .networkForms
     val answered: Vector[(ByteString, Seq[ByteString])] =
       BlobCells.answer(request.hashes, forms, request.mask, maxCells = 1024)
+    // and what B announced is what it can serve, to a peer that asks for all of it
+    BlobCells.answer(announcement.hashes, forms, announcement.mask, maxCells = 1024) shouldBe
+      Vector(blob.hash.value -> BlobCells.cellsOf(Seq(ByteString(RealSidecar.patterned)), announcement.mask))
     val cells: Cells = ETHPackets.Cells(request.requestId, answered.map(_._1), answered.map(_._2), request.mask)
     pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.MessageFromPeer(cells.toBytes.toCells, peer1.id))
 
