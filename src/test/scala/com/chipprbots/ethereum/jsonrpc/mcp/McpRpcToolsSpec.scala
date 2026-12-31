@@ -80,6 +80,7 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
     ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
       IO.pure(Left(JsonRpcError.LogicError("not asked here")))
     def codeOf(hash: ByteString): Option[ByteString] = None
+    def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]] = None
 
   private object Store extends EphemBlockchainTestSetup
   private val best = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(Head))

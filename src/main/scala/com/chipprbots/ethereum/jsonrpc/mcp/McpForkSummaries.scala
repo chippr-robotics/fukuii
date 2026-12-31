@@ -46,8 +46,9 @@ object McpForkSummaries:
     "Amsterdam" -> ("block access lists (EIP-7928), new state gas prices (EIP-8037, 8038, 2780), larger contracts, " +
       "transfer logs, SLOTNUM, DUPN, SWAPN and EXCHANGE opcodes"),
     "Bogota" -> ("frame transactions (EIP-8141): steps that check, approve payment and run one by one; an account can " +
-      "give up its secp256k1 key for the code it delegates to (EIP-7851); ecrecover then no longer gives its address, " +
-      "nor that of any account with code of its own, unless the account vouches for the signature (EIP-8151)"),
+      "give up its secp256k1 key for the code it delegates to (EIP-7851) or for another key; ecrecover then no longer " +
+      "gives its address, nor that of any account with code of its own, unless the account vouches for the signature " +
+      "(EIP-8151) with the new VOUCH opcode (EIP-8565); SELFDESTRUCT sends the balance and deletes nothing (EIP-4758)"),
     "BPO1" -> MoreBlobs,
     "BPO2" -> MoreBlobs,
     "BPO3" -> MoreBlobs,

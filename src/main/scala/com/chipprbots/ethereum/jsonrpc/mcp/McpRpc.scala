@@ -12,7 +12,9 @@ import cats.effect.IO
 import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.SetCodeAuthorization
+import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.jsonrpc.DebugTracingService
@@ -33,6 +35,7 @@ import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TxFailure
 import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.StxLedger
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.Role
@@ -107,6 +110,9 @@ trait McpRpc:
   /** The code of a hash; None where this node does not hold it. */
   def codeOf(hash: ByteString): Option[ByteString]
 
+  /** The words at `slots` of `address`, in the state of `header`'s block; None where that cannot be read. */
+  def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]]
+
 object McpRpc:
 
   /** For a server that is given none: every method is refused. */
@@ -133,6 +139,7 @@ object McpRpc:
     ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
       refused
     def codeOf(hash: ByteString): Option[ByteString] = None
+    def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]] = None
 
   /** How long a lookup of a failure may take, from when it was asked for. */
   val ReplayDeadline: FiniteDuration = 10.seconds
@@ -218,6 +225,13 @@ object McpRpc:
             within + ReplayGrace
           )
     def codeOf(hash: ByteString): Option[ByteString] = ledger.codeOf(hash)
+    def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]] =
+      try
+        StateRead.attempting {
+          val storage = ledger.worldAt(header).getStorage(address)
+          slots.map(slot => UInt256(storage.load(slot)).bytes)
+        }.toOption
+      catch case _: MissingNodeException => None
 
 /** Runs one piece of work at a time and refuses the rest with `busy`. After `deadline` the caller hears `gaveUp` and
   * the work is cancelled: work that waits gives up its place at once, and work that cannot be interrupted holds it

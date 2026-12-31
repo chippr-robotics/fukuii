@@ -205,6 +205,7 @@ class McpAnswersSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
       IO.pure(Left(JsonRpcError.LogicError("not asked here")))
     def codeOf(hash: ByteString): Option[ByteString] = None
+    def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]] = None
 
   private def reporting(status: SyncProtocol.Status): Behavior[SyncController.Command] = Behaviors.receiveMessage {
     case SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)) =>

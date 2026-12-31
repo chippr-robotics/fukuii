@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.utils.ServerStatus
 import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.FrameDefaultCode
 
 /** A tool's input schema, from its properties. */
 private object Schema:
@@ -671,7 +672,16 @@ object GetTransactionTool:
           val input = McpTxText.Input(t, wholeInput, from.getOrElse(0))
           val lists = McpTxText.Lists(t, wholeLists, deps, outcomes)
           val frames =
-            t.frames.map(McpFrames(_, t.frameReceipt, failure.fold(Map.empty)(_.frames), wholeLists, deps))
+            t.frames.map(
+              McpFrames(
+                _,
+                t.frameReceipt,
+                failure.fold(Map.empty)(_.frames),
+                wholeLists,
+                deps,
+                McpNodeReads.rules(deps, HeadView(t.header.number.value, Some(t.header)))
+              )
+            )
           val text = s"""Transaction Found:
           |  Hash: ${McpNodeReads.hex(t.hash)}
           |  Block Number: ${t.header.number}
@@ -752,8 +762,8 @@ object GetTransactionTool:
 object GetAccountTool:
   val name = "get_account"
   val description: Some[String] = Some(
-    "An account at the best block: balance, nonce, whether it is a contract or delegates to one (EIP-7702, EIP-7851), " +
-      "and whether its key still counts. Refused while the node has not synced the state"
+    "An account at the best block: balance, nonce, whether it is a contract, delegates to one (EIP-7702, EIP-7851) " +
+      "or is a keyed account (EIP-8141), and whether its key still counts. Refused while the node has not synced the state"
   )
 
   val inputSchema: JValue =
@@ -766,13 +776,24 @@ object GetAccountTool:
     "balanceWei" -> OutputSchema.amount("Its balance"),
     "balance" -> OutputSchema.text("The same in whole coins"),
     "nonce" -> OutputSchema.number("Its nonce"),
-    "hasCode" -> OutputSchema.flag("Whether it is a contract, or delegates to one (EIP-7702)"),
+    "hasCode" -> OutputSchema.flag(
+      "Whether it is a contract, delegates to one (EIP-7702) or is a keyed account (EIP-8141)"
+    ),
     "delegation" -> OutputSchema.nested(
       "Where its code is a delegation: whose code it runs",
       List("to", "kind", "keyDisabled"),
       "to" -> OutputSchema.text("The account whose code it runs"),
       "kind" -> OutputSchema.text("EIP-7702 or EIP-7851"),
       "keyDisabled" -> OutputSchema.flag("Whether its key sends no transaction and signs no authorization any more")
+    ),
+    "keyedAccount" -> OutputSchema.nested(
+      "Where it is a keyed account (EIP-8141): the key that acts for it, where that could be read",
+      Nil,
+      "keyUsable" -> OutputSchema.flag("False where what is stored is no key, so that nothing acts for it"),
+      "verifier" -> OutputSchema.text("Who checks proofs of the key"),
+      "verifierIs" -> OutputSchema.text("Which of the protocol's verifiers that is"),
+      "key" -> OutputSchema.text("The key"),
+      "keyAddress" -> OutputSchema.text("The address the key is, of a secp256k1 key")
     ),
     "codeBytes" -> OutputSchema.number("The size of its code, where this node holds it"),
     "storageRoot" -> OutputSchema.text("The root of its storage"),
@@ -787,7 +808,12 @@ object GetAccountTool:
     val held = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
     val hasCode = held.codeHash != Account.EmptyCodeHash
     val code = if hasCode then deps.rpc.codeOf(held.codeHash.value) else None
-    val delegation = code.flatMap(Delegation.of(_, McpNodeReads.rules(deps, view.head)))
+    val rules = McpNodeReads.rules(deps, view.head)
+    // its code reads as a delegation too, which frames do not follow
+    val keyed = code.filter(FrameDefaultCode.isKeyed(rules, _)).map { _ =>
+      Keyed(view.head.header.flatMap(deps.rpc.storageAt(_, view.address, FrameKey.Slots)).map(FrameKey.stored))
+    }
+    val delegation = if keyed.isDefined then None else code.flatMap(Delegation.of(_, rules))
     val json = ("address" -> view.address.toString) ~
       ("exists" -> view.account.isDefined) ~
       ("balanceWei" -> Exact.amount(held.balance.toBigInt)) ~
@@ -795,6 +821,7 @@ object GetAccountTool:
       ("nonce" -> Exact.number(held.nonce.toBigInt)) ~
       ("hasCode" -> hasCode) ~
       ("delegation" -> delegation.map(_.json)) ~
+      ("keyedAccount" -> keyed.map(_.json)) ~
       ("codeBytes" -> code.map(_.size)) ~
       ("storageRoot" -> view.account.map(a => McpNodeReads.hex(a.storageRoot.value))) ~
       ("codeHash" -> view.account.map(a => McpNodeReads.hex(a.codeHash.value))) ~
@@ -805,7 +832,9 @@ object GetAccountTool:
         val wei = a.balance.toBigInt
         s"""  Nonce: ${a.nonce}
           |  Balance: $wei wei (${McpNodeReads.coins(wei)} ${McpNodeReads.currency(deps.blockchainConfig)})
-          |  Has Code: ${if !hasCode then "no" else delegation.fold("yes")(_.text)}$size
+          |  Has Code: ${
+            if !hasCode then "no" else keyed.map(_.text).orElse(delegation.map(_.text)).getOrElse("yes")
+          }$size
           |  Storage Root: ${McpNodeReads.hex(a.storageRoot.value)}
           |  Code Hash: ${McpNodeReads.hex(a.codeHash.value)}""".stripMargin
       case None => s"  Status: Empty\n  Nonce: ${held.nonce}\n  Balance: 0 wei"
@@ -817,9 +846,48 @@ object GetAccountTool:
       empty.toList ++
         Option.when(hasCode && code.isEmpty)(
           "This node does not have the code at hand, so whether it is a delegation (EIP-7702) is not known"
-        ) ++ delegation.toList.flatMap(_.notes) ++ view.head.note
+        ) ++ keyed.toList.flatMap(_.notes) ++ delegation.toList.flatMap(_.notes) ++ view.head.note
     )
   }
+
+  private val NoEcrecover =
+    "ecrecover does not give this address for the key's signatures (EIP-8151), unless the account vouches for one " +
+      "in the same transaction. Such a vouch is not kept in the state, so none is shown"
+
+  /** A keyed account (EIP-8141 "Default code"): `read` is None where its storage could not be read, and holds None
+    * where that has no key.
+    */
+  final private case class Keyed(read: Option[Option[FrameKey]]):
+    private def named(k: FrameKey): String =
+      val key = k.address.fold(s"the key ${McpNodeReads.hex(k.key)}")(a => s"the key of address $a")
+      s"$key, checked by ${k.verifier}${FrameKey.verifierName(k.verifier).fold("")(n => s" ($n)")}"
+
+    def text: String = "yes, a keyed account (EIP-8141): " + (read match
+      case None          => "which key acts for it could not be read"
+      case Some(None)    => "what it has stored is no key"
+      case Some(Some(k)) => s"${named(k)}, acts for it"
+    )
+
+    def json: JObject =
+      val key = read.flatten
+      ("keyUsable" -> read.map(_.isDefined)) ~
+        ("verifier" -> key.map(_.verifier.toString)) ~
+        ("verifierIs" -> key.flatMap(k => FrameKey.verifierName(k.verifier))) ~
+        ("key" -> key.map(k => McpNodeReads.hex(k.key))) ~
+        ("keyAddress" -> key.flatMap(_.address).map(_.toString))
+
+    def notes: List[String] =
+      val whose = read match
+        case None       => "The key in its storage could not be read now: ask again"
+        case Some(None) => "The key in its storage has no valid length, so no frame transaction can act for it"
+        case Some(Some(_)) =>
+          "The key acts by proofs in frame transactions (EIP-8141), and can set another key or a delegate"
+      List(
+        whose,
+        "The secp256k1 key of the account's own address sends no other transaction and signs no authorization " +
+          s"(EIP-7851). A contract that calls the account runs the code of ${FrameDefaultCode.DefaultAccount}",
+        NoEcrecover
+      )
 
   /** Code that is a delegation by the rules of `rules`' fork. */
   final private case class Delegation(to: Address, keyDisabled: Boolean, rules: EvmConfig):
@@ -834,10 +902,7 @@ object GetAccountTool:
         List(
           "The account gave up its secp256k1 key (EIP-7851): the key sends no transaction and signs no authorization, " +
             "and only the code it delegates to acts for it"
-        ) ++ Option.when(rules.eip8151Enabled)(
-          "ecrecover does not give this address for the key's signatures (EIP-8151), unless the account vouches for one " +
-            "in the same transaction. Such a vouch is not kept in the state, so none is shown"
-        )
+        ) ++ Option.when(rules.eip8151Enabled)(NoEcrecover)
 
   private object Delegation:
     def of(code: ByteString, rules: EvmConfig): Option[Delegation] =

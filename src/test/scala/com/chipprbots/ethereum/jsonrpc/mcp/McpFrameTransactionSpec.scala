@@ -12,6 +12,7 @@ import scala.concurrent.duration.*
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
 import org.json4s.native.JsonMethods.compact
+import org.json4s.native.JsonMethods.parse
 import org.json4s.native.JsonMethods.render
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -27,10 +28,13 @@ import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Role
+import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.FrameDefaultCode
 
 /** Frame transactions (EIP-8141), delegations at an account, and the search over blocks (B-1302). */
@@ -50,6 +54,8 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       bogotaTimestamp = Some(0)
     )
   )
+
+  private val rules = EvmConfig.forBlock(1, Timestamp(1), bogota)
 
   private def frame(
       mode: Long,
@@ -76,7 +82,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       payer: Address = sender,
       reasons: Map[Int, String] = Map.empty,
       asked: Boolean = false
-  ): McpFrames = McpFrames(tx, Some(FrameTxReceipt(50000, payer, receipts.toVector)), reasons, asked, deps())
+  ): McpFrames = McpFrames(tx, Some(FrameTxReceipt(50000, payer, receipts.toVector)), reasons, asked, deps(), rules)
 
   private def deps(rpc: McpRpc = McpRpc.Off): McpDependencies = McpDependencies(
     peerManager = null,
@@ -152,10 +158,129 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     seen.text should include("the expiry verifier: the transaction has a deadline")
   }
 
+  /** `json` as a client gets it, without the fields that are not there. */
+  private def sent(json: JValue): JValue = parse(compact(render(json)))
+
+  /** A frame from the sender to itself, as the tools show it: its line, its entry and the notes. */
+  private def toItself(data: ByteString, target: Option[Address] = None): (String, JValue, String) =
+    val seen = shown(frames(verify, frame(Frame.ModeSender, target, data = data)), Seq.fill(2)(done(Success)))
+    (
+      seen.text.linesIterator.find(_.startsWith("    1 ")).get,
+      (seen.json \ "frames" \ "listed")(1),
+      seen.notes.mkString("\n")
+    )
+  private def bytes(size: Int, of: Int): ByteString = ByteString(Array.fill(size)(of.toByte))
+
   they should "name a set-delegate operation" taggedAs (UnitTest, RPCTest) in {
     val data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ shop.bytes
-    val seen = shown(frames(verify, frame(Frame.ModeSender, data = data)), Seq.fill(2)(done(Success)))
-    seen.text should include(s"this delegates it to $shop and ends its key's use (EIP-7851)")
+    for target <- Seq(None, Some(sender)) do
+      val (line, entry, notes) = toItself(data, target)
+      line should include(s"set-delegate, which has it run the code of $shop and ends the use of its key (EIP-7851)")
+      (line should not).include("selector")
+      sent(entry \ "operation") shouldBe JObject(
+        "name" -> JString("set-delegate"),
+        "delegate" -> JString(shop.toString)
+      )
+      entry \ "selector" shouldBe JNothing
+      notes should include("hold where the sender had no code or was a keyed account")
+  }
+
+  they should "name a set-key operation, with the verifier and the key" taggedAs (UnitTest, RPCTest) in {
+    val selector = ByteString(FrameDefaultCode.SetKeySelector)
+    val lean = bytes(40, 0xab)
+    val (line, entry, _) = toItself(selector ++ FrameTransaction.LeanSphincsVerifier.bytes ++ lean)
+    line should include(
+      s"set-key, which makes the key 0x${"ab" * 40} under the verifier ${FrameTransaction.LeanSphincsVerifier} (the " +
+        "leanSPHINCS verifier) its only key"
+    )
+    sent(entry \ "operation") shouldBe JObject(
+      "name" -> JString("set-key"),
+      "verifier" -> JString(FrameTransaction.LeanSphincsVerifier.toString),
+      "verifierIs" -> JString("the leanSPHINCS verifier"),
+      "key" -> JString("0x" + "ab" * 40)
+    )
+    val secp =
+      toItself(selector ++ FrameTransaction.Secp256k1Verifier.bytes ++ FrameTransaction.addressKey(sponsor))
+    secp._1 should include(s"makes the key of address $sponsor under")
+    secp._2 \ "operation" \ "keyAddress" shouldBe JString(sponsor.toString)
+  }
+
+  they should "name a vouch operation" taggedAs (UnitTest, RPCTest) in {
+    val (line, entry, _) = toItself(ByteString(FrameDefaultCode.VouchSelector) ++ bytes(32, 0xaa) ++ bytes(32, 0xbb))
+    line should include(
+      s"vouch, which sets its vouch for the ecrecover input of hash 0x${"aa" * 32} to 0x${"bb" * 32} (EIP-8565)"
+    )
+    sent(entry \ "operation") shouldBe JObject(
+      "name" -> JString("vouch"),
+      "inputHash" -> JString("0x" + "aa" * 32),
+      "value" -> JString("0x" + "bb" * 32)
+    )
+  }
+
+  they should "name no operation where there is none" taggedAs (UnitTest, RPCTest) in {
+    val setDelegate = ByteString(FrameDefaultCode.SetDelegateSelector) ++ shop.bytes
+    val wrong = Seq(
+      setDelegate ++ ByteString(0),
+      setDelegate.take(20),
+      ByteString(FrameDefaultCode.SetKeySelector) ++ bytes(20 + 31, 1),
+      ByteString(FrameDefaultCode.SetKeySelector) ++ bytes(20 + 65, 1),
+      ByteString(FrameDefaultCode.VouchSelector) ++ bytes(63, 1),
+      ByteString(3) ++ bytes(20, 1),
+      ByteString.empty
+    )
+    for data <- wrong do
+      val (_, entry, notes) = toItself(data)
+      entry \ "operation" shouldBe JNothing
+      (notes should not).include("Set-delegate")
+    toItself(setDelegate, Some(shop))._2 \ "operation" shouldBe JNothing
+    McpFrames.operation(frame(Frame.ModeVerify, data = setDelegate), sender, rules) shouldBe None
+    // before the fork that has them
+    McpFrames.operation(
+      frame(Frame.ModeSender, data = setDelegate),
+      sender,
+      EvmConfig.forBlock(1, Timestamp(1), McpTestConfigs.eth)
+    ) shouldBe None
+  }
+
+  private def proof(verifier: Address, key: ByteString, message: ByteString, size: Int): Frame =
+    frame(Frame.ModeProof, Some(verifier), data = FrameTransaction.encodeClaim(key, message) ++ bytes(size, 7))
+
+  they should "show what a proof frame proves" taggedAs (UnitTest, RPCTest) in {
+    val tx = frames(
+      proof(FrameTransaction.Secp256k1Verifier, FrameTransaction.addressKey(sender), bytes(32, 0), 65),
+      proof(FrameTransaction.LeanSphincsVerifier, bytes(40, 0xcd), bytes(40, 0), 6772),
+      proof(FrameTransaction.Secp256k1Verifier, FrameTransaction.addressKey(sponsor), bytes(32, 0xee), 65),
+      verify
+    )
+    val seen = shown(tx, Seq.fill(4)(done(Success)))
+    seen.text should include(s"proves that the key of address $sender signed this transaction, by a proof of 65 bytes")
+    seen.text should include(s"proves that the key 0x${"cd" * 40} signed this transaction, by a proof of 6772 bytes")
+    seen.text should include(s"proves that the key of address $sponsor signed the message 0x${"ee" * 32}, by a proof")
+    val hash = McpNodeReads.hex(FrameTransaction.signatureHash40(tx))
+    seen.text should include(s"Signature Hash: $hash")
+    seen.json \ "frames" \ "signatureHash" shouldBe JString(hash)
+    val listed = seen.json \ "frames" \ "listed"
+    sent(listed(0) \ "claim") shouldBe JObject(
+      "keyAddress" -> JString(sender.toString),
+      "signsThisTransaction" -> JBool(true),
+      "messageBytes" -> JInt(32),
+      "proofBytes" -> JInt(65)
+    )
+    listed(1) \ "claim" \ "messageBytes" shouldBe JInt(40)
+    listed(2) \ "claim" \ "signsThisTransaction" shouldBe JBool(false)
+    listed(2) \ "claim" \ "message" shouldBe JString("0x" + "ee" * 32)
+    listed(3) \ "claim" shouldBe JNothing
+  }
+
+  they should "fit an answer with their claims and operations, however many" taggedAs (UnitTest, RPCTest) in {
+    val claimed = Seq.fill(32)(proof(shop, bytes(64, 0xcd), bytes(64, 0xee), 65))
+    val setKeys = Seq.fill(31)(
+      frame(Frame.ModeSender, data = ByteString(FrameDefaultCode.SetKeySelector) ++ shop.bytes ++ bytes(64, 0xab))
+    )
+    val seen = shown(frames((claimed :+ verify) ++ setKeys*), Seq.fill(64)(done(Success)), asked = true)
+    McpAnswer.Entry(seen.text + seen.notes.mkString, seen.json).size should be < McpAnswer.MaxChars - 4000
+    seen.text should include(s"the key 0x${"cd" * 8}... (64 bytes) signed the message 0x${"ee" * 8}... (64 bytes)")
+    seen.notes.mkString should include("eth_getTransactionByHash gives them whole")
   }
 
   they should "be cut, but never without the one that failed" taggedAs (UnitTest, RPCTest) in {
@@ -171,7 +296,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
   }
 
   they should "say what is not known without a receipt" taggedAs (UnitTest, RPCTest) in {
-    val seen = McpFrames(frames(verify, send()), None, Map.empty, asked = false, deps())
+    val seen = McpFrames(frames(verify, send()), None, Map.empty, asked = false, deps(), rules)
     seen.text should include("status unknown, gas limit 5000, state gas limit 700")
     (seen.text should not).include("Payment")
     seen.json \ "frames" \ "undone" shouldBe JNothing
@@ -377,9 +502,14 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
   }
 
   /** One account, whose code is `code`, at the best block. */
-  private def account(code: ByteString, held: Boolean = true): McpAnswer =
+  private def account(
+      code: ByteString,
+      held: Boolean = true,
+      words: Seq[ByteString] = Nil,
+      readable: Boolean = true
+  ): McpAnswer =
     object Setup extends EphemBlockchainTestSetup:
-      private val world = InMemoryWorldStateProxy.persistStateAndWriteCode(
+      private val empty =
         InMemoryWorldStateProxy(
           storagesInstance.storages.evmCodeStorage,
           scratchState,
@@ -389,7 +519,10 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
           noEmptyAccounts = true,
           ethCompatibleStorage = true
         ).saveAccount(sender, Account(UInt256(1), UInt256(5), codeHash = CodeHash(kec256(code)))).saveCode(sender, code)
-      )
+      private val storage = words.zipWithIndex.foldLeft(empty.getStorage(sender)) { case (s, (word, i)) =>
+        s.store(FrameDefaultCode.KeySlot.toBigInt + i, UInt256(word).toBigInt)
+      }
+      private val world = InMemoryWorldStateProxy.persistStateAndWriteCode(empty.saveStorage(sender, storage))
       private val block =
         Block(Fixtures.Blocks.ValidBlock.header.copy(stateRoot = TrieRoot(world.stateRootHash)), BlockBody.empty)
       holdState(block)
@@ -397,9 +530,14 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
         .putBestBlockInfo(BlockInfo(block.header.hash.value, block.header.number.value))
         .commit()
       val reader: BlockchainReader = blockchainReader
+      private val ledger = new StxLedger(blockchainReader, storagesInstance.storages.evmCodeStorage, null, this)
+      val node: McpRpc.Node =
+        new McpRpc.Node(Role.Ingest, null, null, null, null, null, null, ledger)(using null, 1.second)
     object Codes extends McpRpc:
       private val off = McpRpc.Off
-      export off.{codeOf as _, *}
+      export off.{codeOf as _, storageAt as _, *}
+      def storageAt(header: BlockHeader, address: Address, slots: Seq[BigInt]): Option[Seq[ByteString]] =
+        if readable then Setup.node.storageAt(header, address, slots) else None
       def codeOf(hash: ByteString): Option[ByteString] = Option.when(held && hash == kec256(code))(code)
     GetAccountTool
       .execute(Some(JObject("address" -> JString(sender.toString))), deps(Codes).copy(blockchainReader = Setup.reader))
@@ -424,8 +562,60 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     account(ByteString(1, 2, 3), held = false).text should include("whether it is a delegation (EIP-7702) is not known")
   }
 
+  /** The words a set-key operation stores: `verifier || length || key`, padded right. */
+  private def stored(verifier: Address, length: Int, key: ByteString): Seq[ByteString] =
+    (verifier.bytes ++ ByteString(length.toByte) ++ key).grouped(32).map(w => w ++ bytes(32 - w.size, 0)).toSeq
+
+  it should "show the verifier and the key of a keyed account, and no delegation" taggedAs (UnitTest, RPCTest) in {
+    for size <- Seq(32, 40, 43, 44, 64) do
+      val key = ByteString(Array.tabulate(size)(i => (i + 1).toByte))
+      val out =
+        account(FrameDefaultCode.KeyedIndicator, words = stored(FrameTransaction.LeanSphincsVerifier, size, key))
+      out.text should include(
+        s"Has Code: yes, a keyed account (EIP-8141): the key ${McpNodeReads.hex(key)}, checked by " +
+          s"${FrameTransaction.LeanSphincsVerifier} (the leanSPHINCS verifier), acts for it"
+      )
+      out.structured.get \ "delegation" shouldBe JNothing
+      out.structured.get \ "hasCode" shouldBe JBool(true)
+      sent(out.structured.get \ "keyedAccount") shouldBe JObject(
+        "keyUsable" -> JBool(true),
+        "verifier" -> JString(FrameTransaction.LeanSphincsVerifier.toString),
+        "verifierIs" -> JString("the leanSPHINCS verifier"),
+        "key" -> JString(McpNodeReads.hex(key))
+      )
+    val secp = account(
+      FrameDefaultCode.KeyedIndicator,
+      words = stored(FrameTransaction.Secp256k1Verifier, 32, FrameTransaction.addressKey(sponsor))
+    )
+    secp.text should include(s"the key of address $sponsor, checked by")
+    secp.structured.get \ "keyedAccount" \ "keyAddress" shouldBe JString(sponsor.toString)
+    for half <- Seq(secp.text, compact(render(secp.structured.get))) do
+      half should include("signs no authorization (EIP-7851)")
+      half should include("ecrecover does not give this address")
+  }
+
+  it should "say where a keyed account has no key, or none that can be read now" taggedAs (UnitTest, RPCTest) in {
+    for words <- Seq(Nil, stored(shop, 31, bytes(31, 1)), stored(shop, 65, bytes(65, 1))) do
+      val none = account(FrameDefaultCode.KeyedIndicator, words = words)
+      none.text should include("a keyed account (EIP-8141): what it has stored is no key")
+      none.text should include("no frame transaction can act for it")
+      sent(none.structured.get \ "keyedAccount") shouldBe JObject("keyUsable" -> JBool(false))
+    val unread = account(FrameDefaultCode.KeyedIndicator, readable = false)
+    unread.text should include("which key acts for it could not be read")
+    sent(unread.structured.get \ "keyedAccount") shouldBe JObject()
+    unread.structured.get \ "hasCode" shouldBe JBool(true)
+  }
+
+  it should "take a plain delegation to the default account for a delegation" taggedAs (UnitTest, RPCTest) in {
+    val out = account(SetCodeTransaction.addressToDelegation(FrameDefaultCode.DefaultAccount))
+    out.text should include("a delegation (EIP-7702)")
+    out.structured.get \ "keyedAccount" shouldBe JNothing
+  }
+
   "The fork schedule" should "say in words what Bogota does to keys" taggedAs (UnitTest, RPCTest) in {
     val told = McpForkSummaries.of("Bogota").get
     told should include("give up its secp256k1 key for the code it delegates to (EIP-7851)")
-    told should include("unless the account vouches for the signature (EIP-8151)")
+    told should include("or for another key")
+    told should include("unless the account vouches for the signature (EIP-8151) with the new VOUCH opcode (EIP-8565)")
+    told should include("SELFDESTRUCT sends the balance and deletes nothing (EIP-4758)")
   }

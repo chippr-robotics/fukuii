@@ -107,7 +107,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
 | `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys, all frames and more authorizations | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, [authorizations and whether each applied](#frame-transactions-and-delegations), [frames](#frame-transactions-and-delegations), status, why it failed, log count and token activity; or that it waits in this node's pool |
-| `get_account` | `address` | Balance, nonce and whether it has code or is a [delegation](#frame-transactions-and-delegations), at the best block |
+| `get_account` | `address` | Balance, nonce and whether it has code, is a [delegation or a keyed account](#frame-transactions-and-delegations), at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
 | `get_logs` | `address`, `event`, `indexed`, `from_block`, `to_block`, `before_log`, `limit`: 1 to 200, default 25 | Event logs, newest first, decoded where the event's declaration is given |
@@ -272,8 +272,15 @@ stayed: a failed frame undoes itself, one of an atomic batch the whole batch, al
 first 16 frames are shown, and up to 16 later ones that did not succeed; `access_list` shows all. Each reason stands once,
 at its frame, shortened: to 300 characters, and to less where more than 20 frames failed.
 
+A `PROOF` frame is shown with its claim: whose key signed what, and the size of the proof. The message is this
+transaction's signature hash, or its own bytes. A `SENDER` frame to the sender itself is shown with the operation its data
+asks of the default code: set-delegate (whose code the account runs from then on), set-key (the verifier and the key) or
+vouch (the hash of the `ecrecover` input and the value). The operation holds where the sender had no code or was a keyed
+account; the receipt does not say, so a note does. Where more than 16 shown frames have such values, long ones are cut.
+
 `get_account` says whether an account's code is a delegation, and to whom: by EIP-7702 the account's key still counts, by
-EIP-7851 it is disabled, and `ecrecover` no longer gives the address (EIP-8151).
+EIP-7851 it is disabled, and `ecrecover` no longer gives the address (EIP-8151). It shows a keyed account (EIP-8141) as
+that, not as a delegation, with the verifier and the key in its storage at the best block.
 
 `get_transaction` says of each authorization (EIP-7702) whether it applied, and why not. That is found by running the
 transaction again, within the limits of a failed transaction's lookup and 4 s at most; else it is "not known". For a
