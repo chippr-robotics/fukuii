@@ -53,7 +53,7 @@ What it provides:
 - **EVM-compatible through Amsterdam** — mainnet's whole schedule, and the Amsterdam (Glamsterdam, EIP-7773) execution
   rules, live on Sepolia, Hoodi and Platåberget and due on mainnet on 2027-01-26. See [Glamsterdam](specifications/GLAMSTERDAM.md).
 - **Engine API** — `engine_newPayloadV1..V5`, `engine_forkchoiceUpdatedV1..V4`, `engine_getPayloadV1..V6`,
-  `engine_getPayloadBodiesByHash/ByRange` V1 and V2, `engine_getBlobsV1/V2`, `engine_getClientVersionV1`. It is on by
+  `engine_getPayloadBodiesByHash/ByRange` V1 and V2, `engine_getBlobsV1..V4`, `engine_getClientVersionV1`. It is on by
   default for the chains that need a consensus client, on `localhost:8551`, with a persistent secret at
   `<datadir>/jwt.hex`.
 - **Sync** — SNAP (with checkpoint bootstrap) on ETC and Mordor; block import under the consensus client on the

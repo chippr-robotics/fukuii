@@ -553,6 +553,7 @@ trait ConsensusBuilder:
     */
   lazy val escalationWatch: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] =
     storagesInstance.storages.pathStateStorage.map { _ =>
+      import com.chipprbots.ethereum.blockchain.sync.CatchUpProgress
       import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
       import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
       import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -560,7 +561,7 @@ trait ConsensusBuilder:
         com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery.escalationRefusals
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * EscalationWatch.SlotMillis),
-        () => System.currentTimeMillis(),
+        () => escalationNow(),
         StateMetrics.escalationTriggered,
         (kind, why) =>
           escalationLog.error(
@@ -574,9 +575,25 @@ trait ConsensusBuilder:
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
         request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
-        end => archiveHolds.forall(_.over(end))
+        end => archiveHolds.forall(_.over(end)),
+        // B-1299: a node that regular sync brings up to the consensus client's head is behind, and follows the chain
+        Some(
+          new CatchUpProgress(
+            new CatchUpProgress.Chain:
+              def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+              def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+                blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+          )
+        ),
+        () => hasPeers()
       )
     }
+
+  /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
+  protected def escalationNow(): Long = System.currentTimeMillis()
+
+  /** Whether a peer is connected that blocks can be asked of; a test says so itself. */
+  protected def hasPeers(): Boolean = com.chipprbots.ethereum.network.NetworkMetrics.handshakedPeers > 0
 
   /** `state.recovery.escalation-cooldown`: the shortest time between two escalations. */
   lazy val escalationCooldownMillis: Long =
@@ -853,6 +870,19 @@ trait PendingTransactionsManagerBuilder:
     */
   lazy val txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead =
     new com.chipprbots.ethereum.transactions.TxPoolHead
+
+  /** The pooled blobs by versioned hash: written by the pool, read by `engine_getBlobs` (B-1281). */
+  lazy val blobIndex: com.chipprbots.ethereum.transactions.BlobIndex =
+    new com.chipprbots.ethereum.transactions.BlobIndex
+
+  /** Where the pooled blob transactions are written for the next start (B-1281); none by default, see [[Node]]. */
+  def blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] = None
+
+  /** The number of the last block the consensus client named final; none on a chain without one. Overridden in
+    * [[Node]], which has the fork choice.
+    */
+  protected def finalizedBlockNumber: () => Option[BigInt] = () => None
+
   // Alias kept for callers that reference the Typed ref by the old name.
   def pendingTransactionsManagerTyped: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
     pendingTransactionsManager
@@ -882,7 +912,10 @@ object PendingTransactionsManagerBuilder:
                   blockchainReader,
                   storagesInstance.storages.evmCodeStorage
                 )
-              )
+              ),
+              blobIndex = blobIndex,
+              finalizedNumber = finalizedBlockNumber,
+              blobStore = blobPoolStore
             )
           )
           .onFailure[Throwable](
@@ -1728,7 +1761,7 @@ trait FukuiiServiceBuilder:
 trait McpNodeFactsBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
     InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
-    PeerManagerActorBuilder & SyncConfigBuilder =>
+    PeerManagerActorBuilder & SyncConfigBuilder & EthBlocksServiceBuilder & ConsensusBuilder =>
 
   import com.chipprbots.ethereum.jsonrpc.RpcCallStats
   import com.chipprbots.ethereum.jsonrpc.mcp.*
@@ -1801,7 +1834,14 @@ trait McpNodeFactsBuilder:
           )
           .flatten,
       activity = chainActivity,
-      logs = Option.when(mcpServing.any)(RecentLogs.Node)
+      logs = Option.when(mcpServing.any)(RecentLogs.Node),
+      checkpoints = () =>
+        // as eth_getBlockByNumber resolves the tags: a safe block of another branch is its ancestor on this chain
+        import com.chipprbots.ethereum.jsonrpc.BlockParam
+        def named(tag: BlockParam) = ethBlocksService.resolveHeader(tag).toOption.map(_.header)
+        Checkpoints(safe = named(BlockParam.Safe), finalized = named(BlockParam.Finalized))
+      ,
+      archive = () => archiveHolds.map(holds => ArchiveFacts(holds.reason))
     )
 
   /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */
@@ -2320,7 +2360,8 @@ trait EngineApiBuilder extends Logger:
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
       builderExtraData = mining.config.generic.headerExtraData,
       // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
-      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait,
+      blobIndex = blobIndex
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
@@ -3268,6 +3309,17 @@ trait Node
   // Wire ForkChoiceManager to RPC services for "safe"/"finalized" block tag resolution
   override def forkChoiceManagerForRpc: Option[com.chipprbots.ethereum.consensus.engine.ForkChoiceManager] =
     Some(forkChoiceManager)
+
+  // Read at each call, on the pool's actor: how long the blobs of included transactions are kept (B-1281)
+  override protected def finalizedBlockNumber: () => Option[BigInt] = () => forkChoiceManager.finalizedBlockNumber
+
+  // Only on a chain with blob transactions: none of it on an ETC datadir. The directory is made with its first file.
+  override lazy val blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] =
+    com.chipprbots.ethereum.transactions.BlobPoolStore.forNode(
+      java.nio.file.Paths.get(instanceConfig.config.getString("datadir")),
+      txPoolConfig,
+      blockchainConfig
+    )
 
   // Wire ForkChoiceManager to the sync layer so SNAP can pivot off CL-driven heads on
   // post-merge chains. Closes #1207.

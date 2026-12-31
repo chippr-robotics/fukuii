@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.jsonrpc.RoleMethodPolicy
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
@@ -98,6 +99,14 @@ trait McpRpc:
   /** Who signed an EIP-7702 authorization; None where the signature or the chain does not count. */
   def authority(authorization: SetCodeAuthorization): Option[Address]
 
+  /** What the authorizations of a mined transaction did, found by running it again as [[failureOf]] does, but for less
+    * time, `within`: a transaction that failed takes both, which share [[McpRpc.ReplayDeadline]].
+    */
+  def authorizationsOf(txHash: ByteString, within: FiniteDuration): ServiceResponse[Vector[AuthorizationReplay.Seen]]
+
+  /** The code of a hash; None where this node does not hold it. */
+  def codeOf(hash: ByteString): Option[ByteString]
+
 object McpRpc:
 
   /** For a server that is given none: every method is refused. */
@@ -118,6 +127,12 @@ object McpRpc:
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
       IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+      refused
+    def codeOf(hash: ByteString): Option[ByteString] = None
 
   /** How long a lookup of a failure may take, from when it was asked for. */
   val ReplayDeadline: FiniteDuration = 10.seconds
@@ -126,6 +141,9 @@ object McpRpc:
     * lookup can start. Both together are within [[RpcReads.Deadline]].
     */
   private val ReplayGrace: FiniteDuration = 1.second
+
+  /** How long a lookup of what authorizations did may take, at most. */
+  val AuthorizationsDeadline: FiniteDuration = 4.seconds
 
   /** The node's own services, each used first when a tool asks for it. */
   final class Node(
@@ -137,7 +155,8 @@ object McpRpc:
       filters: => EthFilterService,
       tracing: => DebugTracingService,
       ledger: => StxLedger,
-      replayClock: () => ReplayClock = () => new ReplayClock(ReplayDeadline)
+      replayClock: () => ReplayClock = () => new ReplayClock(ReplayDeadline),
+      authorizationsClock: FiniteDuration => ReplayClock = new ReplayClock(_)
   )(using scheduler: typed.Scheduler, timeout: Timeout)
       extends McpRpc:
 
@@ -186,6 +205,19 @@ object McpRpc:
           // one clock for the whole lookup: the wait for a reading permit and every retry are on it
           replays.run(IO(replayClock()).flatMap(clock => StateRead.request(IO.defer(tracing.failureOf(txHash, clock)))))
     def authority(authorization: SetCodeAuthorization): Option[Address] = ledger.recoverAuthority(authorization)
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+      refusal("debug_traceTransaction") match
+        case Some(error) => IO.pure(Left(error))
+        case None =>
+          replays.run(
+            IO(authorizationsClock(within))
+              .flatMap(clock => StateRead.request(IO.defer(tracing.authorizationsOf(txHash, clock)))),
+            within + ReplayGrace
+          )
+    def codeOf(hash: ByteString): Option[ByteString] = ledger.codeOf(hash)
 
 /** Runs one piece of work at a time and refuses the rest with `busy`. After `deadline` the caller hears `gaveUp` and
   * the work is cancelled: work that waits gives up its place at once, and work that cannot be interrupted holds it
@@ -194,11 +226,11 @@ object McpRpc:
 final private[mcp] class OneAtATime(busy: String, gaveUp: String, deadline: FiniteDuration):
   private val taken = new AtomicBoolean(false)
 
-  def run[A](work: ServiceResponse[A]): ServiceResponse[A] =
+  def run[A](work: ServiceResponse[A], within: FiniteDuration = deadline): ServiceResponse[A] =
     IO.uncancelable { poll =>
       IO(taken.compareAndSet(false, true)).flatMap {
         case false => IO.pure(Left(JsonRpcError.LogicError(busy)))
         case true  => poll(work).guarantee(IO(taken.set(false)))
       }
-    }.timeoutAndForget(deadline)
+    }.timeoutAndForget(within)
       .recover { case _: TimeoutException => Left(JsonRpcError.LogicError(gaveUp)) }

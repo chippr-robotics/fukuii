@@ -77,7 +77,9 @@ class EngineApiService(
     // answers SYNCING: go-ethereum executes such a head again inside the fork choice (`SetCanonical`'s
     // `recoverAncestors`) and answers VALID. The execution stays on the recovery's thread (data-model Part 2 D, "never
     // inline"); only the answer waits. Zero, no wait, for specs; the node passes EngineApiService.ForkChoiceRecoveryWait.
-    forkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
+    forkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero,
+    // The blobs of the node's pool by versioned hash (B-1281), for engine_getBlobs.
+    blobIndex: com.chipprbots.ethereum.transactions.BlobIndex = new com.chipprbots.ethereum.transactions.BlobIndex
 )(implicit blockchainConfig: BlockchainConfig, typedScheduler: org.apache.pekko.actor.typed.Scheduler)
     extends Logger:
 
@@ -113,6 +115,13 @@ class EngineApiService(
     catch
       case NonFatal(e) =>
         log.error(s"[ENGINE-API] the tx pool was not reset onto ${hexOf(head)}: ${e.getMessage}", e)
+
+  /** engine_forkchoiceUpdatedV4's custodyColumns, for the pool, where there are any: without, the consensus client
+    * keeps what it said before (EIP-8070: null is a no-op). It has no part in the fork choice (amsterdam.md, point
+    * 3.4).
+    */
+  def noteCustody(columns: ByteString): Unit =
+    pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.BlobCustody(columns))
 
   /** The pool reset of a fork choice ([[resetThePool]]), for a head this service's pool follows that was set without
     * one: `testing_commitBlockV1`, which commits the block it built and makes it the head through the fork choice
@@ -1471,7 +1480,7 @@ class EngineApiService(
 
   /** engine_forkchoiceUpdatedV1..V4 — Update fork choice state, optionally start payload building. Returns
     * Left(errorMessage) for JSON-RPC error responses (e.g. invalid forkchoice state), Right(response) for normal
-    * payload status responses. V4's `custodyColumns` never reaches here: the controller validates it and drops it.
+    * payload status responses. V4's `custodyColumns` does not reach here: see [[noteCustody]].
     */
   def forkchoiceUpdated(
       forkChoiceState: ForkChoiceState,
@@ -2146,7 +2155,8 @@ class EngineApiService(
     // the bundle must cover every versioned hash in the block. go-ethereum's blob pool never holds one without its
     // sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run. This is
     // the one place that decides it, so buildBlobsBundle never meets a sidecar it cannot use (B-754).
-    val withSidecars = onChain.filter { ptx =>
+    // One the pool holds only some cells of is left out for good, and there is nothing in it to tell the operator.
+    val withSidecars = onChain.filterNot(ptx => response.sampled(ptx.stx.tx.hash.value)).filter { ptx =>
       unbundleable(ptx.stx.tx, response.blobTxNetworkBytes, timestamp) match
         case None         => true
         case Some(reason) =>
@@ -2369,7 +2379,7 @@ class EngineApiService(
             purpose.logTag,
             parent.number,
             dropped.size,
-            dropped.mkString("; ")
+            dropped.take(MaxDroppedInLog).mkString("; ") + (if dropped.sizeIs > MaxDroppedInLog then "; ..." else "")
           )
         kept
       catch
@@ -2565,6 +2575,9 @@ class EngineApiService(
     * failure that is thrown rather than returned (the bisection's arm) keeps what ran before it, as before.
     */
   private val LenientBuildRetries = 8
+
+  /** How many of the pool transactions a build leaves out its log line names. */
+  private val MaxDroppedInLog = 10
 
   /** Times a lenient build is made again because the view of its parent's state went stale under it (the unified state
     * layout). A view goes stale when the state on disk has moved on further than the log of moves reaches, so a fresh
@@ -3569,6 +3582,25 @@ class EngineApiService(
           case None if sidecarless => NoBlobs
           case None                => fault("no sidecar is held for it")
 
+  /** What `engine_getBlobsV1` (sidecar `version` 0) or V2 to V4 (version 1) found in the pool: one entry a hash, in
+    * order, None for a blob not held in a sidecar of that version.
+    */
+  def getBlobs(
+      versionedHashes: Seq[ByteString],
+      version: Int
+  ): Seq[Option[com.chipprbots.ethereum.transactions.BlobIndex.Blob]] = blobIndex.lookup(versionedHashes, version)
+
+  /** Whether the node takes part in transaction gossip, so that its pool can hold a new block's blobs: not while it is
+    * syncing ([[com.chipprbots.ethereum.transactions.TxGossipGate]]).
+    */
+  def poolInUse: Boolean = txGossipGate.forall(_.acceptTxs)
+
+  /** Whether Osaka is active at the head. */
+  def osakaAtHead: Boolean =
+    Option(blockchainReader)
+      .flatMap(_.getBestBlockHeader)
+      .exists(head => blockchainConfig.isOsakaTimestamp(head.unixTimestamp))
+
   /** engine_exchangeCapabilities — return supported Engine API methods.
     *
     * The Amsterdam methods are advertised on every network, as go-ethereum advertises all of its methods: a CL picks
@@ -3597,6 +3629,8 @@ class EngineApiService(
       "engine_getPayloadV6",
       "engine_getBlobsV1",
       "engine_getBlobsV2",
+      "engine_getBlobsV3",
+      "engine_getBlobsV4",
       "engine_getPayloadBodiesByHashV1",
       "engine_getPayloadBodiesByHashV2",
       "engine_getPayloadBodiesByRangeV1",

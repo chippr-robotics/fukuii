@@ -156,7 +156,9 @@ ENV FUKUII_CONF_DIR=/app/conf
 # B-125: --sun-misc-unsafe-memory-access=allow stops JDK 24+ printing its
 # sun.misc.Unsafe warning (Scala 3 lazy vals) over the TUI's first frame. This
 # image's JDK is 25; JDK 22 and older would refuse the flag.
-ENV JDK_JAVA_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
+# TrimNativeHeapInterval: every 5 minutes the JVM gives memory that native code (RocksDB, the crypto libraries) has
+# freed back to the system. glibc keeps it otherwise, and a node outgrew its container limit by it (B-1291).
+ENV JDK_JAVA_OPTIONS="-XX:TrimNativeHeapInterval=300000 -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
 ENV FUKUII_NETWORK=etc
 
 # Expose default ports (conf/base/network.conf)

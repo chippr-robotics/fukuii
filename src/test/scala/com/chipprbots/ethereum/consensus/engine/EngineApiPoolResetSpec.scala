@@ -92,6 +92,35 @@ class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     told(newChain, old.flatMap(_.body.transactionList).filterNot(_ == shared))
     pool.expectNoMessage(200.millis)
 
+  // B-1281: the pool decides, by the sidecar it kept, whether the transaction returns
+  it should "tell the pool back a blob tx of a block a reorganisation moves off" taggedAs UnitTest in new Setup:
+    val blob: SignedTransaction = SignedTransaction.sign(
+      com.chipprbots.ethereum.domain.BlobTransaction(
+        chainId = 0x3d,
+        nonce = 0,
+        maxPriorityFeePerGas = 1,
+        maxFeePerGas = 1,
+        gasLimit = com.chipprbots.ethereum.domain.GasAmount(21000),
+        receivingAddress = Some(com.chipprbots.ethereum.domain.Address(42)),
+        value = 0,
+        payload = org.apache.pekko.util.ByteString.empty,
+        accessList = Nil,
+        maxFeePerBlobGas = 1,
+        blobVersionedHashes = List(
+          com.chipprbots.ethereum.domain.BlobVersionedHash(org.apache.pekko.util.ByteString(Array.fill[Byte](32)(1)))
+        )
+      ),
+      com.chipprbots.ethereum.crypto.generateKeyPair(new java.security.SecureRandom),
+      Some(0x3d)
+    )
+    val withBlob: Block = BlockHelpers.withTransactions(BlockHelpers.generateBlock(genesis), List(blob))
+    commitExecuted(withBlob, ChainWeight.zero, apart = true)
+    headTo(withBlob)
+    removed(withBlob)
+    headTo(newChain.last)
+    told(newChain, Seq(blob))
+    pool.expectNoMessage(200.millis)
+
   it should "take nothing back when the heads are more than 64 blocks apart (go-ethereum's deep reorg)" taggedAs UnitTest in new Setup:
     val longer: List[Block] = BlockHelpers.generateChain(TxPoolReset.MaxReorgDepth + 4, newChain.last)
     headTo(old.last)

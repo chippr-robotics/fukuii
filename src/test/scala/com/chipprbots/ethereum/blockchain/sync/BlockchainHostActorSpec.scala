@@ -892,6 +892,30 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
         cells.head.foreach(_ shouldBe ByteString(Array.fill[Byte](2048)(5)))
       case other => fail(s"expected Cells, got $other")
 
+  it should "answer a GetCells from the stored cells of a blob tx held in part, with the mask of what it has" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    // no KZG work is due for it
+    override def cellsExecutor: java.util.concurrent.Executor = _ => fail("nothing to compute")
+    val hash: ByteString = ByteString(Array.fill[Byte](32)(7))
+    val stored: Map[Int, Seq[ByteString]] = Map(3 -> Seq(ByteString(3)), 70 -> Seq(ByteString(70)))
+    val held: com.chipprbots.ethereum.transactions.BlobHolding.Sampled =
+      com.chipprbots.ethereum.transactions.BlobHolding
+        .Sampled(ByteString(1), 1, stored, scala.collection.immutable.BitSet(3, 70))
+    def answered(asked: Int*): ETHPackets.Cells =
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetCells(BigInt(9), Seq(hash), BlobCells.maskOf(asked)), peerId)
+      )
+      pendingTxManager.expectMsgType[PendingTransactionsManager.GetBlobSidecarsReq].replyTo !
+        PendingTransactionsManager.BlobSidecarsResponse(Map.empty, Map(hash -> held))
+      networkPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+        case cells: ETHPackets.Cells => cells
+        case other                   => fail(s"expected Cells, got $other")
+    answered(3, 70) shouldBe ETHPackets
+      .Cells(9, Seq(hash), Seq(Seq(ByteString(3), ByteString(70))), BlobCells.maskOf(Seq(3, 70)))
+    answered(5, 70) shouldBe ETHPackets.Cells(9, Seq(hash), Seq(Seq(ByteString(70))), BlobCells.maskOf(Seq(70)))
+    answered(5) shouldBe ETHPackets.Cells(9, Nil, Nil, BlobCells.maskOf(Seq(5)))
+
   it should "keep one parity GetCells per peer, and answer data-only requests without waiting for it" taggedAs (
     UnitTest
   ) in new TestSetup:

@@ -307,6 +307,10 @@ object TxFloodControl:
       case InflightTxLimitReached      => Outcome.Counted
       case AuthorityReserved           => Outcome.Counted
       case AlreadyReserved             => Outcome.Counted
+      // this node's own bounds
+      case SidecarOverBudget  => Outcome.NotCounted
+      case BlobPoolFull       => Outcome.NotCounted
+      case _: BlobSenderLimit => Outcome.NotCounted
 
   /** Whether a refusal stays true, so that the pool remembers the hash and does not fetch it again (B-884): the
     * malformations and bad proofs, a signature that does not recover, an init code over its limit, a nonce below the

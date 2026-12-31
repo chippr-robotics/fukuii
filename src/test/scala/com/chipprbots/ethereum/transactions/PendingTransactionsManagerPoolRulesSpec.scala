@@ -146,7 +146,9 @@ class PendingTransactionsManagerPoolRulesSpec
 
     def submit(stx: SignedTransaction, account: Account): Either[Rejection, Unit] =
       val probe = createTestProbe[Either[Rejection, Unit]]()
-      ref ! SubmitLocalTransaction(stx, SignedTransaction.getSender(stx).get, account, head, None, probe.ref)
+      // a blob tx is submitted with its sidecar, which admission has checked: any bytes do here
+      val form = Option.when(stx.tx.isInstanceOf[com.chipprbots.ethereum.domain.BlobTransaction])(ByteString(3))
+      ref ! SubmitLocalTransaction(stx, SignedTransaction.getSender(stx).get, account, head, form, probe.ref)
       probe.receiveMessage(5.seconds)
 
     def pooled: Seq[SignedTransaction] =

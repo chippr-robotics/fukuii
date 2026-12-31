@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxFailure
+import com.chipprbots.ethereum.ledger.AuthorizationReplay
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -73,6 +74,12 @@ class McpRpcToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike wit
     def tokenFacts(tokens: Vector[(Address, Boolean)], block: ByteString): IO[Map[Address, TokenFacts]] =
       IO.pure(Map.empty)
     def authority(authorization: SetCodeAuthorization): Option[Address] = None
+    def authorizationsOf(
+        txHash: ByteString,
+        within: FiniteDuration
+    ): ServiceResponse[Vector[AuthorizationReplay.Seen]] =
+      IO.pure(Left(JsonRpcError.LogicError("not asked here")))
+    def codeOf(hash: ByteString): Option[ByteString] = None
 
   private object Store extends EphemBlockchainTestSetup
   private val best = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(Head))

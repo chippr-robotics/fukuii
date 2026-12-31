@@ -35,6 +35,9 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
     Rejection.IntrinsicCostExceedsCap(n, n) -> Outcome.Counted,
     Rejection.FrameStatic("x") -> Outcome.Counted,
     Rejection.CellProofNotSupported -> Outcome.Counted,
+    Rejection.SidecarOverBudget -> Outcome.NotCounted,
+    Rejection.BlobPoolFull -> Outcome.NotCounted,
+    Rejection.BlobSenderLimit(1) -> Outcome.NotCounted,
     Rejection.BlobLimitExceeded(1, 1) -> Outcome.Counted,
     Rejection.TooManyBlobs(1, 1) -> Outcome.Counted,
     // malformed under every fork: the peer is disconnected at the first one of a window

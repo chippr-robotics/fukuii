@@ -322,12 +322,14 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     def select(
         timestamp: Long,
         pool: Seq[SignedTransaction],
-        sidecars: Map[ByteString, ByteString] = Map.empty
+        sidecars: Map[ByteString, ByteString] = Map.empty,
+        sampled: Set[ByteString] = Set.empty
     ): Seq[SignedTransaction] =
       import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
       val response = PendingTransactionsResponse(
         pool.zipWithIndex.map((stx, i) => PendingTransaction(SignedTransactionWithSender(stx, sender), i.toLong)),
-        sidecars
+        sidecars,
+        sampled
       )
       service.selectFromPool(response, genesis, Timestamp(timestamp), Some(Nil))._1
 
@@ -759,6 +761,17 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       // `later` has a sidecar, but follows a nonce the payload cannot take
       val sidecars = Map(later.hash.value -> laterForm)
       chain.buildPayload(PragueTs, Seq(sidecarless, later), sidecars).body.transactionList shouldBe empty
+    }
+
+    "leave out a blob tx the pool holds in part, and its sender's later txs" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val (hashes, form) = shapeOnlyV0(Transaction.Type03, 1)
+      val (first, later) = (blobTx(hashes), blobTx(hashes, nonce = 1))
+      val sidecars = Map(first.hash.value -> form, later.hash.value -> form)
+      chain.select(PragueTs, Seq(first, later), sidecars).map(_.hash) shouldBe Seq(first.hash, later.hash)
+      chain.select(PragueTs, Seq(first, later), sidecars - first.hash.value, Set(first.hash.value)) shouldBe empty
+      chain.select(PragueTs, Seq(first, later), sidecars - later.hash.value, Set(later.hash.value)).map(_.hash) shouldBe
+        Seq(first.hash)
     }
 
     "select a blob tx whose sidecar the pool holds (control)" taggedAs (UnitTest, ConsensusTest) in {

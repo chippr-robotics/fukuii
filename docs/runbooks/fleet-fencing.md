@@ -16,7 +16,8 @@ Fence an ingest node before anything else is allowed to write its chain:
 
 - before the consensus client is repointed to a standby ingest node;
 - before the datadir is copied to seed a standby (or stop it: a stop also leaves the datadir consistent, but the copy
-  then has no running source to compare with);
+  then has no running source to compare with). Leave `blobpool/` out of the copy, or delete it there: it holds the
+  source's pooled blob transactions, its own submissions among them, which the standby would pool as its own;
 - before a standby is promoted after a failover drill.
 
 The fence is the control plane's tool. fukuii does not know about the fleet (spec 023 DC-4); see

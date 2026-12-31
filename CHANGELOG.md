@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-31
+
+### Fixed
+- **The node gives memory that it has freed back to the system (B-1291).** Memory freed by native code (RocksDB, the
+  crypto libraries) stayed with glibc, so a node's size grew by hundreds of megabytes over its limits, and a container
+  could be killed for it. The images, the Linux launcher and the `ops/` scripts now set
+  `-XX:TrimNativeHeapInterval=300000`: every 5 minutes. If you start the jar yourself, add the option. The Docker guide's
+  bootnode example and its compose file limit the container to 6 GB instead of 4.
+- **The image's health check recognises a node that is started as `java -jar` (B-1294).** It looked for the main class in the
+  command line only, so a container with `java` as its entrypoint was reported as "not running" while it ran.
+- **A node that is catching up behind its consensus client keeps its state (B-1299).** After about 13 minutes of
+  catching up, a node decided that it could not follow the chain, though it was importing the blocks it was behind by.
+  An archive then said that it waits for its operator (`[STATE-HOLD]`) until it reached the head; any other node deleted
+  its state and synced it again from the network. The same could happen at once after a day or more of catching up, and
+  just as the node closed the gap. A node now keeps its state as long as its import brings it nearer to the consensus
+  client's chain, and while it has no peers. One that has peers and still makes no progress for about 13 minutes syncs
+  its state again, as before.
+- The log line `import backpressure: ... pausing header fetch` is at DEBUG: it is normal while the import is behind.
+
 ## [1.0.0] - 2026-12-28
 
 ### Security

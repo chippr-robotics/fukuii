@@ -522,8 +522,9 @@ the file you edit is **`/etc/fukuii/application.ini`** (a dpkg conffile: your ed
 upgrades, dpkg asks before replacing a modified file). Defaults are `-Xmx3g -Xms1g` with the
 heap dump written to `/var/lib/fukuii/heapdump.hprof`; the directory must be writable by the
 user running the node. Packages before this fix did not install the symlink, so those
-installs ran with plain JVM defaults. Precedence (last wins): `JAVA_OPTS` environment, then
-`application.ini`, then flags passed on the command line (`-J-Xmx6g`, `-Dfoo=bar`).
+installs ran with plain JVM defaults. Precedence (last wins): `application.ini`, then the `JAVA_OPTS`
+environment, then flags passed on the command line (`-J-Xmx6g`, `-Dfoo=bar`). In 1.0.0 and before,
+`application.ini` won over `JAVA_OPTS`, so `JAVA_OPTS=-Xmx8g` had no effect (B-1293).
 
 ### Issue 6: Heap Size Configuration
 
@@ -885,6 +886,9 @@ java -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -jar fukuii-asse
 # or, for every java launch in the environment:
 export JDK_JAVA_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges"
 ```
+
+On Linux, also add `-XX:TrimNativeHeapInterval=300000`: the JVM then gives memory that native code has freed back to
+the system every 5 minutes (B-1291). The images and the launcher set it.
 
 `JDK_JAVA_OPTIONS` makes `java` print `NOTE: Picked up JDK_JAVA_OPTIONS: ...` on stderr; that is
 expected. To confirm a running JVM: `jcmd <pid> VM.flags -all | grep ReduceAllocationMerges` should

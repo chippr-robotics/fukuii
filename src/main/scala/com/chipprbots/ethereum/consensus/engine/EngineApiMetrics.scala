@@ -135,6 +135,23 @@ object EngineApiMetrics extends MetricsContainer:
   def recordPayloadBuildFallback(outcome: String): Unit =
     Counter.builder("engine.payload.build.fallback").tag("outcome", outcome).register(metrics.registry).increment()
 
+  /** One `engine_getBlobs` call answered from the pool, as `engine_getblobs_total{version,outcome}` (B-1281):
+    * `complete` when every blob asked for was held, `partial` when some were, `missing` when none was. A version-2 call
+    * is answered `null` unless it is complete. `syncing` counts the calls answered `null` because the node is syncing.
+    */
+  def recordGetBlobs(version: Int, wanted: Int, found: Int): Unit =
+    countGetBlobs(version, if found == wanted then "complete" else if found > 0 then "partial" else "missing")
+
+  def recordGetBlobsWhileSyncing(version: Int): Unit = countGetBlobs(version, "syncing")
+
+  private def countGetBlobs(version: Int, outcome: String): Unit =
+    Counter
+      .builder("engine.getblobs")
+      .tag("version", version.toString)
+      .tag("outcome", outcome)
+      .register(metrics.registry)
+      .increment()
+
   /** One block reported consensus-invalid by the p2p import path (not by an engine_newPayload call). */
   def recordImportPathInvalidReport(): Unit =
     _importPathInvalidReports.incrementAndGet()

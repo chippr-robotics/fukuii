@@ -19,9 +19,14 @@ import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.EthInfoService.CallRequest
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxArgs
+import com.chipprbots.ethereum.vm.AmsterdamGas
 
-/** What a token contract said in one log (B-1288). Any contract can log any of these: it is a claim. */
+/** What a token contract said in one log (B-1288). Any contract can log any of these: it is a claim, but for the first,
+  * which no contract can log.
+  */
 enum TokenEvent:
+  /** The protocol's own log of ether that moved (EIP-7708), in the form of an ERC-20 transfer. */
+  case EtherTransfer(from: Address, to: Address, wei: BigInt)
   case Erc20Transfer(from: Address, to: Address, amount: BigInt)
   case Erc721Transfer(from: Address, to: Address, id: BigInt)
   case Erc20Approval(owner: Address, spender: Address, amount: BigInt)
@@ -95,8 +100,26 @@ object TokenActivity:
   /** The activity in `logs`, the first of which is number `first` in the block. */
   def of(logs: Seq[TxLogEntry], first: BigInt): TokenActivity =
     val (known, rest) = logs.zipWithIndex.partition((l, _) => l.logTopics.headOption.exists(Topics))
-    val events = known.flatMap((l, i) => decode(l).map(TokenLog(first + i, l.loggerAddress, _))).toVector
+    val events = known.flatMap { (l, i) =>
+      etherTransfer(l.loggerAddress, l.logTopics, l.data)
+        .orElse(decode(l))
+        .map(TokenLog(first + i, l.loggerAddress, _))
+    }.toVector
     TokenActivity(fitting(events), events.size, undecoded = known.size - events.size, other = rest.size)
+
+  /** The transfer of ether a log tells of: one of the system address, which has no code and no key, so that only the
+    * protocol logs from it.
+    */
+  private[mcp] def etherTransfer(
+      logger: Address,
+      topics: Seq[ByteString],
+      data: ByteString
+  ): Option[EtherTransfer] =
+    if logger != AmsterdamGas.SystemAddress then None
+    else
+      decode(TxLogEntry(logger, topics, data)).collect { case Erc20Transfer(from, to, wei) =>
+        EtherTransfer(from, to, wei)
+      }
 
   /** The events that fit in [[MaxLines]]; the last of them may lose entries of its batch to it. */
   private def fitting(events: Vector[TokenLog]): Vector[TokenLog] =
@@ -183,8 +206,13 @@ object TokenActivity:
       )
       .map(l => facts.get(l.token).flatMap(_.decimals))
     val claims = a.shown.flatMap(l => facts.get(l.token))
+    val ether = a.shown.exists(isEther)
     List(
-      Option.when(a.count > 0)(
+      Option.when(ether)(
+        "An ether transfer is logged by the protocol itself (EIP-7708, from the system address): it is no token, and " +
+          "the ether did move"
+      ),
+      Option.when(a.shown.exists(!isEther(_)))(
         "Token events are what the contracts logged: their claim, not proof that a balance moved"
       ),
       Option.when(amounts.nonEmpty)("Token amounts are raw units"),
@@ -209,12 +237,18 @@ object TokenActivity:
       Option.when(a.undecoded > 0)("An undecoded log has a token event's topic, but not the form of its standard")
     ).flatten
 
+  private def isEther(l: TokenLog): Boolean = l.event match
+    case _: EtherTransfer => true
+    case _                => false
+
   private def line(l: TokenLog, facts: Map[Address, TokenFacts]): Vector[String] =
     val claimed = facts.get(l.token)
     val token = s"token ${l.token}${claimed.flatMap(_.symbol).fold("")(s => s" (claims to be \"$s\")")}"
     def scaled(n: BigInt): String = n.toString + claimed.flatMap(_.scaled(n)).fold("")(s => s" ($s)")
     def path(from: Address, to: Address): String = s"$token, from $from to $to${mark(from, to)}"
     val (what, entries) = l.event match
+      case EtherTransfer(from, to, wei) =>
+        (s"ether transfer of $wei wei (${McpNodeReads.coins(wei)} ETH), from $from to $to", Vector())
       case Erc20Transfer(from, to, amount) => (s"ERC-20 transfer of ${scaled(amount)}, ${path(from, to)}", Vector())
       case Erc721Transfer(from, to, id)    => (s"ERC-721 transfer of id $id, ${path(from, to)}", Vector())
       case Erc20Approval(owner, spender, amount) =>
@@ -262,6 +296,10 @@ object TokenActivity:
       ("from" -> from.toString) ~ ("to" -> to.toString) ~
         ("mint" -> Some(true).filter(_ => isZero(from))) ~ ("burn" -> Some(true).filter(_ => isZero(to)))
     l.event match
+      case EtherTransfer(from, to, wei) =>
+        ("logIndex" -> Exact.number(l.index)) ~ ("event" -> "EtherTransfer") ~ ("standard" -> "EIP-7708") ~
+          ("from" -> from.toString) ~ ("to" -> to.toString) ~ ("amountWei" -> Exact.amount(wei)) ~
+          ("amount" -> s"${McpNodeReads.coins(wei)} ETH")
       case Erc20Transfer(from, to, n)   => of(Some("ERC-20"), "Transfer") ~ path(from, to) ~ scaled(n)
       case Erc721Transfer(from, to, id) => of(Some("ERC-721"), "Transfer") ~ path(from, to) ~ ("id" -> id.toString)
       case Erc20Approval(owner, spender, n) =>

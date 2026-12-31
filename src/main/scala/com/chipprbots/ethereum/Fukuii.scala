@@ -285,7 +285,7 @@ object Fukuii extends Logger:
     * Total non-empty lines = 2 + feb + numG2 + feb. We deliberately reject the legacy (2 + feb + numG2) layout: loading
     * it natively is exactly what SIGSEGV-crashes the node.
     */
-  private def kzgTrustedSetupIsValid(resource: String): Boolean =
+  private[ethereum] def kzgTrustedSetupIsValid(resource: String): Boolean =
     Option(getClass.getResourceAsStream(resource)) match
       case None =>
         log.error("KZG trusted setup resource {} not found on classpath", resource)

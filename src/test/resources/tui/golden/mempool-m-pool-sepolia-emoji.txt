@@ -4,7 +4,7 @@
                   │ Peers   23/50 ◆◆◆◆◆◆◆◆◆◆  Block  7,412,009 → 7,412,011 (−2)              Txpool  1,240 (73 blob)    
                   │ Sync    regular 99% · rate 0.08 blk/s · ETA 24s                                                     
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
-                  │ Pool    1,240 pending · 30% of 4,096 · 73 blob · oldest 15m 1s · 43 sent from this node             
+                  │ Pool    1,240 pending · 28% of 4,096 · 73 blob · oldest 15m 1s · 43 sent from this node             
        ETH        │ Flow    3.4 in/s · 2.9 mined/s · 0.1 dropped/s · 7 replaced in the 3m 12s watched                   
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
                   │ Radar   tips against the tip this node would suggest, 1.50 gwei · above the base fee                

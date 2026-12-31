@@ -32,6 +32,9 @@ object VersionInfo:
       s"$vendor-$vmName-java-$version"
     s"$app/$version/$os/$vm"
 
+  /** What `fukuii --version` prints: `fukuii 1.0.12-489f79dc`. */
+  def program: String = s"${BuildInfo.name} ${versionPart(BuildInfo.version, BuildInfo.gitHeadCommit).drop(1)}"
+
   /** `v1.0.12-489f79dc`: the version, then the commit unless the version of an unmerged build already names it. */
   private[utils] def versionPart(version: String, commit: String): String =
     if commit.isEmpty || commit == "unknown" || version.contains(commit) then s"v$version" else s"v$version-$commit"

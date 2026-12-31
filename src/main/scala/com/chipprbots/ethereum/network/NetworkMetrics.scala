@@ -80,6 +80,9 @@ case object NetworkMetrics extends MetricsContainer:
   /** The scores as last published; empty before the first publish. Safe to read from any thread. */
   def peerScores: PeerScoreSnapshot = peerScoreSnapshot.get()
 
+  /** How many peers are connected and have completed the handshake. Safe to read from any thread. */
+  def handshakedPeers: Long = HandshakedIncomingPeersGauge.get() + HandshakedOutgoingPeersGauge.get()
+
   def registerAddHandshakedPeer(peer: Peer): Unit =
     if peer.incomingConnection then HandshakedIncomingPeersGauge.incrementAndGet()
     else HandshakedOutgoingPeersGauge.incrementAndGet()

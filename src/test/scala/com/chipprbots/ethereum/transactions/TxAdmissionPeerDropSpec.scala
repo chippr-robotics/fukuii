@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.transactions
 
+import ethereum.ckzg4844.CKZGException
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -43,8 +44,21 @@ class TxAdmissionPeerDropSpec extends AnyFlatSpec with Matchers:
     TxAdmission.dropsPeer(rejection) shouldBe false
   }
 
-  it should "report any other exception as a proof that does not verify, which drops the peer" taggedAs UnitTest in {
-    val failure = TxAdmission.kzg[Boolean](throw new RuntimeException("bad point")).left.toOption.get
-    failure shouldBe a[KzgFailure.Invalid]
-    TxAdmission.dropsPeer(failure.rejection(Rejection.KzgVerification(_))) shouldBe true
+  it should "report input c-kzg refuses as a proof that does not verify, which drops the peer" taggedAs UnitTest in {
+    // C_KZG_BADARGS, and a wrong length found before the call
+    Seq(new CKZGException(1, "bad point"), new IllegalArgumentException("requirement failed")).foreach { e =>
+      val failure = TxAdmission.kzg[Boolean](throw e).left.toOption.get
+      failure shouldBe a[KzgFailure.Invalid]
+      TxAdmission.dropsPeer(failure.rejection(Rejection.KzgVerification(_))) shouldBe true
+    }
+  }
+
+  it should "report any other failure of c-kzg as an unavailable verifier, which keeps the peer" taggedAs UnitTest in {
+    // C_KZG_ERROR, C_KZG_MALLOC, and what the library throws without its trusted setup
+    Seq(new CKZGException(2, "internal"), new CKZGException(3, "memory"), new RuntimeException("no setup")).foreach {
+      e =>
+        val failure = TxAdmission.kzg[Boolean](throw e).left.toOption.get
+        failure shouldBe a[KzgFailure.Unavailable]
+        TxAdmission.dropsPeer(failure.rejection(Rejection.KzgVerification(_))) shouldBe false
+    }
   }
