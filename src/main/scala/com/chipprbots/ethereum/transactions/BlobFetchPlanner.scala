@@ -1,0 +1,489 @@
+package com.chipprbots.ethereum.transactions
+
+import org.apache.pekko.util.ByteString
+
+import scala.collection.immutable.BitSet
+import scala.collection.immutable.TreeMap
+import scala.util.hashing.MurmurHash3
+
+import com.chipprbots.ethereum.network.PeerId
+
+/** Which peer to ask for which cells of the blob transactions this node fetches over eth/72 (EIP-8070, B-1281), whose
+  * holders may each have a part of the cells only.
+  *
+  * A value: every step gives the next one, times (milliseconds) are passed in, and nothing is sent, verified or read
+  * from the pool here. A fetch begins with the transaction's blob-less body ([[start]]); [[next]] says what to ask;
+  * [[replied]] takes what came; a fetch in [[completed]] is for the caller to check, who then ends it ([[forget]] or
+  * [[stop]]), has it checked later ([[unchecked]]) or names whose cells were bad ([[discard]]). Nobody is blamed here:
+  * the proofs are the body sender's, and the cells may be another's.
+  *
+  * The data cells are asked for wherever they can be had, since joined they are the blobs. Only where one cannot are
+  * others asked for in its place, [[BlobCells.DataCellsPerBlob]] in all, to recover the blobs from. A holder that did
+  * not give a cell it was asked for is not asked for it again, and one that gave no answer in time is asked for none of
+  * that transaction's.
+  *
+  * @param holders
+  *   by transaction hash, who announced it
+  * @param order
+  *   the hashes of `holders`, oldest first
+  * @param heldBy
+  *   the hashes each peer announced, its oldest first
+  * @param requests
+  *   those not answered, by peer and request id; a late one stays until it is answered or forgotten, so that a silent
+  *   peer is not asked for more and more
+  * @param lastAsks
+  *   when each peer was last asked, for [[BlobFetchPlanner.Limits.requestsPerSecond]]
+  * @param counter
+  *   the next request id, and place in the orders
+  * @param salt
+  *   which of equal holders is asked first follows from it, so that no peer can choose to be
+  */
+final private[transactions] case class BlobFetchPlanner private (
+    limits: BlobFetchPlanner.Limits,
+    salt: Int,
+    holders: Map[ByteString, BlobFetchPlanner.Holders],
+    order: TreeMap[Long, ByteString],
+    heldBy: Map[PeerId, TreeMap[Long, ByteString]],
+    fetches: Map[ByteString, BlobFetchPlanner.Fetch],
+    requests: Map[(PeerId, BigInt), BlobFetchPlanner.Request],
+    lastAsks: Map[PeerId, Vector[Long]],
+    counter: Long
+):
+  import BlobFetchPlanner.*
+
+  /** `peer` announced `hash` at `size` as one whose `cells` it holds; [[Whole]] for one that serves it with its blobs.
+    * What it failed to give before stays so. The oldest hash goes, the peer's own or any, where there are too many; not
+    * one being fetched.
+    */
+  def announced(peer: PeerId, hash: ByteString, size: BigInt, cells: BitSet): BlobFetchPlanner =
+    val known = holders.getOrElse(hash, Holders(counter, Map.empty))
+    known.byPeer.get(peer) match
+      case Some(before) => withHolder(hash, known, peer, before.copy(size = size, cells = cells))
+      case None if known.byPeer.size < limits.holdersPerHash =>
+        withHolder(hash, known, peer, Holder(size, cells, BitSet.empty, counter)).trimmed(peer)
+      case None =>
+        // full: in the place of one with nothing left to give, or that has no cells where this one has
+        known.byPeer
+          .collectFirst { case (p, h) if h.available.isEmpty && !(h.whole && cells.isEmpty) => p }
+          .fold(this)(withoutHolder(hash, _).announced(peer, hash, size, cells))
+
+  /** Whether the blobs of `hash` can be had from its holders' cells: whether its body is worth asking for. */
+  def fetchable(hash: ByteString): Boolean =
+    val cells = holdersOf(hash).valuesIterator.map(_.available).toVector
+    cells.exists(Data.subsetOf) || {
+      val anywhere = cells.foldLeft(BitSet.empty)(_ | _)
+      if limits.recovery then anywhere.size >= Data.size else Data.subsetOf(anywhere)
+    }
+
+  /** Begin fetching the cells of `hash`, whose body came from `source`: `blobs` blobs, and `form`, kept for the caller.
+    * `split` is whether it has cell proofs (sidecar version 1): without them no peer's cells can be told from
+    * another's, and one holder is asked for all.
+    */
+  def start(
+      hash: ByteString,
+      source: PeerId,
+      form: ByteString,
+      blobs: Int,
+      split: Boolean,
+      now: Long
+  ): Either[NotStarted, BlobFetchPlanner] =
+    val fetch = Fetch(source, form, blobs, split, now, counter, Map.empty, Map.empty, Set.empty, checking = false)
+    val ofSource = fetches.valuesIterator.filter(_.source == source).map(_.reserved).toVector
+    if fetches.contains(hash) then Left(NotStarted.UnderWay)
+    else if fetches.size >= limits.fetches || ofSource.size >= limits.fetchesPerSource ||
+      reserved + fetch.reserved > limits.bytes || ofSource.sum + fetch.reserved > limits.bytesPerSource
+    then Left(NotStarted.NoRoom)
+    else Right(copy(fetches = fetches.updated(hash, fetch), counter = counter + 1))
+
+  /** The bytes the fetches under way hold or may come to hold. */
+  def reserved: Long = fetches.valuesIterator.map(_.reserved).sum
+
+  /** What to ask at `now`, and which fetches are over without their cells: too old, or with no one left to ask. */
+  def next(now: Long): Step =
+    val timed = withoutLate(now)
+    val busy = timed.loads(now)
+    val turns = timed.fetches.toVector
+      .filterNot(_._2.checking)
+      .sortBy(_._2.place)
+      .map { case (hash, f) => Turn(hash, f, if f.complete then BitSet.empty else timed.wanted(hash, f, busy)) }
+    val (over, going) =
+      turns.partition(t =>
+        t.fetch.endsAt(limits) <= now || (!t.fetch.complete && t.want.isEmpty && t.fetch.asked.isEmpty)
+      )
+    val gaveUp = over.map { t =>
+      val (whole, parts) = timed.holdersOf(t.hash).partition(_._2.whole)
+      GaveUp(t.hash, whole, parts.filter((peer, h) => h.available.nonEmpty && !t.fetch.refused(peer)))
+    }
+    val (planner, _, asks) =
+      going.foldLeft((timed.forget(over.map(_.hash)), busy, Vector.empty[Ask])) { case ((p, loads, asks), turn) =>
+        p.shares(turn, loads, asks).foldLeft((p, loads, asks)) { case ((p, loads, asks), (peer, cells)) =>
+          p.asking(peer, turn.hash, turn.fetch.blobs, cells, loads, asks, now)
+        }
+      }
+    Step(planner, asks, gaveUp)
+
+  /** What `peer` was asked in request `id`: what its reply is held to. None if it was not asked, or not lately. */
+  def request(peer: PeerId, id: BigInt): Option[Request] = requests.get((peer, id))
+
+  /** The reply of `peer` to request `id`: by hash, the cells it gave by index, each of every blob. The caller has held
+    * it to [[request]]. Cells here already, or of a fetch that is over, are passed over. A cell asked for and not given
+    * is not asked of `peer` again; but where the reply has other transactions only, it may have been cut short, and the
+    * rest is.
+    */
+  def replied(peer: PeerId, id: BigInt, cells: Map[ByteString, Map[Int, Seq[ByteString]]]): BlobFetchPlanner =
+    val key = (peer, id)
+    requests.get(key).fold(this) { request =>
+      val answered = cells.filter(_._2.nonEmpty)
+      request.blobs.keysIterator.foldLeft(copy(requests = requests - key)) { (planner, hash) =>
+        val got = answered.getOrElse(hash, Map.empty)
+        planner.fetches.get(hash).fold(planner) { fetch =>
+          // of one without cell proofs, all or nothing: two peers' cells could not be told apart
+          val part = !fetch.split && !request.cells.forall(got.contains)
+          val failed =
+            if answered.nonEmpty && got.isEmpty then BitSet.empty
+            else if part then All
+            else request.cells -- got.keys
+          val taken =
+            if part || fetch.checking || fetch.refused(peer) then fetch
+            else
+              got.toVector.sortBy(_._1).foldLeft(fetch) { case (f, (index, ofBlobs)) =>
+                if f.complete || f.cells.contains(index) then f
+                else f.copy(cells = f.cells.updated(index, Given(peer, ofBlobs)), asked = f.asked - index)
+              }
+          val blamed = if fetch.awaits(key) then planner.failing(hash, peer, failed) else planner
+          blamed.copy(fetches = blamed.fetches.updated(hash, taken.without(key)))
+        }
+      }
+    }
+
+  /** Request `id` is not awaited any more, for a reason that is not `peer`'s: what it asked for may be asked again. */
+  def cancel(peer: PeerId, id: BigInt): BlobFetchPlanner =
+    requests.get((peer, id)).fold(this) { request =>
+      request.blobs.keysIterator.foldLeft(copy(requests = requests - ((peer, id))))(_.freed(_, (peer, id)))
+    }
+
+  /** The fetches whose blobs can be had from the cells here, and that are not being checked, oldest first. */
+  def completed: Vector[(ByteString, Fetch)] =
+    fetches.filter((_, f) => f.complete && !f.checking).toVector.sortBy(_._2.place)
+
+  /** `hash`, one of the [[completed]], is being checked: it stays, whatever its age, until the caller says otherwise.
+    */
+  def checking(hash: ByteString): BlobFetchPlanner = withFetch(hash)(_.copy(checking = true))
+
+  /** `hash` could not be checked, for a reason that is not its cells': it is [[completed]] again, for as long again as
+    * a fetch may take.
+    */
+  def unchecked(hash: ByteString): BlobFetchPlanner = withFetch(hash)(_.copy(checking = false))
+
+  /** The cells of `hash` that `peer` gave are bad: they go, it is asked for no more of them, and the fetch goes on. */
+  def discard(hash: ByteString, peer: PeerId): BlobFetchPlanner =
+    failing(hash, peer, All).withFetch(hash)(f =>
+      f.copy(
+        cells = f.cells.filterNot((_, cell) => cell.peer == peer),
+        asked = f.asked.filterNot((_, by) => by._1 == peer),
+        refused = f.refused + peer,
+        checking = false
+      )
+    )
+
+  /** The fetch of `hash` is over, its body being of no use, but not its holders: it may [[start]] with another. */
+  def stop(hash: ByteString): BlobFetchPlanner = copy(fetches = fetches - hash)
+
+  /** `hashes` are of no interest any more: pooled, refused, or in a block. A reply about them is still expected. */
+  def forget(hashes: Iterable[ByteString]): BlobFetchPlanner =
+    hashes.foldLeft(this)((planner, hash) =>
+      planner.holdersOf(hash).keysIterator.foldLeft(planner.stop(hash))(_.withoutHolder(hash, _))
+    )
+
+  /** `peer` left. What it gave stays, and what it was asked for is asked of others. */
+  def gone(peer: PeerId): BlobFetchPlanner =
+    val freed = requests.keysIterator.filter(_._1 == peer).foldLeft(this) { case (p, (_, id)) => p.cancel(peer, id) }
+    val without =
+      heldBy.getOrElse(peer, TreeMap.empty[Long, ByteString]).valuesIterator.foldLeft(freed)(_.withoutHolder(_, peer))
+    without.copy(lastAsks = lastAsks - peer)
+
+  /** Nothing is held or fetched any more. */
+  def clear: BlobFetchPlanner = BlobFetchPlanner(limits, salt).copy(counter = counter)
+
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private def holdersOf(hash: ByteString): Map[PeerId, Holder] = holders.get(hash).fold(Map.empty)(_.byPeer)
+
+  private def withHolder(hash: ByteString, known: Holders, peer: PeerId, holder: Holder): BlobFetchPlanner =
+    copy(
+      holders = holders.updated(hash, known.copy(byPeer = known.byPeer.updated(peer, holder))),
+      order = order.updated(known.place, hash),
+      heldBy =
+        heldBy.updated(peer, heldBy.getOrElse(peer, TreeMap.empty[Long, ByteString]).updated(holder.place, hash)),
+      counter = counter + 1
+    )
+
+  private def withoutHolder(hash: ByteString, peer: PeerId): BlobFetchPlanner =
+    holders.get(hash).filter(_.byPeer.contains(peer)).fold(this) { known =>
+      val rest = known.byPeer - peer
+      copy(
+        holders = if rest.isEmpty then holders - hash else holders.updated(hash, known.copy(byPeer = rest)),
+        order = if rest.isEmpty then order - known.place else order,
+        heldBy = heldBy.updatedWith(peer)(_.map(_ - known.byPeer(peer).place).filter(_.nonEmpty))
+      )
+    }
+
+  /** Within the limits on hashes again, after one of `peer`. */
+  private def trimmed(peer: PeerId): BlobFetchPlanner =
+    val ofPeer = heldBy.getOrElse(peer, TreeMap.empty[Long, ByteString])
+    val forPeer =
+      if ofPeer.size <= limits.hashesPerPeer then this
+      else ofPeer.valuesIterator.find(!fetches.contains(_)).fold(this)(withoutHolder(_, peer))
+    if forPeer.holders.size <= limits.hashes then forPeer
+    else forPeer.order.valuesIterator.find(!fetches.contains(_)).fold(forPeer)(oldest => forPeer.forget(Seq(oldest)))
+
+  private def withFetch(hash: ByteString)(change: Fetch => Fetch): BlobFetchPlanner =
+    fetches.get(hash).fold(this)(f => copy(fetches = fetches.updated(hash, change(f))))
+
+  private def failing(hash: ByteString, peer: PeerId, cells: BitSet): BlobFetchPlanner =
+    holders.get(hash).filter(_.byPeer.contains(peer)).fold(this) { known =>
+      val holder = known.byPeer(peer)
+      copy(holders =
+        holders
+          .updated(hash, known.copy(byPeer = known.byPeer.updated(peer, holder.copy(failed = holder.failed | cells))))
+      )
+    }
+
+  /** The cells of `hash` that request `key` asked for are awaited no more. */
+  private def freed(hash: ByteString, key: (PeerId, BigInt)): BlobFetchPlanner = withFetch(hash)(_.without(key))
+
+  /** With the requests now late: what they are awaited for is asked of others, and not of those peers again. */
+  private def withoutLate(now: Long): BlobFetchPlanner =
+    val late = requests.filter((_, r) => !r.late && r.sentAt + limits.requestMillis <= now)
+    val current = requests.filter((_, r) => r.sentAt + limits.fetchMillis > now)
+    val marked = copy(requests = current.transform((key, r) => if late.contains(key) then r.copy(late = true) else r))
+    late.foldLeft(marked) { case (planner, (key, r)) =>
+      r.blobs.keysIterator.foldLeft(planner) { (p, hash) =>
+        if p.fetches.get(hash).exists(_.awaits(key)) then p.freed(hash, key).failing(hash, key._1, All) else p
+      }
+    }
+
+  /** What each peer was asked and has not answered, at `now`. */
+  private def loads(now: Long): Map[PeerId, Load] =
+    val open = requests.foldLeft(Map.empty[PeerId, Load]) { case (all, ((peer, _), r)) =>
+      val load = all.getOrElse(peer, Load.none)
+      all.updated(
+        peer,
+        load.copy(
+          open = load.open + 1,
+          late = load.late + (if r.late then 1 else 0),
+          cells = load.cells + r.cellCount,
+          lateCells = load.lateCells + (if r.late then r.cellCount else 0)
+        )
+      )
+    }
+    lastAsks.foldLeft(open) { case (all, (peer, times)) =>
+      val lately = times.count(_ > now - 1000)
+      if lately == 0 then all else all.updated(peer, all.getOrElse(peer, Load.none).copy(lately = lately))
+    }
+
+  /** The cells `fetch` still lacks and has not asked for, as far as they can be had: the data cells if all can be, or
+    * enough of any. Empty if they cannot, or none is lacking. A peer that may be asked for no more until it answers
+    * what it is late with gives none.
+    */
+  private def wanted(hash: ByteString, fetch: Fetch, loads: Map[PeerId, Load]): BitSet =
+    val here = fetch.present
+    def stuck(peer: PeerId): Boolean = loads.get(peer).exists { load =>
+      load.late >= limits.requestsPerPeer || !hasRoom(load.lateCells, fetch.blobs * Data.size)
+    }
+    val available = holdersOf(hash).iterator.collect {
+      case (peer, h) if !fetch.refused(peer) && !stuck(peer) => h.available
+    }.toVector
+    if !fetch.split then if here.isEmpty && available.exists(Data.subsetOf) then Data else BitSet.empty
+    else
+      val anywhere = available.foldLeft(here)(_ | _)
+      if Data.subsetOf(anywhere) then Data -- here
+      else if limits.recovery && anywhere.size >= Data.size then
+        BitSet.fromSpecific((anywhere -- here).iterator.take(Data.size - here.size))
+      else BitSet.empty
+
+  /** Who to ask for what a fetch wants: one holder of all of it if there is one, the body's sender before others, else
+    * as few as give it. A peer that may not be asked now is passed over, and its part waits.
+    */
+  private def shares(turn: Turn, loads: Map[PeerId, Load], asks: Vector[Ask]): Vector[(PeerId, BitSet)] =
+    val Turn(hash, fetch, want) = turn
+    def free(peer: PeerId): Boolean =
+      val load = loads.getOrElse(peer, Load.none)
+      hasTurn(load) || asks.exists(ask => ask.peer == peer && ask.hashes.size < limits.hashesPerRequest)
+    def room(peer: PeerId, cells: BitSet): Boolean =
+      hasRoom(loads.get(peer).fold(0)(_.cells), fetch.blobs * cells.size)
+    val askable =
+      if want.isEmpty then Vector.empty
+      else
+        holdersOf(hash).toVector
+          .collect {
+            case (peer, h) if !fetch.refused(peer) && h.available.exists(want) && free(peer) => peer -> h.available
+          }
+          .sortBy { (peer, _) =>
+            val tie = MurmurHash3.productHash((hash, peer.value), salt)
+            (peer != fetch.source, loads.get(peer).fold(0)(_.cells), tie, peer.value)
+          }
+    @scala.annotation.tailrec
+    def share(left: BitSet, peers: Vector[(PeerId, BitSet)], done: Vector[(PeerId, BitSet)]): Vector[(PeerId, BitSet)] =
+      if left.isEmpty || peers.isEmpty then done
+      else
+        val (peer, cells) = peers.maxBy((_, cells) => (cells & left).size) // the first of equals
+        val part = cells & left
+        val others = peers.filterNot(_._1 == peer)
+        if part.isEmpty then done
+        else if !room(peer, part) then share(left, others, done)
+        else share(left -- part, others, done :+ (peer -> part))
+    if fetch.split then share(want, askable, Vector.empty)
+    else
+      askable.collectFirst { case (peer, cells) if want.subsetOf(cells) && room(peer, want) => peer -> want }.toVector
+
+  /** Whether a peer that owes `cells` cells may be asked for `more`: any number where it owes none. */
+  private def hasRoom(cells: Int, more: Int): Boolean = cells == 0 || cells + more <= limits.cellsPerPeer
+
+  /** Whether a peer may be sent another request. */
+  private def hasTurn(load: Load): Boolean =
+    load.open < limits.requestsPerPeer && load.lately < limits.requestsPerSecond
+
+  /** With `peer` asked for these cells, in a request of `asks` for the same cells of others or in one more; or as it
+    * is, where the peer may be asked for no more now.
+    */
+  private def asking(
+      peer: PeerId,
+      hash: ByteString,
+      blobs: Int,
+      cells: BitSet,
+      loads: Map[PeerId, Load],
+      asks: Vector[Ask],
+      now: Long
+  ): (BlobFetchPlanner, Map[PeerId, Load], Vector[Ask]) =
+    val load = loads.getOrElse(peer, Load.none)
+    val count = blobs * cells.size
+    val at = asks.indexWhere(a => a.peer == peer && a.cells == cells && a.hashes.size < limits.hashesPerRequest)
+    if !hasRoom(load.cells, count) || (at < 0 && !hasTurn(load)) then (this, loads, asks)
+    else
+      val ask =
+        if at < 0 then Ask(peer, BigInt(counter), Vector(hash), cells)
+        else asks(at).copy(hashes = asks(at).hashes :+ hash)
+      val key = (peer, ask.id)
+      val others = requests.get(key).fold(Map.empty[ByteString, Int])(_.blobs)
+      val asked = copy(requests = requests.updated(key, Request(others.updated(hash, blobs), cells, now, late = false)))
+        .withFetch(hash)(f => f.copy(asked = f.asked ++ cells.iterator.map(_ -> key)))
+      val more = load.copy(cells = load.cells + count)
+      if at >= 0 then (asked, loads.updated(peer, more), asks.updated(at, ask))
+      else
+        val times = lastAsks.getOrElse(peer, Vector.empty).filter(_ > now - 1000) :+ now
+        (
+          asked.copy(counter = counter + 1, lastAsks = lastAsks.updated(peer, times)),
+          loads.updated(peer, more.copy(open = load.open + 1, lately = load.lately + 1)),
+          asks :+ ask
+        )
+
+private[transactions] object BlobFetchPlanner:
+
+  /** The cells that are the blob, and all there are. */
+  val Data: BitSet = BitSet.fromSpecific(0 until BlobCells.DataCellsPerBlob)
+  val All: BitSet = BitSet.fromSpecific(0 until BlobCells.CellsPerBlob)
+
+  /** What a peer of before eth/72 announces: no cells, but the transaction with its blobs. */
+  val Whole: BitSet = BitSet.empty
+
+  /** Project policy, not protocol.
+    *
+    * @param fetches
+    *   under way at a time, and `fetchesPerSource` those of one body sender
+    * @param bytes
+    *   that the fetches may hold in all, and `bytesPerSource` those of one body sender
+    * @param requestMillis
+    *   after which others are asked for what a peer has not given
+    * @param fetchMillis
+    *   after which a fetch ends, and a request with no answer is forgotten
+    * @param cellsPerPeer
+    *   that one peer is asked for at a time, unless it is one transaction's
+    * @param recovery
+    *   whether the caller can recover blobs from other cells than the data cells; if not, no others are asked for
+    */
+  final case class Limits(
+      fetches: Int = 256,
+      fetchesPerSource: Int = 64,
+      bytes: Long = 64L * 1024 * 1024,
+      bytesPerSource: Long = 32L * 1024 * 1024,
+      hashes: Int = 4096,
+      hashesPerPeer: Int = 256,
+      holdersPerHash: Int = 64,
+      hashesPerRequest: Int = 16,
+      requestsPerPeer: Int = 4,
+      requestsPerSecond: Int = 16,
+      cellsPerPeer: Int = 64 * 64,
+      requestMillis: Long = 5000,
+      fetchMillis: Long = 120000,
+      recovery: Boolean = true
+  )
+
+  /** Those that announced one transaction, and the place of its hash in the order. */
+  final case class Holders(place: Long, byPeer: Map[PeerId, Holder])
+
+  /** One that announced a transaction: at what size, with which cells, and which of them it did not give when asked. */
+  final case class Holder(size: BigInt, cells: BitSet, failed: BitSet, place: Long):
+    def whole: Boolean = cells.isEmpty
+    def available: BitSet = cells -- failed
+
+  /** A cell of every blob, and who gave it. */
+  final case class Given(peer: PeerId, ofBlobs: Seq[ByteString])
+
+  /** A transaction whose cells are fetched.
+    *
+    * @param asked
+    *   by cell, the request it is awaited from
+    * @param refused
+    *   whose cells were bad ([[BlobFetchPlanner.discard]])
+    */
+  final case class Fetch(
+      source: PeerId,
+      form: ByteString,
+      blobs: Int,
+      split: Boolean,
+      startedAt: Long,
+      place: Long,
+      cells: Map[Int, Given],
+      asked: Map[Int, (PeerId, BigInt)],
+      refused: Set[PeerId],
+      checking: Boolean
+  ):
+    /** The cells here or asked for. */
+    def present: BitSet = BitSet.empty ++ cells.keysIterator ++ asked.keysIterator
+    def complete: Boolean = cells.size >= Data.size || Data.forall(cells.contains)
+
+    /** Once complete it has as long again to be checked. */
+    def endsAt(limits: Limits): Long = startedAt + limits.fetchMillis * (if complete then 2 else 1)
+    def reserved: Long = form.length.toLong + blobs.toLong * BlobCells.BlobSize
+    def awaits(key: (PeerId, BigInt)): Boolean = asked.valuesIterator.contains(key)
+    def without(key: (PeerId, BigInt)): Fetch = copy(asked = asked.filterNot((_, by) => by == key))
+
+  /** The cells asked of a peer, and the transactions, each with its number of blobs. */
+  final case class Request(blobs: Map[ByteString, Int], cells: BitSet, sentAt: Long, late: Boolean):
+    def cellCount: Int = blobs.valuesIterator.sum * cells.size
+
+  /** Send `peer` a `GetCells` with this `id`. */
+  final case class Ask(peer: PeerId, id: BigInt, hashes: Vector[ByteString], cells: BitSet)
+
+  /** The fetch of `hash` is over without its cells, and it is forgotten. `whole` hold it with its blobs; `parts` say
+    * they have cells they have not failed to give.
+    */
+  final case class GaveUp(hash: ByteString, whole: Map[PeerId, Holder], parts: Map[PeerId, Holder])
+
+  final case class Step(planner: BlobFetchPlanner, asks: Vector[Ask], gaveUp: Vector[GaveUp])
+
+  enum NotStarted:
+    case UnderWay, NoRoom
+
+  /** What one peer has to answer, and how often it was asked in the last second. */
+  final private case class Load(open: Int, late: Int, cells: Int, lateCells: Int, lately: Int)
+  private object Load:
+    val none: Load = Load(0, 0, 0, 0, 0)
+
+  /** A fetch not being checked, and what it wants. */
+  final private case class Turn(hash: ByteString, fetch: Fetch, want: BitSet)
+
+  /** `salt` is to be random, and not known to peers. */
+  def apply(limits: Limits, salt: Int): BlobFetchPlanner =
+    new BlobFetchPlanner(limits, salt, Map.empty, TreeMap.empty, Map.empty, Map.empty, Map.empty, Map.empty, 1L)

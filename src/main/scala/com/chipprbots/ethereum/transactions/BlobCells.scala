@@ -50,6 +50,12 @@ object BlobCells:
   def indices(mask: ByteString): Vector[Int] =
     Vector.tabulate(mask.length * 8)(i => i).filter(i => (mask(i / 8) >> (i % 8) & 1) == 1)
 
+  /** The bitmap that sets these cell indices: [[indices]] the other way. */
+  def maskOf(cells: Iterable[Int]): ByteString =
+    val bytes = new Array[Byte](MaskBytes)
+    cells.foreach(i => bytes(i / 8) = (bytes(i / 8) | 1 << i % 8).toByte)
+    ByteString.fromArrayUnsafe(bytes)
+
   /** Whether `mask` is a well-formed bitmap: exactly [[MaskBytes]] bytes. */
   def wellFormed(mask: ByteString): Boolean = mask.length == MaskBytes
 
@@ -115,6 +121,16 @@ object BlobCells:
   def blobsFromDataCells(cells: Seq[ByteString], blobCount: Int): Seq[ByteString] =
     require(cells.size == blobCount * DataCellsPerBlob, "need DataCellsPerBlob cells per blob")
     cells.grouped(DataCellsPerBlob).map(_.foldLeft(ByteString.empty)(_ ++ _)).toSeq
+
+  /** A `Cells` entry (blob-major, each blob's cells `indices`, ascending) by cell index: that cell of every blob, in
+    * blob order. `cells` must hold exactly `blobCount` cells per index.
+    */
+  def byIndex(cells: Seq[ByteString], indices: Seq[Int], blobCount: Int): Map[Int, Seq[ByteString]] =
+    require(cells.size == blobCount * indices.size, "need a cell of each blob per index")
+    val inOrder = cells.toVector
+    indices.zipWithIndex.map { (index, at) =>
+      index -> (0 until blobCount).map(blob => inOrder(blob * indices.size + at))
+    }.toMap
 
   /** The `blobCount` blobs of a transaction, from any [[DataCellsPerBlob]] of its cells: `cells` has, by cell index,
     * that cell of every blob, in blob order. Joined where every data cell is there, else recovered, at the cost of a
