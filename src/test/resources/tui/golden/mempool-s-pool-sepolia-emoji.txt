@@ -4,7 +4,7 @@
  Peers   23/50 ◆◆◆◆◆◆◆◆◆◆         Block  7,412,009 → 7,412,011 (−2)             
  Sync    regular 99% · rate 0.08 blk/s · ETA 24s                                
 ────────────────────────────────────────────────────────────────────────────────
- Pool    1,240 pending · 30% of 4,096 · 73 blob · oldest 15m 1s                 
+ Pool    1,240 pending · 28% of 4,096 · 73 blob · oldest 15m 1s                 
  Flow    3.4 in/s · 2.9 mined/s · 0.1 dropped/s                                 
 ────────────────────────────────────────────────────────────────────────────────
  Radar   tips against the tip this node would suggest, 1.50 gwei                

@@ -158,12 +158,12 @@ pool actor and offered to `PoolQueue`; a separate drain fiber publishes them to 
 |----------|------|---------------------------|
 | 0 | `included` | `HeadReset(included, …)` → `remove(included.flatten)` |
 | 1 | `replaced` | `addOrOverride` (`obsoleteTxs`), `replacing` (reinjected tx over a pooled one) |
-| 2 | `evicted` | cache `RemovalCause.SIZE`; blob-sidecar budget in `storeSidecar` |
-| 3 | `expired` | cache `RemovalCause.EXPIRED` (`txPoolConfig.transactionTimeout`) |
+| 2 | `evicted` | cache `RemovalCause.SIZE`; blob-sidecar budget in `evictBlobs` |
+| 3 | `expired` | cache `RemovalCause.EXPIRED` (`txPoolConfig.transactionTimeout`; `blobTransactionTimeout` for a blob transaction) |
 | 4 | `dropped` | `RemoveTransactions`, `ClearPendingTransactions`, any other `RemovalCause.EXPLICIT` without a reason set |
 
 The cache's removal listener is the one place every exit passes through, so it emits the `poolRemove`. The callers
-that know the reason (`HeadReset`, `addOrOverride`, `replacing`, `storeSidecar`) set it in a per-hash reason map just
+that know the reason (`HeadReset`, `addOrOverride`, `replacing`, `evictBlobs`) set it in a per-hash reason map just
 before they invalidate; the listener reads and clears it, and falls back to the cache's cause (SIZE → evicted,
 EXPIRED → expired, otherwise dropped). `RemovalCause.REPLACED` (a put over the same hash) emits nothing.
 

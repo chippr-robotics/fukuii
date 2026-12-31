@@ -2371,7 +2371,7 @@ class EngineApiService(
             purpose.logTag,
             parent.number,
             dropped.size,
-            dropped.mkString("; ")
+            dropped.take(MaxDroppedInLog).mkString("; ") + (if dropped.sizeIs > MaxDroppedInLog then "; ..." else "")
           )
         kept
       catch
@@ -2567,6 +2567,9 @@ class EngineApiService(
     * failure that is thrown rather than returned (the bisection's arm) keeps what ran before it, as before.
     */
   private val LenientBuildRetries = 8
+
+  /** How many of the pool transactions a build leaves out its log line names. */
+  private val MaxDroppedInLog = 10
 
   /** Times a lenient build is made again because the view of its parent's state went stale under it (the unified state
     * layout). A view goes stale when the state on disk has moved on further than the log of moves reaches, so a fresh

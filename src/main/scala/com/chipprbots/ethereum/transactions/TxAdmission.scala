@@ -371,6 +371,17 @@ object TxAdmission:
     /** txpool ErrAlreadyReserved: the sender is held by the other subpool (blob vs every other type). */
     case AlreadyReserved extends Rejection("address already reserved")
 
+    /** FUKUII POLICY (B-1281): the sidecar alone is larger than the pool's whole budget for them. */
+    case SidecarOverBudget extends Rejection("blob sidecar exceeds the pool's blob budget")
+
+    /** FUKUII POLICY (B-1281): the sidecars are at their budget, and this transaction ranks no higher than those it
+      * would push out ([[BlobEviction]]).
+      */
+    case BlobPoolFull extends Rejection("transaction underpriced: the blob pool is full")
+
+    /** FUKUII POLICY (B-1281): the sender has `limit` blob transactions pooled, none at this nonce. */
+    case BlobSenderLimit(limit: Int) extends Rejection(s"sender has $limit pending blob transactions, the most allowed")
+
   /** The tip cap a transaction offers: maxPriorityFeePerGas for the fee-market types, gasPrice otherwise. */
   def tipCap(tx: Transaction): BigInt =
     tx match
@@ -1112,7 +1123,7 @@ object TxAdmission:
     * subpool). A sender belongs to one subpool at a time ([[reservationRejection]]), so this narrows nothing except for
     * a transaction the reservation refuses, which then meets the earlier rules as go-ethereum's subpool sees it.
     *
-    * Not modelled: go-ethereum's subpools evict by price when full; fukuii has one pool.
+    * Not modelled: go-ethereum's legacypool evicts by price when full. Blob transactions do here ([[BlobEviction]]).
     */
   def poolRejection(
       tx: Transaction,
