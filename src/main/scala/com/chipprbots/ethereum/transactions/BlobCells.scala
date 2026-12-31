@@ -53,6 +53,10 @@ object BlobCells:
   /** Whether `mask` is a well-formed bitmap: exactly [[MaskBytes]] bytes. */
   def wellFormed(mask: ByteString): Boolean = mask.length == MaskBytes
 
+  /** Whether every cell the bitmap `mask` sets is set in `of`; both must be [[wellFormed]]. */
+  def subset(mask: ByteString, of: ByteString): Boolean =
+    wellFormed(mask) && wellFormed(of) && mask.iterator.zip(of.iterator).forall { case (m, o) => (m & ~o) == 0 }
+
   /** Where a network-form blob transaction keeps its blobs: item 1 of the 4-item EIP-4844 wrapper `[tx, blobs,
     * commitments, proofs]`, item 2 of the 5-item EIP-7594 wrapper `[tx, version, blobs, commitments, cell_proofs]`.
     */
@@ -100,8 +104,8 @@ object BlobCells:
     val needsKzg = needsParity(mask)
     blobs.flatMap { blob =>
       if needsKzg then
-        val (all, _) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray[Byte])
-        wanted.map(i => ByteString(all(i)))
+        val all = ByteString(KzgCellProofs.computeCells(blob.toArray[Byte]))
+        wanted.map(i => all.slice(i * CellSize, (i + 1) * CellSize).compact)
       else wanted.map(i => blob.slice(i * CellSize, (i + 1) * CellSize))
     }
 
@@ -115,10 +119,9 @@ object BlobCells:
   /** Whether `mask` selects a cell past the data half: serving it costs a KZG computation per blob. */
   def needsParity(mask: ByteString): Boolean = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
 
-  /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a full c-kzg
-    * `compute_cells_and_kzg_proofs` of its blob (the JNI has no cells-only call), however few cells the mask asks for,
-    * so cells alone cannot bound the work: one parity bit over every blob tx would cost one computation per blob. Two
-    * six-blob txs.
+  /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a c-kzg `compute_cells`
+    * of its whole blob, however few cells the mask asks for, so cells alone cannot bound the work: one parity bit over
+    * every blob tx would cost one computation per blob. Two six-blob txs.
     */
   val MaxParityBlobsPerReply: Int = 12
 

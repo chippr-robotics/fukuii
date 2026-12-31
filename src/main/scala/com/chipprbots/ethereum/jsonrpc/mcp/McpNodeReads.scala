@@ -38,6 +38,7 @@ import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
@@ -57,6 +58,7 @@ import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.vm.EvmConfig
 
 /** What a tool or resource was asked for by name and the node does not have. */
 final class McpNotFound(message: String) extends Exception(message)
@@ -80,6 +82,18 @@ object McpNodeReads:
     )
 
   def networkName(deps: McpDependencies): String = networkName(deps.blockchainConfig, deps.facts.network)
+
+  /** [[networkName]] with the chain id, which is what a network of its own is told by: its configured name may be the
+    * name of the file it was made from (B-1301).
+    */
+  def networkLabel(deps: McpDependencies): String =
+    val id = deps.blockchainConfig.chainId
+    val name = networkName(deps)
+    if name == s"Chain $id" then name else s"$name (chain id $id)"
+
+  /** The rules of the EVM in force at `head`. */
+  def rules(deps: McpDependencies, head: HeadView): EvmConfig =
+    EvmConfig.forBlock(head.number, head.header.fold(Timestamp(0))(_.unixTimestamp), deps.blockchainConfig)
 
   /** The chain's currency symbol. */
   def currency(config: BlockchainConfig): String = config.networkType match
@@ -251,8 +265,11 @@ object McpNodeReads:
   /** The header `block` names: `latest`, `earliest`, a number (decimal, or 0x hex), or a hash with or without 0x. By
     * its header at every height (spec 018 C9 d7), `latest` included: SNAP publishes the best header before its body
     * (B-739).
+    *
+    * @param tags
+    *   the names the caller takes, for the refusal of what is no block
     */
-  def header(deps: McpDependencies, block: String): Option[BlockHeader] =
+  def header(deps: McpDependencies, block: String, tags: String = Tags): Option[BlockHeader] =
     val reader = deps.blockchainReader
     block.trim.toLowerCase match
       case "" | "latest"         => reader.getBestBlockHeader
@@ -260,11 +277,14 @@ object McpNodeReads:
       case Hash32(digits)        => reader.getBlockHeaderByHash(BlockHash(ByteString(Hex.decode(digits))))
       case HexNumber(digits)     => reader.getBlockHeaderByNumber(BigInt(digits, 16))
       case DecimalNumber(digits) => reader.getBlockHeaderByNumber(BigInt(digits))
-      case _                     => notABlock(block)
+      case _                     => notABlock(block, tags)
 
-  private def notABlock(block: String): Nothing =
+  /** The names of blocks every tool takes. */
+  private val Tags = "'latest', 'earliest'"
+
+  private def notABlock(block: String, tags: String = Tags): Nothing =
     throw new McpArgumentError(
-      s"not a block: ${McpStratumTools.clean(block, 80)}. Give 'latest', 'earliest', a number (decimal or 0x hex) " +
+      s"not a block: ${McpStratumTools.clean(block, 80)}. Give $tags, a number (decimal or 0x hex) " +
         "or a 32-byte hash"
     )
 
@@ -319,7 +339,9 @@ object McpNodeReads:
       input: ByteString,
       accessList: List[AccessListItem],
       authorizations: List[SetCodeAuthorization],
-      intrinsicGas: Option[BigInt]
+      intrinsicGas: Option[BigInt],
+      frames: Option[FrameTransaction] = None,
+      frameReceipt: Option[FrameTxReceipt] = None
   )
 
   /** What a mined transaction offered and paid for gas, in wei.
@@ -403,7 +425,13 @@ object McpNodeReads:
     val receipts = deps.blockchainReader.getReceiptsByHash(header.hash)
     body.transactionList.zipWithIndex.slice(from, from + limit).map((stx, i) => view(deps, header, stx, i, receipts))
 
-  private def view(
+  /** Whether a receipt says success; None for one of before EIP-658, which carries a state root and no status. */
+  def succeeded(receipt: Receipt): Option[Boolean] = receipt.postTransactionStateHash match
+    case SuccessOutcome => Some(true)
+    case FailureOutcome => Some(false)
+    case HashOutcome(_) => None
+
+  private[mcp] def view(
       deps: McpDependencies,
       header: BlockHeader,
       stx: SignedTransaction,
@@ -430,13 +458,7 @@ object McpNodeReads:
       gasLimit = stx.tx.gasLimit.value,
       inputBytes = stx.tx.payload.size,
       gasUsed = gasUsed,
-      succeeded = receipt.flatMap(
-        _.postTransactionStateHash match
-          case SuccessOutcome => Some(true)
-          case FailureOutcome => Some(false)
-          case HashOutcome(_) => None
-        // before EIP-658 a receipt carries a state root, not a status
-      ),
+      succeeded = receipt.flatMap(succeeded),
       logs = receipt.map(_.logs),
       logsBefore = receipts.fold(0)(_.iterator.take(index).map(_.logs.size).sum),
       payment = payment(stx.tx, header, gasUsed, receipt),
@@ -451,6 +473,9 @@ object McpNodeReads:
       intrinsicGas = stx.tx match
         case t: FrameTransaction => Some(FrameTransaction.intrinsicGas(t))
         case t                   => from.map(StxLedger.intrinsicAndFloor(t, _, header)._1)
+      ,
+      frames = Some(stx.tx).collect { case t: FrameTransaction => t },
+      frameReceipt = receipt.collect { case r: FrameTxReceipt => r }
     )
 
   /** An account at the best block: `account` is None for an address the state has nothing at. */

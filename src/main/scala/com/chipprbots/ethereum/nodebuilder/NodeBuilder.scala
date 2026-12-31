@@ -553,6 +553,7 @@ trait ConsensusBuilder:
     */
   lazy val escalationWatch: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] =
     storagesInstance.storages.pathStateStorage.map { _ =>
+      import com.chipprbots.ethereum.blockchain.sync.CatchUpProgress
       import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
       import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
       import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -560,7 +561,7 @@ trait ConsensusBuilder:
         com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery.escalationRefusals
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * EscalationWatch.SlotMillis),
-        () => System.currentTimeMillis(),
+        () => escalationNow(),
         StateMetrics.escalationTriggered,
         (kind, why) =>
           escalationLog.error(
@@ -574,9 +575,25 @@ trait ConsensusBuilder:
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
         request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
-        end => archiveHolds.forall(_.over(end))
+        end => archiveHolds.forall(_.over(end)),
+        // B-1299: a node that regular sync brings up to the consensus client's head is behind, and follows the chain
+        Some(
+          new CatchUpProgress(
+            new CatchUpProgress.Chain:
+              def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+              def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+                blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+          )
+        ),
+        () => hasPeers()
       )
     }
+
+  /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
+  protected def escalationNow(): Long = System.currentTimeMillis()
+
+  /** Whether a peer is connected that blocks can be asked of; a test says so itself. */
+  protected def hasPeers(): Boolean = com.chipprbots.ethereum.network.NetworkMetrics.handshakedPeers > 0
 
   /** `state.recovery.escalation-cooldown`: the shortest time between two escalations. */
   lazy val escalationCooldownMillis: Long =
@@ -1728,7 +1745,7 @@ trait FukuiiServiceBuilder:
 trait McpNodeFactsBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
     InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
-    PeerManagerActorBuilder & SyncConfigBuilder =>
+    PeerManagerActorBuilder & SyncConfigBuilder & EthBlocksServiceBuilder & ConsensusBuilder =>
 
   import com.chipprbots.ethereum.jsonrpc.RpcCallStats
   import com.chipprbots.ethereum.jsonrpc.mcp.*
@@ -1801,7 +1818,14 @@ trait McpNodeFactsBuilder:
           )
           .flatten,
       activity = chainActivity,
-      logs = Option.when(mcpServing.any)(RecentLogs.Node)
+      logs = Option.when(mcpServing.any)(RecentLogs.Node),
+      checkpoints = () =>
+        // as eth_getBlockByNumber resolves the tags: a safe block of another branch is its ancestor on this chain
+        import com.chipprbots.ethereum.jsonrpc.BlockParam
+        def named(tag: BlockParam) = ethBlocksService.resolveHeader(tag).toOption.map(_.header)
+        Checkpoints(safe = named(BlockParam.Safe), finalized = named(BlockParam.Finalized))
+      ,
+      archive = () => archiveHolds.map(holds => ArchiveFacts(holds.reason))
     )
 
   /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */

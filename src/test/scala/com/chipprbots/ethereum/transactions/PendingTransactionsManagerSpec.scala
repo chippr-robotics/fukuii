@@ -1684,22 +1684,28 @@ class PendingTransactionsManagerSpec
       headTimestamp: Long,
       state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
       poolTimeout: Option[FiniteDuration] = None,
-      clock: () => Long = () => System.currentTimeMillis()
-  ) extends TestSetupWithHead(headTimestamp, state, poolTimeout, clock):
-    def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
-      val keyPair = crypto.generateKeyPair(secureRandom)
+      clock: () => Long = () => System.currentTimeMillis(),
+      sidecarExecutor: Option[scala.concurrent.ExecutionContext] = None
+  ) extends TestSetupWithHead(headTimestamp, state, poolTimeout, clock, sidecarExecutor):
+    def realBlobTx(
+        versionedHash: ByteString = RealSidecar.versionedHash,
+        keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom),
+        value: BigInt = 0,
+        // times the least fees the pool takes
+        fees: Int = 1
+    ): SignedTransaction =
       SignedTransaction.sign(
         BlobTransaction(
           chainId = chainConfig.chainId.value,
           nonce = 0,
-          maxPriorityFeePerGas = BigInt(1),
-          maxFeePerGas = BaseFeeCalculator.InitialBaseFee * 2,
+          maxPriorityFeePerGas = BigInt(fees),
+          maxFeePerGas = BaseFeeCalculator.InitialBaseFee * 2 * fees,
           gasLimit = GasAmount(21000),
           receivingAddress = Some(Address(42)),
-          value = 0,
+          value = value,
           payload = ByteString.empty,
           accessList = Nil,
-          maxFeePerBlobGas = BigInt(10).pow(9),
+          maxFeePerBlobGas = BigInt(10).pow(9) * fees,
           blobVersionedHashes = List(BlobVersionedHash(versionedHash))
         ),
         keyPair,
@@ -1707,7 +1713,7 @@ class PendingTransactionsManagerSpec
       )
 
     /** peer1's handshake, negotiating `capability`: the reply's blob count rule reads it. */
-    def connect(capability: com.chipprbots.ethereum.network.p2p.messages.Capability): Unit =
+    def connect(capability: com.chipprbots.ethereum.network.p2p.messages.Capability, peer: Peer = peer1): Unit =
       import com.chipprbots.ethereum.network.NetworkPeerManagerActor.{PeerInfo, RemoteStatus}
       val status = RemoteStatus(
         capability,
@@ -1717,7 +1723,7 @@ class PendingTransactionsManagerSpec
         ByteString(new Array[Byte](32))
       )
       pendingTransactionsManager ! WrappedPeerEvent(
-        PeerEvent.PeerHandshakeSuccessful(peer1, PeerInfo(status, forkAccepted = true))
+        PeerEvent.PeerHandshakeSuccessful(peer, PeerInfo(status, forkAccepted = true))
       )
 
     def deliver(txs: Seq[SignedTransaction], forms: Map[ByteString, ByteString]): Unit =
@@ -1734,7 +1740,8 @@ class PendingTransactionsManagerSpec
 
   // ---- eth/72 sparse blobpool (EIP-8070): a blob tx delivered without its blobs, and its cells --------------------------
 
-  class CellSetup(headTimestamp: Long) extends BlobDeliverySetup(headTimestamp):
+  class CellSetup(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
+      extends BlobDeliverySetup(headTimestamp, state):
     /** The GetCells the pool sent peer1 next. */
     def expectGetCells(): ETHPackets.GetCells =
       val sent = etcPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd]
@@ -1865,6 +1872,127 @@ class PendingTransactionsManagerSpec
     )
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
+
+  // devp2p `Cells`: a responder clears the bits of the cells it does not have; it never adds one.
+
+  private def withBit(mask: ByteString, cell: Int, set: Boolean): ByteString =
+    val bit = 1 << (cell % 8)
+    val byte = mask(cell / 8)
+    ByteString(mask.toArray.updated(cell / 8, (if set then byte | bit else byte & ~bit).toByte))
+
+  it should "keep the peer that answers a GetCells with fewer cells and says so in its mask, and not admit the tx" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val (blob, _) = pooledBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    answerCells(request, blob.hash.value, RealSidecar.blob, withBit(request.mask, cell = 63, set = false))
+    peerManager.expectNoMessage(300.millis)
+    etcPeerManager.expectNoMessage(100.millis)
+    pooled shouldBe empty
+
+  it should "drop the peer that answers a GetCells with a cell it was not asked for" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val (blob, _) = pooledBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    answerCells(request, blob.hash.value, RealSidecar.blob, withBit(request.mask, cell = 64, set = true))
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  // the wire decoder takes a mask of any length: nothing may be counted from it before its width is checked
+  for width <- Seq(0, 15, 17, 16 * 1024 * 1024) do
+    it should s"drop the peer that answers a GetCells with a mask of $width bytes, without reading it" taggedAs (
+      UnitTest
+    ) in new CellSetup(headTimestamp = 200L):
+      connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+      val (blob, _) = pooledBlobTx()
+      deliver(
+        Seq(blob),
+        Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+      )
+      val request: ETHPackets.GetCells = expectGetCells()
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.Cells(request.requestId, Seq(blob.hash.value), Seq(Nil), ByteString(new Array[Byte](width))),
+          peer1.id
+        )
+      )
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+      pooled shouldBe empty
+
+  it should "ask the same peer for the txs a reply with fewer cells left out" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val blobs: Seq[SignedTransaction] = Seq(realBlobTx(), realBlobTx())
+    deliver(
+      blobs,
+      blobs.map(b => b.hash.value -> RealSidecar.version1(b, Nil, RealSidecar.cellProofs(RealSidecar.blob))).toMap
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    answerCells(request, request.hashes.head, RealSidecar.blob, withBit(request.mask, cell = 63, set = false))
+    val again: ETHPackets.GetCells = expectGetCells()
+    again.hashes shouldBe request.hashes.tail
+    answerCells(again, again.hashes.head, RealSidecar.blob, again.mask)
+    eventually(pooled shouldBe again.hashes)
+    peerManager.expectNoMessage(200.millis)
+
+  it should "drop the peer whose cells do not match in number the smaller mask it answers with" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val (blob, _) = pooledBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    pendingTransactionsManager ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.Cells(
+          request.requestId,
+          Seq(blob.hash.value),
+          Seq(BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), request.mask)),
+          withBit(request.mask, cell = 63, set = false)
+        ),
+        peer1.id
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  // hive's BlobTxWithInvalidCells sends its tx from the sender and nonce GetCells pooled one from, at the same fees, and
+  // waits for the request: the price bump is a rule of admission, not of the fetch.
+  it should "fetch the cells of a blob tx whose sender and nonce a pooled one has, at the same fees" taggedAs (
+    UnitTest
+  ) in {
+    val sender = crypto.generateKeyPair(new java.security.SecureRandom)
+    // a transaction at a pooled one's nonce is taken only once the head's state is read
+    val funded =
+      com.chipprbots.ethereum.domain.Account(balance = com.chipprbots.ethereum.domain.UInt256(BigInt(10).pow(20)))
+    new CellSetup(headTimestamp = 200L, state = Map(Address(sender) -> funded)):
+      connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+      val proofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.blob)
+      val first: SignedTransaction = realBlobTx(keyPair = sender)
+      val second: SignedTransaction = realBlobTx(keyPair = sender, value = 1)
+      deliver(Seq(first), Map(first.hash.value -> RealSidecar.version1(first, Nil, proofs)))
+      val request: ETHPackets.GetCells = expectGetCells()
+      answerCells(request, first.hash.value, RealSidecar.blob, request.mask)
+      eventually(pooled shouldBe Seq(first.hash.value))
+
+      deliver(Seq(second), Map(second.hash.value -> RealSidecar.version1(second, Nil, proofs)))
+      expectGetCells().hashes shouldBe Seq(second.hash.value)
+  }
 
   it should "drop the peer that answers a GetCells with cells of a tx it was not asked about" taggedAs (
     UnitTest
@@ -2102,10 +2230,10 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
-  for flooded <- Seq(false, true) do
-    it should s"fetch a blob tx from another provider when the one asked for its cells has none${
-        if flooded then ", though a third peer announced thousands of hashes it does not hold" else ""
-      }" taggedAs (
+  for (flooded, partial) <- Seq((false, false), (true, false), (false, true)) do
+    it should s"fetch a blob tx from another provider when the one asked for its cells has ${
+        if partial then "only some" else "none"
+      }${if flooded then ", though a third peer announced thousands of hashes it does not hold" else ""}" taggedAs (
       UnitTest
     ) in new CellSetup(headTimestamp = 200L):
       val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
@@ -2155,9 +2283,12 @@ class PendingTransactionsManagerSpec
       val request: ETHPackets.GetCells = nextSent().message.underlyingMsg match
         case r: ETHPackets.GetCells => r
         case other                  => fail(s"expected GetCells, got $other")
-      pendingTransactionsManager ! WrappedPeerEvent(
-        PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Nil, Nil, request.mask), peer1.id)
-      )
+      if partial then
+        answerCells(request, blob.hash.value, RealSidecar.blob, withBit(request.mask, cell = 0, set = false))
+      else
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Nil, Nil, request.mask), peer1.id)
+        )
       // so peer2, which announced it too, is asked for it afresh, and for its cells
       deliverFrom(peer2, expectPooledRequest(peer2))
       val second: SendMessageCmd = etcPeerManager.expectMsgType[SendMessageCmd]
@@ -2178,6 +2309,538 @@ class PendingTransactionsManagerSpec
       )
       eventually(pooled shouldBe Seq(blob.hash.value))
       peerManager.expectNoMessage(200.millis)
+
+  // ---- blob proofs, verified beside the pool (B-1281) --------------------------------------------------------------
+
+  /** A pool whose verifier does nothing until the spec says so. */
+  class HeldVerifierSetup(
+      headTimestamp: Long = 200L,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
+      val worker: HeldWorker = new HeldWorker
+  ) extends BlobDeliverySetup(headTimestamp, state, sidecarExecutor = Some(worker)):
+    lazy val goodProofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.blob)
+    lazy val badProofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.otherBlob)
+
+    def good(blob: SignedTransaction): Map[ByteString, ByteString] =
+      Map(blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), goodProofs))
+
+    def bad(blob: SignedTransaction): Map[ByteString, ByteString] =
+      Map(blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), badProofs))
+
+    /** `peer`'s answer to the last GetPooledTransactions [[expectFetch]] saw. */
+    def answerFetch(peer: Peer, txs: Seq[SignedTransaction], forms: Map[ByteString, ByteString]): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(lastFetch.get, txs, blobTxRawBytes = forms), peer.id)
+      )
+
+    private val lastFetch = new java.util.concurrent.atomic.AtomicReference[BigInt](BigInt(1))
+
+    def connected(peer: Peer): Unit =
+      import com.chipprbots.ethereum.network.NetworkPeerManagerActor.{PeerInfo, RemoteStatus}
+      val status = RemoteStatus(
+        com.chipprbots.ethereum.network.p2p.messages.Capability.ETH69,
+        1L,
+        com.chipprbots.ethereum.domain.ChainWeight.totalDifficultyOnly(0),
+        ByteString(new Array[Byte](32)),
+        ByteString(new Array[Byte](32))
+      )
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.PeerHandshakeSuccessful(peer, PeerInfo(status, forkAccepted = true))
+      )
+
+    def announce(peer: Peer, forms: Map[ByteString, ByteString]): Unit =
+      val (hashes, bytes) = forms.toSeq.unzip
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          NewPooledTransactionHashes(hashes.map(_ => Transaction.Type03), bytes.map(b => BigInt(b.length)), hashes),
+          peer.id
+        )
+      )
+
+    /** The next GetPooledTransactions sent, to whom and for what. */
+    def expectFetch(): (PeerId, Seq[ByteString]) =
+      etcPeerManager.fishForSpecificMessage() {
+        case SendMessageCmd(message, peerId) if message.underlyingMsg.isInstanceOf[ETHPackets.GetPooledTransactions] =>
+          val request = message.underlyingMsg.asInstanceOf[ETHPackets.GetPooledTransactions]
+          lastFetch.set(request.requestId)
+          (peerId, request.txHashes)
+      }
+
+  it should "answer requests and admit other txs while a blob tx's proofs are being verified" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      val transfer: SignedTransaction = selfTransfer(21000)
+      deliver(Seq(blob), good(blob))
+      eventually(worker.waiting shouldBe 1)
+      deliver(Seq(transfer), Map.empty)
+      pooled shouldBe Seq(transfer.hash.value)
+
+      worker.run()
+      eventually(pooled should contain theSameElementsAs Seq(transfer.hash.value, blob.hash.value))
+      peerManager.expectNoMessage(200.millis)
+    )
+
+  it should "verify no proofs of a blob tx its sender cannot pay for, or whose nonce is used" taggedAs UnitTest in {
+    val poor = crypto.generateKeyPair(new java.security.SecureRandom)
+    val past = crypto.generateKeyPair(new java.security.SecureRandom)
+    val able = crypto.generateKeyPair(new java.security.SecureRandom)
+    def account(nonce: Int, balance: BigInt) =
+      com.chipprbots.ethereum.domain.Account(
+        nonce = com.chipprbots.ethereum.domain.UInt256(nonce),
+        balance = com.chipprbots.ethereum.domain.UInt256(balance)
+      )
+    val rich = BigInt(10).pow(24)
+    val _ = new HeldVerifierSetup(state =
+      Map(
+        Address(poor) -> account(0, BigInt(1)),
+        Address(past) -> account(1, rich),
+        Address(able) -> account(0, rich)
+      )
+    ):
+      val txs: Seq[SignedTransaction] = Seq(poor, past, able).map(k => realBlobTx(keyPair = k))
+      deliver(txs, txs.map(good).reduce(_ ++ _))
+      // the one of the able sender, and only it
+      eventually(worker.waiting shouldBe 1)
+      worker.run()
+      eventually(pooled shouldBe Seq(txs(2).hash.value))
+      worker.waiting shouldBe 0
+      sidecarChecks.get shouldBe 1
+      peerManager.expectNoMessage(200.millis)
+  }
+
+  it should "judge a verified blob tx by the head of the moment it is admitted" taggedAs UnitTest in
+    (new HeldVerifierSetup(headTimestamp = 150L):
+      val blob: SignedTransaction = realBlobTx()
+      deliver(
+        Seq(blob),
+        Map(
+          blob.hash.value -> RealSidecar
+            .version0(blob, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+        )
+      )
+      eventually(worker.waiting shouldBe 1)
+      // Osaka, which takes version-1 sidecars only
+      headNow.set(200L)
+      worker.run()
+      eventually(sidecarChecks.get shouldBe 1)
+      peerManager.expectNoMessage(300.millis)
+      pooled shouldBe empty
+    )
+
+  it should "hold a verified blob tx to the price bump over one pooled at its nonce meanwhile" taggedAs UnitTest in {
+    val sender = crypto.generateKeyPair(new java.security.SecureRandom)
+    val funded = com.chipprbots.ethereum.domain.Account(
+      nonce = com.chipprbots.ethereum.domain.UInt256.Zero,
+      balance = com.chipprbots.ethereum.domain.UInt256(BigInt(10).pow(24))
+    )
+    val _ = new HeldVerifierSetup(state = Map(Address(sender) -> funded)):
+      val cheap: SignedTransaction = realBlobTx(keyPair = sender)
+      val dear: SignedTransaction = realBlobTx(keyPair = sender, fees = 4)
+      deliver(Seq(cheap), good(cheap))
+      eventually(worker.waiting shouldBe 1)
+      pendingTransactionsManager ! AddOrOverrideTransaction(dear)
+      worker.run()
+      eventually(sidecarChecks.get shouldBe 1)
+      peerManager.expectNoMessage(300.millis)
+      pooled shouldBe Seq(dear.hash.value)
+  }
+
+  it should "admit a verified blob tx whose peer has left" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      connected(peer1)
+      deliver(Seq(blob), good(blob))
+      eventually(worker.waiting shouldBe 1)
+      pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.PeerDisconnected(peer1.id))
+      worker.run()
+      eventually(pooled shouldBe Seq(blob.hash.value))
+    )
+
+  it should "admit nothing, and keep the peer, when the node cannot verify the proofs" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      override def sidecarVerdict(
+          tx: Transaction,
+          sidecar: Option[BlobSidecar],
+          at: com.chipprbots.ethereum.domain.Timestamp
+      ): Option[TxAdmission.Rejection] =
+        if sidecarChecks.get == 1 then Some(TxAdmission.Rejection.KzgUnavailable("no library"))
+        else throw new IllegalStateException("broken")
+      val blobs: Seq[SignedTransaction] = Seq(realBlobTx(), realBlobTx())
+      deliver(blobs, blobs.map(good).reduce(_ ++ _))
+      eventually(worker.waiting shouldBe 2)
+      worker.run()
+      worker.run()
+      peerManager.expectNoMessage(300.millis)
+      sidecarChecks.get shouldBe 2
+      pooled shouldBe empty
+    )
+
+  it should "ask another announcer for a blob tx whose copy had bad proofs, and not before" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      Seq(peer1, peer2).foreach(connected)
+      announce(peer1, good(blob))
+      expectFetch() shouldBe ((peer1.id, Seq(blob.hash.value)))
+      answerFetch(peer1, Seq(blob), bad(blob))
+      eventually(worker.waiting shouldBe 1)
+      // announced while its proofs are being verified: not fetched twice
+      announce(peer2, good(blob))
+      etcPeerManager.expectNoMessage(300.millis)
+
+      worker.run()
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+      expectFetch() shouldBe ((peer2.id, Seq(blob.hash.value)))
+      answerFetch(peer2, Seq(blob), good(blob))
+      eventually(worker.waiting shouldBe 1)
+      worker.run()
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      peerManager.expectNoMessage(200.millis)
+    )
+
+  /** A verifier that is held, and passes everything: for the specs of the queue. */
+  class HeldQueueSetup extends HeldVerifierSetup():
+    override def sidecarVerdict(
+        tx: Transaction,
+        sidecar: Option[BlobSidecar],
+        at: com.chipprbots.ethereum.domain.Timestamp
+    ): Option[TxAdmission.Rejection] = None
+
+    /** Run whatever is started until `done`. */
+    def runUntil(done: => Boolean): Unit = eventually {
+      while worker.waiting > 0 do worker.run()
+      done shouldBe true
+    }
+
+  it should "ask a peer for no more blob txs than there is room to verify, and for the rest once there is" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      val blobs: Seq[SignedTransaction] = Seq.fill(SidecarVerifier.MaxBlobsPerPeer + 6)(realBlobTx())
+      val form: Map[ByteString, Map[ByteString, ByteString]] = blobs.map(b => b.hash.value -> good(b)).toMap
+      val byHash: Map[ByteString, SignedTransaction] = blobs.map(b => b.hash.value -> b).toMap
+      connected(peer1)
+      announce(peer1, form.values.reduce(_ ++ _))
+      var fetched: Seq[ByteString] = Nil
+      def answerNext(): Unit =
+        val (_, hashes) = expectFetch()
+        fetched ++= hashes
+        answerFetch(peer1, hashes.map(byHash), hashes.map(form).reduce(_ ++ _))
+      // a blob tx is larger than the bytes one request asks for: one at a time
+      (1 to SidecarVerifier.MaxBlobsPerPeer).foreach(_ => answerNext())
+      eventually(worker.waiting shouldBe txPoolConfig.blobVerifyThreads)
+      etcPeerManager.expectNoMessage(300.millis)
+      // the pool is not held up by it
+      pooled shouldBe empty
+
+      worker.run()
+      while fetched.size < blobs.size do
+        answerNext()
+        while worker.waiting > 0 do worker.run()
+      runUntil(pooled.size == blobs.size)
+      // each fetched once
+      fetched.distinct.size shouldBe fetched.size
+      peerManager.expectNoMessage(200.millis)
+    )
+
+  it should "ask a peer for its blob tx whatever others were asked for and do not deliver" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      Seq(peer1, peer2, peer3).foreach(connected)
+      Seq(peer1, peer2).foreach { peer =>
+        val hashes =
+          Seq.fill(SidecarVerifier.MaxBlobs)(ByteString(crypto.kec256(java.util.UUID.randomUUID.toString.getBytes)))
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.NewPooledTransactionHashes(
+              hashes.map(_ => Transaction.Type03),
+              hashes.map(_ => BigInt(1)),
+              hashes
+            ),
+            peer.id
+          )
+        )
+        val (asked, _) = expectFetch()
+        asked shouldBe peer.id
+      }
+      val blob: SignedTransaction = realBlobTx()
+      announce(peer3, good(blob))
+      expectFetch() shouldBe ((peer3.id, Seq(blob.hash.value)))
+      answerFetch(peer3, Seq(blob), good(blob))
+      runUntil(pooled == Seq(blob.hash.value))
+    )
+
+  it should "give each peer with blob txs waiting for room its turn" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      val peers: Seq[Peer] = Seq(peer1, peer2, peer3)
+      peers.foreach(connected)
+      val blobs: Map[PeerId, Seq[SignedTransaction]] =
+        peers.map(p => p.id -> Seq.fill(SidecarVerifier.MaxBlobsPerPeer + 2)(realBlobTx())).toMap
+      val txs: Map[ByteString, SignedTransaction] = blobs.values.flatten.map(b => b.hash.value -> b).toMap
+      val forms: Map[PeerId, Map[ByteString, ByteString]] = blobs.view.mapValues(_.map(good).reduce(_ ++ _)).toMap
+      var servedTo: Map[PeerId, Int] = Map.empty.withDefaultValue(0)
+
+      /** Answer what is asked for until nothing more is. */
+      def serve(quiet: FiniteDuration): Unit =
+        Iterator
+          .continually(etcPeerManager.receiveOne(quiet))
+          .takeWhile(_ != null)
+          .foreach {
+            case SendMessageCmd(message, to) =>
+              message.underlyingMsg match
+                case ETHPackets.GetPooledTransactions(id, hashes) =>
+                  servedTo = servedTo.updated(to, servedTo(to) + hashes.size)
+                  pendingTransactionsManager ! WrappedPeerEvent(
+                    PeerEvent.MessageFromPeer(
+                      ETHPackets.PooledTransactions(
+                        id,
+                        hashes.map(txs),
+                        blobTxRawBytes = hashes.map(h => h -> forms(to)(h)).toMap
+                      ),
+                      to
+                    )
+                  )
+                case _ => ()
+            case _ => ()
+          }
+
+      peers.take(2).foreach { peer =>
+        announce(peer, forms(peer.id))
+        serve(300.millis)
+      }
+      servedTo.values.sum shouldBe SidecarVerifier.MaxBlobs
+      announce(peer3, forms(peer3.id))
+      serve(300.millis)
+      servedTo(peer3.id) shouldBe 0
+      // the first two still wait for more themselves
+      (1 to 6).foreach { _ =>
+        eventually(worker.waiting should be > 0)
+        worker.run()
+        serve(300.millis)
+      }
+      servedTo(peer3.id) should be >= 2
+      peerManager.expectNoMessage(100.millis)
+    )
+
+  it should "ask again for a blob tx delivered when there was no room for it, and keep its peer" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      val blobs: Seq[SignedTransaction] = Seq.fill(SidecarVerifier.MaxBlobsPerPeer + 1)(realBlobTx())
+      val forms: Map[ByteString, ByteString] = blobs.map(good).reduce(_ ++ _)
+      connected(peer1)
+      // never asked for
+      deliver(blobs, forms)
+      eventually(worker.waiting shouldBe txPoolConfig.blobVerifyThreads)
+      etcPeerManager.expectNoMessage(300.millis)
+      worker.run()
+      val (_, asked) = expectFetch()
+      asked.size shouldBe 1
+      answerFetch(peer1, blobs.filter(b => asked.contains(b.hash.value)), forms.filter((h, _) => asked.contains(h)))
+      runUntil(pooled.size == blobs.size)
+      peerManager.expectNoMessage(200.millis)
+    )
+
+  it should "ask an ETH72 peer for the cells of no more blobs than there is room to verify" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      import com.chipprbots.ethereum.network.p2p.messages.Capability
+      val blobs: Seq[SignedTransaction] = Seq.fill(SidecarVerifier.MaxBlobsPerPeer + 6)(realBlobTx())
+      val proofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.blob)
+      val forms: Map[ByteString, ByteString] =
+        blobs.map(b => b.hash.value -> RealSidecar.version1(b, Nil, proofs)).toMap
+      connect(Capability.ETH72)
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          NewPooledTransactionHashes72(
+            blobs.map(_ => Transaction.Type03),
+            blobs.map(b => BigInt(forms(b.hash.value).length)),
+            blobs.map(_.hash.value),
+            BlobCells.AllMask
+          ),
+          peer1.id
+        )
+      )
+      var cellsAsked: Seq[ByteString] = Nil
+      var cellRequests: Vector[ETHPackets.GetCells] = Vector.empty
+
+      /** Answer every GetPooledTransactions, and keep the GetCells, until nothing more is sent for `quiet`. */
+      def serve(quiet: FiniteDuration): Unit =
+        Iterator
+          .continually(etcPeerManager.receiveOne(quiet))
+          .takeWhile(_ != null)
+          .foreach {
+            case SendMessageCmd(message, _) =>
+              message.underlyingMsg match
+                case ETHPackets.GetPooledTransactions(id, hashes) =>
+                  pendingTransactionsManager ! WrappedPeerEvent(
+                    PeerEvent.MessageFromPeer(
+                      ETHPackets.PooledTransactions(
+                        id,
+                        blobs.filter(b => hashes.contains(b.hash.value)),
+                        blobTxRawBytes = forms.filter((h, _) => hashes.contains(h))
+                      ),
+                      peer1.id
+                    )
+                  )
+                case r: ETHPackets.GetCells =>
+                  cellsAsked ++= r.hashes
+                  cellRequests :+= r
+                case _ => ()
+            case _ => ()
+          }
+      serve(500.millis)
+      cellsAsked.size should be <= SidecarVerifier.MaxBlobsPerPeer
+      cellsAsked.size should be > SidecarVerifier.MaxBlobsPerPeer / 2
+      peerManager.expectNoMessage(100.millis)
+      val cells: Seq[ByteString] = BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), BlobCells.DataMask)
+      def answerAll(): Unit =
+        val now = cellRequests
+        cellRequests = Vector.empty
+        now.foreach { r =>
+          pendingTransactionsManager ! WrappedPeerEvent(
+            PeerEvent
+              .MessageFromPeer(ETHPackets.Cells(r.requestId, r.hashes, r.hashes.map(_ => cells), r.mask), peer1.id)
+          )
+        }
+      answerAll()
+      // the queue is served, and the rest is asked for as it empties, no cells twice
+      eventually(timeout(30.seconds), interval(1.milli)) {
+        while worker.waiting > 0 do worker.run()
+        serve(1.milli)
+        answerAll()
+        pooled.size shouldBe blobs.size
+      }
+      cellsAsked.distinct.size shouldBe cellsAsked.size
+      peerManager.expectNoMessage(200.millis)
+    )
+
+  it should "have the cells of a limited number of blobs on the way from all its ETH72 peers together" taggedAs UnitTest in
+    (new HeldQueueSetup():
+      import com.chipprbots.ethereum.network.p2p.messages.Capability
+      val peers: Seq[Peer] = Seq.tabulate(5)(i => peer1.copy(id = PeerId(s"eth72-$i")))
+      val proofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.blob)
+      val blobs: Map[ByteString, SignedTransaction] =
+        Seq.fill(peers.size * SidecarVerifier.MaxBlobsPerPeer)(realBlobTx()).map(b => b.hash.value -> b).toMap
+      val forms: Map[ByteString, ByteString] = blobs.view.mapValues(RealSidecar.version1(_, Nil, proofs)).toMap
+      peers.zip(blobs.keys.toSeq.grouped(SidecarVerifier.MaxBlobsPerPeer)).foreach { case (peer, hashes) =>
+        connect(Capability.ETH72, peer)
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            NewPooledTransactionHashes72(
+              hashes.map(_ => Transaction.Type03),
+              hashes.map(h => BigInt(forms(h).length)),
+              hashes,
+              BlobCells.AllMask
+            ),
+            peer.id
+          )
+        )
+      }
+      var cellsAsked: Map[PeerId, Int] = Map.empty.withDefaultValue(0)
+      Iterator
+        .continually(etcPeerManager.receiveOne(500.millis))
+        .takeWhile(_ != null)
+        .foreach {
+          case SendMessageCmd(message, to) =>
+            message.underlyingMsg match
+              case ETHPackets.GetPooledTransactions(id, hashes) =>
+                val answer =
+                  ETHPackets.PooledTransactions(
+                    id,
+                    hashes.map(blobs),
+                    blobTxRawBytes = hashes.map(h => h -> forms(h)).toMap
+                  )
+                pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.MessageFromPeer(answer, to))
+              case r: ETHPackets.GetCells => cellsAsked = cellsAsked.updated(to, cellsAsked(to) + r.hashes.size)
+              case _                      => ()
+          case _ => ()
+        }
+      cellsAsked.values.sum should be <= SidecarVerifier.MaxCellBlobsOnTheWay
+      cellsAsked.values.sum should be > SidecarVerifier.MaxBlobs
+      peerManager.expectNoMessage(100.millis)
+    )
+
+  it should "drop the peer of a sidecar whose cell proofs are not each of their size, verifying none" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      val proofs: Seq[Array[Byte]] = RealSidecar.cellProofs(RealSidecar.blob)
+      // the same bytes, the first proof's last one given to the second
+      val moved: Seq[Array[Byte]] = proofs(0).init +: (proofs(0).last +: proofs(1)) +: proofs.drop(2)
+      deliver(Seq(blob), Map(blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), moved)))
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+      pooled shouldBe empty
+      worker.waiting shouldBe 0
+    )
+
+  it should "ask nothing more of a peer it drops, nor verify what that peer still delivers" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      val next: SignedTransaction = realBlobTx()
+      Seq(peer1, peer2).foreach(connected)
+      deliver(Seq(blob), bad(blob))
+      eventually(worker.waiting shouldBe 1)
+      worker.run()
+      peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+      deliver(Seq(next), good(next))
+      announce(peer1, good(next))
+      pooled shouldBe empty
+      worker.waiting shouldBe 0
+      etcPeerManager.expectNoMessage(300.millis)
+      // from another peer it is as good as any
+      announce(peer2, good(next))
+      expectFetch() shouldBe ((peer2.id, Seq(next.hash.value)))
+    )
+
+  it should "ignore the verdict on a blob tx when the pool was cleared meanwhile" taggedAs UnitTest in
+    (new HeldVerifierSetup():
+      val blob: SignedTransaction = realBlobTx()
+      deliver(Seq(blob), good(blob))
+      eventually(worker.waiting shouldBe 1)
+      pendingTransactionsManager ! ClearPendingTransactions
+      pooled shouldBe empty
+      worker.run()
+      eventually(sidecarChecks.get shouldBe 1)
+      peerManager.expectNoMessage(200.millis)
+      pooled shouldBe empty
+      // and it may come again
+      deliver(Seq(blob), good(blob))
+      eventually(worker.waiting shouldBe 1)
+      worker.run()
+      eventually(pooled shouldBe Seq(blob.hash.value))
+    )
+
+  Seq("etc", "mordor").foreach { chain =>
+    it should s"refuse a peer's blob tx on $chain without a verifier" taggedAs UnitTest in {
+      val config = com.chipprbots.ethereum.utils.Config.blockchains.blockchains(chain)
+      val best = config.forkBlockNumbers.spiralBlockNumber + 1
+      val _ = new TestSetupAtHead(config, best, baseFee = None):
+        val worker = new HeldWorker
+        val checks = new java.util.concurrent.atomic.AtomicInteger(0)
+        val ptm: ActorRef[Command] = spawnWith(worker, checks)
+        val sender: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+        val blob: SignedTransaction = SignedTransaction.sign(
+          BlobTransaction(
+            chainId = config.chainId.value,
+            nonce = 0,
+            maxPriorityFeePerGas = BigInt(10).pow(10),
+            maxFeePerGas = BigInt(10).pow(12),
+            gasLimit = GasAmount(21000),
+            receivingAddress = Some(Address(42)),
+            value = 0,
+            payload = ByteString.empty,
+            accessList = Nil,
+            maxFeePerBlobGas = BigInt(10).pow(9),
+            blobVersionedHashes = List(BlobVersionedHash(RealSidecar.versionedHash))
+          ),
+          sender,
+          Some(config.chainId.value)
+        )
+        val form: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), Nil)
+        ptm ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.PooledTransactions(BigInt(1), Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
+            peer1.id
+          )
+        )
+        pool(this, ptm).pendingTransactions shouldBe empty
+        worker.waiting shouldBe 0
+        checks.get shouldBe 0
+    }
+  }
 
   // ---- eth/72 announcements -------------------------------------------------------------------------------------
 
@@ -2398,8 +3061,8 @@ class PendingTransactionsManagerSpec
       sidecarChecks.get shouldBe 1
     )
 
-  // The complement of the skip: other bytes for a pooled tx, valid ones, are verified, and the stored bytes stay.
-  it should "verify once, and keep the stored bytes of, a pooled tx a peer delivers again with other valid bytes" taggedAs UnitTest in
+  // The pool has it, verified: another copy is of no use to it, whatever is in it.
+  it should "keep the stored bytes of a pooled tx a peer delivers again with other bytes, and not verify those" taggedAs UnitTest in
     (new BlobDeliverySetup(headTimestamp = 150L):
       val blob: SignedTransaction = realBlobTx()
       // at a Prague head, the EIP-4844 form
@@ -2417,9 +3080,9 @@ class PendingTransactionsManagerSpec
           blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
         )
       )
-      eventually(sidecarChecks.get shouldBe 2)
       peerManager.expectNoMessage(200.millis)
       pooled shouldBe Seq(blob.hash.value)
+      sidecarChecks.get shouldBe 1
       pendingTransactionsManager
         .ask[BlobSidecarsResponse](ref => GetBlobSidecarsReq(Seq(blob.hash.value), ref))
         .futureValue
@@ -2626,6 +3289,28 @@ class PendingTransactionsManagerSpec
       s"ptm-test-at-head-${java.util.UUID.randomUUID()}"
     )
 
+    /** The same pool, its blob proofs to be verified on `worker` and counted in `checks`. */
+    def spawnWith(
+        worker: scala.concurrent.ExecutionContext,
+        checks: java.util.concurrent.atomic.AtomicInteger
+    ): ActorRef[Command] = testKit.spawn(
+      PendingTransactionsManager(
+        txPoolConfig,
+        peerManager.ref,
+        etcPeerManager.ref,
+        peerMessageBus.ref,
+        pendingTxTopic,
+        blockchainReader = readerAtHead,
+        chainConfig = chainConfig,
+        peerSidecarCheck = Some { (_, _, _) =>
+          checks.incrementAndGet()
+          None
+        },
+        sidecarExecutor = Some(worker)
+      ),
+      s"ptm-test-held-${java.util.UUID.randomUUID()}"
+    )
+
     def dynamicFee(chainId: BigInt): TransactionWithDynamicFee =
       TransactionWithDynamicFee(
         chainId = chainId,
@@ -2656,7 +3341,9 @@ class PendingTransactionsManagerSpec
       state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
       // a peer tx's lifetime, and the pool's clock (B-910)
       poolTimeout: Option[FiniteDuration] = None,
-      clock: () => Long = () => System.currentTimeMillis()
+      clock: () => Long = () => System.currentTimeMillis(),
+      // where blob proofs are verified, if not on the pool's own threads (B-1281)
+      sidecarExecutor: Option[scala.concurrent.ExecutionContext] = None
   ) extends TestSetup:
     val chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
       .copy(
@@ -2702,6 +3389,13 @@ class PendingTransactionsManagerSpec
     /** The head's timestamp, which a spec may move (B-910: a sidecar delivered at one fork, again at the next). */
     val headNow: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(headTimestamp)
 
+    /** The check itself: the real one, unless a spec stands in for the KZG library. */
+    def sidecarVerdict(
+        tx: Transaction,
+        sidecar: Option[BlobSidecar],
+        at: com.chipprbots.ethereum.domain.Timestamp
+    ): Option[TxAdmission.Rejection] = TxAdmission.peerSidecarRejection(tx, sidecar, at)(using chainConfig)
+
     /** How many times the pool has verified a peer's blob sidecar (the full check, KZG proofs included). */
     val sidecarChecks: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -2735,8 +3429,9 @@ class PendingTransactionsManagerSpec
         clock = clock,
         peerSidecarCheck = Some { (tx, sidecar, at) =>
           sidecarChecks.incrementAndGet()
-          TxAdmission.peerSidecarRejection(tx, sidecar, at)(using chainConfig)
-        }
+          sidecarVerdict(tx, sidecar, at)
+        },
+        sidecarExecutor = sidecarExecutor
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
@@ -3196,3 +3891,13 @@ class PendingTransactionsManagerSpec
   */
 private object BlobRedelivery:
   val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+
+/** An execution context that keeps its tasks until the spec runs them, on the spec's thread. */
+final private class HeldWorker extends scala.concurrent.ExecutionContext:
+  private val tasks = new java.util.concurrent.ConcurrentLinkedDeque[Runnable]
+  def execute(task: Runnable): Unit = tasks.addLast(task)
+  def reportFailure(cause: Throwable): Unit = ()
+  def waiting: Int = tasks.size
+
+  /** Run the oldest task. */
+  def run(): Unit = tasks.pollFirst().run()

@@ -167,8 +167,11 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       blobVersionedHashes = List.fill(n)(hashes.head)
     )
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1)) shouldBe None
-    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(hash(2)))) shouldBe None
-    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1, Seq(hash(2)))).isDefined shouldBe true
+    val proof = ByteString(allProofs(0))
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(proof))) shouldBe None
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1, Seq(proof))).isDefined shouldBe true
+    // the right count, one proof not of its size
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(proof.drop(1)))).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0)).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(2)).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(7), sidecar(1)).isDefined shouldBe true

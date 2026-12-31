@@ -566,9 +566,9 @@ object ETHPackets:
       * checked only by [[validateBlobCommitments]] (one commitment per versioned hash, each hashing to it). The number
       * of blobs (one per commitment, or none in eth/72's blob-less form), the number of cell proofs (128 per blob,
       * CELLS_PER_EXT_BLOB), the per-tx blob cap, and the KZG cell-proof check are not. For type 3 the pool does them
-      * (`TxAdmission.peerSidecarRejection`, `PendingTransactionsManager.withValidSidecars`); both match
-      * `BlobTransaction` only. `FrameTxBlobSidecarSpec` pins the gap. A blob-carrying type 6 submitted to this node is
-      * checked in full at its admission (`TxAdmission.frameSidecarRejection`, B-901).
+      * (`TxAdmission.peerSidecarRejection`, `PendingTransactionsManager.verifySidecars`); both match `BlobTransaction`
+      * only. `FrameTxBlobSidecarSpec` pins the gap. A blob-carrying type 6 submitted to this node is checked in full at
+      * its admission (`TxAdmission.frameSidecarRejection`, B-901).
       */
     private[messages] def frameTxNetworkWrapper(outer: RLPList): Option[RLPList] =
       outer.items.headOption match

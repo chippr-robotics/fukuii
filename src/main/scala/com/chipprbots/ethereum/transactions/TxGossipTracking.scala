@@ -152,6 +152,13 @@ final class PendingAnnouncements(
   /** Every live announcer of `hash`, in announcement order. */
   def announcersOf(hash: ByteString): Seq[Announcement] = liveEntry(hash).fold(Seq.empty)(_.announcers.values.toSeq)
 
+  /** What is being requested now, each as the peer it is requested from announced it. */
+  def underRequest: Iterator[Announcement] =
+    import scala.jdk.CollectionConverters.*
+    inFlight.keySet.iterator.asScala.flatMap { hash =>
+      Option(entries.get(hash)).flatMap(e => e.requestedFrom.flatMap(e.announcers.get))
+    }
+
   /** The peer `hash` is currently being requested from, if any. */
   def requestedFrom(hash: ByteString): Option[PeerId] = liveEntry(hash).flatMap(_.requestedFrom)
 
@@ -182,8 +189,12 @@ final class PendingAnnouncements(
     * announcement order, at most `maxRetrievals` of them and `maxRetrievalBytes` of its announced sizes (the hash that
     * reaches the byte cap is included). They are recorded as requested from `peerId` now; the caller must send them.
     * Empty when the peer is busy or has nothing to fetch.
+    *
+    * @param wants
+    *   asked once for each hash about to be picked, with `peerId`'s announcement of it: whether to ask for it now. One
+    *   not wanted stays announced.
     */
-  def schedule(peerId: PeerId, requestId: BigInt): Seq[ByteString] =
+  def schedule(peerId: PeerId, requestId: BigInt, wants: Announcement => Boolean = _ => true): Seq[ByteString] =
     if requests.contains(peerId) then Seq.empty
     else
       val now = clock()
@@ -195,7 +206,7 @@ final class PendingAnnouncements(
         while it.hasNext && picked.size < maxRetrievals && bytes < maxRetrievalBytes do
           val hash = it.next()
           val entry = entries.get(hash)
-          if entry != null && entry.requestedFrom.isEmpty then
+          if entry != null && entry.requestedFrom.isEmpty && entry.announcers.get(peerId).forall(wants) then
             picked += hash
             entry.announcers.get(peerId).foreach(a => bytes += a.size.max(0))
       }
