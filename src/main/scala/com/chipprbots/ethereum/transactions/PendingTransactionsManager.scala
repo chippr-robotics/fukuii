@@ -220,6 +220,12 @@ object PendingTransactionsManager:
     */
   private[transactions] val RefusedFrameMemory: Int = 32768
 
+  /** The most sidecar bytes read back at once from the store at the start (B-1281). */
+  private val RestoreBatchBytes: Long = 16L * 1024 * 1024
+
+  /** How often a batch is tried again for which the head's state could not be read, though the head's is held. */
+  private val MaxRestoreTries: Int = 5
+
   /** How long a blob transaction the pool had no room for is not fetched again (B-1281). FUKUII POLICY. */
   private[transactions] val BlobRoomMemoryAge: scala.concurrent.duration.FiniteDuration =
     scala.concurrent.duration.FiniteDuration(2, "minutes")
@@ -433,6 +439,19 @@ object PendingTransactionsManager:
 
   case object ClearPendingTransactions extends Command
 
+  /** What the store holds from an earlier run (B-1281). */
+  final private case class BlobsStored(result: Try[Vector[BlobPoolStore.Stored]]) extends Command
+
+  /** That, in batches to be read, and the hashes of what is not worth reading. */
+  final private case class BlobsSorted(result: Try[(Vector[Vector[StoredBlobTx]], Vector[ByteString])]) extends Command
+
+  final private case class BlobsRead(
+      batch: Vector[StoredBlobTx],
+      result: Try[Vector[(ByteString, BlobPoolStore.Entry)]]
+  ) extends Command
+
+  final private case class StoredBlobTx(stx: SignedTransactionWithSender, local: Boolean, arrival: Long, bytes: Int)
+
   /** Periodic: move GetPooledTransactions requests a peer has not answered in time to another announcer. */
   private case object FetchTimeoutTick extends Command
 
@@ -517,7 +536,9 @@ object PendingTransactionsManager:
       blobIndex: BlobIndex = new BlobIndex,
       // The number of the last finalized block, once a consensus client has named one: the sidecars of the transactions
       // included up to it are not kept (B-1281).
-      finalizedNumber: () => Option[BigInt] = () => None
+      finalizedNumber: () => Option[BigInt] = () => None,
+      // Where the pooled blob transactions are written for the next start (B-1281). None: they do not survive one.
+      blobStore: Option[BlobPoolStore] = None
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -885,7 +906,8 @@ object PendingTransactionsManager:
       * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent: a
       * blob transaction's, and a blob-carrying frame transaction's, B-901) and from [[AddOrOverrideTransaction]], which
       * stores its bytes unverified and is for the specs only. A [[HeadReset]] admits again with the bytes that were
-      * here before ([[includedBlobs]]).
+      * here before ([[includedBlobs]]), and [[restore]] with those of an earlier run, which its store read back whole
+      * by their digest.
       */
     var blobTxNetworkBytes: VectorMap[ByteString, ByteString] = VectorMap.empty
 
@@ -926,9 +948,46 @@ object PendingTransactionsManager:
     def dropSidecar(hash: ByteString): Unit =
       blobTxNetworkBytes.get(hash).foreach { networkForm =>
         blobTxNetworkBytes -= hash
+        blobStore.foreach(_.delete(hash))
         blobSidecarBytes -= networkForm.length
         blobIndex.remove(hash)
       }
+
+    /** Whether the store's entries of the last run are still to be brought back (B-1281, [[restoreNext]]). Read once a
+      * process: an entry that stops the pool must not stop it again at each of its supervised restarts, after which the
+      * store starts empty as the pool does.
+      */
+    var restoring: Boolean = blobStore.exists(!_.loadStarted)
+    // What it holds is asked at once, before this pool writes to it: origin and age are as the last run left them
+    blobStore.foreach { store =>
+      if restoring then context.pipeToSelf(store.stored())(BlobsStored(_))
+      else
+        context.log.warn("The pool was restarted: the blob transactions on disk are dropped with those it held")
+        store.clear()
+    }
+
+    /** Whether the next step waits for [[canRestore]]. */
+    var restoreDue: Boolean = false
+
+    /** What the store said it holds, until it is sorted at the head. */
+    var restoreFrom: Vector[BlobPoolStore.Stored] = Vector.empty
+
+    /** By hash, whether the last run held it as local and when it came, until it is brought back or given up. A
+      * transaction that comes again meanwhile, from a peer or its user, is pooled as that ([[putPooled]]).
+      */
+    var storedOrigins: Map[ByteString, (Boolean, Long)] = Map.empty
+
+    /** How often the head's state could not be read for the batch in hand. */
+    var restoreTries: Int = 0
+
+    /** The hashes being pooled from their files, which need not be written again. */
+    var fromStore: Set[ByteString] = Set.empty
+
+    /** The batches still to be read, once sorted. */
+    var restoreQueue: Option[Vector[Vector[StoredBlobTx]]] = None
+
+    /** The transactions brought back so far. */
+    var restored: Int = 0
 
     /** The sidecars of the transactions that left the pool in a block that is not final yet (B-1281). */
     val includedBlobs: IncludedBlobs = new IncludedBlobs(blobIndex, txPoolConfig.includedBlobsBudgetBytes)
@@ -1146,8 +1205,11 @@ object PendingTransactionsManager:
       frameSignerUses -= hash
 
     /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
-    def putPooled(ptx: PendingTransaction): Unit =
-      val hash = ptx.stx.tx.hash.value
+    def putPooled(tx: PendingTransaction): Unit =
+      val hash = tx.stx.tx.hash.value
+      val ptx = withStoredOrigin(tx)
+      if ptx.addTimestamp < tx.addTimestamp && !ptx.receivedFromLocalSource then
+        nextRemoteExpiry = nextRemoteExpiry.min(expiryOf(ptx))
       pendingTransactions.put(hash, ptx)
       ptx.stx.tx.tx match
         case sct: com.chipprbots.ethereum.domain.SetCodeTransaction if pendingTransactions.asMap().containsKey(hash) =>
@@ -1157,6 +1219,18 @@ object PendingTransactionsManager:
           val signers = signerUsesOf(hash, ft)
           if signers.nonEmpty then frameSignerUses = frameSignerUses.updated(hash, ft.sender -> signers)
         case _ => ()
+
+    /** `p` with the origin and age the last run had it with ([[storedOrigins]]); as it is if those are past a peer's
+      * lifetime, for then it has come anew (B-910).
+      */
+    def withStoredOrigin(p: PendingTransaction): PendingTransaction =
+      storedOrigins.get(p.stx.tx.hash.value).fold(p) { (local, arrival) =>
+        val known = p.copy(
+          addTimestamp = p.addTimestamp.min(arrival),
+          receivedFromLocalSource = p.receivedFromLocalSource || local
+        )
+        if known.receivedFromLocalSource || clock() < expiryOf(known) then known else p
+      }
 
     /** The pool by sender, read in one pass ([[PoolSenderIndex]]), for the pool-state rules. */
     def poolSenderIndex(): PoolSenderIndex =
@@ -1205,8 +1279,8 @@ object PendingTransactionsManager:
       * ([[BlobEviction]]). Changes nothing.
       *
       * @param returning
-      *   it is back off the chain: the limit per sender is not applied, since later nonces of its sender may have taken
-      *   the places while it was in a block
+      *   it is back off the chain, or from the last run: the limit per sender is not applied, since later nonces of its
+      *   sender may have taken the places meanwhile
       */
     def roomForBlobs(
         t: SignedTransactionWithSender,
@@ -1255,6 +1329,14 @@ object PendingTransactionsManager:
         pendingTransactions.invalidate(e.hash)
       }
 
+    /** Write the pooled blob transaction `p` for the next start. */
+    def persist(p: PendingTransaction, networkForm: ByteString): Unit =
+      blobStore.foreach { store =>
+        val tx = ByteString.fromArrayUnsafe(SignedTransaction.byteArraySerializable.toBytes(p.stx.tx))
+        val entry = BlobPoolStore.Entry(p.receivedFromLocalSource, p.addTimestamp, tx, networkForm)
+        store.put(p.stx.tx.hash.value, entry)
+      }
+
     /** Keep `networkForm` for the pooled blob tx `hash`, which [[roomForBlobs]] found room for. Past the byte budget
       * all the same (a caller that did not ask), the lowest-ranked blob txs leave. A sidecar larger than the whole
       * budget cannot be kept, and a blob tx cannot be served without it, so that tx leaves the pool.
@@ -1280,6 +1362,7 @@ object PendingTransactionsManager:
         blobSidecarBytes += networkForm.length
         Option(pendingTransactions.getIfPresent(hash)).foreach { p =>
           blobIndex.put(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), networkForm)
+          if isBlobTx(p.stx.tx) && !fromStore(hash) then persist(p, networkForm)
         }
         if blobSidecarBytes > budget then
           evictBlobs(BlobEviction.toFit(blobEntries(), budget, nextFees(), blobFunds.get))
@@ -3993,7 +4076,8 @@ object PendingTransactionsManager:
         local: ByteString => Boolean = _ => false,
         fromPeer: Boolean = true,
         replaces: Map[ByteString, SignedTransaction] = Map.empty,
-        claimsVerified: Set[ByteString] = Set.empty
+        claimsVerified: Set[ByteString] = Set.empty,
+        onChecked: StateChecked => Unit = _ => ()
     ): Set[SignedTransactionWithSender] =
       // first: it ages peers' txs out and sets their senders' pending-nonce gates again ([[settlePendingNonces]]),
       // which [[validateAgainstState]] reads below
@@ -4011,6 +4095,7 @@ object PendingTransactionsManager:
       val index = PoolSenderIndex.Deferred(() => poolSenderIndex())
       // Validate against chain state (nonce, balance) before adding to pool
       val checked = validateAgainstState(newTxs, fromPeer, claimsVerified, index)
+      onChecked(checked)
       val transactionsToAdd = checked.txs
       noteBlobFunds(transactionsToAdd, checked.accounts)
       if transactionsToAdd.isEmpty then
@@ -4049,7 +4134,11 @@ object PendingTransactionsManager:
             // last: what it pushes out leaves here
             blobSidecars
               .get(hash)
-              .forall(form => blobRoomFor(t, form.length.toLong, returning = !fromPeer).map(evictBlobs).isDefined)
+              .forall(form =>
+                blobRoomFor(t, form.length.toLong, returning = !fromPeer || fromStore(hash))
+                  .map(evictBlobs)
+                  .isDefined
+              )
           then
             val isLocal = local(hash)
             // The tx it replaces leaves first, and its reservation with it (the removal listener): put first, the new tx
@@ -4086,6 +4175,106 @@ object PendingTransactionsManager:
         val peers = connectedPeers.values.toSeq
         if peers.nonEmpty && admitted.nonEmpty then context.self ! NotifyPeers(admitted.toSeq, peers)
         admitted
+
+    // ---- the blob transactions of the last run (B-1281) ---------------------------------------------------------
+
+    /** Whether the stored transactions can be judged: the node follows the chain, and holds the head's state. */
+    def canRestore(): Boolean =
+      txGossipGate.acceptTxs && blockchainReader != null && readsState &&
+        (try
+          // the best block with its body, as [[validateAgainstState]] reads it
+          ReadScope.run(blockchainReader.getBestBlock.map(_.header).exists { best =>
+            blockchainReader.accountIn(blockchainReader.stateAt(best), best, Address(0)): Unit
+            true
+          })
+        catch case scala.util.control.NonFatal(_) => false)
+
+    def restoreNext(): Unit =
+      blobStore.foreach { store =>
+        restoreQueue.map(_.headOption) match
+          case None =>
+            store.startLoad()
+            val (stored, head, now) = (restoreFrom, headTimestamp(), clock())
+            restoreFrom = Vector.empty
+            context.pipeToSelf(Future(toRestore(stored, head, now))(using context.executionContext))(BlobsSorted(_))
+          case Some(Some(batch)) =>
+            context.pipeToSelf(store.read(batch.map(_.stx.tx.hash.value)))(BlobsRead(batch, _))
+          case Some(None) =>
+            restoring = false
+            restoreQueue = None
+            if restored > 0 then context.log.info("{} blob transactions of the last run are pooled again", restored)
+      }
+
+    def restoreFailed(e: Throwable): Unit =
+      restoring = false
+      context.log.warn("The blob transactions of the last run were not read: {}", e.toString)
+
+    /** Those of `stored` worth reading, each sender's in nonce order, in batches of [[RestoreBatchBytes]], and the
+      * hashes of the others, past their lifetime or refused by the head's stateless rules. Off this actor.
+      */
+    def toRestore(
+        stored: Vector[BlobPoolStore.Stored],
+        head: Timestamp,
+        now: Long
+    ): (Vector[Vector[StoredBlobTx]], Vector[ByteString]) =
+      val decoded = stored.flatMap { s =>
+        Try(SignedTransaction.byteArraySerializable.fromBytes(s.tx.toArray)).toOption
+          .filter(tx => tx.hash.value == s.hash && isBlobTx(tx))
+          .filter(tx => s.local || now < s.arrival + lifetimeMillis(tx))
+          .map(_ -> s)
+      }
+      val byHash = decoded.map((tx, s) => tx.hash.value -> s).toMap
+      val kept = SignedTransactionWithSender.getSignedTransactions(decoded.map(_._1), head).map { t =>
+        val s = byHash(t.tx.hash.value)
+        StoredBlobTx(t, s.local, s.arrival, s.formBytes)
+      }
+      val keptHashes = kept.iterator.map(_.stx.tx.hash.value).toSet
+      val batches = Vector.newBuilder[Vector[StoredBlobTx]]
+      var batch = Vector.empty[StoredBlobTx]
+      var bytes = 0L
+      kept.sortBy(b => (b.stx.senderAddress.toUnprefixedString, b.stx.tx.tx.nonce)).foreach { b =>
+        if batch.nonEmpty && bytes + b.bytes > RestoreBatchBytes then
+          batches += batch
+          batch = Vector.empty
+          bytes = 0L
+        batch :+= b
+        bytes += b.bytes
+      }
+      if batch.nonEmpty then batches += batch
+      (batches.result(), stored.map(_.hash).filterNot(keptHashes))
+
+    /** Admit what was read of `batch` as a peer's delivery is, with its own origin and arrival; what is refused leaves
+      * the store. Its proofs were verified before it was written, and the store checked that it reads what it wrote.
+      * False if the head's state could not be read for it: then nothing has left the store.
+      */
+    def restore(batch: Vector[StoredBlobTx], read: Map[ByteString, BlobPoolStore.Entry]): Boolean =
+      val pool = pendingTransactions.asMap()
+      val candidates = batch.filter { b =>
+        val hash = b.stx.tx.hash.value
+        read.contains(hash) && !pool.containsKey(hash)
+      }
+      val fitting = candidates.filter { b =>
+        parseSidecar(read(b.stx.tx.hash.value).networkForm).toOption
+          .exists(s => TxAdmission.verifiedSidecarRejection(b.stx.tx.tx, Some(s), headTimestamp()).isEmpty)
+      }
+      val byHash = fitting.map(b => b.stx.tx.hash.value -> b).toMap
+      var judged = false
+      fromStore = byHash.keySet
+      val admitted = admit(
+        fitting.map(_.stx).toSet,
+        fitting.map(b => b.stx.tx.hash.value -> read(b.stx.tx.hash.value).networkForm).toMap,
+        onChecked = checked => judged = checked.head.isDefined
+      )
+      fromStore = Set.empty
+      restored += admitted.size
+      if judged then
+        storedOrigins = storedOrigins -- batch.map(_.stx.tx.hash.value)
+        candidates.iterator.map(_.stx.tx.hash.value).filterNot(pool.containsKey).foreach { hash =>
+          if byHash.get(hash).exists(_.local) then
+            context.log.warn("Local blob transaction {} of the last run is not pooled again: refused", hash.toHex)
+          blobStore.foreach(_.delete(hash))
+        }
+      judged
 
     /** The pool-state rules ([[TxAdmission.poolRejection]]) for a peer's tx, as go-ethereum applies them to remote txs
       * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a
@@ -4537,6 +4726,71 @@ object PendingTransactionsManager:
           if fetchWhenGossipResumes.nonEmpty && txGossipGate.acceptTxs then
             fetchFrom(fetchWhenGossipResumes, "tx gossip resumed")
             fetchWhenGossipResumes = Set.empty
+          if restoreDue && canRestore() then
+            restoreDue = false
+            restoreNext()
+          Behaviors.same
+
+        case BlobsStored(result) =>
+          result match
+            // cleared meanwhile, or asked for by this pool before it was restarted
+            case _ if !restoring || blobStore.exists(_.loadStarted) => ()
+            case scala.util.Success(stored) if stored.isEmpty       => restoring = false
+            case scala.util.Success(stored) =>
+              context.log.info(
+                "{} blob transactions of the last run are on disk: pooled once this node follows the chain",
+                stored.size
+              )
+              storedOrigins = stored.iterator.map(s => s.hash -> (s.local, s.arrival)).toMap
+              // those submitted before this answer came
+              stored.iterator.flatMap(s => Option(pendingTransactions.getIfPresent(s.hash))).toVector.foreach { p =>
+                putPooled(p)
+                val hash = p.stx.tx.hash.value
+                for
+                  now <- Option(pendingTransactions.getIfPresent(hash))
+                  form <- blobTxNetworkBytes.get(hash)
+                do persist(now, form)
+              }
+              restoreFrom = stored
+              restoreDue = true
+            case scala.util.Failure(e) => restoreFailed(e)
+          Behaviors.same
+
+        case BlobsSorted(result) =>
+          result match
+            case _ if !restoring => ()
+            case scala.util.Success((batches, refused)) =>
+              val pool = pendingTransactions.asMap()
+              refused.filterNot(pool.containsKey).foreach(hash => blobStore.foreach(_.delete(hash)))
+              storedOrigins = storedOrigins -- refused
+              restoreQueue = Some(batches)
+              restoreNext()
+            case scala.util.Failure(e) => restoreFailed(e)
+          Behaviors.same
+
+        case BlobsRead(batch, result) =>
+          if restoring then
+            // whether the same batch is due again, or why it is given up
+            val (again, givenUp) = result match
+              case scala.util.Failure(e)                                  => (false, Some(e.toString))
+              case scala.util.Success(_) if !canRestore()                 => (true, None)
+              case scala.util.Success(read) if restore(batch, read.toMap) => (false, None)
+              case _ if restoreTries < MaxRestoreTries =>
+                restoreTries += 1
+                (true, None)
+              case _ => (false, Some("the head's state could not be read for them"))
+            givenUp.foreach { why =>
+              context.log.warn(
+                "{} blob transactions of the last run stay on disk until the next start: {}",
+                batch.size,
+                why
+              )
+            }
+            if again then restoreDue = true
+            else
+              restoreTries = 0
+              restoreQueue = restoreQueue.map(_.drop(1))
+              restoreNext()
           Behaviors.same
 
         case AnnounceTransactions(signedTransactions, peerId) =>
@@ -5008,6 +5262,12 @@ object PendingTransactionsManager:
           blobTxNetworkBytes = VectorMap.empty
           includedBlobs.clear()
           blobIndex.clear()
+          blobStore.foreach(_.clear())
+          restoring = false
+          restoreDue = false
+          restoreQueue = None
+          restoreFrom = Vector.empty
+          storedOrigins = Map.empty
           blobSidecarBytes = 0L
           // frame transactions waiting for verification go; those running come back and are decided as usual. A peer's
           // validation debt is about the peer, not the pool, and stays.

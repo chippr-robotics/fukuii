@@ -875,6 +875,9 @@ trait PendingTransactionsManagerBuilder:
   lazy val blobIndex: com.chipprbots.ethereum.transactions.BlobIndex =
     new com.chipprbots.ethereum.transactions.BlobIndex
 
+  /** Where the pooled blob transactions are written for the next start (B-1281); none by default, see [[Node]]. */
+  def blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] = None
+
   /** The number of the last block the consensus client named final; none on a chain without one. Overridden in
     * [[Node]], which has the fork choice.
     */
@@ -911,7 +914,8 @@ object PendingTransactionsManagerBuilder:
                 )
               ),
               blobIndex = blobIndex,
-              finalizedNumber = finalizedBlockNumber
+              finalizedNumber = finalizedBlockNumber,
+              blobStore = blobPoolStore
             )
           )
           .onFailure[Throwable](
@@ -3308,6 +3312,14 @@ trait Node
 
   // Read at each call, on the pool's actor: how long the blobs of included transactions are kept (B-1281)
   override protected def finalizedBlockNumber: () => Option[BigInt] = () => forkChoiceManager.finalizedBlockNumber
+
+  // Only on a chain with blob transactions: none of it on an ETC datadir. The directory is made with its first file.
+  override lazy val blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] =
+    com.chipprbots.ethereum.transactions.BlobPoolStore.forNode(
+      java.nio.file.Paths.get(instanceConfig.config.getString("datadir")),
+      txPoolConfig,
+      blockchainConfig
+    )
 
   // Wire ForkChoiceManager to the sync layer so SNAP can pivot off CL-driven heads on
   // post-merge chains. Closes #1207.

@@ -3271,6 +3271,220 @@ class PendingTransactionsManagerSpec
       shouldHold()
     )
 
+  // ---- the pooled blob txs across a restart (B-1281) ----------------------------------------------------------------
+
+  /** A run of the pool over the store at `dir`. */
+  class StoredSetup(
+      dir: java.nio.file.Path,
+      clock: () => Long = () => 1_000_000L,
+      open: Boolean = true,
+      room: Long = 1_000_000L,
+      loadedBefore: Boolean = false,
+      perSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender
+  ) extends RoomSetup(clock):
+    lazy val store: BlobPoolStore =
+      val opened = new BlobPoolStore(dir, usableSpace = _ => Long.MaxValue)
+      if loadedBefore then opened.startLoad() // by the pool before this one
+      opened
+    override lazy val gossipGate: TxGossipGate = new TxGossipGate(initiallySynced = open)
+    override def blobStore: Option[BlobPoolStore] = Some(store)
+    override def headPoolConfig: TxPoolConfig =
+      poolConfig(
+        sidecarBudget = room,
+        blobTimeout = Some(3.hours),
+        blobsPerSender = perSender,
+        fetchTimeout = 250.millis // a tick each 50 ms
+      )
+    def held: Map[ByteString, (Boolean, Long)] =
+      pool(this, pendingTransactionsManager).pendingTransactions
+        .map(p => p.stx.tx.hash.value -> (p.receivedFromLocalSource, p.addTimestamp))
+        .toMap
+    def onDisk: Set[ByteString] = store.stored().futureValue.map(_.hash).toSet
+    def stop(): Unit =
+      testKit.stop(pendingTransactionsManager)
+      store.close(10.seconds) shouldBe true
+
+  private def withStore(test: java.nio.file.Path => Any): Unit =
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+    val parent = Files.createTempDirectory("ptm-blob-store")
+    try test(parent.resolve("blobpool"))
+    finally Files.walk(parent).iterator.asScala.toVector.reverse.foreach(Files.delete)
+
+  /** A first run that pools a local blob tx and a peer's, and stops. */
+  private def firstRun(
+      dir: java.nio.file.Path,
+      peerFees: Int = 1
+  ): (SignedTransaction, SignedTransaction, Map[ByteString, ByteString]) =
+    val run = new StoredSetup(dir)
+    import run.*
+    val (own, peers) = (blobTx(first), blobTx(second, fees = peerFees))
+    submitAs(own, Some(form(own))) shouldBe Right(())
+    offer(peers)
+    shouldHold(own, peers)
+    stop()
+    (own, peers, Seq(own, peers).map(stx => stx.hash.value -> form(stx)).toMap)
+
+  it should "pool its blob txs again after a restart, with their sidecars, origin and age" taggedAs UnitTest in withStore {
+    dir =>
+      val (own, peers, forms) = firstRun(dir)
+      val run = new StoredSetup(dir, clock = () => 2_000_000L)
+      import run.*
+      shouldHold(own, peers)
+      held shouldBe Map(own.hash.value -> (true, 1_000_000L), peers.hash.value -> (false, 1_000_000L))
+      pool(run, pendingTransactionsManager).blobTxNetworkBytes shouldBe forms
+      blobIndex.lookup(Seq(RealSidecar.versionedHash), BlobSidecar.Version0).head.isDefined shouldBe true
+      sidecarChecks.get() shouldBe 0
+      onDisk shouldBe forms.keySet
+      stop()
+  }
+
+  it should "judge the blob txs of the last run at the head, and forget those it refuses" taggedAs UnitTest in withStore {
+    dir =>
+      firstRun(dir)
+      val run = new StoredSetup(dir, open = false)
+      import run.*
+      val spent = Address(first)
+      setHeadState(BlobReorg.accounts(nonce = 0).updated(spent, BlobReorg.accounts(nonce = 1)(spent)))
+      gossipGate.markSynced("spec")
+      eventually(onDisk.size shouldBe 1)
+      eventually(held.keySet shouldBe onDisk)
+      stop()
+  }
+
+  it should "forget a peer's blob tx past its lifetime, and keep a local one" taggedAs UnitTest in withStore { dir =>
+    val (own, _, _) = firstRun(dir)
+    val run = new StoredSetup(dir, clock = () => 1_000_000L + 3.hours.toMillis)
+    import run.*
+    eventually(onDisk shouldBe Set(own.hash.value))
+    shouldHold(own)
+    stop()
+  }
+
+  it should "wait with the blob txs of the last run until it follows the chain and holds the head's state" taggedAs UnitTest in withStore {
+    dir =>
+      val (own, peers, forms) = firstRun(dir)
+      val run = new StoredSetup(dir, open = false)
+      import run.*
+      loseHeadState()
+      val ticks = 300.millis
+      etcPeerManager.expectNoMessage(ticks)
+      held shouldBe empty
+      gossipGate.markSynced("spec")
+      etcPeerManager.expectNoMessage(ticks)
+      held shouldBe empty
+      onDisk shouldBe forms.keySet
+      setHeadState(BlobReorg.accounts(nonce = 0))
+      shouldHold(own, peers)
+      stop()
+  }
+
+  it should "give a blob tx that came again before it was read back the origin and age it had" taggedAs UnitTest in withStore {
+    dir =>
+      val (own, peers, _) = firstRun(dir)
+      val run = new StoredSetup(dir, clock = () => 2_000_000L, open = false)
+      import run.*
+      submitAs(peers, Some(form(peers))) shouldBe Right(()) // now its user's
+      gossipGate.markSynced("spec")
+      offer(own) // from a peer, unless it is read back first
+      eventually(
+        held shouldBe Map(own.hash.value -> (true, 1_000_000L), peers.hash.value -> (true, 1_000_000L))
+      )
+      stop()
+      // and so it is written
+      val next = new StoredSetup(dir, clock = () => 1_000_000L + 3.hours.toMillis)
+      next.shouldHold(own, peers)
+      next.stop()
+  }
+
+  it should "bring back a sender's blob txs past the limit it now has" taggedAs UnitTest in withStore { dir =>
+    val run = new StoredSetup(dir)
+    val txs = (0 to 2).map(n => run.blobTx(run.first, nonce = n))
+    txs.foreach(stx => run.submitAs(stx, Some(run.form(stx))) shouldBe Right(()))
+    run.stop()
+    val next = new StoredSetup(dir, perSender = 1)
+    next.shouldHold(txs*)
+    next.stop()
+  }
+
+  it should "leave on disk the blob txs whose senders it cannot read, and try them a limited number of times" taggedAs UnitTest in withStore {
+    dir =>
+      val (own, _, forms) = firstRun(dir)
+      val run = new StoredSetup(dir, open = false)
+      import run.*
+      loseHeadState()
+      probeReads.set(true)
+      gossipGate.markSynced("spec")
+      // six times the batch, the head probed before and after each reading
+      eventually(probes.get() shouldBe 12)
+      etcPeerManager.expectNoMessage(300.millis)
+      probes.get() shouldBe 12
+      held shouldBe empty
+      onDisk shouldBe forms.keySet
+      // one that comes from a peer now is still its user's
+      setHeadState(BlobReorg.accounts(nonce = 0))
+      offer(own)
+      eventually(held.get(own.hash.value) shouldBe Some((true, 1_000_000L)))
+      stop()
+  }
+
+  it should "forget no blob tx of the last run while the head's body is missing" taggedAs UnitTest in withStore { dir =>
+    val (own, peers, forms) = firstRun(dir)
+    val run = new StoredSetup(dir, open = false)
+    import run.*
+    bodyHeld.set(false)
+    gossipGate.markSynced("spec")
+    etcPeerManager.expectNoMessage(300.millis)
+    held shouldBe empty
+    onDisk shouldBe forms.keySet
+    bodyHeld.set(true)
+    shouldHold(own, peers)
+    stop()
+  }
+
+  it should "keep the best of the last run's blob txs when its budget has shrunk" taggedAs UnitTest in withStore {
+    dir =>
+      val (_, peers, _) = firstRun(dir, peerFees = 3)
+      val run = new StoredSetup(dir, room = 150000L)
+      import run.*
+      eventually(onDisk shouldBe Set(peers.hash.value))
+      held.keySet shouldBe onDisk
+      stop()
+  }
+
+  it should "forget the blob txs of the last run when it is cleared before it has them back" taggedAs UnitTest in withStore {
+    dir =>
+      firstRun(dir)
+      val run = new StoredSetup(dir, open = false)
+      import run.*
+      pendingTransactionsManager ! ClearPendingTransactions
+      held shouldBe empty
+      onDisk shouldBe empty
+      stop()
+  }
+
+  it should "keep on disk what it holds, and nothing that has left it" taggedAs UnitTest in withStore { dir =>
+    val run = new StoredSetup(dir)
+    import run.*
+    val (mined, replaced, other) = (blobTx(first), blobTx(second), blobTx(third))
+    Seq(mined, replaced, other).foreach(submit(_) shouldBe Right(()))
+    val replacement = blobTx(second, fees = 2)
+    submit(replacement) shouldBe Right(())
+    pendingTransactionsManager ! HeadReset(Seq(Seq(mined)), Nil)
+    shouldHold(replacement, other)
+    onDisk shouldBe Set(replacement, other).map(_.hash.value)
+    stop()
+  }
+
+  it should "not load the last run's blob txs a second time when it is started again in one process" taggedAs UnitTest in withStore {
+    dir =>
+      firstRun(dir)
+      val run = new StoredSetup(dir, loadedBefore = true)
+      run.held shouldBe empty
+      run.onDisk shouldBe empty
+      run.stop()
+  }
+
   // B-875 review N6c: a peer's blob replacement, delivered with its sidecar, takes the old tx's place and sidecar: the
   // old one is not served again, the new one is, with its own.
   it should "replace a pooled blob tx with a peer's delivered one at blobpool's 100% bump, sidecar and all" taggedAs (
@@ -3762,6 +3976,15 @@ class PendingTransactionsManagerSpec
     val finalizedNumber: java.util.concurrent.atomic.AtomicReference[Option[BigInt]] =
       new java.util.concurrent.atomic.AtomicReference(None)
     val blobIndex: BlobIndex = new BlobIndex
+    def blobStore: Option[BlobPoolStore] = None
+
+    /** Whether address zero reads as absent at the head, whatever its state. */
+    val probeReads: java.util.concurrent.atomic.AtomicBoolean = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val probes: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Whether the best block's body is held beside its header. */
+    val bodyHeld: java.util.concurrent.atomic.AtomicBoolean = new java.util.concurrent.atomic.AtomicBoolean(true)
+    def gossipGate: TxGossipGate = TxGossipGate.alwaysOpen
 
     /** The check itself: the real one, unless a spec stands in for the KZG library. */
     def sidecarVerdict(
@@ -3789,7 +4012,16 @@ class PendingTransactionsManagerSpec
     private val readerAtHead: BlockchainReader =
       new ReaderOfStates(states):
         override def getBestBlockHeader: Option[com.chipprbots.ethereum.domain.BlockHeader] = Some(head.header)
-        override def getBestBlock: Option[Block] = Some(head)
+        override def getBestBlock: Option[Block] = Option.when(bodyHeld.get())(head)
+        override def accountIn(
+            state: com.chipprbots.ethereum.db.storage.MptStorage,
+            header: com.chipprbots.ethereum.domain.BlockHeader,
+            address: Address
+        ): Option[com.chipprbots.ethereum.domain.Account] =
+          if address == Address(0) && probeReads.get() then
+            probes.incrementAndGet()
+            None
+          else super.accountIn(state, header, address)
 
     override val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
@@ -3808,7 +4040,9 @@ class PendingTransactionsManagerSpec
         },
         sidecarExecutor = sidecarExecutor,
         blobIndex = blobIndex,
-        finalizedNumber = () => finalizedNumber.get()
+        finalizedNumber = () => finalizedNumber.get(),
+        blobStore = blobStore,
+        txGossipGate = gossipGate
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
@@ -4241,8 +4475,10 @@ class PendingTransactionsManagerSpec
         sidecarBudget: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes,
         includedBudget: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes,
         blobTimeout: Option[FiniteDuration] = None, // as `timeout`, unless given
-        blobsPerSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender
+        blobsPerSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender,
+        fetchTimeout: FiniteDuration = TxPoolConfig.DefaultAnnouncementFetchTimeout
     ): TxPoolConfig = new TxPoolConfig:
+      override val announcementFetchTimeout: FiniteDuration = fetchTimeout
       override val txPoolSize: Int = size
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val transactionTimeout: FiniteDuration = timeout

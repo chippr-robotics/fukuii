@@ -279,6 +279,11 @@ trait TxPoolConfig:
     */
   val blobTransactionTimeout: FiniteDuration = TxPoolConfig.DefaultBlobTransactionTimeout
 
+  /** Whether the pooled blob transactions are written to `<datadir>/blobpool`, to be pooled again after a restart
+    * (`persist-blobs`, B-1281).
+    */
+  val persistBlobs: Boolean = true
+
   /** The most blob transactions the pool holds of one sender (`max-blob-txs-per-sender`, B-1281). At least 1. */
   val maxBlobTxsPerSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender
 
@@ -426,6 +431,8 @@ object TxPoolConfig:
         if txPoolConfig.hasPath("blob-transaction-timeout") then
           txPoolConfig.getDuration("blob-transaction-timeout").toMillis.millis
         else TxPoolConfig.DefaultBlobTransactionTimeout
+      override val persistBlobs: Boolean =
+        !txPoolConfig.hasPath("persist-blobs") || txPoolConfig.getBoolean("persist-blobs")
       override val maxBlobTxsPerSender: Int =
         if txPoolConfig.hasPath("max-blob-txs-per-sender") then txPoolConfig.getInt("max-blob-txs-per-sender").max(1)
         else TxPoolConfig.DefaultMaxBlobTxsPerSender

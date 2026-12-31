@@ -1315,6 +1315,16 @@ abstract class BaseNode extends Node:
                 .fold("no busy thread of the actor system")(stacks => s"its busy threads:\n$stacks")
           )
       ),
+      // B-1281: after the pool, which writes to it. What is not finished in time is only missing at the next start.
+      Step(
+        "blob pool store",
+        quick,
+        () =>
+          blobPoolStore.foreach { store =>
+            if !store.close(StdNode.QuickStepBudget / 2) then
+              log.warn("[SHUTDOWN] not all pooled blob transactions were written for the next start")
+          }
+      ),
       // S7: after the stratum server, the miner and every actor (the sessions' session.closed events), before the
       // database: drains the outbox's pending events into its own store, then closes it
       Step("stratum events", Budget.upTo(shutdownTimeoutDuration), () => closeStratumEvents()),
