@@ -1418,12 +1418,12 @@ object BlobSidecar:
           p <- items(l.items(3), "proofs")
         yield BlobSidecar(Version0, b, c, p)
       case l: RLPList if l.items.size == 5 =>
-        val version = l.items(1) match
-          case RLPValue(v) => BigInt(1, v).toInt
-          case _           => -1
         for
+          _ <- l.items(1) match
+            case RLPValue(v) if v.length == 1 && v(0) == Version1.toByte => Right(())
+            case _ => Left("blob sidecar wrapper version: not the byte 0x01")
           b <- items(l.items(2), "blobs")
           c <- items(l.items(3), "commitments")
           p <- items(l.items(4), "proofs")
-        yield BlobSidecar(version, b, c, p)
+        yield BlobSidecar(Version1, b, c, p)
       case _ => Left("not a blob transaction network wrapper")
