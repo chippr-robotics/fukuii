@@ -25,6 +25,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.BlobVersionedHash
@@ -1097,7 +1098,7 @@ class PendingTransactionsManagerSpec
       org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
         .warn(s"Dropping local transaction ${first.hash.toHex} from the pool unmined: blob sidecar budget")
         .expect {
-          ptm ! AddOrOverrideTransaction(blobStx(keyPair2), Some(networkForm(131330)))
+          ptm ! AddOrOverrideTransaction(blobStx(keyPair2, tip = 11), Some(networkForm(131330)))
         }
       pool(this, ptm).pendingTransactions.map(_.stx.tx) should not contain first
     finally poolLogger.setLevel(previousLevel)
@@ -1512,16 +1513,19 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(blob.hash)
     response.blobTxNetworkBytes shouldBe Map(blob.hash.value -> sidecar)
 
-  it should "drop a blob tx's sidecar when the pool evicts the tx for size" taggedAs (UnitTest) in new TestSetup:
-    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(size = 1))
-    val blob: SignedTransaction = blobStx(keyPair1)
-    ptm ! AddOrOverrideTransaction(blob, Some(networkForm(131330)))
-    val other: SignedTransaction = newStx(0, tx, keyPair2).tx
-    ptm ! AddOrOverrideTransaction(other)
-
+  // B-1281: the blobs are bounded by their bytes, the other types by `tx-pool-size`
+  it should "evict no blob tx for a full pool of other types, nor one of those for a blob tx" taggedAs (UnitTest) in new TestSetup:
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(size = 2))
+    def key(): AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    val blobs: Seq[SignedTransaction] = Seq.fill(3)(blobStx(key()))
+    val others: Seq[SignedTransaction] = Seq.fill(3)(newStx(0, tx, key()).tx)
+    others.take(2).foreach(ptm ! AddOrOverrideTransaction(_))
+    blobs.foreach(ptm ! AddOrOverrideTransaction(_, Some(networkForm(131330))))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe (blobs ++ others.take(2)).map(_.hash).toSet
+    ptm ! AddOrOverrideTransaction(others(2))
     val response: PendingTransactionsResponse = pool(this, ptm)
-    response.pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(other.hash)
-    response.blobTxNetworkBytes shouldBe empty
+    response.pendingTransactions.map(_.stx.tx.hash).toSet shouldBe (blobs ++ others.drop(1)).map(_.hash).toSet
+    response.blobTxNetworkBytes.keySet shouldBe blobs.map(_.hash.value).toSet
 
   // A peer's blob tx: since B-712 a locally submitted tx does not age out.
   it should "drop a blob tx's sidecar when the tx times out" taggedAs (UnitTest) in new TestSetup:
@@ -1542,12 +1546,13 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions shouldBe empty
     response.blobTxNetworkBytes shouldBe empty
 
-  it should "evict the oldest blob txs, sidecar and tx together, past the sidecar byte budget" taggedAs (
+  it should "evict the blob txs that pay least, sidecar and tx together, past the sidecar byte budget" taggedAs (
     UnitTest
   ) in new TestSetup:
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L))
     val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
-    val blobs: Seq[SignedTransaction] = Seq(keyPair1, keyPair2, keyPair3).map(blobStx(_))
+    val blobs: Seq[SignedTransaction] =
+      Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.map((key, i) => blobStx(key, tip = 10 + i))
     blobs.foreach(blob => ptm ! AddOrOverrideTransaction(blob, Some(networkForm(131330))))
 
     val response: PendingTransactionsResponse = pool(this, ptm)
@@ -1561,7 +1566,7 @@ class PendingTransactionsManagerSpec
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L), blobIndex = index)
     val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
     val Seq(first, second, third) = Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.map { case (keyPair, i) =>
-      val stx = blobStx(keyPair)
+      val stx = blobStx(keyPair, tip = 10 + i)
       val hash = BlobVersionedHash(BlobIndexFixtures.hash(i))
       SignedTransaction.sign(
         stx.tx.asInstanceOf[BlobTransaction].copy(blobVersionedHashes = List(hash)),
@@ -1578,7 +1583,7 @@ class PendingTransactionsManagerSpec
     add(first)
     add(second)
     indexed shouldBe hashes(0, 1)
-    // the byte budget pushes the oldest out
+    // the byte budget pushes out the one that pays least
     add(third)
     indexed shouldBe hashes(1, 2)
     ptm ! RemoveTransactions(Seq(second))
@@ -1589,7 +1594,8 @@ class PendingTransactionsManagerSpec
   it should "enforce the sidecar byte budget on blob txs delivered by peers" taggedAs (UnitTest) in new TestSetup:
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L))
     val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
-    val blobs: Seq[SignedTransaction] = Seq(keyPair1, keyPair2, keyPair3).map(blobStx(_))
+    val blobs: Seq[SignedTransaction] =
+      Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.map((key, i) => blobStx(key, tip = 10 + i))
     blobs.zipWithIndex.foreach { case (blob, i) =>
       ptm ! WrappedPeerEvent(
         PeerEvent.MessageFromPeer(
@@ -1621,7 +1627,8 @@ class PendingTransactionsManagerSpec
     val metrics = new TxPoolMetrics
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L), metrics = metrics)
     val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
-    val blobs: Seq[SignedTransaction] = Seq(keyPair1, keyPair2, keyPair3).map(blobStx(_))
+    val blobs: Seq[SignedTransaction] =
+      Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.map((key, i) => blobStx(key, tip = 10 + i))
     blobs.foreach(blob => ptm ! AddOrOverrideTransaction(blob, Some(networkForm(131330))))
     pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe blobs.drop(1).map(_.hash).toSet
     // keyPair1 has nothing pooled: its tx at nonce 0 is taken
@@ -1733,12 +1740,13 @@ class PendingTransactionsManagerSpec
         keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom),
         value: BigInt = 0,
         // times the least fees the pool takes
-        fees: Int = 1
+        fees: Int = 1,
+        nonce: Int = 0
     ): SignedTransaction =
       SignedTransaction.sign(
         BlobTransaction(
           chainId = chainConfig.chainId.value,
-          nonce = 0,
+          nonce = nonce,
           maxPriorityFeePerGas = BigInt(fees),
           maxFeePerGas = BaseFeeCalculator.InitialBaseFee * 2 * fees,
           gasLimit = GasAmount(21000),
@@ -3078,6 +3086,191 @@ class PendingTransactionsManagerSpec
     reset(Nil, back = txs)
     pooled shouldBe empty
 
+  // ---- room for blobs (B-1281) --------------------------------------------------------------------------------------
+
+  /** A pool with room for two one-blob sidecars, over the accounts of [[BlobReorg]]. */
+  class RoomSetup(clock: () => Long = () => System.currentTimeMillis())
+      extends BlobDeliverySetup(headTimestamp = 100L, state = BlobReorg.accounts(nonce = 0), clock = clock):
+    override def headPoolConfig: TxPoolConfig = poolConfig(sidecarBudget = 300000L)
+    val Seq(first, second, third) = BlobReorg.keyPairs: @unchecked
+    def blobTx(from: AsymmetricCipherKeyPair, fees: Int = 1, nonce: Int = 0): SignedTransaction =
+      realBlobTx(keyPair = from, fees = fees, nonce = nonce)
+
+    def form(stx: SignedTransaction): ByteString =
+      RealSidecar.version0(stx, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+
+    /** From a peer: pooled once its proofs are verified, unless refused before. */
+    def offer(stx: SignedTransaction): Unit = deliver(Seq(stx), Map(stx.hash.value -> form(stx)))
+    def submit(stx: SignedTransaction, bytes: Option[Int] = Some(131330)): Either[TxAdmission.Rejection, Unit] =
+      submitAs(stx, bytes.map(networkForm))
+    def submitAs(stx: SignedTransaction, sidecar: Option[ByteString]): Either[TxAdmission.Rejection, Unit] =
+      val sender = SignedTransaction.getSender(stx)(using chainConfig).get
+      pendingTransactionsManager
+        .ask[Either[TxAdmission.Rejection, Unit]](ref =>
+          SubmitLocalTransaction(stx, sender, BlobReorg.accounts(nonce = 0)(sender), headBlock, sidecar, ref)
+        )
+        .futureValue
+    def shouldHold(txs: SignedTransaction*): Unit =
+      eventually(pooled.toSet shouldBe txs.map(_.hash.value).toSet): Unit
+    def ask(stx: SignedTransaction): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes(Seq(Transaction.Type03), Seq(BigInt(131400)), Seq(stx.hash.value)),
+          peer1.id
+        )
+      )
+
+  it should "make room for a blob tx that pays more than the least pooled, and for no other" taggedAs UnitTest in new RoomSetup:
+    val (low, high) = (blobTx(first, fees = 2), blobTx(second, fees = 3))
+    offer(low)
+    offer(high)
+    shouldHold(low, high)
+    // no more than the least: refused, its proofs not verified
+    submit(blobTx(third, fees = 2)) shouldBe Left(TxAdmission.Rejection.BlobPoolFull)
+    offer(blobTx(third, fees = 1))
+    shouldHold(low, high)
+    val better: SignedTransaction = blobTx(third, fees = 4)
+    offer(better)
+    shouldHold(high, better)
+    sidecarChecks.get() shouldBe 3
+
+  it should "make room for a blob tx the chain can include by one that waits for an earlier nonce" taggedAs UnitTest in new RoomSetup:
+    val (gapped, plain) = (blobTx(first, fees = 100, nonce = 5), blobTx(second))
+    offer(plain)
+    shouldHold(plain)
+    offer(gapped)
+    shouldHold(gapped, plain)
+    val next: SignedTransaction = blobTx(third)
+    offer(next)
+    shouldHold(plain, next)
+
+  it should "keep the pooled blob txs, the one to replace among them, when the replacement finds no room" taggedAs UnitTest in new RoomSetup:
+    val (old, high) = (blobTx(first), blobTx(second, fees = 9))
+    submit(old) shouldBe Right(())
+    submit(high) shouldBe Right(())
+    val bigger: SignedTransaction = blobTx(first, fees = 2)
+    submit(bigger, Some(262500)) shouldBe Left(TxAdmission.Rejection.BlobPoolFull)
+    shouldHold(old, high)
+    submit(bigger, Some(300001)) shouldBe Left(TxAdmission.Rejection.SidecarOverBudget)
+    shouldHold(old, high)
+    submit(bigger) shouldBe Right(())
+    shouldHold(bigger, high)
+
+  it should "refuse a local blob tx without its sidecar" taggedAs UnitTest in new RoomSetup:
+    submit(blobTx(first), None) shouldBe Left(TxAdmission.Rejection.MissingSidecar)
+    shouldHold()
+
+  it should "hold no more blob txs of one sender than its limit, a replacement aside" taggedAs UnitTest in
+    (new RoomSetup:
+      override def headPoolConfig: TxPoolConfig = poolConfig(blobsPerSender = 2)
+      val (one, two) = (blobTx(first), blobTx(first, nonce = 1))
+      submit(one) shouldBe Right(())
+      submit(two) shouldBe Right(())
+      submit(blobTx(first, nonce = 2)) shouldBe Left(TxAdmission.Rejection.BlobSenderLimit(2))
+      val replacement: SignedTransaction = blobTx(first, fees = 2, nonce = 1)
+      submit(replacement) shouldBe Right(())
+      val other: SignedTransaction = blobTx(second)
+      submit(other) shouldBe Right(())
+      shouldHold(one, replacement, other)
+    )
+
+  it should "drop the blob txs whose nonce the chain has used, at the new head" taggedAs UnitTest in new RoomSetup:
+    val (spent, next) = (blobTx(first), blobTx(first, nonce = 1))
+    offer(spent)
+    offer(next)
+    shouldHold(spent, next)
+    // a block with another tx at its nonce
+    setHeadState(BlobReorg.accounts(nonce = 1))
+    pendingTransactionsManager ! HeadReset(Seq(Nil), Nil)
+    shouldHold(next)
+
+  it should "drop a sender's blob txs from the first its balance no longer covers, at the new head" taggedAs UnitTest in new RoomSetup:
+    val own: Seq[SignedTransaction] = Seq(blobTx(first), blobTx(first, nonce = 1), blobTx(first, nonce = 2))
+    own.foreach(submit(_, Some(1000)) shouldBe Right(()))
+    val other: SignedTransaction = blobTx(second)
+    submit(other, Some(1000)) shouldBe Right(())
+    val two: BigInt = own.take(2).map(stx => TxAdmission.upfrontCost(stx.tx)).sum
+    val sender: Address = Address(first)
+    val accounts: Map[Address, Account] = BlobReorg.accounts(nonce = 0)
+    def withBalance(balance: BigInt): Unit =
+      setHeadState(
+        accounts.updated(sender, accounts(sender).copy(balance = com.chipprbots.ethereum.domain.UInt256(balance)))
+      )
+      pendingTransactionsManager ! HeadReset(Seq(Nil), Nil)
+    withBalance(two)
+    shouldHold(own(0), own(1), other)
+    withBalance(two - 1)
+    shouldHold(own(0), other)
+
+  it should "take back a blob tx whose block came before the reset that tells of it" taggedAs UnitTest in new RoomSetup:
+    val mine: SignedTransaction = blobTx(first)
+    submitAs(mine, Some(form(mine))) shouldBe Right(())
+    // the head is already past the block that holds it, while an earlier block's reset is handled
+    setHeadState(BlobReorg.accounts(nonce = 1))
+    pendingTransactionsManager ! HeadReset(Seq(Nil), Nil)
+    pendingTransactionsManager ! HeadReset(Seq(Seq(mine)), Nil)
+    shouldHold()
+    setHeadState(BlobReorg.accounts(nonce = 0))
+    pendingTransactionsManager ! HeadReset(Nil, Seq(mine))
+    shouldHold(mine)
+    pool(this, pendingTransactionsManager).pendingTransactions.map(_.receivedFromLocalSource) shouldBe Seq(true)
+
+  it should "change nothing at a head whose state cannot be read" taggedAs UnitTest in new RoomSetup:
+    val mine: SignedTransaction = blobTx(first)
+    submit(mine) shouldBe Right(())
+    loseHeadState()
+    pendingTransactionsManager ! HeadReset(Seq(Nil), Nil)
+    shouldHold(mine)
+
+  it should "take back a sender's blob tx though later ones have taken its places" taggedAs UnitTest in
+    (new RoomSetup:
+      override def headPoolConfig: TxPoolConfig = poolConfig(blobsPerSender = 1)
+      val (mined, later) = (blobTx(first), blobTx(first, nonce = 1))
+      submitAs(mined, Some(form(mined))) shouldBe Right(())
+      setHeadState(BlobReorg.accounts(nonce = 1))
+      pendingTransactionsManager ! HeadReset(Seq(Seq(mined)), Nil)
+      submit(later) shouldBe Right(())
+      setHeadState(BlobReorg.accounts(nonce = 0))
+      pendingTransactionsManager ! HeadReset(Nil, Seq(mined))
+      shouldHold(mined, later)
+    )
+
+  it should "not fetch a blob tx it had no room for again for 2 minutes" taggedAs UnitTest in
+    (new RoomSetup(clock = () => BlobRoom.now.get()):
+      val low: SignedTransaction = blobTx(first, fees = 2)
+      val (high, highest) = (blobTx(second, fees = 3), blobTx(third, fees = 4))
+      offer(low)
+      offer(high)
+      shouldHold(low, high)
+      offer(highest)
+      shouldHold(high, highest)
+      val refused: SignedTransaction = blobTx(first)
+      offer(refused)
+      shouldHold(high, highest)
+      etcPeerManager.receiveWhile(200.millis) { case m => m }
+      Seq(low, refused).foreach(ask)
+      etcPeerManager.expectNoMessage(200.millis)
+      BlobRoom.now.addAndGet(2.minutes.toMillis + 1)
+      ask(low)
+      requestedFrom(this) shouldBe ((peer1.id, Seq(low.hash.value)))
+    )
+
+  it should "keep a peer's blob tx for blob-transaction-timeout, and its other txs for transaction-timeout" taggedAs UnitTest in
+    (new RoomSetup(clock = () => BlobLifetime.now.get()):
+      override def headPoolConfig: TxPoolConfig = poolConfig(timeout = 2.minutes, blobTimeout = Some(3.hours))
+      val blob: SignedTransaction = blobTx(first)
+      offer(blob)
+      val plain: SignedTransaction = selfTransfer(21000, second)
+      pendingTransactionsManager ! AddTransactions(SignedTransactionWithSender(plain, Address(second)))
+      shouldHold(blob, plain)
+      BlobLifetime.now.addAndGet(2.minutes.toMillis)
+      shouldHold(blob)
+      BlobLifetime.now.addAndGet(3.hours.toMillis - 2.minutes.toMillis - 1)
+      shouldHold(blob)
+      BlobLifetime.now.addAndGet(1)
+      shouldHold()
+    )
+
   // B-875 review N6c: a peer's blob replacement, delivered with its sidecar, takes the old tx's place and sidecar: the
   // old one is not served again, the new one is, with its own.
   it should "replace a pooled blob tx with a peer's delivered one at blobpool's 100% bump, sidecar and all" taggedAs (
@@ -3562,6 +3755,9 @@ class PendingTransactionsManagerSpec
       new java.util.concurrent.atomic.AtomicReference(rootOf(state))
     def setHeadState(accounts: Map[Address, com.chipprbots.ethereum.domain.Account]): Unit =
       stateRoot.set(rootOf(accounts))
+
+    /** The best block's state is one the node does not hold. */
+    def loseHeadState(): Unit = stateRoot.set(Array.fill[Byte](32)(7))
     val headNumber: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(100)
     val finalizedNumber: java.util.concurrent.atomic.AtomicReference[Option[BigInt]] =
       new java.util.concurrent.atomic.AtomicReference(None)
@@ -3617,9 +3813,13 @@ class PendingTransactionsManagerSpec
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
 
-    /** A value-bearing self-transfer from a fresh account, tip 1 wei. */
-    def selfTransfer(gasLimit: BigInt): SignedTransaction =
-      val keyPair = crypto.generateKeyPair(secureRandom)
+    def headBlock: com.chipprbots.ethereum.domain.BlockHeader = head.header
+
+    /** A value-bearing self-transfer, tip 1 wei. */
+    def selfTransfer(
+        gasLimit: BigInt,
+        keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    ): SignedTransaction =
       SignedTransaction.sign(
         TransactionWithDynamicFee(
           chainId = chainConfig.chainId.value,
@@ -4039,7 +4239,9 @@ class PendingTransactionsManagerSpec
         size: Int = 300,
         timeout: FiniteDuration = Timeouts.veryLongTimeout,
         sidecarBudget: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes,
-        includedBudget: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes
+        includedBudget: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes,
+        blobTimeout: Option[FiniteDuration] = None, // as `timeout`, unless given
+        blobsPerSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender
     ): TxPoolConfig = new TxPoolConfig:
       override val txPoolSize: Int = size
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
@@ -4047,14 +4249,16 @@ class PendingTransactionsManagerSpec
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val blobSidecarBudgetBytes: Long = sidecarBudget
       override val includedBlobsBudgetBytes: Long = includedBudget
+      override val blobTransactionTimeout: FiniteDuration = blobTimeout.getOrElse(timeout)
+      override val maxBlobTxsPerSender: Int = blobsPerSender
 
     /** A one-blob EIP-4844 tx on the test chain (id 0x3d), with a tip well above any floor. */
-    def blobStx(keyPair: AsymmetricCipherKeyPair, nonce: BigInt = 0): SignedTransaction =
+    def blobStx(keyPair: AsymmetricCipherKeyPair, nonce: BigInt = 0, tip: Int = 10): SignedTransaction =
       SignedTransaction.sign(
         BlobTransaction(
           chainId = 0x3d,
           nonce = nonce,
-          maxPriorityFeePerGas = BigInt(10).pow(10),
+          maxPriorityFeePerGas = BigInt(10).pow(9) * tip,
           maxFeePerGas = BigInt(10).pow(12),
           gasLimit = GasAmount(21000),
           receivingAddress = Some(Address(42)),
@@ -4070,6 +4274,12 @@ class PendingTransactionsManagerSpec
 
     /** Stand-in for a blob tx's network form: only its length matters to the pool. */
     def networkForm(length: Int): ByteString = ByteString(Array.fill[Byte](length)(0))
+
+/** The pool clocks of the blob room tests (B-1281), as [[BlobRedelivery]]'s. */
+private object BlobRoom:
+  val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+private object BlobLifetime:
+  val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
 
 /** The pool clock of the re-delivery tests (B-910), moved by hand. Top level: a member of the spec, read in a setup's
   * constructor argument, made the JVM refuse the class (VerifyError, the outer instance read before it is set).
