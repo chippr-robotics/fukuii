@@ -7,6 +7,7 @@ import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.crypto.sha256
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
@@ -86,23 +87,32 @@ private[mcp] object BlockPart:
       base: Option[BigInt],
       deps: McpDependencies
   ): BlockPart =
-    val to = Some(deps.blockchainConfig.treasuryAddress).filterNot(TokenActivity.isZero)
-    val amount = if price == 0 then Some(BigInt(0)) else base
-    val how = amount match
-      case Some(a) if a == 0 => "it is 0 here, so nothing is collected"
-      case Some(a)           => s"$a wei (${RpcReads.amount(deps, a)}) for ${gas.getOrElse(0)} gas"
-      case None              => "how much is unknown"
-    val why = to match
-      case Some(a) => s"none, this chain gives the base fee to its treasury $a (ECIP-1111): $how"
-      // block import refuses any other base fee where no treasury is set (BlockRewards)
-      case None => "none, the base fee is held at 0, and this chain has no treasury to give one to"
+    val told = Treasury(price, gas, base, deps)
     BlockPart(
-      List(s"Burnt Fees: $why"),
+      List(s"Burnt Fees: ${told.why}"),
       "burntFees" -> (("totalWei" -> Exact.amount(0)) ~
-        ("why" -> why) ~
-        ("treasury" -> to.map(_.toString)) ~
-        ("toTreasuryWei" -> amount.map(Exact.amount)))
+        ("why" -> told.why) ~
+        ("treasury" -> told.to.map(_.toString)) ~
+        ("toTreasuryWei" -> told.amount.map(Exact.amount)))
     )
+
+  /** Where the base fee goes on Ethereum Classic: `price` for each of `gas`, `base` in all, as far as those are known.
+    */
+  final case class Treasury(to: Option[Address], amount: Option[BigInt], why: String)
+
+  object Treasury:
+    def apply(price: BigInt, gas: Option[BigInt], base: Option[BigInt], deps: McpDependencies): Treasury =
+      val to = Some(deps.blockchainConfig.treasuryAddress).filterNot(TokenActivity.isZero)
+      val amount = if price == 0 then Some(BigInt(0)) else base
+      val how = amount match
+        case Some(a) if a == 0 => "it is 0 here, so nothing is collected"
+        case Some(a)           => s"$a wei (${RpcReads.amount(deps, a)}) for ${gas.getOrElse(0)} gas"
+        case None              => "how much is unknown"
+      val why = to match
+        case Some(a) => s"none, this chain gives the base fee to its treasury $a (ECIP-1111): $how"
+        // block import refuses any other base fee where no treasury is set (BlockRewards)
+        case None => "none, the base fee is held at 0, and this chain has no treasury to give one to"
+      Treasury(to, amount, why)
 
   /** The gas the block's transactions paid the base fee for. From Amsterdam on that is not the header's gas used:
     * EIP-7778 counts a block's gas before refunds, and EIP-8037 counts state gas apart and takes the larger of the two.

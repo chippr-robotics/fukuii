@@ -76,21 +76,34 @@ final private[mcp] case class McpFrames(
   private def keyJson(k: FrameKey): JObject =
     ("key" -> Option.when(k.address.isEmpty)(field(k.key))) ~ ("keyAddress" -> k.address.map(_.toString))
 
-  private def operationText(o: Operation): String = o match
-    case Operation.SetDelegate(to) =>
-      s"set-delegate, which has it run the code of $to and ends the use of its key (EIP-7851)"
-    case Operation.SetKey(k) =>
-      val verifier = FrameKey.verifierName(k.verifier).fold("")(n => s" ($n)")
-      s"set-key, which makes ${keyText(k)} under the verifier ${k.verifier}$verifier its only key"
-    case Operation.Vouch(key, value) =>
-      s"vouch, which sets its vouch for the ecrecover input of hash ${field(key)} to ${field(value)} (EIP-8565)"
+  /** What the frame asks for, not that it got it: what code the sender had is not known here, so a success is not one
+    * of the operation.
+    */
+  private def operationText(i: Int, o: Operation): String =
+    s"asks for ${o.action.hyphened}" + (o match
+      case d: Operation.SetDelegate =>
+        d.refusal.fold(s", to run the code of ${d.to} and end the use of its key (EIP-7851)") { why =>
+          s" to ${d.to}, which the default code refuses with a revert, changing nothing: $why" +
+            // the one case in which the receipt tells
+            (if ok(i) then ". The frame succeeded, so the sender had other code, and that ran" else "")
+        }
+      case Operation.SetKey(k) =>
+        val verifier = FrameKey.verifierName(k.verifier).fold("")(n => s" ($n)")
+        s", to make ${keyText(k)} under the verifier ${k.verifier}$verifier its only key"
+      case v: Operation.Vouch =>
+        if v.withdraws then
+          s", to withdraw its vouch for the ecrecover input of hash ${field(v.key)} (value 0, EIP-8565)"
+        else
+          s", to give its vouch for the ecrecover input of hash ${field(v.key)}, of value ${field(v.value)} (EIP-8565)"
+    )
 
-  private def operationJson(o: Operation): JObject = o match
-    case Operation.SetDelegate(to) => ("name" -> "set-delegate") ~ ("delegate" -> to.toString)
+  private def operationJson(o: Operation): JObject = ("name" -> o.action.hyphened) ~ (o match
+    case d: Operation.SetDelegate => ("delegate" -> d.to.toString) ~ ("refusedBecause" -> d.refusal)
     case Operation.SetKey(k) =>
-      ("name" -> "set-key") ~ ("verifier" -> k.verifier.toString) ~
-        ("verifierIs" -> FrameKey.verifierName(k.verifier)) ~ keyJson(k)
-    case Operation.Vouch(key, value) => ("name" -> "vouch") ~ ("inputHash" -> field(key)) ~ ("value" -> field(value))
+      ("verifier" -> k.verifier.toString) ~ ("verifierIs" -> FrameKey.verifierName(k.verifier)) ~ keyJson(k)
+    case v: Operation.Vouch =>
+      ("inputHash" -> field(v.key)) ~ ("value" -> field(v.value)) ~ ("withdraws" -> v.withdraws)
+  )
 
   private def claimText(c: Claim): String =
     val what = if c.signsThis then "this transaction" else s"the message ${field(c.message)}"
@@ -127,7 +140,7 @@ final private[mcp] case class McpFrames(
       Some(gas),
       Option.when(f.value > 0)(s"value ${RpcReads.amount(deps, f.value)}"),
       Some(s"${f.data.size} bytes of data${selector(i).fold("")(s => s", selector $s")}"),
-      operations.get(i).map(operationText),
+      operations.get(i).map(operationText(i, _)),
       claims.get(i).map(claimText),
       result(i).map(r => s"${r.logs.size} logs"),
       mayApprove(f).map(what => s"may approve $what"),
@@ -140,7 +153,8 @@ final private[mcp] case class McpFrames(
 
   /** What a frame is for, where the protocol says so by its target or data. */
   private def named(f: Frame, target: Address): Option[String] =
-    if FrameTransaction.isExpiryVerifierFrame(f) then Some("the expiry verifier: the transaction has a deadline")
+    if action(f, tx.sender, rules).exists(_.action == TxAction.Deadline) then
+      Some("the expiry verifier: the transaction has a deadline")
     else if target == tx.sender then Some("the sender itself")
     else FrameKey.verifierName(target)
 
@@ -224,7 +238,11 @@ final private[mcp] case class McpFrames(
     ),
     Option.when(operations.nonEmpty)(
       "Set-delegate, set-key and vouch (EIP-8141) are told by a frame's data, and hold where the sender had no code or " +
-        "was a keyed account when the frame ran. Where it had other code, that code ran instead"
+        "was a keyed account when the frame ran. Where it had other code, that code ran instead, and the frame's " +
+        "success says nothing of the operation"
+    ),
+    Option.when(operations.valuesIterator.exists(_.action == TxAction.Vouch))(
+      "A vouch lasts to the end of its transaction: to withdraw one takes back what was given earlier in it"
     ),
     signedHash.map(_ =>
       "A proof of this transaction is over its signature hash: all 40 bytes, or the first 32, which are the " +
@@ -255,6 +273,11 @@ private[mcp] object McpFrames:
     case Frame.ModeProof   => "PROOF"
     case other             => s"mode ${Frame.unsigned(other)}"
 
+  /** What `f` asks of the protocol: the one place that tells it, for the frame's line and for `find_transactions`. */
+  def action(f: Frame, sender: Address, rules: EvmConfig): Option[TxAction.Asked] =
+    if FrameTransaction.isExpiryVerifierFrame(f) then Some(TxAction.Asked(TxAction.Deadline))
+    else operation(f, sender, rules).map(_.asked)
+
   /** `6 frames (2 VERIFY, 4 SENDER)`. */
   def summary(tx: FrameTransaction): String =
     val modes = tx.frames.map(f => modeName(f.mode))
@@ -279,12 +302,33 @@ private[mcp] object McpFrames:
   val CutTo: Int = 8
 
   /** What a frame from the sender to itself asks of the protocol's default code (EIP-8141 "Default code"). */
-  enum Operation:
-    case SetDelegate(to: Address)
-    case SetKey(key: FrameKey)
+  enum Operation(val action: TxAction):
+    case SetDelegate(to: Address) extends Operation(TxAction.SetDelegate)
+    case SetKey(key: FrameKey) extends Operation(TxAction.SetKey)
 
     /** `key` is the hash of the ecrecover input the vouch is for (EIP-8565). */
-    case Vouch(key: ByteString, value: ByteString)
+    case Vouch(key: ByteString, value: ByteString) extends Operation(TxAction.Vouch)
+
+    /** What the name leaves open, for the line of a transaction. */
+    def asked: TxAction.Asked = TxAction.Asked(
+      action,
+      this match
+        case d: SetDelegate => d.refusal.map(_ => s"to ${d.to}, which the default code refuses")
+        case _: SetKey      => None
+        case v: Vouch       => Some(if v.withdraws then "to withdraw one" else "to give one")
+    )
+
+  extension (d: Operation.SetDelegate)
+    /** Why [[FrameDefaultCode]] reverts such a frame whoever signed, before anything is charged or written. */
+    def refusal: Option[String] =
+      if d.to == Address(0) then Some("the zero address is no delegate")
+      else if d.to == FrameDefaultCode.DefaultAccount then
+        Some("it is the default account, which only set-key gives an account")
+      else None
+
+  extension (v: Operation.Vouch)
+    /** A value of 0 is no vouch: `ecrecover` asks for one that is not 0. */
+    def withdraws: Boolean = v.value.forall(_ == 0)
 
   /** The operation `f` asks for, by the rules of [[FrameDefaultCode]]; none where its data does not have the length of
     * it, with which it only reverts. What code the sender had then is not known here.
