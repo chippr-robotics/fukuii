@@ -571,7 +571,8 @@ object GetBlockTool:
                   s"${timed.fold("")(_ => s"block=${McpNodeReads.hex(h.hash.value)} and ")}offset=$next for the next ones"
               ),
               Option.when(count > 0 && offset >= count)(s"The block has no transaction from offset $offset on")
-            ).flatten ++ read.take(listed.size).flatMap(McpTxText.statusNote)
+            ).flatten ++ read.take(listed.size).flatMap(McpTxText.statusNote) ++
+              McpTxText.payersNote(read.take(listed.size))
           case _ => Nil
         val extra = Option.when(h.extraData.nonEmpty)(s"The extra data is the miner's own: ${OtherParties.Data}")
         val text = s"""Block #${h.number}:${timed.fold("")(t => s"\n${t.text}")}

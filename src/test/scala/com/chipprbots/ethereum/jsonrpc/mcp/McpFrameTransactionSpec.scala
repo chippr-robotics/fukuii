@@ -12,6 +12,7 @@ import scala.concurrent.duration.*
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
 import org.json4s.native.JsonMethods.compact
+import org.json4s.native.JsonMethods.parse
 import org.json4s.native.JsonMethods.render
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -342,8 +343,9 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       out.text should startWith(s"1 transaction(s) of action $name in blocks 1 to 2")
       out.text should include(s", asks for $name")
       (out.structured.get \ "transactions")(0) \ "actions" shouldBe JArray(List(JString(name)))
-      out.structured.get \ "notes" shouldBe
-        JArray(List(JString("An action is what a transaction asks for: get_transaction says whether it took effect")))
+      (out.structured.get \ "notes").children should contain(
+        JString("An action is what a transaction asks for: get_transaction says whether it took effect")
+      )
       def shown(txs: Seq[(SignedTransaction, Receipt)]) = txs.map { (stx, _) =>
         val args = JObject("hash" -> JString(McpNodeReads.hex(stx.hash.value)))
         GetTransactionTool.execute(Some(args), chain.server()).unsafeRunSync().text
@@ -404,7 +406,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val pages = followed(chain, chain.find((asked :+ ("limit" -> JInt(2)))*))
     pages.map(places(_).size) shouldBe List(2, 2, 1)
     pages.flatMap(places) shouldBe whole
-    pages.head.structured.get \ "next" shouldBe JObject(
+    parse(compact(render(pages.head.structured.get \ "next"))) shouldBe JObject(
       "type" -> JString("frames"),
       "status" -> JString("frame_failed"),
       "action" -> JString("set_delegate"),
@@ -413,6 +415,89 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       "before_index" -> JInt(1),
       "limit" -> JInt(2)
     )
+  }
+
+  /** A frame transaction whose fee `payer` paid, unlike the others of its kind by `n`. */
+  private def paidBy(payer: Address, n: Int = 0): (SignedTransaction, Receipt) =
+    SignedTransaction(frames(verify, send()).copy(nonce = n), signature) ->
+      FrameTxReceipt(40000, payer, Vector(done(Success), done(Success)))
+
+  it should "name who paid a fee where that was not the sender" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq(Seq(paidBy(sender), paidBy(sponsor, 1), plain(1, ok = true))))
+    val out = chain.find("status" -> JString("success"), "from_block" -> JInt(1))
+    out.text.linesIterator.filter(_.contains(s"ETH, paid by $sponsor")).map(_.trim.take(12)).toList shouldBe
+      List("Block 1: 1 0")
+    (out.text should not).include(s"paid by $sender")
+    out.text should include("- Every other fee listed was paid by the transaction's sender")
+    // newest first: the plain one, the sponsored one, the one its sender paid
+    (out.structured.get \ "transactions").children.map(_ \ "feePayer") shouldBe
+      List(JNothing, JString(sponsor.toString), JString(sender.toString))
+    val own = chain.find("type" -> JInt(6), "from_block" -> JInt(1), "before_index" -> JInt(1))
+    own.text should include("- Every fee listed was paid by the transaction's sender")
+    (chain.find("type" -> JInt(0), "from_block" -> JInt(1)).text should not).include("fee listed was paid")
+    val block = GetBlockTool.execute(Some(JObject("transactions" -> JBool(true))), chain.server()).unsafeRunSync()
+    block.text should include(s"ETH, paid by $sponsor")
+    block.text should include("Every other fee listed was paid by the transaction's sender")
+  }
+
+  it should "find the fees another account paid, and say when there is none" taggedAs (UnitTest, RPCTest) in {
+    val block = Seq(paidBy(sender), paidBy(sponsor, 1), plain(1, ok = true))
+    val chain = new Chain(Seq.fill(5)(block))
+    val asked = Seq("sponsored" -> JBool(true), "from_block" -> JInt(1), "to_block" -> JInt(4))
+    val whole = (4 to 1 by -1).toList.map(n => JInt(n) -> JInt(1))
+    val all = chain.find(asked*)
+    places(all) shouldBe whole
+    all.text should startWith("4 transaction(s) of a fee another account paid in blocks 1 to 4")
+    (all.text should not).include("The whole range")
+    val pages = followed(chain, chain.find((asked :+ ("limit" -> JInt(3)))*))
+    pages.map(places(_).size) shouldBe List(3, 1)
+    pages.flatMap(places) shouldBe whole
+    pages.head.structured.get \ "next" \ "sponsored" shouldBe JBool(true)
+    places(chain.find((asked :+ ("status" -> JString("failed")))*)) shouldBe Nil
+
+    val none = new Chain(Seq.fill(3)(Seq(paidBy(sender), plain(1, ok = true))))
+    val empty = none.find("sponsored" -> JBool(true), "from_block" -> JInt(1))
+    empty.text should startWith("0 transaction(s) of a fee another account paid in blocks 1 to 3")
+    val searched =
+      "The whole range was searched, blocks 1 to 3, and no transaction that this node can tell of matches"
+    empty.structured.get \ "notes" shouldBe JArray(List(JString(searched)))
+    empty.text should include(searched)
+    empty.structured.get \ "complete" shouldBe JBool(true)
+    val long = new Chain(Seq.fill(FindTransactionsTool.MaxBlocks + 5)(Nil))
+    val stopped = long.find("sponsored" -> JBool(true), "from_block" -> JInt(1)).text
+    stopped should include("Blocks 1 to 5 were not read")
+    (stopped should not).include("The whole range")
+  }
+
+  it should "not call a fee the sender's, or none another's, without the receipt" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq(Seq(paidBy(sponsor))))
+    val header = chain.blockchainReader.getBlockHeaderByNumber(1).get
+    chain.storagesInstance.storages.receiptStorage.remove(header.hash.value).commit()
+    val listed = chain.find("type" -> JInt(6), "from_block" -> JInt(1)).text
+    listed should include("but who paid for a frame transaction whose fee is unknown is not known")
+    val asked = chain.find("sponsored" -> JBool(true), "from_block" -> JInt(1))
+    asked.structured.get \ "complete" shouldBe JBool(false)
+    asked.text should include("What became of transactions in 1 of the 1 blocks read is not known")
+  }
+
+  it should "hardly grow by the payers, in a page of 100" taggedAs (UnitTest, RPCTest) in {
+    def page(payer: Address): McpAnswer =
+      new Chain(Seq((0 until 110).map(paidBy(payer, _)))).find("type" -> JInt(6), "limit" -> JInt(100))
+    def size(a: McpAnswer) = (a.text.length, compact(render(a.structured.get)).length, places(a).size)
+    val (text, json, rows) = size(page(sender))
+    val (sponsoredText, sponsoredJson, sponsoredRows) = size(page(sponsor))
+    info(s"sender pays: $rows rows, text $text, json $json; sponsored: $sponsoredRows, $sponsoredText, $sponsoredJson")
+    Seq(text, json, sponsoredText, sponsoredJson).max should be < McpAnswer.MaxChars
+  }
+
+  it should "count the contracts one block tried to create, failed ones too" taggedAs (UnitTest, RPCTest) in {
+    val block = Seq(creating(1), plain(2, ok = true), creating(3, ok = false), creating(4), plain(5, ok = false))
+    val chain = new Chain(Seq(Nil, block, Seq(creating(6))))
+    val out = chain.find("action" -> JString("create_contract"), "from_block" -> JInt(2), "to_block" -> JInt(2))
+    out.text should startWith("3 transaction(s) of action create_contract in blocks 2 to 2")
+    (out.structured.get \ "transactions").children.map(_ \ "status") shouldBe
+      List("success", "failed", "success").map(JString(_))
+    out.structured.get \ "complete" shouldBe JBool(true)
   }
 
   it should "read no receipt for what the transaction alone rules out" taggedAs (UnitTest, RPCTest) in {
@@ -442,6 +527,9 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     read shouldBe 0
     find("status" -> JString("frame_failed")) shouldBe 1
     read shouldBe 1
+    // the payer is read from the receipt the rest of the line is made of
+    find("sponsored" -> JBool(true), "status" -> JString("failed")) shouldBe 0
+    read shouldBe 2
   }
 
   private def places(answer: McpAnswer): List[(JValue, JValue)] =
@@ -524,12 +612,13 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
   it should "say what to give" taggedAs (UnitTest, RPCTest) in {
     val chain = new Chain(Seq(Nil))
     def refused(args: (String, JValue)*): String = the[McpArgumentError].thrownBy(chain.find(args*)).getMessage
-    refused() should include("give type, status, action or several")
+    refused() should include("give type, status, action, sponsored=true or several")
     refused("type" -> JInt(5)) should include("6 (frames)")
     refused("status" -> JString("pending")) should include("success, failed or frame_failed")
     val actions = refused("action" -> JString("vote"))
     actions should startWith("action must be one of create_contract (creates a contract), delegate (")
     TxAction.values.foreach(a => actions should include(a.name))
+    actions should include("give sponsored=true")
     compact(render(FindTransactionsTool.inputSchema)) should include(TxAction.All)
     refused("type" -> JInt(1), "to_block" -> JInt(9)) should include("above the best block, 1")
   }

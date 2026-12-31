@@ -18,7 +18,7 @@ object FindTransactionsTool:
   val name = "find_transactions"
   val description: Some[String] = Some(
     "Mined transactions of a type (such as frames, blobs or set_code), a status or an action (such as " +
-      "create_contract or delegate), or of several of these together, over a range of blocks, newest first, a line " +
+      "create_contract or delegate), a fee another account paid, or of several of these together, over a range of blocks, newest first, a line " +
       "each. get_transaction tells more of one"
   )
 
@@ -51,8 +51,12 @@ object FindTransactionsTool:
     ),
     "action" -> Schema.prop(
       "string",
-      s"What the transaction asks for, whether it took effect or not: ${TxAction.All}. At least one of type, status " +
-        "and action is needed"
+      s"What the transaction asks for, whether it took effect or not: ${TxAction.All}. At least one of type, status, " +
+        "action and sponsored is needed"
+    ),
+    "sponsored" -> Schema.prop(
+      "boolean",
+      "Only those whose fee another account than the sender paid, which are all frame transactions (default false)"
     ),
     "from_block" -> Schema.prop("string", s"First block, number or hash (default $DefaultBlocks blocks to to_block)"),
     "to_block" -> Schema.prop(
@@ -87,6 +91,7 @@ object FindTransactionsTool:
       kind: Option[Int],
       outcome: Option[Outcome],
       action: Option[TxAction],
+      sponsored: Boolean,
       from: BigInt,
       to: BigInt,
       beforeIndex: Option[Int],
@@ -97,19 +102,35 @@ object FindTransactionsTool:
       List(
         kind.map(k => s"type $k"),
         outcome.map(o => s"status ${o.name}"),
-        action.map(a => s"action ${a.name}")
-      ).flatten
-        .mkString(" and ")
+        action.map(a => s"action ${a.name}"),
+        Option.when(sponsored)("a fee another account paid")
+      ).flatten.mkString(" and ")
 
     /** What the transaction alone can say, before a receipt is read. */
     def admits(tx: Transaction): Boolean =
-      kind.forall(_ == typeOf(tx)) && outcome.forall(_.possible(tx)) && action.forall(TxAction.of(tx).contains)
+      kind.forall(_ == typeOf(tx)) && outcome.forall(_.possible(tx)) && action.forall(TxAction.of(tx).contains) &&
+        (!sponsored || typeOf(tx) == FrameType)
+
+    /** Whether something is asked that a receipt alone can say. */
+    def ofReceipt: Boolean = outcome.isDefined || sponsored
+
+    /** Whether the receipt of `tx`, which [[admits]] let through, says what is asked; None where it cannot tell. */
+    def isMet(tx: Transaction, receipt: Option[Receipt]): Option[Boolean] =
+      val paidByAnother = Option.when(sponsored) {
+        (tx, receipt) match
+          case (t: FrameTransaction, Some(r: FrameTxReceipt)) => Some(r.payer != t.sender)
+          case _                                              => None
+      }
+      val answers = outcome.map(o => receipt.flatMap(o.is)).toList ++ paidByAnother
+      if answers.contains(Some(false)) then Some(false)
+      else Option.when(answers.forall(_.isDefined))(true)
 
     /** The arguments that go on from block `to` over the rest of the range: all of them, so that they do so alone. */
     def next(to: BigInt, beforeIndex: Option[Int]): JObject =
       ("type" -> kind.flatMap(k => Types.collectFirst { case (name, `k`) => name })) ~
         ("status" -> outcome.map(_.name)) ~
         ("action" -> action.map(_.name)) ~
+        ("sponsored" -> Option.when(sponsored)(true)) ~
         ("from_block" -> from.toString) ~
         ("to_block" -> to.toString) ~
         ("before_index" -> beforeIndex) ~
@@ -129,11 +150,18 @@ object FindTransactionsTool:
         .getOrElse(throw new McpArgumentError("status must be success, failed or frame_failed"))
     }
     val action = McpNodeReads.text(args, "action").map(_.trim.toLowerCase).filter(_.nonEmpty).map { a =>
-      TxAction.named(a).getOrElse(throw new McpArgumentError(s"action must be one of ${TxAction.All}"))
+      TxAction
+        .named(a)
+        .getOrElse(
+          throw new McpArgumentError(
+            s"action must be one of ${TxAction.All}; for a fee another account paid give sponsored=true"
+          )
+        )
     }
-    if kind.isEmpty && outcome.isEmpty && action.isEmpty then
+    val sponsored = McpNodeReads.flag(args, "sponsored")
+    if kind.isEmpty && outcome.isEmpty && action.isEmpty && !sponsored then
       throw new McpArgumentError(
-        "give type, status, action or several of them: get_block lists all transactions of a block"
+        "give type, status, action, sponsored=true or several of them: get_block lists all transactions of a block"
       )
     val head = HeadView(deps)
     // 'latest' is the head this answer is made at: one read anew may be higher by now
@@ -145,7 +173,17 @@ object FindTransactionsTool:
     if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
     val before =
       McpNodeReads.text(args, "before_index").map(_ => McpNodeReads.int(args, "before_index", 0, 0, Int.MaxValue))
-    Query(kind, outcome, action, from, to, before, McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit), head)
+    Query(
+      kind,
+      outcome,
+      action,
+      sponsored,
+      from,
+      to,
+      before,
+      McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit),
+      head
+    )
 
   def typeOf(tx: Transaction): Int = tx match
     case _: LegacyTransaction         => 0
@@ -186,12 +224,12 @@ object FindTransactionsTool:
         if candidates.isEmpty then read
         else
           val receipts = reader.getReceiptsByHash(header.hash)
-          val told = q.outcome.map(o => candidates.map((_, i) => i -> receipts.flatMap(_.lift(i)).flatMap(o.is)).toMap)
-          val matching = candidates.filter((_, i) => told.forall(_(i).contains(true)))
+          val met = candidates.map((stx, i) => i -> q.isMet(stx.tx, receipts.flatMap(_.lift(i)))).toMap
+          val matching = candidates.filter((_, i) => met(i).contains(true))
           // a sender is recovered for those alone that are shown, newest first
           val room = (q.limit + 1 - found.txs.size).max(0)
           val views = matching.reverse.take(room).map((stx, i) => McpNodeReads.view(deps, header, stx, i, receipts))
-          val untold = told.exists(_.values.exists(_.isEmpty))
+          val untold = q.ofReceipt && met.values.exists(_.isEmpty)
           read.copy(txs = found.txs ++ views, noStatus = read.noStatus + (if untold then 1 else 0))
 
   private def read(q: Query, deps: McpDependencies, clock: IO[FiniteDuration]): IO[Found] =
@@ -258,6 +296,11 @@ object FindTransactionsTool:
           ("next" -> next) ~
           ("at" -> q.head.json),
         rest.toList ++ List(
+          Option.when(shown.isEmpty && next.isEmpty)(
+            s"The whole range was searched, blocks ${q.from} to ${q.to}, and no transaction that this node can tell of " +
+              "matches"
+          ),
+          McpTxText.payersNote(found.txs.take(shown.size)),
           Option.when(shown.nonEmpty && q.action.isDefined)(
             "An action is what a transaction asks for: get_transaction says whether it took effect"
           ),
@@ -269,7 +312,7 @@ object FindTransactionsTool:
             s"This node does not hold ${found.noBody} of the ${found.blocks} blocks read: what they had is not here"
           ),
           Option.when(found.noStatus > 0)(
-            s"The status of transactions in ${found.noStatus} of the ${found.blocks} blocks read is not known (their " +
+            s"What became of transactions in ${found.noStatus} of the ${found.blocks} blocks read is not known (their " +
               "receipts are not here, or are of before EIP-658): those are not listed"
           )
         ).flatten ++ q.head.note

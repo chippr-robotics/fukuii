@@ -41,7 +41,21 @@ private[mcp] object McpTxText:
     val used = t.gasUsed.fold("gas unknown")(g => s"$g gas")
     val fee = t.payment.fee.fold("fee unknown")(f => s"fee ${RpcReads.amount(deps, f)}")
     s"${t.index} ${McpNodeReads.hex(t.hash)}: from ${t.from.fold("unknown")(_.toString)} $to, " +
-      s"type ${t.payment.kind}, ${status(t)}, $used, $fee"
+      s"type ${t.payment.kind}, ${status(t)}, $used, $fee${sponsor(t).fold("")(a => s", paid by $a")}"
+
+  /** Who paid the fee, where that is known and is not the sender. Only a frame transaction can have such a payer. */
+  def sponsor(t: McpNodeReads.TxView): Option[Address] = t.payment.payer.filterNot(t.from.contains)
+
+  /** What a list means that names no payer in most lines; none for a list without frame transactions. */
+  def payersNote(listed: Seq[McpNodeReads.TxView]): Option[String] =
+    Option.when(listed.exists(_.frames.isDefined)) {
+      val others = if listed.exists(sponsor(_).isDefined) then "Every other fee" else "Every fee"
+      val unknown =
+        if listed.exists(t => t.frames.isDefined && t.payment.payer.isEmpty) then
+          ", but who paid for a frame transaction whose fee is unknown is not known"
+        else ""
+      s"$others listed was paid by the transaction's sender$unknown"
+    }
 
   private def recipient(t: McpNodeReads.TxView): String = t.created match
     case Some(a) if t.creates => s"creates $a"
@@ -58,7 +72,8 @@ private[mcp] object McpTxText:
       ("status" -> statusName(t)) ~
       endedJson(t) ~
       ("gasUsed" -> t.gasUsed.map(Exact.number)) ~
-      ("feeWei" -> t.payment.fee.map(Exact.amount))
+      ("feeWei" -> t.payment.fee.map(Exact.amount)) ~
+      ("feePayer" -> t.payment.payer.map(_.toString))
 
   def statusName(t: McpNodeReads.TxView): String = t.succeeded match
     case Some(true)                  => "success"
