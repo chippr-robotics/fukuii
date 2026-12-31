@@ -7234,8 +7234,8 @@ bare VM, so a traced transaction could see balances that were not the chain's: t
 miner was not paid, and a self-destructed account was still there. <code>debug_intermediateRoots</code> answers the root after each
 transaction; like go-ethereum's and core-geth's it leaves out what follows the last one (rewards, withdrawals and the
 request system calls).</p>
-<p>Not changed by #1430: <code>eth_getBlockByNumber</code> and <code>eth_getBlockByHash</code> do not yet report an Amsterdam header's
-<code>blockAccessListHash</code> and <code>slotNumber</code>, which go-ethereum's <code>RPCMarshalHeader</code> does.</p>
+<p><code>eth_getBlockByNumber</code> and <code>eth_getBlockByHash</code> report an Amsterdam header's <code>blockAccessListHash</code> and <code>slotNumber</code>, as
+go-ethereum's <code>RPCMarshalHeader</code> does.</p>
 <h2 id="testing-against-plataberget">Testing against Platåberget<a class="headerlink" href="#testing-against-plataberget" title="Permanent link">&para;</a></h2>
 <p>Platåberget is the public, permissionless Glamsterdam testnet (launched 2026-08-17 on the
 <code>glamsterdam-devnet-8</code> spec, expected to run a few months). It is fukuii's live-network target for
