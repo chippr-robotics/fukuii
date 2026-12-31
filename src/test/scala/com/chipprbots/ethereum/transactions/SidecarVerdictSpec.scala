@@ -77,6 +77,21 @@ class SidecarVerdictSpec extends AnyFlatSpec with Matchers:
     verdict(recovered) shouldBe Verdict.Good(form(blobs), Set.empty)
   }
 
+  it should "be held in part where that is wanted, its cells alone being checked" taggedAs UnitTest in {
+    val kept = scala.collection.immutable.BitSet(3, 70)
+    def sample(cells: Map[Int, BlobFetchPlanner.Given], proofs: Seq[Array[Byte]] = proofs): Verdict =
+      verdict(job(cells, proofs).copy(sample = Some(kept)))
+    val cells = cellsOf(other, blobs, 0 until 128).filter((i, _) => kept(i) || i == 9)
+    val held = BlobHolding.Sampled(form(Nil), 2, cells.transform((_, cell) => cell.ofBlobs), kept)
+    sample(cells) shouldBe Verdict.InPart(held)
+    sample(cells, wrongProofs(100 until 101)) shouldBe
+      Verdict.InPart(held.copy(body = form(Nil, wrongProofs(100 until 101))))
+    // the cell more is checked too, and the body's sender is not known to be at fault
+    sample(cells, wrongProofs(9 until 10)) shouldBe a[Verdict.Disputed]
+    val both = cells.transform((_, cell) => cell.copy(peer = source))
+    sample(both, wrongProofs(9 until 10)) shouldBe a[Verdict.Refused]
+  }
+
   it should "need no proofs but those of its cells, where it is recovered" taggedAs UnitTest in {
     val cells = cellsOf(source, blobs, 64 until 128)
     verdict(job(cells, wrongProofs(0 until 64))) shouldBe Verdict.Good(form(blobs), Set.empty)

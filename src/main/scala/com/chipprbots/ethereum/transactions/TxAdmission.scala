@@ -736,11 +736,14 @@ object TxAdmission:
   ): Option[Rejection] =
     blobShapeRejection(tx, sidecar, headTimestamp).orElse(blobProofRejection(tx, sidecar, headTimestamp))
 
+  private def blobFeeRejection(tx: BlobTransaction): Option[Rejection] =
+    Option.when(tx.maxFeePerBlobGas < 1)(Rejection.BlobFeeCapBelowMinimum(tx.maxFeePerBlobGas))
+
   private def blobShapeRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
       cfg: BlockchainConfig
   ): Option[Rejection] =
     tx match
-      case bt: BlobTransaction if bt.maxFeePerBlobGas < 1 => Some(Rejection.BlobFeeCapBelowMinimum(bt.maxFeePerBlobGas))
+      case bt: BlobTransaction if blobFeeRejection(bt).isDefined => blobFeeRejection(bt)
       case bt: BlobTransaction =>
         sidecar match
           case None => Some(Rejection.MissingSidecar)
@@ -832,7 +835,7 @@ object TxAdmission:
       Some(Rejection.SidecarFormat(s"unexpected sidecar version ${sc.version}"))
     else if sc.proofs.size != wantProofs then
       Some(Rejection.SidecarFormat(s"invalid number of ${sc.proofs.size} blob proofs expected $wantProofs"))
-    else sizeRejection(sc)
+    else sizeRejection(sc).orElse(blobFeeRejection(tx))
 
   /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
     *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and

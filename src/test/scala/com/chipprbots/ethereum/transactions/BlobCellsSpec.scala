@@ -283,6 +283,10 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(2)).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(7), sidecar(1)).isDefined shouldBe true
     TxAdmission.dropsPeer(TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0)).get) shouldBe true
+    // it can never be included: no fault of the peer's, but its cells are not fetched
+    val free = TxAdmission.bloblessSidecarRejection(tx(1).copy(maxFeePerBlobGas = 0), sidecar(1))
+    free shouldBe Some(TxAdmission.Rejection.BlobFeeCapBelowMinimum(0))
+    TxAdmission.dropsPeer(free.get) shouldBe false
   }
 
   // ---- wire bytes, written out from the spec's schemas ----------------------------------------------------------------

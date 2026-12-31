@@ -58,6 +58,8 @@ object SidecarVerifier:
     *   here
     * @param evidence
     *   the cells peers gave of it that did not fit another's proofs, to be told from its blobs
+    * @param sample
+    *   the cells to keep of `cells`, where it is to be held in part: only the proofs of `cells` are then checked
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -70,6 +72,7 @@ object SidecarVerifier:
       alternates: Vector[PendingAnnouncements.Announcement],
       cells: Map[Int, BlobFetchPlanner.Given] = Map.empty,
       evidence: Map[PeerId, Set[CellDisputes.Evidence]] = Map.empty,
+      sample: Option[scala.collection.immutable.BitSet] = None,
       ticket: Long = nextTicket()
   ):
     def hash: ByteString = stx.tx.hash.value
@@ -77,7 +80,7 @@ object SidecarVerifier:
     /** Whether its blobs are to be recovered from other cells than the data cells: some twenty times the work of a
       * check.
       */
-    def recovers: Boolean = cells.nonEmpty && !BlobFetchPlanner.Data.forall(cells.contains)
+    def recovers: Boolean = sample.isEmpty && cells.nonEmpty && !BlobFetchPlanner.Data.forall(cells.contains)
 
   /** Tickets are drawn process-wide, so that a verdict from a pool's previous incarnation matches no job of the next.
     */
@@ -87,6 +90,9 @@ object SidecarVerifier:
   enum Verdict:
     /** The proofs hold: `form` is the whole network form, and `liars` gave cells that are not its blobs'. */
     case Good(form: ByteString, liars: Set[PeerId])
+
+    /** The cells to be held in part are right. */
+    case InPart(held: BlobHolding.Sampled)
 
     /** Refused, for a fault of the job's peer where the rejection is one ([[TxAdmission.dropsPeer]]). */
     case Refused(why: TxAdmission.Rejection)
@@ -137,6 +143,8 @@ object SidecarVerifier:
         case Left(KzgFailure.Unavailable(cause)) => unavailable(cause)
         case Left(KzgFailure.Invalid(cause))     => blamed(sidecar, cause)
         case Right(false)                        => blamed(sidecar, "invalid proof")
+        case Right(true) if job.sample.isDefined =>
+          Verdict.InPart(BlobHolding.Sampled(job.form, job.blobs, cells, job.sample.get))
         case Right(true) =>
           val whole = BlobCells.sidecarFromAnyCells(cells, job.blobs).map { (blobs, proofs) =>
             // recovery gives every proof: those of the body, for cells its sender may not have had, are not needed
