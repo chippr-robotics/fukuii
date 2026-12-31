@@ -23,7 +23,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * ([[TransitionBlockHeaderValidator]]) on the shipped config, Ethash seals included (B-1316).
   *
   * These headers stand for a whole-range run made by hand on 2026-12-31: all 2,572,394 headers from 12,965,000 to
-  * 15,537,393 passed every rule but the seal, and the seals of 181 headers passed, at least two in each of the 86 epochs.
+  * 15,537,393 passed every rule but the seal, and the seals of 181 headers passed, at least two in each of the 86
+  * epochs.
   */
 class EthMainnetLondonToMergeHeadersSpec extends AnyFlatSpec with Matchers:
 
