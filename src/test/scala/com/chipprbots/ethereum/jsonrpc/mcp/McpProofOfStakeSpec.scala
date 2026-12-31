@@ -91,14 +91,9 @@ class McpProofOfStakeSpec extends AnyFlatSpec with Matchers:
     half
 
   private def alike(text: String, half: JValue): Unit =
-    val told = half.fold(List.empty[String]) {
-      case (all, JString(v)) => v.toLowerCase :: all
-      case (all, _)          => all
-    }
-    val prose = """(?<!\w)[A-Za-z][A-Za-z']*(?:,? [A-Za-z][A-Za-z']*){2,}""".r.findAllIn(text).toList
     // words for what the structure has as a field, or lacks one of and notes why
     val labels = Set("Consensus Layer Requests", "blocks behind the head, hash", "ETH in all", "base fee unknown")
-    prose.filterNot(p => labels.contains(p) || told.exists(_.contains(p.toLowerCase))) shouldBe empty
+    AnswerProse.unexplained(text, half, labels) shouldBe empty
 
   private def empty(h: BlockHeader, withdrawals: Int = 0): Block =
     val paid = (0 until withdrawals).map(n => Withdrawal(1000 + n, 70 + n, someone, 18000000))
