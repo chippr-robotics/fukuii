@@ -10,10 +10,10 @@ import com.chipprbots.ethereum.rlp.RLPValue
 /** The cell side of EIP-8070 (eth/72, sparse blobpool): the custody bitmap, the blob-less form a blob transaction
   * travels in on eth/72, and the cells that stand in for the blobs.
   *
-  * This node is a full-blob node (EIP-8070's "eager mode": a provider with p = 1.0 for every blob transaction): its
-  * pool holds whole sidecars, it announces every blob transaction with an all-ones bitmap, and it fetches the data
-  * cells of every blob transaction it learns of. It keeps no partial sidecar, so there is no custody policy and no
-  * stored cell set.
+  * Unless told otherwise this node is a full-blob node (EIP-8070's "eager mode": a provider with p = 1.0 for every blob
+  * transaction): its pool holds whole sidecars, it announces every blob transaction with an all-ones bitmap, and it
+  * fetches the data cells of every blob transaction it learns of. With `blob-full-fetch-percent` below 100 it holds
+  * some in part ([[BlobHolding.Sampled]]).
   *
   * Reference: go-ethereum core/types/custody_bitmap.go (`CustodyBitmap`: 16 bytes, bit `i % 8` of byte `i / 8` is cell
   * `i`) and eth/fetcher/blob_fetcher.go (a full fetch asks for `CustodyBitmapData`, the first 64 cells).

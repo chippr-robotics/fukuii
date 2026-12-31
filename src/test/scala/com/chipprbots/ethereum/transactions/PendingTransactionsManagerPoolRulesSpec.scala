@@ -1253,6 +1253,16 @@ class PendingTransactionsManagerPoolRulesSpec
     ).blobPriceBump shouldBe 100
   }
 
+  "txPool.blob-full-fetch-percent" should "be 100 unless set, and 15 to 100 whatever it is set to" taggedAs UnitTest in {
+    val fukuii = shipped.getConfig("fukuii")
+    TxPoolConfig(fukuii).blobFullFetchPercent shouldBe 100
+    TxPoolConfig(fukuii.withoutPath("txPool.blob-full-fetch-percent")).blobFullFetchPercent shouldBe 100
+    for (set, read) <- Seq(100 -> 100, 40 -> 40, 15 -> 15, 14 -> 15, 0 -> 15, -3 -> 15, 101 -> 100) do
+      TxPoolConfig(
+        ConfigFactory.parseString(s"txPool.blob-full-fetch-percent = $set").withFallback(fukuii)
+      ).blobFullFetchPercent shouldBe read
+  }
+
   // B-907: without the head's state, the rules that read only the pool still apply; the subpool reservation first.
   "a peer's tx while the head's state cannot be read" should "be refused AlreadyReserved when its sender holds a blob tx and it is not one (B-907)" taggedAs UnitTest in {
     given BlockchainConfig = sepolia

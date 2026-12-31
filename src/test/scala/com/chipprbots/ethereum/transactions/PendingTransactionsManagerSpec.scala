@@ -3000,6 +3000,28 @@ class PendingTransactionsManagerSpec
       inPart shouldBe Set(hash)
     )
 
+  it should "ask any peer for the rest of a blob tx whose holders are gone" taggedAs UnitTest in
+    (new HoldsSample:
+      Seq(peer1, peer2).foreach(p => pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.PeerDisconnected(p.id)))
+      pendingTransactionsManager ! BuildsBlocks
+      val (peer, id) = bodyRequest()
+      peer shouldBe peer3
+      serves(peer, id, body())
+      val (_, request) = cellRequest()
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "ask first for more of those it was longest not asked of" taggedAs UnitTest in {
+    val wanted = (1 to 20).map(i => ByteString(i))
+    def due(asked: Map[ByteString, Long], now: Long) = PendingTransactionsManager.moreDue(wanted.iterator, asked, now)
+    due(Map.empty, 0) shouldBe wanted.take(8)
+    due(wanted.take(8).map(_ -> 0L).toMap, 60000) shouldBe wanted.slice(8, 16)
+    due(wanted.map(w => w -> (100L - w.head)).toMap, 60095) shouldBe wanted.drop(4).reverse.take(8)
+    due(wanted.map(_ -> 1L).toMap, 60000) shouldBe empty
+  }
+
   it should "fetch every blob tx whole once this node builds blocks" taggedAs UnitTest in
     (new SampleHolders:
       pendingTransactionsManager ! BuildsBlocks

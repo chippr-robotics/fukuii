@@ -182,8 +182,9 @@ class EngineApiService(
   // Insertion timestamps (System.nanoTime) shared by all the maps above, used for eviction.
   private val pendingPayloadTimestamps = new java.util.concurrent.ConcurrentHashMap[ByteString, Long]()
 
-  /** What a payload's build process builds from: its parent and attributes, and the hashes of every pending transaction
-    * the pool held when the current version was built — the test for whether engine_getPayload has anything to add.
+  /** What a payload's build process builds from: its parent and attributes, and the hashes of the pending transactions
+    * the pool held when the current version was built, without those held in part and those the build blamed — the test
+    * for whether engine_getPayload has anything to add.
     */
   final private case class PayloadBuildProcess(
       parent: Block,
@@ -496,8 +497,9 @@ class EngineApiService(
       }
     }
 
+  /** The transactions a block could be built with. One whose blobs are held in part is not, until it is made whole. */
   private def poolTxHashes(pool: PendingTransactionsResponse): Set[ByteString] =
-    pool.pendingTransactions.iterator.map(_.stx.tx.hash.value).toSet
+    pool.pendingTransactions.iterator.map(_.stx.tx.hash.value).toSet -- pool.sampled
 
   private def hexOf(bytes: ByteString): String = bytes.toArray.map("%02x".format(_)).mkString
 
@@ -3593,6 +3595,12 @@ class EngineApiService(
       versionedHashes: Seq[ByteString],
       version: Int
   ): Seq[Option[com.chipprbots.ethereum.transactions.BlobIndex.Blob]] = blobIndex.lookup(versionedHashes, version)
+
+  /** What the pool holds of the blob `versionedHash`, by cell, where it holds its transaction in part (B-1281). */
+  def blobCellsHeld(
+      versionedHash: ByteString
+  ): Option[Map[Int, com.chipprbots.ethereum.transactions.BlobIndex.CellAndProof]] =
+    blobIndex.cellsHeld(versionedHash)
 
   /** Whether the node takes part in transaction gossip, so that its pool can hold a new block's blobs: not while it is
     * syncing ([[com.chipprbots.ethereum.transactions.TxGossipGate]]).

@@ -516,6 +516,42 @@ configured path. Use an absolute path when the secret must be shared or must not
 - **The ETC chains (`etc`, `mordor`, `gorgoroth`) must opt in explicitly**
   (`fukuii.network.engine-api.enabled = true`): they never ran the Engine API by default and still do not.
 
+#### Blob transactions
+
+On ETH-family chains the transaction pool fetches the blobs of every blob transaction it takes. With eth/72 (EIP-8070)
+a node can instead fetch only the cells its consensus client keeps, and leave the rest to other nodes:
+
+```hocon
+fukuii {
+  network.protocols.eth72 = true
+  txPool.blob-full-fetch-percent = 15   # default 100: every blob transaction whole
+}
+```
+
+The value is the share of blob transactions still fetched whole, 15 to 100. The network needs every node to fetch
+about 15% whole, so a lower value reads as 15. For the others the node fetches those cells and one more, taken at
+random to check that the peer has what it says. It does so only where at least two peers have announced every cell of
+the transaction.
+
+**Who should lower it:** a node with little bandwidth whose consensus client neither proposes blocks nor keeps many
+columns. Leave it at 100 on a node with validators. The first time the consensus client asks for a payload, the node
+fetches everything whole until it is restarted. It then asks for the blobs it lacks, a few transactions a second, and
+gets those that a connected peer still has. A consensus client set to prepare a payload for every slot has the same
+effect, whether it proposes blocks or not: the log then says "This node builds blocks".
+
+**What changes for the consensus client:** `engine_getBlobsV2` and `V3` do not have the blobs of a transaction held in
+part; `V4` answers with the cells that are held.
+
+**What peers learn:** the node tells its eth/72 peers which cells it has of such a transaction, and these are the
+columns its consensus client keeps. Its requests for cells show the same. A peer can use them to link the execution
+node to its consensus client. At 100 the node tells them only that it has every cell.
+
+**What is not checked:** of a transaction held in part, only the proofs of the fetched cells are verified. Its other
+proofs are passed on to peers as they came.
+
+The setting has no effect without eth/72, before Osaka, or with a consensus client that sends no custody columns (they
+come with `engine_forkchoiceUpdatedV4`) or keeps 64 or more. ETC and Mordor have no blob transactions.
+
 #### Database Configuration
 
 ```hocon

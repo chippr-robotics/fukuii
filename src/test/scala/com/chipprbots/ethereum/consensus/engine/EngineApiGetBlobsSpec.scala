@@ -185,6 +185,40 @@ class EngineApiGetBlobsSpec extends AnyWordSpec with Matchers:
           Some(JArray(List(JNull, answer(cells*), answer(cells*))))
     }
 
+    "answer the cells held of a blob the pool holds in part, with null in the place of the others" taggedAs UnitTest in {
+      val holding = new Holding
+      val body = networkForm(
+        Nil,
+        Seq(Counting.commitment),
+        Counting.proofs.map(p => ByteString(org.bouncycastle.util.encoders.Hex.decode(p.drop(2)))),
+        version = 1
+      )
+      def cell(i: Int) = ByteString(org.bouncycastle.util.encoders.Hex.decode(Counting.cells(i).drop(2)))
+      holding.index.putPart(
+        ByteString("c"),
+        Seq(Counting.versionedHash),
+        com.chipprbots.ethereum.transactions.BlobHolding
+          .Sampled(body, 1, Seq(3, 70).map(i => i -> Seq(cell(i))).toMap, scala.collection.immutable.BitSet(3))
+      )
+      def cellsOf(cells: Int*) = ask(holding, mask(cells*), Counting.versionedHash).result
+      cellsOf(3, 70) shouldBe Some(JArray(List(answer(3, 70))))
+      cellsOf(3, 4) shouldBe Some(
+        JArray(
+          List(
+            JObject(
+              "blob_cells" -> JArray(List(JString(Counting.cells(3)), JNull)),
+              "proofs" -> JArray(List(JString(Counting.proofs(3)), JNull))
+            )
+          )
+        )
+      )
+      cellsOf(4) shouldBe Some(JArray(List(JNull)))
+      holding.controller
+        .handleRequest(blobsRequest("engine_getBlobsV3", List(hex(Counting.versionedHash))))
+        .unsafeRunSync()
+        .result shouldBe Some(JArray(List(JNull)))
+    }
+
     "count a sidecar without cell proofs as missing" taggedAs UnitTest in {
       ask(node(), mask(0), hash(3)).result shouldBe Some(JArray(List(JNull)))
     }

@@ -374,6 +374,23 @@ object PendingTransactionsManager:
     */
   private val MoreAskedAtOnce: Int = 8
   private val MoreAskedAgain: Long = 60000L
+  private val GuessedHolders: Int = 3
+
+  /** Those of `wanted` to ask more of at `now`, by when each was last `asked` for: never asked for first, and then the
+    * longest ago, so that those nobody has do not stand before the others.
+    */
+  private[transactions] def moreDue(
+      wanted: Iterator[ByteString],
+      asked: Map[ByteString, Long],
+      now: Long
+  ): Vector[ByteString] =
+    wanted
+      .map(hash => hash -> asked.get(hash))
+      .filter((_, at) => at.forall(_ + MoreAskedAgain <= now))
+      .toVector
+      .sortBy((_, at) => at.getOrElse(Long.MinValue))
+      .take(MoreAskedAtOnce)
+      .map(_._1)
 
   /** The limits of the fetches of blob txs' cells ([[BlobFetchPlanner]]). */
   private[transactions] def cellFetchLimits(requestTimeout: FiniteDuration): BlobFetchPlanner.Limits =
@@ -1412,7 +1429,13 @@ object PendingTransactionsManager:
         dropSidecar(hash)
         blobHoldings = blobHoldings.updated(hash, held)
         blobSidecarBytes += held.chargedBytes
-        // one held in part is no blob to a consensus client, and would be of no use after a restart
+        // a consensus client can have the cells of one held in part; it would be of no use after a restart
+        held match
+          case part: BlobHolding.Sampled =>
+            Option(pendingTransactions.getIfPresent(hash)).foreach(p =>
+              blobIndex.putPart(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), part)
+            )
+          case _: BlobHolding.Full => ()
         for networkForm <- held.fullForm; p <- Option(pendingTransactions.getIfPresent(hash)) do
           blobIndex.put(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), networkForm)
           if isBlobTx(p.stx.tx) && !fromStore(hash) then persist(p, networkForm)
@@ -1741,17 +1764,38 @@ object PendingTransactionsManager:
     def askForMore(): Unit =
       if blobFullFetchPercent < 100 && txGossipGate.acceptTxs then
         val now = clock()
-        val wanted = blobHoldings.keysIterator.filter(wantsMore).toVector
-        moreAsked = moreAsked.filter((hash, at) => now - at < MoreAskedAgain && wantsMore(hash))
-        val due = wanted.iterator
-          .filterNot(hash =>
-            moreAsked.contains(hash) || cellFetches.fetches.contains(hash) || sidecarQueue.holds(hash) ||
-              pendingAnnouncements.requestedFrom(hash).isDefined
-          )
-          .take(MoreAskedAtOnce)
-          .toVector
+        moreAsked = moreAsked.filter((hash, _) => wantsMore(hash))
+        val due = moreDue(
+          blobHoldings.keysIterator.filter(hash =>
+            wantsMore(hash) && !cellFetches.fetches.contains(hash) && !sidecarQueue.holds(hash) &&
+              pendingAnnouncements.requestedFrom(hash).isEmpty
+          ),
+          moreAsked,
+          now
+        )
         moreAsked ++= due.map(_ -> now)
-        if due.nonEmpty then askProviders(due, "more of it wanted")
+        if due.nonEmpty then
+          lazy val behind = peersBehind()
+          due.filter(blobSources(_, behind).values.forall(_.unservedAt.isDefined)).foreach(guessHolders(_, behind))
+          askProviders(due, "more of it wanted")
+
+    /** Take a few eth/72 peers for holders of the pooled blob tx `hash`, held in part, whose holders are forgotten:
+      * those that know it first, and others each time. One that does not have it says so. They announced no cells, so
+      * they are not among those with every cell that a sample needs.
+      */
+    def guessHolders(hash: ByteString, behind: Set[PeerId]): Unit =
+      for case BlobHolding.Sampled(body, _, _, _) <- blobHoldings.get(hash) do
+        val tried = cellFetches.holders.get(hash).fold(Set.empty[PeerId])(_.byPeer.keySet)
+        val others = connectedPeers.keysIterator
+          .filter(peer =>
+            connectedPeerCapabilities.get(peer).contains(Capability.ETH72) && !tried(peer) && !behind(peer) &&
+              cellDisputes.allows(hash, peer)
+          )
+          .toVector
+        val (know, rest) = scala.util.Random.shuffle(others).partition(knownTransactions.isKnown(hash, _))
+        (know ++ rest).take(GuessedHolders).foreach { peer =>
+          cellFetches = cellFetches.announced(peer, hash, BigInt(body.length), BlobFetchPlanner.Data)
+        }
 
     /** Announce transaction hashes to connected peers via NewPooledTransactionHashes. */
     def notifyPeersOfTransactions(txs: Seq[SignedTransaction], peers: Seq[Peer]): Unit =
@@ -1841,7 +1885,6 @@ object PendingTransactionsManager:
         sizes: Seq[BigInt],
         peerId: PeerId
     ): Unit =
-      pendingTransactions.asMap()
       // read once, and only for an announcement that names a type-6 hash
       lazy val frameFetchActive = frameGossipActive()
       // A peer above its frame validation debt ceiling, or any peer while the node is (B-871), has its type-6 hashes
@@ -3965,7 +4008,6 @@ object PendingTransactionsManager:
     ): SidecarsChecked =
       if !blockchainConfig.isCancunTimestamp(head) then SidecarsChecked(txs, Nil, Nil, None)
       else
-        pendingTransactions.asMap()
         val kept = Vector.newBuilder[SignedTransactionWithSender]
         val toVerify = Vector.newBuilder[WholeBlobTx]
         val needCells = Vector.newBuilder[BloblessTx]
@@ -5048,6 +5090,7 @@ object PendingTransactionsManager:
             buildsBlocks = true
             if blobFullFetchPercent < 100 then
               context.log.info("This node builds blocks: every blob transaction is fetched whole from now on")
+            cellFetches = cellFetches.withoutSamples
             askForMore()
           Behaviors.same
 
