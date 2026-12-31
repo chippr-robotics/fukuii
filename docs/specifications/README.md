@@ -8,7 +8,7 @@ This directory contains technical specifications and protocol documentation for 
 - **[RLP Integer Encoding Specification](RLP_INTEGER_ENCODING_SPEC.md)** - Recursive Length Prefix integer encoding specification
 
 ### EVM Compatibility
-- **[Ethereum Mainnet EVM Compatibility](ETHEREUM_MAINNET_EVM_COMPATIBILITY.md)** - Comprehensive analysis of EIPs, VM opcodes, and protocol features required for full Ethereum mainnet execution client compatibility
+- **[Ethereum Mainnet EVM Compatibility](ETHEREUM_MAINNET_EVM_COMPATIBILITY.md)** - what fukuii implements of Ethereum mainnet's execution layer by fork, with the test evidence and the open gaps
 
 ### Hard Forks
 - **[Glamsterdam (Amsterdam + Gloas)](GLAMSTERDAM.md)** - EIP-7773 scope, activation schedule (Platåberget, Sepolia), Engine API and networking changes, fukuii implementation status, and how to test against the Platåberget testnet

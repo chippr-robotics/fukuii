@@ -185,8 +185,8 @@ miner was not paid, and a self-destructed account was still there. `debug_interm
 transaction; like go-ethereum's and core-geth's it leaves out what follows the last one (rewards, withdrawals and the
 request system calls).
 
-Not changed by #1430: `eth_getBlockByNumber` and `eth_getBlockByHash` do not yet report an Amsterdam header's
-`blockAccessListHash` and `slotNumber`, which go-ethereum's `RPCMarshalHeader` does.
+`eth_getBlockByNumber` and `eth_getBlockByHash` report an Amsterdam header's `blockAccessListHash` and `slotNumber`, as
+go-ethereum's `RPCMarshalHeader` does.
 
 ## Testing against Platåberget
 
