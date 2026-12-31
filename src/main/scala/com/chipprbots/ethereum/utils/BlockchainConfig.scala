@@ -530,7 +530,9 @@ object BlockchainConfig extends Logger:
     val block = readOptionalBlockNumber(chainConfig, key).getOrElse(absent)
     if networkType == NetworkType.ETC && block != UnscheduledBlock && block != absent then
       throw new IllegalArgumentException(
-        s"$key = $block on a network-type = etc chain: it is an ETH fork; remove the key"
+        s"$key = $block on a network-type = etc chain (the default when network-type is absent or unknown): it is an " +
+          "ETH fork. Remove the key, or set network-type = eth on an ETH chain. A datadir already synced past that block " +
+          "with the key set must be synced again"
       )
     block
 

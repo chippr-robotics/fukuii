@@ -398,6 +398,18 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "read a merge netsplit block that is null, unquoted or no number at all (B-1317)" taggedAs (UnitTest) in {
+    def netsplit(value: String): BigInt =
+      BlockchainConfig
+        .fromRawConfig(mainnetWith(s"merge-netsplit-block-number = $value"))
+        .forkBlockNumbers
+        .mergeNetsplitBlockNumber
+    netsplit("null") shouldBe BigInt(Long.MaxValue)
+    netsplit("15537394") shouldBe BigInt(15_537_394)
+    (the[IllegalArgumentException] thrownBy netsplit("[]") should have)
+      .message("merge-netsplit-block-number must be a non-negative block number, found '<not a string>'")
+  }
+
   it should "refuse a scheduled glacier or merge netsplit block on an ETC chain (B-1317)" taggedAs (UnitTest) in {
     def etcWith(key: String, value: String): TypesafeConfig =
       ConfigFactory.parseString(s"$key = \"$value\"").withFallback(shippedRoot.getConfig("fukuii.blockchains.etc"))
@@ -405,17 +417,20 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
       // 10^18 + 1 is no "never": the fork id would take it as a fork block.
       Seq("0", "15050000", "1000000000000000001").foreach { value =>
         withClue(s"$key = $value: ") {
-          (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(etcWith(key, value)) should have)
-            .message(s"$key = $value on a network-type = etc chain: it is an ETH fork; remove the key")
+          (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(
+            etcWith(key, value)
+          )).getMessage should startWith(s"$key = $value on a network-type = etc chain")
         }
       }
       withClue(s"$key malformed: ") {
         (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(etcWith(key, "never")) should have)
           .message(s"$key must be a non-negative block number, found 'never'")
       }
-      // The project's "never" schedules nothing.
-      ForkId.gatherForks(BlockchainConfig.fromRawConfig(etcWith(key, "1000000000000000000")), 0L) shouldBe
-        ForkId.gatherForks(shippedChain("etc"), 0L)
+      // The two "never" values schedule nothing.
+      Seq("1000000000000000000", Long.MaxValue.toString).foreach { never =>
+        ForkId.gatherForks(BlockchainConfig.fromRawConfig(etcWith(key, never)), 0L) shouldBe
+          ForkId.gatherForks(shippedChain("etc"), 0L)
+      }
     }
     val etc = shippedChain("etc").forkBlockNumbers
     Seq(etc.arrowGlacierBlockNumber, etc.grayGlacierBlockNumber, etc.mergeNetsplitBlockNumber).distinct shouldBe
