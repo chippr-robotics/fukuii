@@ -10,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.forkid.ForkId
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -272,6 +273,10 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
       .parseString(hocon)
       .withFallback(HiveForkShapes.preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive")))
 
+  /** The optional block forks that only ETH-family chains have. */
+  private val ethOnlyBlockForks: Seq[String] =
+    Seq("arrow-glacier-block-number", "gray-glacier-block-number", "merge-netsplit-block-number")
+
   private def refusedForkOrder(c: TypesafeConfig): String =
     intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(c)).getMessage
 
@@ -379,8 +384,10 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     )
   }
 
-  it should "refuse a malformed glacier block instead of reading it as unscheduled (B-1315)" taggedAs (UnitTest) in {
-    Seq("arrow-glacier-block-number", "gray-glacier-block-number").foreach { key =>
+  it should "refuse a malformed glacier or merge netsplit block instead of reading it as unscheduled (B-1315, B-1317)" taggedAs (
+    UnitTest
+  ) in {
+    ethOnlyBlockForks.foreach { key =>
       Seq("13_773_000", "-1", "").foreach { value =>
         withClue(s"$key = '$value': ") {
           (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(
@@ -389,6 +396,45 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
         }
       }
     }
+  }
+
+  it should "read a merge netsplit block that is null, unquoted or no number at all (B-1317)" taggedAs (UnitTest) in {
+    def netsplit(value: String): BigInt =
+      BlockchainConfig
+        .fromRawConfig(mainnetWith(s"merge-netsplit-block-number = $value"))
+        .forkBlockNumbers
+        .mergeNetsplitBlockNumber
+    netsplit("null") shouldBe BigInt(Long.MaxValue)
+    netsplit("15537394") shouldBe BigInt(15_537_394)
+    (the[IllegalArgumentException] thrownBy netsplit("[]") should have)
+      .message("merge-netsplit-block-number must be a non-negative block number, found '<not a string>'")
+  }
+
+  it should "refuse a scheduled glacier or merge netsplit block on an ETC chain (B-1317)" taggedAs (UnitTest) in {
+    def etcWith(key: String, value: String): TypesafeConfig =
+      ConfigFactory.parseString(s"$key = \"$value\"").withFallback(shippedRoot.getConfig("fukuii.blockchains.etc"))
+    ethOnlyBlockForks.foreach { key =>
+      // 10^18 + 1 is no "never": the fork id would take it as a fork block.
+      Seq("0", "15050000", "1000000000000000001").foreach { value =>
+        withClue(s"$key = $value: ") {
+          (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(
+            etcWith(key, value)
+          )).getMessage should startWith(s"$key = $value on a network-type = etc chain")
+        }
+      }
+      withClue(s"$key malformed: ") {
+        (the[IllegalArgumentException] thrownBy BlockchainConfig.fromRawConfig(etcWith(key, "never")) should have)
+          .message(s"$key must be a non-negative block number, found 'never'")
+      }
+      // The two "never" values schedule nothing.
+      Seq("1000000000000000000", Long.MaxValue.toString).foreach { never =>
+        ForkId.gatherForks(BlockchainConfig.fromRawConfig(etcWith(key, never)), 0L) shouldBe
+          ForkId.gatherForks(shippedChain("etc"), 0L)
+      }
+    }
+    val etc = shippedChain("etc").forkBlockNumbers
+    Seq(etc.arrowGlacierBlockNumber, etc.grayGlacierBlockNumber, etc.mergeNetsplitBlockNumber).distinct shouldBe
+      Seq(BigInt(Long.MaxValue))
   }
 
   it should "skip the optional forks before London when they are not scheduled" taggedAs (UnitTest) in {
