@@ -1220,7 +1220,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       }
 
     def withRoomForNode(state: State[InetSocketAddress], peer: Peer[InetSocketAddress], addToBucket: Boolean = false) =
-      state.withRoomForNode(peer, addToBucket, since, Set(peerNo(3)), nodeAddressToInetSocketAddress)
+      state.withRoomForNode(peer, addToBucket, since, Set(peerNo(3).id), nodeAddressToInetSocketAddress)
 
     /** Every other map of nodes has those of `nodeMap` only. */
     def checkNodes(state: State[InetSocketAddress]) =
@@ -1249,15 +1249,16 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
     ).surround {
       def bonds = IO(stats.table.remembered("bonds"))
       for
+        // The bootstrap node, from another address than the one we know.
+        _ <- IO.defer(handler.ping(Peer(peerNo(1).id, peerNo(0).address))(None))
         _ <- (2 to 11).toList.traverse_(n => IO.defer(handler.ping(peerNo(n))(None)))
         _ <- IO.sleep(config.bondExpiration - 1.minute)
         before <- bonds
         _ <- IO.sleep(3.minutes)
         after <- bonds
       yield
-        before shouldBe 11
-        // The bootstrap node.
-        after shouldBe 1
+        before shouldBe 12
+        after shouldBe 2
         stats.table.bootnodesAnswered shouldBe 1
     }
     TestControl.executeEmbed(program).unsafeRunSync()
@@ -1268,21 +1269,24 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       override lazy val rpc =
         unimplementedRPC.copy(ping = _ => _ => IO.pure(Some(None)), enrRequest = _ => _ => IO.none)
       private val (atRecord, moved, bonded, stranger) = (peerNo(1), peerNo(2), peerNo(4), peerNo(5))
-      private val movedTo = Peer(moved.id, new InetSocketAddress("82.1.1.1", moved.address.getPort))
+      private val movedTo = Peer(moved.id, new InetSocketAddress("82.1.1.1", 30303))
+      private val bondedElsewhere = Peer(bonded.id, new InetSocketAddress("82.1.1.2", 30303))
       override val test = for
         now <- service.currentTimeMillis
         old = now - config.bondExpiration.toMillis - 1000
         _ <- stateRef.update(empty =>
           withNodes(empty.setEnrolled, List(atRecord -> old, moved -> old, bonded -> now))
             .withLastPongTimestamp(movedTo, old)
-            .copy(elsewhere = Map(moved.id -> movedTo.address.getAddress))
+            .withLastPongTimestamp(bondedElsewhere, now)
+            .copy(elsewhere = List(movedTo, bondedElsewhere).map(peer => peer.id -> peer.address.getAddress).toMap)
         )
         _ <- service.forgetExpiredBonds
-        bonds <- stateRef.get.map(_.lastPongTimestampMap.keySet)
-        _ <- List(atRecord, moved, movedTo, stranger).traverse_(service.bondWithCaller)
+        state <- stateRef.get
+        _ <- List(atRecord, moved, stranger).traverse_(service.bondWithCaller)
       yield
-        bonds shouldBe Set(bonded)
-        List(atRecord, moved, movedTo, stranger).filter(callers.contains) shouldBe List(stranger)
+        state.lastPongTimestampMap.keySet shouldBe Set(bonded, bondedElsewhere)
+        state.elsewhere.keySet shouldBe Set(bonded.id)
+        List(atRecord, moved, stranger).filter(callers.contains) shouldBe List(stranger)
   }
 
   it should "remember no more than the most bonds, and forget the oldest first" in test {
@@ -1308,6 +1312,17 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         (List(1, 2, 3, 4 + MaxBonds / 8).map(peerNo) :+ newcomer).filterNot(
           state.lastPongTimestampMap.contains
         ) shouldBe empty
+  }
+
+  it should "have no new bond if none of the others can go" in test {
+    new MemoryFixture:
+      override val test = stateRef.get.map { empty =>
+        val full = (1 to MaxBonds).foldLeft(empty)((s, n) => s.withLastPongTimestamp(peerNo(n), n.toLong))
+        val bootstrap = (1 to MaxBonds).map(peerNo(_).id).toSet
+        def bond(n: Int) = full.withBond(peerNo(n), Now, bootstrap, nodeAddressToInetSocketAddress)
+        bond(MaxBonds + 1) shouldBe full
+        bond(1).lastPongTimestampMap(peerNo(1)) shouldBe Now
+      }
   }
 
   it should "remember no more than the most nodes, and take a new one only if another can go" in test {
