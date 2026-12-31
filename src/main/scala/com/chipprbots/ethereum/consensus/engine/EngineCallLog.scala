@@ -199,7 +199,7 @@ object EngineCallLog:
       (1 to 5).map(v => s"engine_newPayloadV$v") ++
         (1 to 4).map(v => s"engine_forkchoiceUpdatedV$v") ++
         (1 to 6).map(v => s"engine_getPayloadV$v") ++
-        Seq("engine_getBlobsV1", "engine_getBlobsV2") ++
+        (1 to 4).map(v => s"engine_getBlobsV$v") ++
         (1 to 2).flatMap(v => Seq(s"engine_getPayloadBodiesByHashV$v", s"engine_getPayloadBodiesByRangeV$v")) ++
         Seq("engine_exchangeCapabilities", "engine_getClientVersionV1")
     ).toSet

@@ -77,7 +77,9 @@ class EngineApiService(
     // answers SYNCING: go-ethereum executes such a head again inside the fork choice (`SetCanonical`'s
     // `recoverAncestors`) and answers VALID. The execution stays on the recovery's thread (data-model Part 2 D, "never
     // inline"); only the answer waits. Zero, no wait, for specs; the node passes EngineApiService.ForkChoiceRecoveryWait.
-    forkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
+    forkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero,
+    // The blobs of the node's pool by versioned hash (B-1281), for engine_getBlobs.
+    blobIndex: com.chipprbots.ethereum.transactions.BlobIndex = new com.chipprbots.ethereum.transactions.BlobIndex
 )(implicit blockchainConfig: BlockchainConfig, typedScheduler: org.apache.pekko.actor.typed.Scheduler)
     extends Logger:
 
@@ -3569,6 +3571,25 @@ class EngineApiService(
           case None if sidecarless => NoBlobs
           case None                => fault("no sidecar is held for it")
 
+  /** What `engine_getBlobsV1` (sidecar `version` 0) or V2 to V4 (version 1) found in the pool: one entry a hash, in
+    * order, None for a blob not held in a sidecar of that version.
+    */
+  def getBlobs(
+      versionedHashes: Seq[ByteString],
+      version: Int
+  ): Seq[Option[com.chipprbots.ethereum.transactions.BlobIndex.Blob]] = blobIndex.lookup(versionedHashes, version)
+
+  /** Whether the node takes part in transaction gossip, so that its pool can hold a new block's blobs: not while it is
+    * syncing ([[com.chipprbots.ethereum.transactions.TxGossipGate]]).
+    */
+  def poolInUse: Boolean = txGossipGate.forall(_.acceptTxs)
+
+  /** Whether Osaka is active at the head. */
+  def osakaAtHead: Boolean =
+    Option(blockchainReader)
+      .flatMap(_.getBestBlockHeader)
+      .exists(head => blockchainConfig.isOsakaTimestamp(head.unixTimestamp))
+
   /** engine_exchangeCapabilities — return supported Engine API methods.
     *
     * The Amsterdam methods are advertised on every network, as go-ethereum advertises all of its methods: a CL picks
@@ -3597,6 +3618,8 @@ class EngineApiService(
       "engine_getPayloadV6",
       "engine_getBlobsV1",
       "engine_getBlobsV2",
+      "engine_getBlobsV3",
+      "engine_getBlobsV4",
       "engine_getPayloadBodiesByHashV1",
       "engine_getPayloadBodiesByHashV2",
       "engine_getPayloadBodiesByRangeV1",

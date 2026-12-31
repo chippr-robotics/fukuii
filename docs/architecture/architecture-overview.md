@@ -540,7 +540,7 @@ The Engine API is the standardized interface between an execution layer (EL) and
 - `engine_getPayloadV1`–`V4` — return a locally built payload
 - `engine_exchangeCapabilities` — capability negotiation
 - `engine_getClientVersionV1` — client identity
-- `engine_getBlobsV1` — blob retrieval for EIP-4844
+- `engine_getBlobsV1`–`V4` — the blobs of pooled transactions by versioned hash, or the cells asked for of them (EIP-4844, EIP-7594, EIP-8070), counted as `app_engine_getblobs_total{version,outcome="complete"|"partial"|"missing"|"syncing"}`
 - `engine_getPayloadBodiesByHashV1` / `engine_getPayloadBodiesByRangeV1` — payload body lookup
 
 **Bind & lifecycle:** the authrpc server binds **synchronously** with a 10-second timeout at node startup — the node fails loudly rather than silently if the port is unavailable. Default port: 8551. See the [Startup Sequence](#system-overview) notes in the project README for full detail.

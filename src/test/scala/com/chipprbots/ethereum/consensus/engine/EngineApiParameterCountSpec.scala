@@ -45,6 +45,8 @@ class EngineApiParameterCountSpec extends AnyWordSpec with Matchers:
     "engine_getClientVersionV1" -> 1,
     "engine_getBlobsV1" -> 1,
     "engine_getBlobsV2" -> 1,
+    "engine_getBlobsV3" -> 1,
+    "engine_getBlobsV4" -> 2,
     "engine_getPayloadBodiesByHashV1" -> 1,
     "engine_getPayloadBodiesByHashV2" -> 1,
     "engine_getPayloadBodiesByRangeV1" -> 2,
@@ -91,7 +93,10 @@ class EngineApiParameterCountSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "have a count for every method the node advertises, and for no other" taggedAs (UnitTest, ConsensusTest) in {
+    "have a count for every method the node advertises, and for no other" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
       val advertised = new EngineApiService(null, null, null, null, None)(using null, null)
         .exchangeCapabilities(Nil)
         .unsafeRunSync()

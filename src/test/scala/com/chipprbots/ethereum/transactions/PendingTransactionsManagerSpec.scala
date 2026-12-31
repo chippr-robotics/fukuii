@@ -1555,6 +1555,38 @@ class PendingTransactionsManagerSpec
     response.blobTxNetworkBytes.values.map(_.length.toLong).sum should be <= 300000L
     response.pendingTransactions.map(_.stx.tx.hash).toSet shouldBe blobs.drop(1).map(_.hash).toSet
 
+  // B-1281: the Engine API reads the pooled blobs from the index, which follows the pool's every change.
+  it should "index the blobs of the txs it holds, and of no other" taggedAs (UnitTest) in new TestSetup:
+    val index = new BlobIndex
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L), blobIndex = index)
+    val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    val Seq(first, second, third) = Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.map { case (keyPair, i) =>
+      val stx = blobStx(keyPair)
+      val hash = BlobVersionedHash(BlobIndexFixtures.hash(i))
+      SignedTransaction.sign(
+        stx.tx.asInstanceOf[BlobTransaction].copy(blobVersionedHashes = List(hash)),
+        keyPair,
+        Some(0x3d)
+      )
+    }: @unchecked
+    def add(stx: SignedTransaction): Unit = ptm ! AddOrOverrideTransaction(stx, Some(networkForm(131330)))
+    def indexed: Set[ByteString] =
+      pool(this, ptm)
+      index.hashes
+    def hashes(is: Int*): Set[ByteString] = is.map(BlobIndexFixtures.hash).toSet
+
+    add(first)
+    add(second)
+    indexed shouldBe hashes(0, 1)
+    // the byte budget pushes the oldest out
+    add(third)
+    indexed shouldBe hashes(1, 2)
+    // mined
+    ptm ! HeadReset(Seq(Seq(second)), Nil)
+    indexed shouldBe hashes(2)
+    ptm ! ClearPendingTransactions
+    indexed shouldBe empty
+
   it should "enforce the sidecar byte budget on blob txs delivered by peers" taggedAs (UnitTest) in new TestSetup:
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L))
     val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
@@ -3837,7 +3869,8 @@ class PendingTransactionsManagerSpec
         config: TxPoolConfig = txPoolConfig,
         gate: TxGossipGate = TxGossipGate.alwaysOpen,
         metrics: TxPoolMetrics = new TxPoolMetrics,
-        clock: () => Long = () => System.currentTimeMillis()
+        clock: () => Long = () => System.currentTimeMillis(),
+        blobIndex: BlobIndex = new BlobIndex
     ): org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
         config,
@@ -3847,7 +3880,8 @@ class PendingTransactionsManagerSpec
         pendingTxTopic,
         txGossipGate = gate,
         metrics = metrics,
-        clock = clock
+        clock = clock,
+        blobIndex = blobIndex
       ),
       s"ptm-test-custom-${java.util.UUID.randomUUID()}"
     )
