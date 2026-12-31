@@ -100,6 +100,15 @@ class ForkChoiceManager(
 
   def getFinalizedBlockHash: Option[ByteString] = currentState.get().map(_.finalizedBlockHash)
 
+  /** The number of the last block the consensus client named final: none before it has named one (the zero hash), or
+    * when this node does not hold the block's header.
+    */
+  def finalizedBlockNumber: Option[BigInt] =
+    getFinalizedBlockHash
+      .filter(_ != ForkChoiceManager.ZeroHash)
+      .flatMap(hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)))
+      .map(_.number.value)
+
   /** Register a listener to receive [[ForkChoiceManager.BeaconHead]] messages. Replaces any previously-registered
     * listener. Only registered on post-merge chains (gated by `blockchainConfig.terminalTotalDifficulty.isDefined` in
     * SyncController).

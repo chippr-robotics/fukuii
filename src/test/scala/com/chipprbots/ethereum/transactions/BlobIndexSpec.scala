@@ -72,6 +72,16 @@ class BlobIndexSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
     index.lookup(Seq(hash(1)), 1) shouldBe Seq(Some(held(1, 1)))
   }
 
+  it should "keep a transaction both the pool and a block hold until both have let it go" taggedAs UnitTest in {
+    val index = new BlobIndex
+    index.put(tx(1), Seq(hash(1)), networkForm(Seq(1), 1))
+    index.put(tx(1), Seq(hash(1)), networkForm(Seq(1), 1), BlobIndex.Holder.Included)
+    index.remove(tx(1))
+    index.lookup(Seq(hash(1)), 1) shouldBe Seq(Some(held(1, 1)))
+    index.remove(tx(1), BlobIndex.Holder.Included)
+    index.hashes shouldBe empty
+  }
+
   it should "hold what the pool holds after any sequence of changes" taggedAs UnitTest in {
     // a transaction (its hash fixes its blobs), and whether it is put or removed; -1 clears
     val step = Gen.zip(Gen.choose(-1, 7), Gen.oneOf(true, false))

@@ -274,6 +274,11 @@ trait TxPoolConfig:
     */
   val blobSidecarBudgetBytes: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
 
+  /** Upper bound on the bytes of the sidecars kept for blob transactions included in a block that is not final yet
+    * (`included-blobs-budget`, B-1281), on top of [[blobSidecarBudgetBytes]]. The oldest go past it.
+    */
+  val includedBlobsBudgetBytes: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes
+
   /** How many blob transactions from peers have their KZG proofs verified at once, each on a thread of its own beside
     * the pool (`blob-verify-threads`, B-1281). At least 1.
     */
@@ -348,6 +353,8 @@ object TxPoolConfig:
   /** 256 MiB: ~2,000 single-blob or ~330 six-blob transactions in network form. */
   val DefaultBlobSidecarBudgetBytes: Long = 256L * 1024 * 1024
 
+  val DefaultIncludedBlobsBudgetBytes: Long = 128L * 1024 * 1024
+
   val DefaultBlobVerifyThreads: Int = 2
 
   val DefaultKnownTxMaxEntries: Int = 131072
@@ -401,6 +408,9 @@ object TxPoolConfig:
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes
+      override val includedBlobsBudgetBytes: Long =
+        if txPoolConfig.hasPath("included-blobs-budget") then txPoolConfig.getBytes("included-blobs-budget").longValue
+        else TxPoolConfig.DefaultIncludedBlobsBudgetBytes
       override val blobVerifyThreads: Int =
         if txPoolConfig.hasPath("blob-verify-threads") then txPoolConfig.getInt("blob-verify-threads").max(1)
         else TxPoolConfig.DefaultBlobVerifyThreads

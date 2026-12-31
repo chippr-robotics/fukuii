@@ -23,8 +23,9 @@ import com.chipprbots.ethereum.utils.Logger
   *     keeps no such demotion and drops by hash, so the blocks are told one by one.
   *   - '''Reinjected''': the transactions of every block the head moved OFF that the new chain does not include
   *     (`types.TxDifference(discarded, included)`) go back to the pool, through its ordinary admission, which validates
-  *     each against the new head's state as any other add does (go-ethereum's `addTxsLocked(reinject)`). Blob
-  *     transactions do not: a block holds no sidecar ([[difference]]).
+  *     each against the new head's state as any other add does (go-ethereum's `addTxsLocked(reinject)`). A block holds
+  *     no sidecar: the pool takes a blob transaction back only with the one it kept ([[IncludedBlobs]]), as
+  *     go-ethereum's blob pool does, and a frame transaction that carries blobs is not told ([[difference]]).
   *
   * The pool takes both in one [[PendingTransactionsManager.HeadReset]], which also rebuilds its nonce gate for the
   * senders concerned (go-ethereum's reset makes a new noncer from the new head's state).
@@ -174,11 +175,8 @@ object TxPoolReset extends Logger:
                 Walked.Unrooted(s"the parent of block ${add.number.value} of the new chain is not stored")
     loop(old, to, Nil, Nil, 0)
 
-  /** The transactions of `discarded`, in block order and once each, that `included` does not hold, but for the
-    * transactions that carry blobs, type 3 and EIP-8141 frame transactions with blob versioned hashes (B-901): a block
-    * carries no sidecar, and a blob transaction pooled without one would be built into a payload whose blobs bundle
-    * lacks its blobs, and handed to peers without them. go-ethereum's legacy pool never takes one back
-    * (`LegacyPool.Filter` refuses type 3), and its blob pool keeps the sidecars of the transactions it drops.
+  /** The transactions of `discarded`, in block order and once each, that `included` does not hold, but for EIP-8141
+    * frame transactions with blob versioned hashes, which the pool does not take back (B-901).
     */
   private def difference(
       discarded: Seq[Seq[SignedTransaction]],
@@ -187,7 +185,7 @@ object TxPoolReset extends Logger:
     val inNewChain: Set[ByteString] = included.iterator.flatten.map(_.hash.value).toSet
     discarded.flatten
       .filterNot { tx =>
-        inNewChain(tx.hash.value) || tx.tx.isInstanceOf[BlobTransaction] ||
-        Transaction.blobVersionedHashes(tx.tx).nonEmpty
+        inNewChain(tx.hash.value) ||
+        (!tx.tx.isInstanceOf[BlobTransaction] && Transaction.blobVersionedHashes(tx.tx).nonEmpty)
       }
       .distinctBy(_.hash.value)
