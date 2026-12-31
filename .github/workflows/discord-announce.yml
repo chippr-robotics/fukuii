@@ -97,7 +97,11 @@ jobs:
             echo '````markdown'
             cat "$POST"
             echo '````'
-            [[ "$IMAGE" == "true" ]] && echo && echo "The card is the \`discord-post\` artifact of this run."
+            # an if, not &&: as the last line, a false && would fail the step for a post without an image
+            if [[ "$IMAGE" == "true" ]]; then
+              echo
+              echo "The card is the \`discord-post\` artifact of this run."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep what will be posted
