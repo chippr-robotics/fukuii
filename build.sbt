@@ -480,6 +480,9 @@ lazy val node = {
       // Remove once no supported JDK predates the fix.
       bashScriptExtraDefines += """addJava "-XX:+UnlockDiagnosticVMOptions"""",
       bashScriptExtraDefines += """addJava "-XX:DisableIntrinsic=_base64_decodeBlock"""",
+      // B-1291: glibc keeps the memory that native code (RocksDB, the crypto libraries) has freed; the JVM gives it back
+      // every 5 minutes. Only Linux has it: elsewhere the JVM warns that it cannot.
+      bashScriptExtraDefines += """if [ "$(uname -s)" = Linux ]; then addJava "-XX:TrimNativeHeapInterval=300000"; fi""",
       // B-125: Scala 3 lazy vals (LazyVals) use sun.misc.Unsafe, and JDK 24+ prints a four-line warning on stderr
       // the first time, over the TUI's first frame. --sun-misc-unsafe-memory-access=allow silences it, but JDK 22 and
       // older refuse to start with it, so add it only when this java accepts it. process_my_args is the template's
