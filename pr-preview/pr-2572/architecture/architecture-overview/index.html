@@ -8347,7 +8347,7 @@
 - <code>engine_getPayloadV1</code>–<code>V4</code> — return a locally built payload
 - <code>engine_exchangeCapabilities</code> — capability negotiation
 - <code>engine_getClientVersionV1</code> — client identity
-- <code>engine_getBlobsV1</code> — blob retrieval for EIP-4844
+- <code>engine_getBlobsV1</code>–<code>V4</code> — the blobs of pooled transactions by versioned hash, or the cells asked for of them (EIP-4844, EIP-7594, EIP-8070), counted as <code>app_engine_getblobs_total{version,outcome="complete"|"partial"|"missing"|"syncing"}</code>
 - <code>engine_getPayloadBodiesByHashV1</code> / <code>engine_getPayloadBodiesByRangeV1</code> — payload body lookup</p>
 <p><strong>Bind &amp; lifecycle:</strong> the authrpc server binds <strong>synchronously</strong> with a 10-second timeout at node startup — the node fails loudly rather than silently if the port is unavailable. Default port: 8551. See the <a href="#system-overview">Startup Sequence</a> notes in the project README for full detail.</p>
 <p><strong>Operational semantics:</strong>

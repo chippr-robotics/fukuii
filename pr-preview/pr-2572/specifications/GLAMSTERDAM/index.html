@@ -7148,7 +7148,7 @@ proposing), <a href="https://eips.ethereum.org/EIPS/eip-8061">8061</a> (increase
 <tr>
 <td><code>engine_getBlobsV3</code> / <code>engine_getBlobsV4</code></td>
 <td>Blob cells and proofs, partial responses allowed</td>
-<td><strong>Not implemented</strong> (<a href="https://github.com/chippr-robotics/fukuii/issues/1431">#1431</a>); <code>engine_getBlobsV1</code> and <code>V2</code> are served</td>
+<td>Served from the transaction pool, as <code>V1</code> and <code>V2</code> are; <code>V4</code> reads its cell bitarray as go-ethereum and Lighthouse do</td>
 </tr>
 </tbody>
 </table>
