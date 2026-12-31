@@ -85,13 +85,11 @@ final private[mcp] case class McpFrames(
   /** What a frame is for, where the protocol says so by its target or data. */
   private def named(f: Frame, target: Address): Option[String] =
     val known =
-      if FrameTransaction.isExpiryVerifierFrame(f) then Some("the expiry verifier: the transaction has a deadline")
+      if McpFrames.action(f, tx.sender).contains(TxAction.Deadline) then
+        Some("the expiry verifier: the transaction has a deadline")
       else if target == FrameTransaction.Secp256k1Verifier then Some("the secp256k1 verifier")
       else if target == FrameTransaction.LeanSphincsVerifier then Some("the leanSPHINCS verifier")
-      else if f.mode == Frame.ModeSender && target == tx.sender &&
-        f.data.startsWith(FrameTransaction.SetDelegateSelector) &&
-        f.data.size == FrameTransaction.SetDelegateDataLength
-      then
+      else if McpFrames.action(f, tx.sender).contains(TxAction.SetDelegate) then
         Some(
           s"the sender itself: where it had no code, this delegates it to ${Address(f.data.drop(4))} and ends its " +
             "key's use (EIP-7851)"
@@ -190,6 +188,15 @@ private[mcp] object McpFrames:
     case Frame.ModeSender  => "SENDER"
     case Frame.ModeProof   => "PROOF"
     case other             => s"mode ${Frame.unsigned(other)}"
+
+  /** What `f` asks of the protocol: the one place that tells it, for the frame's line and for `find_transactions`. */
+  def action(f: Frame, sender: Address): Option[TxAction] =
+    if FrameTransaction.isExpiryVerifierFrame(f) then Some(TxAction.Deadline)
+    else if f.mode == Frame.ModeSender && f.resolvedTarget(sender) == sender &&
+      f.data.startsWith(FrameTransaction.SetDelegateSelector) &&
+      f.data.size == FrameTransaction.SetDelegateDataLength
+    then Some(TxAction.SetDelegate)
+    else None
 
   /** `6 frames (2 VERIFY, 4 SENDER)`. */
   def summary(tx: FrameTransaction): String =

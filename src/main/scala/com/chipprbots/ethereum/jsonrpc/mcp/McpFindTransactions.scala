@@ -17,8 +17,9 @@ import com.chipprbots.ethereum.jsonrpc.McpDependencies
 object FindTransactionsTool:
   val name = "find_transactions"
   val description: Some[String] = Some(
-    "Mined transactions of a type (such as frames, blobs or set_code), a status (success or failed) or both, over a " +
-      "range of blocks, newest first, a line each. get_transaction tells more of one"
+    "Mined transactions of a type (such as frames, blobs or set_code), a status or an action (such as " +
+      "create_contract or delegate), or of several of these together, over a range of blocks, newest first, a line " +
+      "each. get_transaction tells more of one"
   )
 
   private val DefaultLimit = 25
@@ -31,8 +32,11 @@ object FindTransactionsTool:
   /** When to stop reading and answer with what there is. */
   private val Budget: FiniteDuration = 8.seconds
 
+  // before Types, which has it
+  private val FrameType = 6
+
   private val Types: List[(String, Int)] =
-    List("legacy" -> 0, "access_list" -> 1, "fee_cap" -> 2, "blobs" -> 3, "set_code" -> 4, "frames" -> 6)
+    List("legacy" -> 0, "access_list" -> 1, "fee_cap" -> 2, "blobs" -> 3, "set_code" -> 4, "frames" -> FrameType)
 
   val inputSchema: JValue = Schema(
     Nil,
@@ -40,7 +44,16 @@ object FindTransactionsTool:
       "string",
       s"The transaction type, by number or name: ${Types.map((n, t) => s"$t $n").mkString(", ")}"
     ),
-    "status" -> Schema.prop("string", "success or failed. At least one of type and status is needed"),
+    "status" -> Schema.prop(
+      "string",
+      "success, failed or frame_failed. A frame transaction is failed as soon as one of its frames did not succeed, " +
+        "though the others did; frame_failed finds those with a failed frame alone"
+    ),
+    "action" -> Schema.prop(
+      "string",
+      s"What the transaction asks for, whether it took effect or not: ${TxAction.All}. At least one of type, status " +
+        "and action is needed"
+    ),
     "from_block" -> Schema.prop("string", s"First block, number or hash (default $DefaultBlocks blocks to to_block)"),
     "to_block" -> Schema.prop(
       "string",
@@ -54,9 +67,26 @@ object FindTransactionsTool:
     "limit" -> Schema.prop("integer", s"The most transactions to answer, 1 to $MaxLimit (default $DefaultLimit)")
   )
 
+  /** What a transaction's receipt must say. */
+  private enum Outcome(val name: String):
+    case Success extends Outcome("success")
+    case Failed extends Outcome("failed")
+    case FrameFailed extends Outcome("frame_failed")
+
+    /** Whether it can be, by the transaction alone. */
+    def possible(tx: Transaction): Boolean = this != FrameFailed || typeOf(tx) == FrameType
+
+    /** Whether `receipt` says so; None where it says neither. */
+    def is(receipt: Receipt): Option[Boolean] = this match
+      case Success => McpNodeReads.succeeded(receipt)
+      case Failed  => McpNodeReads.succeeded(receipt).map(!_)
+      case FrameFailed =>
+        Some(receipt).collect { case r: FrameTxReceipt => r.frames.exists(_.status == FrameReceipt.Failure) }
+
   final private case class Query(
       kind: Option[Int],
-      succeeded: Option[Boolean],
+      outcome: Option[Outcome],
+      action: Option[TxAction],
       from: BigInt,
       to: BigInt,
       beforeIndex: Option[Int],
@@ -64,13 +94,22 @@ object FindTransactionsTool:
       head: HeadView
   ):
     def what: String =
-      List(kind.map(k => s"type $k"), succeeded.map(s => if s then "status success" else "status failed")).flatten
+      List(
+        kind.map(k => s"type $k"),
+        outcome.map(o => s"status ${o.name}"),
+        action.map(a => s"action ${a.name}")
+      ).flatten
         .mkString(" and ")
+
+    /** What the transaction alone can say, before a receipt is read. */
+    def admits(tx: Transaction): Boolean =
+      kind.forall(_ == typeOf(tx)) && outcome.forall(_.possible(tx)) && action.forall(TxAction.of(tx).contains)
 
     /** The arguments that go on from block `to` over the rest of the range: all of them, so that they do so alone. */
     def next(to: BigInt, beforeIndex: Option[Int]): JObject =
       ("type" -> kind.flatMap(k => Types.collectFirst { case (name, `k`) => name })) ~
-        ("status" -> succeeded.map(s => if s then "success" else "failed")) ~
+        ("status" -> outcome.map(_.name)) ~
+        ("action" -> action.map(_.name)) ~
         ("from_block" -> from.toString) ~
         ("to_block" -> to.toString) ~
         ("before_index" -> beforeIndex) ~
@@ -84,13 +123,18 @@ object FindTransactionsTool:
           throw new McpArgumentError(s"type must be one of ${Types.map((name, n) => s"$n ($name)").mkString(", ")}")
         )
     }
-    val succeeded = McpNodeReads.text(args, "status").map(_.trim.toLowerCase).filter(_.nonEmpty).map {
-      case "success" => true
-      case "failed"  => false
-      case _         => throw new McpArgumentError("status must be success or failed")
+    val outcome = McpNodeReads.text(args, "status").map(_.trim.toLowerCase).filter(_.nonEmpty).map { s =>
+      Outcome.values
+        .find(_.name == s)
+        .getOrElse(throw new McpArgumentError("status must be success, failed or frame_failed"))
     }
-    if kind.isEmpty && succeeded.isEmpty then
-      throw new McpArgumentError("give type, status or both: get_block lists all transactions of a block")
+    val action = McpNodeReads.text(args, "action").map(_.trim.toLowerCase).filter(_.nonEmpty).map { a =>
+      TxAction.named(a).getOrElse(throw new McpArgumentError(s"action must be one of ${TxAction.All}"))
+    }
+    if kind.isEmpty && outcome.isEmpty && action.isEmpty then
+      throw new McpArgumentError(
+        "give type, status, action or several of them: get_block lists all transactions of a block"
+      )
     val head = HeadView(deps)
     // 'latest' is the head this answer is made at: one read anew may be higher by now
     def number(block: String): BigInt =
@@ -101,7 +145,7 @@ object FindTransactionsTool:
     if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
     val before =
       McpNodeReads.text(args, "before_index").map(_ => McpNodeReads.int(args, "before_index", 0, 0, Int.MaxValue))
-    Query(kind, succeeded, from, to, before, McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit), head)
+    Query(kind, outcome, action, from, to, before, McpNodeReads.int(args, "limit", DefaultLimit, 1, MaxLimit), head)
 
   def typeOf(tx: Transaction): Int = tx match
     case _: LegacyTransaction         => 0
@@ -109,7 +153,7 @@ object FindTransactionsTool:
     case _: TransactionWithDynamicFee => 2
     case _: BlobTransaction           => 3
     case _: SetCodeTransaction        => 4
-    case _: FrameTransaction          => 6
+    case _: FrameTransaction          => FrameType
 
   /** What was read, newest first.
     *
@@ -137,18 +181,17 @@ object FindTransactionsTool:
       case None => read.copy(noBody = read.noBody + 1)
       case Some((header, body)) =>
         val candidates = body.transactionList.zipWithIndex.filter { (stx, i) =>
-          q.kind.forall(_ == typeOf(stx.tx)) && !(n == q.to && q.beforeIndex.exists(i >= _))
+          !(n == q.to && q.beforeIndex.exists(i >= _)) && q.admits(stx.tx)
         }
         if candidates.isEmpty then read
         else
           val receipts = reader.getReceiptsByHash(header.hash)
-          val statuses =
-            candidates.map((_, i) => i -> receipts.flatMap(_.lift(i)).flatMap(McpNodeReads.succeeded)).toMap
-          val matching = candidates.filter((_, i) => q.succeeded.forall(s => statuses(i).contains(s)))
+          val told = q.outcome.map(o => candidates.map((_, i) => i -> receipts.flatMap(_.lift(i)).flatMap(o.is)).toMap)
+          val matching = candidates.filter((_, i) => told.forall(_(i).contains(true)))
           // a sender is recovered for those alone that are shown, newest first
           val room = (q.limit + 1 - found.txs.size).max(0)
           val views = matching.reverse.take(room).map((stx, i) => McpNodeReads.view(deps, header, stx, i, receipts))
-          val untold = q.succeeded.isDefined && statuses.values.exists(_.isEmpty)
+          val untold = told.exists(_.values.exists(_.isEmpty))
           read.copy(txs = found.txs ++ views, noStatus = read.noStatus + (if untold then 1 else 0))
 
   private def read(q: Query, deps: McpDependencies, clock: IO[FiniteDuration]): IO[Found] =
@@ -171,11 +214,13 @@ object FindTransactionsTool:
     yield
       val entries = found.txs.take(q.limit).map { t =>
         McpAnswer.Entry(
-          s"\n  Block ${t.header.number}: ${McpTxText.line(t, deps)}",
+          s"\n  Block ${t.header.number}: ${McpTxText.line(t, deps)}" +
+            (if t.actions.isEmpty then "" else s", asks for ${t.actions.map(_.name).mkString(", ")}"),
           ("blockNumber" -> Exact.number(t.header.number.value)) ~
             ("blockHash" -> McpNodeReads.hex(t.header.hash.value)) ~
             ("type" -> t.payment.kind) ~
-            McpTxText.lineJson(t)
+            McpTxText.lineJson(t) ~
+            ("actions" -> Option.when(t.actions.nonEmpty)(t.actions.map(_.name)))
         )
       }
       val shown = McpAnswer.fitting(entries.iterator)
@@ -213,6 +258,13 @@ object FindTransactionsTool:
           ("next" -> next) ~
           ("at" -> q.head.json),
         rest.toList ++ List(
+          Option.when(shown.nonEmpty && q.action.isDefined)(
+            "An action is what a transaction asks for: get_transaction says whether it took effect"
+          ),
+          Option.when(q.outcome.contains(Outcome.Failed) && found.txs.exists(_.frameReceipt.isDefined))(
+            "A frame transaction counts as failed where one of its frames did not succeed: what the others did may " +
+              "have stayed, which get_transaction says"
+          ),
           Option.when(found.noBody > 0)(
             s"This node does not hold ${found.noBody} of the ${found.blocks} blocks read: what they had is not here"
           ),

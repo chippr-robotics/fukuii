@@ -289,6 +289,161 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     both.structured.get \ "transactions" \ "frameCount" shouldBe JArray(List(JInt(2)))
   }
 
+  private def receiptOf(ok: Boolean): Receipt =
+    LegacyReceipt(if ok then SuccessOutcome else FailureOutcome, 21000, BloomFilter(ByteString.empty), Nil)
+  private def creating(n: Int, ok: Boolean = true): (SignedTransaction, Receipt) =
+    val tx = LegacyTransaction(n, GasPrice(1), GasAmount(21000), None, 0, ByteString(1))
+    SignedTransaction(tx, ECDSASignature(1, 1, 27)) -> receiptOf(ok)
+  private def delegating(list: Int): (SignedTransaction, Receipt) =
+    val to = SetCodeAuthorization(0, shop, 7, 0, 0, 0)
+    SignedTransaction(
+      SetCodeTransaction(
+        11155111,
+        0,
+        1,
+        1,
+        GasAmount(21000),
+        Some(shop),
+        0,
+        ByteString.empty,
+        Nil,
+        List.fill(list)(to)
+      ),
+      ECDSASignature(1, 1, 0)
+    ) -> receiptOf(ok = true)
+  private def framesOf(ended: Seq[Int], list: Frame*): (SignedTransaction, Receipt) =
+    SignedTransaction(frames(list*), signature) -> FrameTxReceipt(40000, sender, ended.toVector.map(done(_)))
+  private val setDelegate = frame(Frame.ModeSender, data = FrameTransaction.SetDelegateSelector ++ shop.bytes)
+  private val expiring =
+    frame(Frame.ModeVerify, Some(FrameTransaction.ExpiryVerifier), data = ByteString(new Array[Byte](8)))
+
+  it should "find by what a transaction asks for, as get_transaction shows it" taggedAs (UnitTest, RPCTest) in {
+    val asked = Seq(
+      creating(1),
+      delegating(1),
+      framesOf(Seq(Success, Success), verify, setDelegate),
+      framesOf(Seq(Success, Success, Success), expiring, verify, send())
+    )
+    // each beside one that is nearly it
+    val near = Seq(
+      plain(2, ok = true),
+      delegating(0),
+      framesOf(Seq(Success, Success), verify, setDelegate.copy(target = Some(shop))),
+      framesOf(Seq(Success, Success), verify, setDelegate.copy(data = setDelegate.data ++ ByteString(0))),
+      framesOf(Seq(Success, Success), verify, setDelegate.copy(mode = Frame.ModeVerify))
+    )
+    val chain = new Chain(Seq(asked, near))
+    val names = Seq("create_contract", "delegate", "set_delegate", "deadline")
+    names shouldBe TxAction.values.toSeq.map(_.name)
+    val shows = Seq("Created Contract: 0x", "Authorizations: 1", "this delegates it to", "the expiry verifier")
+    names.zip(shows).zipWithIndex.foreach { case ((name, shows), i) =>
+      val out = chain.find("action" -> JString(name), "from_block" -> JInt(1))
+      withClue(name)(places(out) shouldBe List(JInt(1) -> JInt(i)))
+      out.text should startWith(s"1 transaction(s) of action $name in blocks 1 to 2")
+      out.text should include(s", asks for $name")
+      (out.structured.get \ "transactions")(0) \ "actions" shouldBe JArray(List(JString(name)))
+      out.structured.get \ "notes" shouldBe
+        JArray(List(JString("An action is what a transaction asks for: get_transaction says whether it took effect")))
+      def shown(txs: Seq[(SignedTransaction, Receipt)]) = txs.map { (stx, _) =>
+        val args = JObject("hash" -> JString(McpNodeReads.hex(stx.hash.value)))
+        GetTransactionTool.execute(Some(args), chain.server()).unsafeRunSync().text
+      }
+      shown(asked).zipWithIndex.filter(_._1.contains(shows)).map(_._2) shouldBe Seq(i)
+      (shown(near).mkString should not).include(shows)
+    }
+    val one = new Chain(Seq(near))
+    names.foreach(name => places(one.find("action" -> JString(name))) shouldBe Nil)
+  }
+
+  it should "find transactions with a failed frame, and say that failed ones may have done something" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val chain = new Chain(
+      Seq(
+        Seq(
+          framed(ok = true),
+          plain(1, ok = false),
+          framesOf(Seq(Success, Success, Failure, Skipped), verify, send(), send(Frame.AtomicBatchFlag), send())
+        )
+      )
+    )
+    val part = chain.find("status" -> JString("frame_failed"), "from_block" -> JInt(1))
+    places(part) shouldBe List(JInt(1) -> JInt(2))
+    part.text should startWith("1 transaction(s) of status frame_failed in")
+    part.text should include("type 6 (frames), failed (1 of 4 frames failed, 1 skipped),")
+    val entry = (part.structured.get \ "transactions")(0)
+    entry \ "framesFailed" shouldBe JInt(1)
+    entry \ "framesSkipped" shouldBe JInt(1)
+    val failed = chain.find("status" -> JString("failed"), "from_block" -> JInt(1))
+    places(failed) shouldBe List(JInt(1) -> JInt(2), JInt(1) -> JInt(1))
+    failed.text should include("A frame transaction counts as failed where one of its frames did not succeed")
+    // of the others alone there is nothing to say
+    val legacyOnes = chain.find("status" -> JString("failed"), "type" -> JInt(0), "from_block" -> JInt(1))
+    (legacyOnes.text should not).include("A frame transaction")
+  }
+
+  it should "keep every filter in what it goes on with" taggedAs (UnitTest, RPCTest) in {
+    // of each block one is asked for, and the others miss one filter each
+    val wanted = framesOf(Seq(Success, Failure), verify, setDelegate)
+    val missing = Seq(
+      framesOf(Seq(Success, Success), verify, setDelegate),
+      framesOf(Seq(Success, Failure), verify, send()),
+      creating(1, ok = false)
+    )
+    val chain = new Chain(Seq.fill(7)(missing.head +: wanted +: missing.tail))
+    val asked = Seq(
+      "type" -> JString("frames"),
+      "status" -> JString("frame_failed"),
+      "action" -> JString("set_delegate"),
+      "from_block" -> JInt(2),
+      "to_block" -> JInt(6)
+    )
+    val whole = (6 to 2 by -1).toList.map(n => JInt(n) -> JInt(1))
+    places(chain.find(asked*)) shouldBe whole
+    val pages = followed(chain, chain.find((asked :+ ("limit" -> JInt(2)))*))
+    pages.map(places(_).size) shouldBe List(2, 2, 1)
+    pages.flatMap(places) shouldBe whole
+    pages.head.structured.get \ "next" shouldBe JObject(
+      "type" -> JString("frames"),
+      "status" -> JString("frame_failed"),
+      "action" -> JString("set_delegate"),
+      "from_block" -> JString("2"),
+      "to_block" -> JString("5"),
+      "before_index" -> JInt(1),
+      "limit" -> JInt(2)
+    )
+  }
+
+  it should "read no receipt for what the transaction alone rules out" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq(Seq(plain(1, ok = false), framed(ok = false))))
+    var read = 0
+    val storages = chain.storagesInstance.storages
+    val counting = new BlockchainReader(
+      storages.blockHeadersStorage,
+      storages.blockBodiesStorage,
+      storages.blockNumberMappingStorage,
+      storages.receiptStorage,
+      storages.appStateStorage,
+      storages.chainWeightStorage,
+      storages.blockAccessListStorage
+    ):
+      override def getReceiptsByHash(hash: BlockHash): Option[Seq[Receipt]] =
+        read += 1
+        super.getReceiptsByHash(hash)
+    def find(args: (String, JValue)*): Int =
+      val all = ("from_block" -> JInt(1)) :: args.toList
+      FindTransactionsTool
+        .execute(Some(JObject(all)), chain.server().copy(blockchainReader = counting))
+        .map(a => (a.structured.get \ "transactions").children.size)
+        .unsafeRunSync()
+    find("action" -> JString("set_delegate"), "status" -> JString("failed")) shouldBe 0
+    find("type" -> JInt(0), "status" -> JString("frame_failed")) shouldBe 0
+    read shouldBe 0
+    find("status" -> JString("frame_failed")) shouldBe 1
+    read shouldBe 1
+  }
+
   private def places(answer: McpAnswer): List[(JValue, JValue)] =
     (answer.structured.get \ "transactions").children.map(t => (t \ "blockNumber", t \ "index"))
 
@@ -369,9 +524,13 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
   it should "say what to give" taggedAs (UnitTest, RPCTest) in {
     val chain = new Chain(Seq(Nil))
     def refused(args: (String, JValue)*): String = the[McpArgumentError].thrownBy(chain.find(args*)).getMessage
-    refused() should include("give type, status or both")
+    refused() should include("give type, status, action or several")
     refused("type" -> JInt(5)) should include("6 (frames)")
-    refused("status" -> JString("pending")) should include("success or failed")
+    refused("status" -> JString("pending")) should include("success, failed or frame_failed")
+    val actions = refused("action" -> JString("vote"))
+    actions should startWith("action must be one of create_contract (creates a contract), delegate (")
+    TxAction.values.foreach(a => actions should include(a.name))
+    compact(render(FindTransactionsTool.inputSchema)) should include(TxAction.All)
     refused("type" -> JInt(1), "to_block" -> JInt(9)) should include("above the best block, 1")
   }
 
