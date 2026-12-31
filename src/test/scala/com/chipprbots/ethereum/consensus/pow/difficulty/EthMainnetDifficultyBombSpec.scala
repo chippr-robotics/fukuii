@@ -37,6 +37,8 @@ class EthMainnetDifficultyBombSpec extends AnyFlatSpec with Matchers:
       difficulty: String
   )
 
+  // Around each activation, and on both sides of a 100,000-block step of the bomb under each new delay (13,700,000,
+  // 15,000,000 and 15,100,000): a delay one block off moves the step.
   private val mainnet: Seq[MainnetBlock] = Seq(
     MainnetBlock(4_369_999, 1508131301L, "2993613347578811", false, 1508131303L, "2997274096101735"),
     MainnetBlock(4_370_000, 1508131303L, "2997274096101735", false, 1508131331L, "2994347070619309"),
@@ -50,14 +52,18 @@ class EthMainnetDifficultyBombSpec extends AnyFlatSpec with Matchers:
     MainnetBlock(12_964_999, 1628166802L, "7742356048949784", false, 1628166812L, "7742493487903256"),
     MainnetBlock(12_965_000, 1628166812L, "7742493487903256", false, 1628166822L, "7742494561645080"),
     MainnetBlock(12_965_001, 1628166822L, "7742494561645080", false, 1628166835L, "7742495635386904"),
+    MainnetBlock(13_699_999, 1638070188L, "10598680651870463", false, 1638070191L, "10603993227860981"),
     MainnetBlock(13_700_000, 1638070191L, "10603993227860981", false, 1638070201L, "10604268105767925"),
     MainnetBlock(13_772_999, 1639079700L, "11869544073827424", false, 1639079715L, "11869818951734368"),
     MainnetBlock(13_773_000, 1639079715L, "11869818951734368", false, 1639079723L, "11875615030204850"),
     MainnetBlock(13_773_001, 1639079723L, "11875615030204850", false, 1639079742L, "11869816658488839"),
+    MainnetBlock(14_999_999, 1655778488L, "13822110025296947", false, 1655778490L, "13829958614085512"),
     MainnetBlock(15_000_000, 1655778490L, "13829958614085512", false, 1655778500L, "13832157637341064"),
     MainnetBlock(15_049_999, 1656586412L, "14301309434301090", false, 1656586434L, "14296525396309425"),
     MainnetBlock(15_050_000, 1656586434L, "14296525396309425", true, 1656586444L, "14303523301469775"),
     MainnetBlock(15_050_001, 1656586444L, "14303523301469775", false, 1656586446L, "14310524623576004"),
+    MainnetBlock(15_099_999, 1657257439L, "11774941303719872", false, 1657257445L, "11780707966647512"),
+    MainnetBlock(15_100_000, 1657257445L, "11780707966647512", false, 1657257464L, "11774990027574041"),
     MainnetBlock(15_537_393, 1663224156L, "11049842297455506", false, 1663224162L, "11055787484078698")
   )
 
@@ -91,5 +97,17 @@ class EthMainnetDifficultyBombSpec extends AnyFlatSpec with Matchers:
       withClue(s"block $activation without its delay: ") {
         computed(v)(using eth.copy(forkBlockNumbers = without)) should not be Difficulty(BigInt(v.difficulty))
       }
+    }
+  }
+
+  it should "pin each new delay to the block" taggedAs (UnitTest, ConsensusTest) in {
+    // The bomb steps where `number - delay` is a multiple of 100,000: the block before the step has half its bomb.
+    def bomb(number: Int): BigInt =
+      val v = mainnet.find(_.number == number).get
+      val parent = BigInt(v.parentDifficulty)
+      val ommers = if v.parentHasOmmers then 2 else 1
+      BigInt(v.difficulty) - (parent + parent / 2048 * (ommers - (v.time - v.parentTime) / 9).max(-99))
+    Seq(13_700_000, 15_000_000, 15_100_000).foreach { step =>
+      withClue(s"step at $step: ")(bomb(step) shouldBe bomb(step - 1) * 2)
     }
   }

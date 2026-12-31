@@ -200,13 +200,19 @@ which only report. The runs below were made by hand, so they describe one build 
 
 This run came before 1.0.0's new state storage and before the native BN254 code.
 
-**2026-12-31, block import again, on `staging` after 1.0.1.** The fixtures of the `EEST Osaka` job, from execution-specs
-release `tests@v21.0.0`, replayed by hand with the native library: 34,443 of 34,443 (Osaka 17,547, Prague 16,787, and the
-Prague to Osaka, Osaka to BPO1 and BPO1 to BPO2 transitions 109). Paris, Shanghai and Cancun were not repeated.
+**2026-12-31, block import again, on `staging` after 1.0.1.** The fixtures of the `EEST Osaka` job, from
+execution-specs release `tests@v21.0.0`, replayed by hand with the native library: 34,443 of 34,443 (Osaka 17,547,
+Prague 16,787, and the Prague to Osaka, Osaka to BPO1 and BPO1 to BPO2 transitions 109). Paris, Shanghai and Cancun
+were not repeated.
 
 **2026-12, the first 1.0.0 candidate** ([release notes](../releases/1.0.0.md#validation)): Hive `engine` 383 of 383,
 one shard of `consume-engine` 874 of 874, `rpc-compat` 471 of 471, and an import of Ethereum mainnet from genesis to
 block 2,703,359.
+
+**2026-12-31, mainnet's own headers, London to the merge.** All 2,572,394 headers from block 12,965,000 to 15,537,393
+pass the import validator's rules, the seal excepted: difficulty, gas limit, base fee, timestamp and the rest. The
+Ethash seal passes for 181 of them, at least two in each of the 86 epochs. The run was made by hand on the code after
+1.0.1; nine of the headers are in the test suite. It executed no transactions.
 
 ## Open gaps
 
@@ -219,10 +225,10 @@ The `B-` numbers are items in the project's backlog.
    covers Amsterdam and the transition into it, and Hive's shard plan uses a fixture release that ends at Prague. The
    required `consume-rlp` job is cut off by its time limit, and the two runs looked at contained only Amsterdam tests
    (B-1314).
-3. **Mainnet's proof-of-work history has not been executed past block 2,703,359 (B-1316).** Up to and including 1.0.1 such
-   an import would have stopped at London, because the bomb delays of EIP-3554, 4345 and 5133 were missing (B-1315). With
-   them the calculated difficulty equals mainnet's at every proof-of-work block, but no import has run the blocks. SNAP
-   sync, the default on mainnet, does not execute this history.
+3. **Mainnet's proof-of-work blocks have not been executed past block 2,703,359 (B-1316).** Up to and including 1.0.1
+   such an import would have stopped at London, because the bomb delays of EIP-3554, 4345 and 5133 were missing
+   (B-1315). The headers are now checked ([test evidence](#test-evidence)), but no import has run the blocks'
+   transactions. SNAP sync, the default on mainnet, does not execute this history.
 4. **Block execution is slow at the head (B-1256, B-1266).** On Sepolia, 1.0.0 took 1.25 s for a median block. Running
    a block's transactions in parallel from its Amsterdam access list is not built.
 5. **Engine API edge cases.** A fork choice to a payload that a reorganisation overtook is answered `SYNCING` at first
