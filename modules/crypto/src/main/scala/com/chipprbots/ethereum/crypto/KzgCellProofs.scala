@@ -5,7 +5,8 @@ import ethereum.ckzg4844.CKZG4844JNI
 /** EIP-7594 / PeerDAS KZG cell-proof operations.
   *
   * Wraps CKZG4844JNI.computeCellsAndKzgProofs, splitting the JNI's flat byte arrays into per-cell slices. Requires the
-  * KZG trusted setup to be loaded before any call.
+  * KZG trusted setup to be loaded before any call: without it c-kzg throws a plain `RuntimeException`, and without its
+  * native library a `LinkageError`.
   *
   * Constants mirror the c-kzg-4844 spec: CELLS_PER_EXT_BLOB=128 cells per blob, each cell 2048 bytes, each proof a
   * 48-byte G1 point.
@@ -23,7 +24,7 @@ object KzgCellProofs:
     *   (cells, proofs) — each array has CELLS_PER_EXT_BLOB (128) elements; cells(i) is BYTES_PER_CELL (2048) bytes,
     *   proofs(i) is BYTES_PER_PROOF (48) bytes.
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded or the blob is malformed.
+    *   if the blob is malformed.
     */
   def computeCellsAndKzgProofs(blob: Array[Byte]): (Array[Array[Byte]], Array[Array[Byte]]) =
     val result = CKZG4844JNI.computeCellsAndKzgProofs(blob)
@@ -37,7 +38,7 @@ object KzgCellProofs:
     * at a small part of the cost of [[computeCellsAndKzgProofs]].
     *
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded or the blob is malformed.
+    *   if the blob is malformed.
     */
   def computeCells(blob: Array[Byte]): Array[Byte] = CKZG4844JNI.computeCells(blob)
 
@@ -45,7 +46,7 @@ object KzgCellProofs:
     * commitment.
     *
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded or an input is malformed.
+    *   if an input is malformed.
     */
   def verifyBlobProof(blob: Array[Byte], commitment: Array[Byte], proof: Array[Byte]): Boolean =
     CKZG4844JNI.verifyBlobKzgProof(blob, commitment, proof)
@@ -54,7 +55,7 @@ object KzgCellProofs:
     * cell against its blob's commitment and the given cell proof (`CELLS_PER_EXT_BLOB` proofs per blob, in blob order).
     *
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded or an input is malformed.
+    *   if an input is malformed.
     * @throws java.lang.IllegalArgumentException
     *   if a commitment or a proof is not of its size.
     */
@@ -73,7 +74,7 @@ object KzgCellProofs:
     * no cells.
     *
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded or an input is malformed.
+    *   if an input is malformed.
     * @throws java.lang.IllegalArgumentException
     *   if there is not one of each per cell, or one is not of its size.
     */
@@ -104,7 +105,7 @@ object KzgCellProofs:
     * @param indices
     *   ascending, none twice.
     * @throws ethereum.ckzg4844.CKZGException
-    *   if the trusted setup is not loaded, an input is malformed, or there are too few cells.
+    *   if an input is malformed, or there are too few cells.
     * @throws java.lang.IllegalArgumentException
     *   if there is not one index per cell, they are not ascending, or a cell is not of its size.
     */

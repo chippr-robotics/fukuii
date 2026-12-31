@@ -125,9 +125,14 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     }
   }
 
-  it should "not give the blobs back when one cell is wrong" taggedAs UnitTest in {
-    BlobCells.blobsFromAnyCells(spoiled(cellsAt((64 until 128)*), 70), 2) should not be Right(twoBlobs)
-    BlobCells.blobsFromAnyCells(spoiled(cellsAt((0 until 64)*), 3), 2) should not be Right(twoBlobs)
+  it should "give other blobs when one of the lowest 64 cells is wrong, and read no other" taggedAs UnitTest in {
+    def rebuilt(cells: Map[Int, Seq[ByteString]]): Seq[ByteString] =
+      BlobCells.blobsFromAnyCells(cells, 2).toOption.get
+    Seq(spoiled(cellsAt((64 until 128)*), 70), spoiled(cellsAt((0 until 64)*), 3)).foreach { cells =>
+      rebuilt(cells).head shouldBe twoBlobs.head
+      rebuilt(cells)(1) should not be twoBlobs(1)
+    }
+    rebuilt(spoiled(cellsAt((30 until 95)*), 94)) shouldBe twoBlobs
   }
 
   it should "call cells that are not field elements invalid, not this node unable" taggedAs UnitTest in {
@@ -138,31 +143,30 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
 
   "cellsVerified" should "accept the cells of the blobs, whichever they are, and no cells" taggedAs UnitTest in {
     Seq(Seq(0), Seq(127), Seq(3, 64, 90), 0 until 128, Seq.empty).foreach { indices =>
-      BlobCells.cellsVerified(cellsAt(indices*), twoCommitments, twoBlobsProofs) shouldBe true
+      BlobCells.cellsVerified(cellsAt(indices*), twoCommitments, twoBlobsProofs) shouldBe Right(true)
     }
   }
 
   it should "refuse a wrong cell, a cell at another's index, and a wrong proof of one asked about, only" taggedAs UnitTest in {
     val cells = cellsAt(3, 64, 90)
-    BlobCells.cellsVerified(spoiled(cells, 64), twoCommitments, twoBlobsProofs) shouldBe false
-    BlobCells.cellsVerified(Map(3 -> cells(64)), twoCommitments, twoBlobsProofs) shouldBe false
-    BlobCells.cellsVerified(cells.view.mapValues(_.reverse).toMap, twoCommitments, twoBlobsProofs) shouldBe false
+    BlobCells.cellsVerified(spoiled(cells, 64), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(Map(3 -> cells(64)), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(cells.view.mapValues(_.reverse).toMap, twoCommitments, twoBlobsProofs) shouldBe Right(false)
     // the second blob's proof 64 is that of its cell 65
     val wrongAt64 = twoBlobsProofs.updated(128 + 64, twoBlobsProofs(128 + 65))
-    BlobCells.cellsVerified(cells, twoCommitments, wrongAt64) shouldBe false
-    BlobCells.cellsVerified(cellsAt(3, 90), twoCommitments, wrongAt64) shouldBe true
+    BlobCells.cellsVerified(cells, twoCommitments, wrongAt64) shouldBe Right(false)
+    BlobCells.cellsVerified(cellsAt(3, 90), twoCommitments, wrongAt64) shouldBe Right(true)
   }
 
   it should "fail on a proof that is no curve point, and on counts that do not fit" taggedAs UnitTest in {
     val cells = cellsAt(3)
     val noPoint = twoBlobsProofs.updated(3, ByteString(Array.fill[Byte](48)(1)))
-    a[ethereum.ckzg4844.CKZGException] should be thrownBy BlobCells.cellsVerified(cells, twoCommitments, noPoint)
-    an[IllegalArgumentException] should be thrownBy
-      BlobCells.cellsVerified(cells, twoCommitments, twoBlobsProofs.drop(1))
-    an[IllegalArgumentException] should be thrownBy
-      BlobCells.cellsVerified(Map(3 -> cells(3).take(1)), twoCommitments, twoBlobsProofs)
-    an[IllegalArgumentException] should be thrownBy
+    Seq(
+      BlobCells.cellsVerified(cells, twoCommitments, noPoint),
+      BlobCells.cellsVerified(cells, twoCommitments, twoBlobsProofs.drop(1)),
+      BlobCells.cellsVerified(Map(3 -> cells(3).take(1)), twoCommitments, twoBlobsProofs),
       BlobCells.cellsVerified(Map(128 -> cells(3)), twoCommitments, twoBlobsProofs)
+    ).foreach(_ should matchPattern { case Left(_: KzgFailure.Invalid) => })
   }
 
   // ---- the blob-less form ---------------------------------------------------------------------------------------
