@@ -116,6 +116,56 @@ object BlobCells:
     require(cells.size == blobCount * DataCellsPerBlob, "need DataCellsPerBlob cells per blob")
     cells.grouped(DataCellsPerBlob).map(_.foldLeft(ByteString.empty)(_ ++ _)).toSeq
 
+  /** The `blobCount` blobs of a transaction, from any [[DataCellsPerBlob]] of its cells: `cells` has, by cell index,
+    * that cell of every blob, in blob order. Joined where every data cell is there, else recovered, at the cost of a
+    * KZG computation per blob. The cells are not checked ([[cellsVerified]]), so neither is what comes out. A failure
+    * is `Unavailable` if it is this node's, not the cells'.
+    */
+  private[transactions] def blobsFromAnyCells(
+      cells: Map[Int, Seq[ByteString]],
+      blobCount: Int
+  ): Either[TxAdmission.KzgFailure, Seq[ByteString]] =
+    import TxAdmission.KzgFailure.Invalid
+    val held = cells.keys.filter(i => i >= 0 && i < CellsPerBlob).toVector.sorted.take(DataCellsPerBlob)
+    if held.size < DataCellsPerBlob then Left(Invalid(s"${held.size} cells, $DataCellsPerBlob needed"))
+    else if !held.forall(cells(_).size == blobCount) then Left(Invalid(s"not a cell of each of $blobCount blobs"))
+    else if !held.forall(cells(_).forall(_.length == CellSize)) then Left(Invalid(s"a cell is not $CellSize bytes"))
+    else
+      val byBlob = (0 until blobCount).map(blob => held.map(cells(_)(blob)))
+      // the lowest are taken, so these are the data cells if all of them are there
+      if held.last < DataCellsPerBlob then Right(byBlob.map(_.foldLeft(ByteString.empty)(_ ++ _)))
+      else
+        TxAdmission.kzg(
+          byBlob.map(of => ByteString.fromArrayUnsafe(KzgCellProofs.recoverBlob(held, of.map(_.toArray[Byte]))))
+        )
+
+  /** Whether `cells`, as [[blobsFromAnyCells]] takes them, are those of the blobs of `commitments`, by `proofs`
+    * ([[CellsPerBlob]] per blob, in blob order). Says nothing of the proofs of other cells.
+    *
+    * @throws ethereum.ckzg4844.CKZGException
+    *   if the trusted setup is not loaded or an input is malformed
+    * @throws java.lang.IllegalArgumentException
+    *   if there are not as many cells or proofs as the commitments need, or one is not of its size
+    */
+  def cellsVerified(
+      cells: Map[Int, Seq[ByteString]],
+      commitments: Seq[ByteString],
+      proofs: Seq[ByteString]
+  ): Boolean =
+    require(proofs.size == commitments.size * CellsPerBlob, s"not $CellsPerBlob proofs per blob")
+    require(cells.keys.forall(i => i >= 0 && i < CellsPerBlob), "no such cell")
+    require(cells.values.forall(_.size == commitments.size), "not a cell of each blob")
+    val each = for
+      (index, ofBlobs) <- cells.toVector.sortBy(_._1)
+      (cell, blob) <- ofBlobs.zipWithIndex
+    yield (blob, index, cell)
+    KzgCellProofs.verifyCells(
+      each.map((blob, _, _) => commitments(blob).toArray[Byte]),
+      each.map((_, index, _) => index),
+      each.map((_, _, cell) => cell.toArray[Byte]),
+      each.map((blob, index, _) => proofs(blob * CellsPerBlob + index).toArray[Byte])
+    )
+
   /** Whether `mask` selects a cell past the data half: serving it costs a KZG computation per blob. */
   def needsParity(mask: ByteString): Boolean = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
 
