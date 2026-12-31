@@ -54,6 +54,13 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     BlobCells.wellFormed(ByteString(new Array[Byte](15))) shouldBe false
   }
 
+  it should "be made from the cells it sets" taggedAs UnitTest in {
+    Seq(BlobCells.AllMask, BlobCells.DataMask, BlobCells.NoMask).foreach { mask =>
+      BlobCells.maskOf(BlobCells.indices(mask)) shouldBe mask
+    }
+    BlobCells.indices(BlobCells.maskOf(Seq(127, 0, 2, 64))) shouldBe Vector(0, 2, 64, 127)
+  }
+
   // ---- cells ----------------------------------------------------------------------------------------------------
 
   "a data cell" should "be the matching slice of the blob, as the c-kzg cell is" taggedAs UnitTest in {
@@ -98,6 +105,13 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val bytes = cells(index)(1).toArray[Byte]
     bytes(31) = (bytes(31) ^ 1).toByte
     cells.updated(index, cells(index).updated(1, ByteString(bytes)))
+
+  "byIndex" should "give a Cells entry of several blobs by cell" taggedAs UnitTest in {
+    val mask = ByteString(Array.tabulate[Byte](16)(i => if i == 0 then 0x05 else if i == 15 then 0x80.toByte else 0))
+    BlobCells.byIndex(BlobCells.cellsOf(twoBlobs, mask), BlobCells.indices(mask), 2) shouldBe cellsAt(0, 2, 127)
+    BlobCells.byIndex(Nil, Nil, 2) shouldBe empty
+    an[IllegalArgumentException] should be thrownBy BlobCells.byIndex(Seq(ByteString(1)), Seq(0), 2)
+  }
 
   "blobsFromAnyCells" should "rebuild the blobs from any 64 cells, or more" taggedAs UnitTest in {
     Seq[(String, Seq[Int])](
