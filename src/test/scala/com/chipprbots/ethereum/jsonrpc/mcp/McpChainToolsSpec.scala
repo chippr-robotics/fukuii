@@ -110,7 +110,9 @@ class McpChainToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike w
       call(deps, "get_block", "block" -> JString("latest")) should startWith("Block #20:")
       call(deps, "get_block", "block" -> JString("earliest")) should startWith("Block #0:")
       call(deps, "get_block", "block" -> JString("99")) should startWith("Block not found: 99\n")
-      refusal(deps, "get_block", "block" -> JString("newest")) should startWith("not a block: newest")
+      refusal(deps, "get_block", "block" -> JString("newest")) should startWith(
+        "not a block: newest. Give 'latest', 'earliest', on proof of stake 'safe' or 'finalized', a number"
+      )
       refusal(deps, "get_block", "block" -> JBool(true)) shouldBe "block must be a string"
     }
 

@@ -1,0 +1,87 @@
+name: Launchers
+
+# B-1293: the order of the JVM options in bin/fukuii and bin/fukuii.bat: the launcher's defaults
+# (conf/application.ini), then JAVA_OPTS, then arguments (-J...). sbt only writes the two scripts, it compiles nothing.
+#
+# Informational (.github/gates.yml, `launchers`) until it has a green history.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "build.sbt"
+      - "project/plugins.sbt"
+      - "src/universal/**"
+      - "scripts/ci/test_launcher_java_opts.*"
+      - ".github/workflows/launchers.yml"
+
+concurrency:
+  group: launchers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Launcher options (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Setup SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Write the launchers
+        run: |
+          scripts/ci/sbt-retry.sh "Compile/makeBashScripts" "Compile/makeBatScripts"
+          mkdir -p target/universal/scripts/conf
+          cp src/universal/conf/application.ini target/universal/scripts/conf/
+
+      - name: Options of bin/fukuii
+        run: scripts/ci/test_launcher_java_opts.sh target/universal/scripts/bin/fukuii
+
+      - name: Pass the Windows launcher on
+        uses: actions/upload-artifact@v7
+        with:
+          name: launchers
+          path: target/universal/scripts/
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    name: Launcher options (Windows)
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Download the launchers
+        uses: actions/download-artifact@v8
+        with:
+          name: launchers
+          path: launchers
+
+      - name: Options of bin\fukuii.bat
+        shell: pwsh
+        run: scripts/ci/test_launcher_java_opts.ps1 -Bat launchers/bin/fukuii.bat -Ini launchers/conf/application.ini

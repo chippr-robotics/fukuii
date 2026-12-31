@@ -16,6 +16,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.crypto.KzgTestSetup
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.testing.Tags.*
@@ -46,6 +47,11 @@ class TypedTxConformanceSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   private given ActorSystem = system.toClassic
   private given ActorTestKit = testKit
   private given IORuntime = IORuntime.global
+
+  // the node loads it at startup; send-blob-tx has its sidecar verified (B-1170)
+  override def beforeAll(): Unit =
+    super.beforeAll()
+    KzgTestSetup.ensureLoaded()
 
   private lazy val node = new RpcCompatNode
   private lazy val head = node.importChain()

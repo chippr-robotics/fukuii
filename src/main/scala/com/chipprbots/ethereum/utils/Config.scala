@@ -274,6 +274,11 @@ trait TxPoolConfig:
     */
   val blobSidecarBudgetBytes: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
 
+  /** How many blob transactions from peers have their KZG proofs verified at once, each on a thread of its own beside
+    * the pool (`blob-verify-threads`, B-1281). At least 1.
+    */
+  val blobVerifyThreads: Int = TxPoolConfig.DefaultBlobVerifyThreads
+
   /** Whether the pool takes an EIP-8141 frame transaction that carries blobs (type 0x06 with blob versioned hashes)
     * submitted to this node in its EIP-7594 network form (`local-blob-frame-transactions`, B-901). It is checked as a
     * blob transaction is, KZG cell proofs included, and can go into the node's own payloads; it is never announced or
@@ -343,6 +348,8 @@ object TxPoolConfig:
   /** 256 MiB: ~2,000 single-blob or ~330 six-blob transactions in network form. */
   val DefaultBlobSidecarBudgetBytes: Long = 256L * 1024 * 1024
 
+  val DefaultBlobVerifyThreads: Int = 2
+
   val DefaultKnownTxMaxEntries: Int = 131072
   val DefaultKnownTxTtl: FiniteDuration = 10.minutes
   val DefaultAnnouncementMaxEntries: Int = 32768
@@ -394,6 +401,9 @@ object TxPoolConfig:
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes
+      override val blobVerifyThreads: Int =
+        if txPoolConfig.hasPath("blob-verify-threads") then txPoolConfig.getInt("blob-verify-threads").max(1)
+        else TxPoolConfig.DefaultBlobVerifyThreads
       override val localBlobFrames: Boolean =
         txPoolConfig.hasPath("local-blob-frame-transactions") &&
           txPoolConfig.getBoolean("local-blob-frame-transactions")

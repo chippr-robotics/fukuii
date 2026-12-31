@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.jsonrpc.ServiceResponse
 import com.chipprbots.ethereum.jsonrpc.TxArgs
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.vm.AmsterdamGas
 import com.chipprbots.ethereum.vm.RevertReason
 
 /** What the tools over [[McpRpc]] share. */
@@ -176,7 +177,10 @@ object GetTxPoolTool:
   /** What a pool transaction is, on one line. */
   def line(pending: PendingTransaction): String =
     val tx = pending.stx.tx.tx
-    val to = tx.receivingAddress.fold(if tx.isContractInit then "creates a contract" else "no recipient")(a => s"to $a")
+    val to = tx match
+      case t: FrameTransaction => s"runs ${McpFrames.summary(t)}"
+      case _ =>
+        tx.receivingAddress.fold(if tx.isContractInit then "creates a contract" else "no recipient")(a => s"to $a")
     val call = selector(tx).fold("")(s => s", selector $s")
     s"${McpNodeReads.hex(pending.stx.tx.hash.value)}: from ${pending.stx.senderAddress} nonce ${tx.nonce}, $to, " +
       s"${tx.value} wei, gas limit ${tx.gasLimit}, ${offer(tx)}$call"
@@ -409,10 +413,13 @@ object GetLogsTool:
           ) ++ q.head.note
       )
 
-  /** One log in both forms, and what is to be said of it. */
-  final private case class Shown(entry: McpAnswer.Entry, notes: List[String])
+  /** `log` as the answer shows it, decoded as `event` where that is given. */
+  private[mcp] def shown(log: TxLog, event: Option[McpAbi.Signature]): Shown = Shown(log, event)
 
-  private object Shown:
+  /** One log in both forms, and what is to be said of it. */
+  final private[mcp] case class Shown(entry: McpAnswer.Entry, notes: List[String])
+
+  private[mcp] object Shown:
     /** The values under their names; one without a name, or whose name is taken, under its place. */
     private def named(values: List[McpAbi.Decoded]): JObject =
       val names = values.flatMap(_.param.name)
@@ -428,6 +435,29 @@ object GetLogsTool:
         ("logIndex" -> Exact.number(log.logIndex)) ~
         ("transactionHash" -> hash) ~
         ("address" -> log.address.toString)
+      val ether = TokenActivity.etherTransfer(log.address, log.topics, log.data)
+      val shown = of(log, event, place = place, hash = hash, block = block)
+      ether.fold(shown) { moved =>
+        // said beside the fields every log has: by its form alone it is a token's
+        val amount = s"${McpNodeReads.coins(moved.wei)} ETH"
+        val json = ("from" -> moved.from.toString) ~ ("to" -> moved.to.toString) ~
+          ("amountWei" -> Exact.amount(moved.wei)) ~ ("amount" -> amount)
+        Shown(
+          McpAnswer.Entry(
+            s"${shown.entry.text}\n    an ether transfer: ${moved.wei} wei ($amount) from ${moved.from} to ${moved.to}",
+            shown.entry.json ~ ("etherTransfer" -> json)
+          ),
+          shown.notes :+ EtherLogged
+        )
+      }
+
+    private def of(
+        log: TxLog,
+        event: Option[McpAbi.Signature],
+        place: JObject,
+        hash: String,
+        block: String
+    ): Shown =
       val head = s"\n  Block ${log.blockNumber} ($block), log ${log.logIndex}, transaction $hash, by ${log.address}"
       event.flatMap(McpAbi.decodeEvent(_, log.topics, log.data)) match
         case Some(values) =>
@@ -454,6 +484,10 @@ object GetLogsTool:
               )
             ).flatten
           )
+
+  private val EtherLogged =
+    s"The logs by ${AmsterdamGas.SystemAddress} are the protocol's own (EIP-7708): each is ether that moved, and no " +
+      "token's event"
 
   private val TooLong =
     "A log too long for the answer is cut, where it says so. No tool here has the rest of it: " +

@@ -212,7 +212,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         chunk: Int = StateRecovery.CatchUpChunk,
         // B-1070: what it tells the block topic, in order
         val told: java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported] =
-          new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported]()
+          new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported](),
+        // B-1299: once the head's chain was walked down, on the recovery's thread
+        walked: () => Unit = () => ()
     ) extends StateRecovery(
           reader,
           writer,
@@ -224,6 +226,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           chunk,
           onCanonical = event => told.add(event): Unit
         ):
+      override protected def walkedDown(): Unit = walked()
       val adopted = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]()
       override protected def adoptBlock(
           block: Block,
@@ -257,6 +260,10 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           .toArray(Array.empty[StateRecovery.Ticket])
           .toSeq
           .map(_.outcome.get(60, java.util.concurrent.TimeUnit.SECONDS))
+
+      /** Once the recovery that ran is over on its thread: who waits for its outcome, the escalation's watch, was told.
+        */
+      def ended(): Unit = reset()(()) shouldBe true
       private def all = executed.toArray(Array.empty[(BigInt, String, Boolean)]).toSeq
       def executedBlocks: Seq[BigInt] = all.map(_._1)
       def threads: Set[String] = all.map(_._2).toSet
@@ -4024,6 +4031,85 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     on.holds(blocks(43).header, blocks.take(44))
   }
 
+  // B-1299: the block the chain was found to stand on is then no longer the head
+  it should "not be taken for a branch when the import goes on beside it" taggedAs (UnitTest, ConsensusTest) in {
+    import com.chipprbots.ethereum.blockchain.sync.{EscalationTrigger, EscalationWatch}
+    // the import commits one block of the chain meanwhile, or all of it
+    Seq(1, 14).foreach { imported =>
+      withClue(s"$imported imported: ") {
+        val on = new Node
+        blocks.take(30).foreach(on.imports)
+        blocks.slice(30, 44).foreach(block => on.writer.storeBlockByHashOnly(block).commit())
+        val raced = new java.util.concurrent.atomic.AtomicBoolean(false)
+        val recovery = new on.Recovery(
+          maxBlocks = 1,
+          maxAdopted = 4,
+          catchUp = 30,
+          chunk = 5,
+          walked = () => if raced.compareAndSet(false, true) then blocks.slice(30, 30 + imported).foreach(on.imports)
+        )
+        val escalated = new java.util.concurrent.ConcurrentLinkedQueue[Any]()
+        val watch =
+          new EscalationWatch(new EscalationTrigger(refusals = 1), () => 0L, escalated.add(_): Unit, (_, _) => ())
+        val (_, choose) = recoveringEngine(on, recovery, Some(watch))
+        statusOf(choose(blocks(43))) shouldBe PayloadStatus.Syncing
+        recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Superseded)
+        // the next fork choice goes on from where the import is
+        choose(blocks(43))
+        recovery.outcomes.last should (be(StateRecovery.Outcome.Superseded).or(be(StateRecovery.Outcome.Adopted(13))))
+        on.holds(blocks(43).header, blocks.take(44))
+        recovery.ended()
+        escalated shouldBe empty
+      }
+    }
+  }
+
+  // B-1299: the head of the state stays where it was, on the very chain, and the state of no block is given out
+  it should "be counted as out of reach, not as overtaken or still to come, once the state has failed closed" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import com.chipprbots.ethereum.blockchain.sync.{EscalationTrigger, EscalationWatch}
+    // no peer is connected: what is refused for blocks still to come is not counted
+    def escalates(on: Node, catchUp: Int, walked: () => Unit = () => ()): Boolean =
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 4, catchUp = catchUp, chunk = 5, walked = walked)
+      val escalated = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val watch = new EscalationWatch(
+        new EscalationTrigger(refusals = 1),
+        () => 0L,
+        _ => escalated.set(true),
+        (_, _) => (),
+        hasPeers = () => false
+      )
+      val (_, choose) = recoveringEngine(on, recovery, Some(watch))
+      statusOf(choose(blocks(43))) shouldBe PayloadStatus.Syncing
+      recovery.outcomes should have size 1
+      recovery.ended()
+      escalated.get()
+
+    // from which block the chain above the head is stored, how far a catch-up reaches, and when the state fails
+    val cases = Seq(
+      ("the whole chain stored", 31, 100, false),
+      ("a catch-up that ends below the head of the state", 31, 20, false),
+      ("more blocks than a catch-up covers", 31, 7, false),
+      ("the same, failed beside the walk", 31, 7, true),
+      ("a header missing", 36, 100, false)
+    )
+    val found = cases.map { (what, storedFrom, catchUp, besideTheWalk) =>
+      val on = new Node
+      blocks.take(30).foreach(on.imports)
+      blocks.slice(storedFrom - 1, 44).foreach(block => on.writer.storeBlockByHashOnly(block).commit())
+      def fails(): Unit = on.writer.failStateClosed("a test")
+      if !besideTheWalk then fails()
+      val atOnce = escalates(on, catchUp, () => if besideTheWalk then fails())
+      // the fault is on disk: the node started again is as it was
+      val again = new Node(opened = Some(on.source))
+      again.writer.stateFailedClosed shouldBe true
+      (what, atOnce, escalates(again, catchUp))
+    }
+    found shouldBe cases.map((what, _, _, _) => (what, true, true))
+  }
+
   // the 64 stays the bound of a branch (the user's decision): only a straight extension is caught up over
   it should "not be taken for a branch that leaves the chain, however far a catch-up covers" taggedAs (
     UnitTest,
@@ -4042,8 +4128,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     val before = on.everything
     statusOf(choose(side.last)) shouldBe PayloadStatus.Syncing
     recovery.outcomes.last match
-      case StateRecovery.Outcome.TooLong(why) => why should include("no extension")
-      case other                              => fail(s"not a head that cannot be reached: $other")
+      case StateRecovery.Outcome.TooLong(why, None) => why should include("no extension")
+      case other                                    => fail(s"not a head that cannot be reached: $other")
     recovery.adoptedBlocks shouldBe empty
     on.everything shouldBe before
   }

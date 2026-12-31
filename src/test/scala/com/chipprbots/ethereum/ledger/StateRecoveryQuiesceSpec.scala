@@ -13,6 +13,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.consensus.engine.BranchHandOff
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -61,7 +65,9 @@ class StateRecoveryQuiesceSpec extends AnyFlatSpec with Matchers:
 
   private class Fixture:
     val reader = new HoldingReader
-    val recovery = new StateRecovery(reader, null, null, null, maxBlocks = 2)
+    private val source = EphemDataSource()
+    private val state = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source))
+    val recovery = new StateRecovery(reader, null, null, state, maxBlocks = 2)
 
     def ask(h: ByteString): StateRecovery.Ticket =
       recovery.requestFor(h, sink, "test", StateRecovery.Authority.ForkChoice)

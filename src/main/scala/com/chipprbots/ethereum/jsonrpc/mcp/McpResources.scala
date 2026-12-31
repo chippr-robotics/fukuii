@@ -96,10 +96,13 @@ object NodeConfigResource
     extends McpFixedResource(
       "fukuii://node/config",
       "Node Configuration",
-      "The node's version and its chain's configuration: network, consensus, chain id, and on ETC the monetary policy"
+      "The node's version and its chain's configuration: network, consensus, chain id, code size " +
+        "limits in force, and on ETC the monetary policy"
     ):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     val cfg = deps.blockchainConfig
+    val head = HeadView(deps)
+    val rules = McpNodeReads.rules(deps, head)
     val monetary = Option.when(cfg.networkType == NetworkType.ETC)(
       ("eraDuration" -> cfg.monetaryPolicyConfig.eraDuration) ~
         ("rewardReductionRate" -> cfg.monetaryPolicyConfig.rewardReductionRate) ~
@@ -111,7 +114,10 @@ object NodeConfigResource
       ("chainId" -> cfg.chainId.value) ~
       ("networkId" -> cfg.networkId) ~
       ("accountStartNonce" -> cfg.accountStartNonce.toBigInt) ~
-      ("maxCodeSize" -> cfg.maxCodeSize) ~
+      // in force at the best block, where a fork may have changed what the chain began with
+      ("maxCodeSize" -> rules.maxCodeSize) ~
+      ("maxInitCodeSize" -> rules.maxInitCodeSize) ~
+      ("inForceAtBlock" -> Exact.number(head.number)) ~
       ("monetaryPolicy" -> monetary)
   }
 

@@ -49,6 +49,7 @@ final class TxPoolMetrics:
   private val expiryCharged = new LongAdder
   private val givenUp = new LongAdder
   private val executorReplaced = new LongAdder
+  private val sidecarDeferred = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -82,6 +83,9 @@ final class TxPoolMetrics:
     * the node's, was above its ceiling (B-871).
     */
   def framesWithheld(count: Int): Unit = if count > 0 then frameWithheld.add(count.toLong)
+
+  /** `count` blob transactions from a peer were left to be asked for again: no room to verify their proofs (B-1281). */
+  def sidecarsDeferred(count: Int): Unit = if count > 0 then sidecarDeferred.add(count.toLong)
 
   /** `count` frame transactions from a peer were not queued for verification: the queue, or the peer's share of it, was
     * full (B-871).
@@ -200,7 +204,8 @@ final class TxPoolMetrics:
       expiresSoon.sum(),
       expiryCharged.sum(),
       givenUp.sum(),
-      executorReplaced.sum()
+      executorReplaced.sum(),
+      sidecarDeferred.sum()
     )
 
 object TxPoolMetrics:
@@ -275,6 +280,8 @@ object TxPoolMetrics:
     *   peers' frame transactions whose evaluation the watchdog gave up, not back in `job-timeout` (B-892)
     * @param frameExecutorReplaced
     *   times the pool's own frame evaluator's executor was replaced after a give-up (B-908)
+    * @param sidecarDeferred
+    *   blob transactions from peers left to be asked for again, for lack of room to verify their proofs (B-1281)
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -307,5 +314,6 @@ object TxPoolMetrics:
       frameExpiresSoon: Long = 0L,
       frameExpiryCharged: Long = 0L,
       frameGivenUp: Long = 0L,
-      frameExecutorReplaced: Long = 0L
+      frameExecutorReplaced: Long = 0L,
+      sidecarDeferred: Long = 0L
   )

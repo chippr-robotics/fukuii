@@ -99,6 +99,62 @@ class StxLedger(
         )
     blockPreparator.executeTransaction(stx.tx, sender, blockHeader, start, tracer = tracer)
 
+  /** What each EIP-7702 authorization of `stx` did, `world` being the state just before it, for a reader (B-1302). The
+    * rules are import's: each tuple goes by itself through `BlockPreparator.applyAmsterdamAuthorizations`, with gas
+    * without end, on the state the ones before it left, and is accepted where its authority's nonce rose. Then the
+    * whole transaction runs by [[replayTransaction]]: a nonce that is lower after that says that the authorizations
+    * were undone, for nothing else lowers one. `check` is called before each tuple, which runs no instruction that
+    * `tracer` would see, and ends the replay by throwing.
+    */
+  def replayAuthorizations(
+      stx: SignedTransactionWithSender,
+      blockHeader: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      tracer: Option[ExecutionTracer],
+      check: () => Unit
+  ): AuthorizationReplay =
+    val sender = stx.senderAddress
+    def nonceIn(w: InMemoryWorldStateProxy, a: Address): BigInt =
+      w.getAccount(a).fold(blockchainConfig.accountStartNonce.toBigInt)(_.nonce.toBigInt)
+    val funded =
+      world.saveAccount(
+        sender,
+        world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+      )
+    val charged = blockPreparator.updateSenderAccountBeforeExecution(
+      stx.tx,
+      sender,
+      funded,
+      blockHeader,
+      SimulationOverrides.Empty
+    )
+    val list = stx.tx.tx match
+      case t: SetCodeTransaction => t.authorizationList
+      case _                     => Nil
+    val eip7851 =
+      EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).eip7851Enabled
+    val endless = BigInt(2).pow(64)
+    val (after, seen) = list.foldLeft((charged, Vector.empty[AuthorizationReplay.Seen])) { case ((w, done), auth) =>
+      check()
+      recoverAuthority(auth) match
+        case None => (w, done :+ AuthorizationReplay.Seen(None, 0, ByteString.empty, accepted = false, stands = false))
+        case Some(authority) =>
+          val next = blockPreparator
+            .applyAmsterdamAuthorizations(List(auth), w, Set.empty, endless, endless, eip7851)
+            .world
+          val accepted = nonceIn(next, authority) > nonceIn(w, authority)
+          val one =
+            AuthorizationReplay.Seen(Some(authority), nonceIn(w, authority), w.getCode(authority), accepted, accepted)
+          (next, done :+ one)
+    }
+    val result = replayTransaction(stx, blockHeader, world, tracer)
+    val undone =
+      seen.filter(_.accepted).flatMap(_.authority).exists(a => nonceIn(result.worldState, a) < nonceIn(after, a))
+    AuthorizationReplay(if undone then seen.map(_.copy(stands = false)) else seen, result)
+
+  /** The code of hash `hash`, where this node holds it. */
+  def codeOf(hash: ByteString): Option[ByteString] = evmCodeStorage.getForExecution(hash)
+
   /** Like `simulateTransaction` but threads an optional EVM tracer into the run, for the steps alone: the hooks of the
     * transaction's start and end do not fire.
     */

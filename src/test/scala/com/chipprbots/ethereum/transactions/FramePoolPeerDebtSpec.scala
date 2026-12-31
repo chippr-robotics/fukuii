@@ -570,6 +570,74 @@ class FramePoolPeerDebtSpec
     held.peerManager.expectNoMessage(100.millis)
   }
 
+  "a reply with a frame tx and a blob tx" should "settle each by the hash it was announced under" taggedAs UnitTest in {
+    com.chipprbots.ethereum.crypto.KzgTestSetup.ensureLoaded()
+    val (framer, blobber) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Seq(framer, blobber).map(k => Address(k) -> funded()).toMap, gated, noNodeShare)
+    val frame = selfRelay(framer)
+    // the only type whose payload hash is not its transaction hash
+    frame.payloadHash.value should not be frame.hash.value
+    val data = BlobSidecarFixtures.blob(1)
+    val commitment = BlobSidecarFixtures.commitment(data)
+    val blob = SignedTransaction.sign(
+      BlobTransaction(
+        chainId = chainId,
+        nonce = 0,
+        maxPriorityFeePerGas = 2 * Gwei,
+        maxFeePerGas = 100 * Gwei,
+        gasLimit = GasAmount(100_000),
+        receivingAddress = Some(Address(0x42)),
+        value = 0,
+        payload = ByteString.empty,
+        accessList = Nil,
+        maxFeePerBlobGas = 100 * Gwei,
+        blobVersionedHashes = List(BlobSidecarFixtures.versionedHash(commitment))
+      ),
+      blobber,
+      Some(chainId)
+    )
+    val form = BlobSidecarFixtures.v1Form(
+      Transaction.Type03,
+      Seq(data),
+      Seq(commitment),
+      BlobSidecarFixtures.cellProofs(data)
+    )
+    val both = Seq(frame, blob)
+    Seq("p1", "p2").foreach { p =>
+      pool.connectPeer(p)
+      pool.ref ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes(
+            Seq(FrameTransaction.Type, Transaction.Type03),
+            Seq(BigInt(wireSize(frame)), BigInt(form.length)),
+            both.map(_.payloadHash.value)
+          ),
+          PeerId(p)
+        )
+      )
+    }
+    val (asked, request, hashes) = pool.nextRequest()
+    asked shouldBe PeerId("p1")
+    hashes should contain theSameElementsAs both.map(_.payloadHash.value)
+    pool.ref ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.PooledTransactions(request, both, blobTxRawBytes = Map(blob.payloadHash.value -> form)),
+        PeerId("p1")
+      )
+    )
+    eventually(gated.size shouldBe 1)
+    eventually(pool.pooled shouldBe Set(blob))
+    pool.size.blobs shouldBe 1
+    // both were delivered: p2, which announced them too, is asked for neither, and nothing is held against p1
+    pool.expectNoRequest()
+    gated.answerReal(0)
+    eventually(pool.pooled shouldBe both.toSet)
+    pool.floodCounted shouldBe 0L
+    pool.floodDeferred shouldBe 0L
+    pool.peerManager.expectNoMessage(100.millis)
+  }
+
   "a claim refused because its verifier threw" should "be counted, not disconnect the peer: the fault may be this node's (B-1109)" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated
