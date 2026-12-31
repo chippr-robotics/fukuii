@@ -106,12 +106,12 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `get_chain_config` | | Chain and network ids, the limits on code and init code in force at the best block; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
 | `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
-| `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys, all frames and more authorizations | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, [authorizations and whether each applied](#frame-transactions-and-delegations), [frames](#frame-transactions-and-delegations), status, why it failed, log count and token activity; or that it waits in this node's pool |
+| `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys, all frames and more authorizations | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid and [where it went](#fees-of-a-transaction), access list, [authorizations and whether each applied](#frame-transactions-and-delegations), [frames](#frame-transactions-and-delegations), status, why it failed, log count and token activity; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code, is a [delegation or a keyed account](#frame-transactions-and-delegations), at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
 | `get_txpool` | `address`, `limit`: 0 to 100, default 20 | How many transactions wait and at what prices; the best paying ones, or one sender's |
 | `get_logs` | `address`, `event`, `indexed`, `from_block`, `to_block`, `before_log`, `limit`: 1 to 200, default 25 | Event logs, newest first, decoded where the event's declaration is given |
-| `find_transactions` | `type`: 0 to 4 or 6, or its name; `status`: `success` or `failed`; `from_block` (default 100 blocks), `to_block`, `before_index`, `limit`: 1 to 100, default 25 | The mined transactions of a type, a status or both, newest first, a line each. At least one of the two is needed |
+| `find_transactions` | `type`: 0 to 4 or 6, or its name; `status`: `success`, `failed` or `frame_failed`; `action`: `create_contract`, `delegate`, `set_delegate` or `deadline`; `from`: the sender's address; `sponsored`: `true` for a fee another account paid; `from_block` (default 100 blocks), `to_block`, `before_index`, `limit`: 1 to 100, default 25 | The mined transactions of a type, a status, an [action](#frame-transactions-and-delegations), a sender, a fee another account paid, or several of these: how many there are, and a line each, newest first. At least one of the five is needed |
 | `call_contract` | `to`, `function`, `args`, `data`, `from`, `value`, `block` | What a contract's function returns, decoded. Nothing is sent |
 | `estimate_gas` | as `call_contract` | The gas a transfer or call needs, and its cost |
 | `check_chain_links` | `depth`: 1 to 1000, default 20 | Whether recent canonical blocks are all present and linked |
@@ -288,7 +288,39 @@ transaction that failed the two lookups share 10 s.
 
 `find_transactions` reads at most 1,000 blocks a call and for 8 s, and says how to go on: its `next` has all the
 arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
-skipped in silence.
+skipped in silence. Every answer has the number of matches (`matches`), also of those it does not list, with the blocks
+that were counted: the count is `exact` where the whole range was read and nothing was missing, and else a lower bound,
+with how many blocks this node does not hold and from which block on it does. An answer to `next` counts from where it
+goes on, on the chain as it is then: after a reorg between two pages a transaction can be missing or stand twice. So a question of how many needs one call for up to 1,000 blocks, if
+they are read within the 8 s. Two searches run at once; one more is refused as `BUSY`. So are filters that no
+transaction can meet together, such as `type` `legacy` with `status` `frame_failed`, as `INVALID_INPUT`.
+
+Its `action` names what a transaction asks for: `create_contract`, a transaction that is itself a creation (contracts that
+other contracts or frames make are not found); `delegate`, an EIP-7702 authorization; `set_delegate`, a frame that
+delegates its sender's account and ends its key's use (EIP-7851), but only where the sender had no code: where it had, the
+same frame is an ordinary call to itself, and the transaction does not tell which; `deadline`, a frame that has the transaction expire. It is read
+from the transaction, so it does not say that the action took effect. `status` `failed` includes a frame transaction of
+which only a part failed, and each line says how many frames did; `frame_failed` finds only frame transactions with a
+failed frame.
+
+`from` finds what one address sent. The sender of a frame transaction is the one it names, not the account that paid its
+fee.
+
+Only a frame transaction can have its fee paid by another account than its sender. `find_transactions` and `get_block`
+name that account at the transaction, and say in one line that the sender paid every other fee; `structuredContent` has
+the payer of each frame transaction. `sponsored=true` finds only those another account paid for. An answer without a
+match says that the whole range was searched, or which blocks were not read or are not held.
+
+### Fees of a transaction
+
+In a block with a base fee, `get_transaction` splits the fee paid: base fee, priority fee and whom it went to, and the
+fee for blobs. The parts add up to the fee. On Ethereum the base fee and the blob fee are burnt. Ethereum Classic burns
+nothing: its base fee goes to the chain's treasury where one is set (ECIP-1111), and is 0 under the rules this version
+has. Before a chain has a base fee, nothing is added.
+
+A transaction pays at least a floor for its calldata (EIP-7623, EIP-7976 from Amsterdam, EIP-8141 for frames). Where that
+is why the gas used is more than the intrinsic gas and what ran, `Calldata Floor` says so. For frames it gives the gas
+that was used before refunds; for other transactions the node knows only that it was no more than the floor.
 
 ### Token activity
 

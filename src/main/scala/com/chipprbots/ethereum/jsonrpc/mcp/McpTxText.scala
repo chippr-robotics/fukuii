@@ -41,7 +41,21 @@ private[mcp] object McpTxText:
     val used = t.gasUsed.fold("gas unknown")(g => s"$g gas")
     val fee = t.payment.fee.fold("fee unknown")(f => s"fee ${RpcReads.amount(deps, f)}")
     s"${t.index} ${McpNodeReads.hex(t.hash)}: from ${t.from.fold("unknown")(_.toString)} $to, " +
-      s"type ${t.payment.kind}, ${status(t)}, $used, $fee"
+      s"type ${t.payment.kind}, ${status(t)}, $used, $fee${sponsor(t).fold("")(a => s", paid by $a")}"
+
+  /** Who paid the fee, where that is known and is not the sender. Only a frame transaction can have such a payer. */
+  def sponsor(t: McpNodeReads.TxView): Option[Address] = t.payment.payer.filterNot(t.from.contains)
+
+  /** What a list means that names no payer in most lines; none for a list without frame transactions. */
+  def payersNote(listed: Seq[McpNodeReads.TxView]): Option[String] =
+    Option.when(listed.exists(_.frames.isDefined)) {
+      val others = if listed.exists(sponsor(_).isDefined) then "Every other fee" else "Every fee"
+      val unknown =
+        if listed.exists(t => t.frames.isDefined && t.payment.payer.isEmpty) then
+          ", but who paid for a frame transaction whose fee is unknown is not known"
+        else ""
+      s"$others listed was paid by the transaction's sender$unknown"
+    }
 
   private def recipient(t: McpNodeReads.TxView): String = t.created match
     case Some(a) if t.creates => s"creates $a"
@@ -56,8 +70,10 @@ private[mcp] object McpTxText:
       ("creates" -> t.created.filter(_ => t.creates).map(_.toString)) ~
       ("frameCount" -> t.frames.map(_.frames.size)) ~
       ("status" -> statusName(t)) ~
+      endedJson(t) ~
       ("gasUsed" -> t.gasUsed.map(Exact.number)) ~
-      ("feeWei" -> t.payment.fee.map(Exact.amount))
+      ("feeWei" -> t.payment.fee.map(Exact.amount)) ~
+      ("feePayer" -> t.payment.payer.map(_.toString))
 
   def statusName(t: McpNodeReads.TxView): String = t.succeeded match
     case Some(true)                  => "success"
@@ -74,6 +90,7 @@ private[mcp] object McpTxText:
       ("index" -> t.index) ~
       ("type" -> p.kind) ~
       ("status" -> statusName(t)) ~
+      endedJson(t) ~
       ("failure" -> failure.map(_.json)) ~
       ("from" -> t.from.map(_.toString)) ~
       ("to" -> t.to.map(_.toString)) ~
@@ -92,7 +109,9 @@ private[mcp] object McpTxText:
       ("blobGasPriceWei" -> p.blobPrice.map(Exact.amount)) ~
       ("feeWei" -> p.fee.map(Exact.amount)) ~
       ("fee" -> p.fee.map(RpcReads.amount(deps, _))) ~
-      ("feePayer" -> p.payer.map(_.toString))
+      ("feePayer" -> p.payer.map(_.toString)) ~
+      McpTxFees.parts(t, deps).json ~
+      McpTxFees.floor(t, deps).json
 
   /** What an answer shows of the input: its beginning, or [[MaxInput]] bytes from `from` on where it is `asked` for. */
   final case class Input(t: McpNodeReads.TxView, asked: Boolean, from: Int):
@@ -266,9 +285,27 @@ private[mcp] object McpTxText:
 
   def status(t: McpNodeReads.TxView): String = t.succeeded match
     case Some(true)                  => "success"
-    case Some(false)                 => "failed"
+    case Some(false)                 => s"failed${ended(t).fold("")(e => s" (${e.text})")}"
     case None if t.gasUsed.isDefined => "status not recorded"
     case None                        => "status unknown"
+
+  /** How many of its frames did not succeed, of a frame transaction with one such: it counts as failed as a whole. */
+  final private case class Ended(failed: Int, skipped: Int, all: Int):
+    def text: String = s"$failed of $all frames failed${if skipped > 0 then s", $skipped skipped" else ""}"
+
+  private def ended(t: McpNodeReads.TxView): Option[Ended] =
+    t.frameReceipt
+      .map(r =>
+        Ended(
+          r.frames.count(_.status == FrameReceipt.Failure),
+          r.frames.count(_.status == FrameReceipt.Skipped),
+          r.frames.size
+        )
+      )
+      .filter(e => e.failed + e.skipped > 0)
+
+  private def endedJson(t: McpNodeReads.TxView): JObject =
+    ("framesFailed" -> ended(t).map(_.failed)) ~ ("framesSkipped" -> ended(t).map(_.skipped).filter(_ > 0))
 
   /** Why there is no status. */
   def statusNote(t: McpNodeReads.TxView): Option[String] = t.succeeded match

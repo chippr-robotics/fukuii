@@ -140,7 +140,8 @@ final private[mcp] case class McpFrames(
 
   /** What a frame is for, where the protocol says so by its target or data. */
   private def named(f: Frame, target: Address): Option[String] =
-    if FrameTransaction.isExpiryVerifierFrame(f) then Some("the expiry verifier: the transaction has a deadline")
+    if action(f, tx.sender, rules).contains(TxAction.Deadline) then
+      Some("the expiry verifier: the transaction has a deadline")
     else if target == tx.sender then Some("the sender itself")
     else FrameKey.verifierName(target)
 
@@ -254,6 +255,11 @@ private[mcp] object McpFrames:
     case Frame.ModeSender  => "SENDER"
     case Frame.ModeProof   => "PROOF"
     case other             => s"mode ${Frame.unsigned(other)}"
+
+  /** What `f` asks of the protocol: the one place that tells it, for the frame's line and for `find_transactions`. */
+  def action(f: Frame, sender: Address, rules: EvmConfig): Option[TxAction] =
+    if FrameTransaction.isExpiryVerifierFrame(f) then Some(TxAction.Deadline)
+    else operation(f, sender, rules).collect { case _: Operation.SetDelegate => TxAction.SetDelegate }
 
   /** `6 frames (2 VERIFY, 4 SENDER)`. */
   def summary(tx: FrameTransaction): String =
