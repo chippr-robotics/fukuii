@@ -78,10 +78,10 @@ object DiscoveryStats:
       remembered: Map[String, Int] = Map.empty
   )
 
-  /** What discv4 remembers: when each node answered our PING, the PINGs and record requests under way, where nodes
-    * answered if their record says otherwise, and which nodes contacted us first.
+  /** What discv4 remembers: the nodes of which it has a record, when each node answered our PING, the PINGs and record
+    * requests under way, where nodes answered if their record says otherwise, and which nodes contacted us first.
     */
-  val RememberedByV4: List[String] = List("bonds", "bonding", "record-requests", "elsewhere", "callers")
+  val RememberedByV4: List[String] = List("nodes", "bonds", "bonding", "record-requests", "elsewhere", "callers")
 
   /** What discv5 remembers: the nodes of the table with the replacements, those of our own chain and those that wait to
     * be one, the nodes to ask and those asked, those to return with the next lookup, those we connected to, and those

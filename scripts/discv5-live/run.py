@@ -68,12 +68,11 @@ CLASSES = {
     "discovery.AddressVotes$Vote": ("votes on our address", 2 * 256),
     "discovery.DialCandidates$Known": ("nodes to dial", 4096),
 }
-# The gauge app_network_discovery_remembered, by protocol and store. The stores of discv4 have no fixed number: they must
-# not grow. "ours" has 64 places, and more for the bootstrap nodes.
+# The gauge app_network_discovery_remembered, by protocol and store. "ours" has 64 places, and more for the bootstrap nodes.
 STORES = {
     "v5 table": 17 * 26, "v5 ours": 64 + 64, "v5 waiting": 64, "v5 offers": 2 * 256, "v5 offered": 4096, "v5 unreported": 1024,
-    "v5 connected": 64, "v4 bonds": None, "v4 bonding": None, "v4 record-requests": None, "v4 elsewhere": None,
-    "v5 callers": 1024, "v4 callers": None,
+    "v5 connected": 64, "v5 callers": 1024, "v4 nodes": 16384, "v4 bonds": 32768, "v4 bonding": 1024, "v4 record-requests": 1024,
+    "v4 elsewhere": 16384, "v4 callers": 32768,
 }  # fmt: skip
 HEAP, OUTSIDE = "heap in use, MB", "outside the heap, MB"
 # Counters: how much more there is than at the last reading.
@@ -402,9 +401,9 @@ def keeps_growing(values: list[float]) -> bool:
 def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, every: int = 3600) -> tuple[list[str], bool]:
     """What there was in the second quarter, in the last and at most, with the limit of each.
 
-    Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit or, where it has none, its median in
-    the last quarter is more than a quarter above the one in the second; if discv4 has no bond or discv5 no node after an
-    hour; if a warning or error of discovery comes in more than half of the hours; or if something was not measured.
+    Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit; if discv4 has no bond or
+    discv5 no node after an hour; if a warning or error of discovery comes in more than half of the hours; or if something
+    was not measured.
     """
     limits = dict(CLASSES.values()) | STORES
     lines = [f"soak    {'':<26}{'2nd quarter':>12}{'last quarter':>13}{'most':>9}{'limit':>8}"]
@@ -426,9 +425,6 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
             problem = "over its limit"
         elif name in (HEAP, OUTSIDE) and keeps_growing(values):
             problem = "keeps growing"
-        # Small numbers go up and down.
-        elif name in limits and limit is None and late > 1.25 * early and late - early > 20:
-            problem = "grows"
         if problem:
             problems.append(f"{problem}: {name}")
         lines.append(f"soak    {name:<26}{early:>12.0f}{late:>13.0f}{max(values):>9.0f}{limit or '-':>8}{'  ' + problem if problem else ''}")

@@ -87,9 +87,12 @@ class Soak(unittest.TestCase):
         self.assertFalse(passes(rows(23)))
         self.assertFalse(passes([]))
         self.assertFalse(passes(rows(24, v5_sessions=lambda n: 2000 if n == 9 else 5)))
-        # Up to its limit it may grow; without one it may not.
+        # Up to its limit it may grow.
         self.assertTrue(passes(rows(24, v5_sessions=lambda n: 40 * n)))
-        self.assertFalse(passes(rows(24, v4_bonds=lambda n: 40 * n)))
+        self.assertTrue(passes(rows(24, v4_bonds=lambda n: 1300 * n)))
+        self.assertFalse(passes(rows(24, v4_bonds=lambda n: 1400 * n)))
+        self.assertFalse(passes(rows(24, v4_elsewhere=lambda n: 16385)))
+        self.assertTrue(all(run.STORES.values()))
 
     def test_memory(self):
         for name in ("heap", "outside"):
