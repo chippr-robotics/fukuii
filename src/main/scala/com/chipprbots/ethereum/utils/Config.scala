@@ -292,6 +292,11 @@ trait TxPoolConfig:
     */
   val includedBlobsBudgetBytes: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes
 
+  /** Of how many blob transactions in a hundred from eth/72 peers all the blobs are fetched, and not only the cells the
+    * consensus client keeps (`blob-full-fetch-percent`, EIP-8070's provider role, B-1281).
+    */
+  val blobFullFetchPercent: Int = TxPoolConfig.DefaultBlobFullFetchPercent
+
   /** How many blob transactions from peers have their KZG proofs verified at once, each on a thread of its own beside
     * the pool (`blob-verify-threads`, B-1281). At least 1.
     */
@@ -374,6 +379,12 @@ object TxPoolConfig:
 
   val DefaultIncludedBlobsBudgetBytes: Long = 128L * 1024 * 1024
 
+  /** Every blob transaction whole. The least is what EIP-8070 has every node fetch whole: with fewer, the network may
+    * be without the blobs.
+    */
+  val DefaultBlobFullFetchPercent: Int = 100
+  val LeastBlobFullFetchPercent: Int = 15
+
   val DefaultBlobVerifyThreads: Int = 2
 
   val DefaultKnownTxMaxEntries: Int = 131072
@@ -439,6 +450,13 @@ object TxPoolConfig:
       override val includedBlobsBudgetBytes: Long =
         if txPoolConfig.hasPath("included-blobs-budget") then txPoolConfig.getBytes("included-blobs-budget").longValue
         else TxPoolConfig.DefaultIncludedBlobsBudgetBytes
+      override val blobFullFetchPercent: Int =
+        if txPoolConfig.hasPath("blob-full-fetch-percent") then
+          txPoolConfig
+            .getInt("blob-full-fetch-percent")
+            .max(TxPoolConfig.LeastBlobFullFetchPercent)
+            .min(TxPoolConfig.DefaultBlobFullFetchPercent)
+        else TxPoolConfig.DefaultBlobFullFetchPercent
       override val blobVerifyThreads: Int =
         if txPoolConfig.hasPath("blob-verify-threads") then txPoolConfig.getInt("blob-verify-threads").max(1)
         else TxPoolConfig.DefaultBlobVerifyThreads

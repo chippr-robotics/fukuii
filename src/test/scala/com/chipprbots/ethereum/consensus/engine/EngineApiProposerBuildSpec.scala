@@ -95,6 +95,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
 
     /** (transaction, arrival millis) — what the stub pool answers. */
     val poolContents: AtomicReference[Seq[(SignedTransaction, Long)]] = new AtomicReference(Nil)
+    val poolSampled: AtomicReference[Set[ByteString]] = new AtomicReference(Set.empty)
 
     /** The EIP-4844 network form the pool captured for its blob transactions (tx hash -> raw bytes). */
     val poolBlobBytes: AtomicReference[Map[ByteString, ByteString]] = new AtomicReference(Map.empty)
@@ -116,7 +117,11 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
                 PendingTransactionsManager.PendingTransaction(withSender, arrival)
               }
             }
-            replyTo ! PendingTransactionsManager.PendingTransactionsResponse(entries, poolBlobBytes.get())
+            replyTo ! PendingTransactionsManager.PendingTransactionsResponse(
+              entries,
+              poolBlobBytes.get(),
+              poolSampled.get()
+            )
             Behaviors.same
           case other =>
             // a removal is applied, as the pool applies it, before it is seen told
@@ -956,6 +961,20 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       poolAll()
       servesBobs(payloadId)
       poolToldToDropIt()
+
+    "take a transaction made whole after forkchoiceUpdated into the rebuild at engine_getPayload" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new UnbundleableSetup:
+      poolContents.set(Seq(bobBlob -> 3L, bobTransfer -> 4L))
+      poolSampled.set(Set(bobBlob.hash.value))
+      val payloadId: ByteString = requestPayload(genesisHeader)
+      stored(payloadId).body.transactionList shouldBe empty
+
+      poolBlobBytes.set(Map(bobBlob.hash.value -> blobForm(1)))
+      poolSampled.set(Set.empty)
+      servesBobs(payloadId)
 
     // B-915: testing_buildBlockV1 from the mempool shares the Engine API build's leave-out; it answered -32603 before
     "leave it out of testing_buildBlockV1's build from the mempool, keep the rest, and tell the pool" taggedAs (

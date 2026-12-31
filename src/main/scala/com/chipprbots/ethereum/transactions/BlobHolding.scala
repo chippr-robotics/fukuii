@@ -41,9 +41,10 @@ object BlobHolding:
     require(announced.forall(cells.contains), "only cells that are held are announced")
 
     /** It counts as if it were whole: the budget is what ranks blob transactions by their fees when there are many, and
-      * must not stop doing so where they are held in part.
+      * must not stop doing so where they are held in part. To the byte, so that to make one whole pushes none out: with
+      * the RLP header of each blob, 4 bytes, and what those of the lists around them grow by.
       */
-    def chargedBytes: Long = body.length + blobs.toLong * BlobCells.BlobSize
+    def chargedBytes: Long = body.length + blobs.toLong * (BlobCells.BlobSize + 4) + 4
     def fullForm: Option[ByteString] = None
 
     /** The cells that `mask` selects, of every blob, blob by blob, if all of them are here. */

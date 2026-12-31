@@ -54,6 +54,25 @@ class BlobIndexSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChe
       index.lookup(Seq(hash(1)), 1 - version) shouldBe Seq(None)
   }
 
+  it should "give the cells held in part of a blob with their proofs, and no blob" taggedAs UnitTest in {
+    val index = new BlobIndex
+    val body = networkForm(Nil, Seq(1, 2).map(commitment), Seq(1, 2).flatMap(proofs(_, 1)), version = 1)
+    def cell(blob: Int, i: Int) = ByteString(blob, i, 7)
+    val part = BlobHolding.Sampled(
+      body,
+      2,
+      Seq(3, 70).map(i => i -> Seq(cell(1, i), cell(2, i))).toMap,
+      scala.collection.immutable.BitSet(3)
+    )
+    index.putPart(tx(1), Seq(hash(1), hash(2)), part)
+    index.cellsHeld(hash(2)) shouldBe
+      Some(Seq(3, 70).map(i => i -> BlobIndex.CellAndProof(cell(2, i), proofs(2, 1)(i))).toMap)
+    index.cellsHeld(hash(3)) shouldBe None
+    index.lookup(Seq(hash(2)), 1) shouldBe Seq(None)
+    index.remove(tx(1))
+    index.cellsHeld(hash(2)) shouldBe None
+  }
+
   it should "keep a blob two transactions carry until both have gone" taggedAs UnitTest in {
     val index = new BlobIndex
     index.put(tx(1), Seq(hash(1), hash(2)), networkForm(Seq(1, 2), 1))

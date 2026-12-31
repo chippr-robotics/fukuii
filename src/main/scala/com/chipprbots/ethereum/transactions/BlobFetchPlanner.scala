@@ -26,7 +26,8 @@ import com.chipprbots.ethereum.network.PeerId
   * that transaction's.
   *
   * A fetch with a [[BlobFetchPlanner.Sample]] is for some cells only (the sampler role): one peer that has every cell
-  * is asked for all of them and one more, which it cannot foresee.
+  * is asked for all of them and one more, which it cannot foresee. Those asked for at the same time share a request,
+  * and so that one cell.
   *
   * @param holders
   *   by transaction hash, who announced it
@@ -221,8 +222,12 @@ final private[transactions] case class BlobFetchPlanner[B] private (
         planner.fetches.get(hash).fold(planner) { fetch =>
           // from the one peer that may give them, all or nothing
           val part = (!fetch.split || fetch.sample.isDefined) && !request.cells.forall(got.contains)
+          // it may have been cut short; but one that lacks the cell nobody foresees would leave a sample out too, and
+          // is not to be asked until it is for a cell it has
+          val leftOut = answered.nonEmpty && got.isEmpty && fetch.awaits(key)
+          val again = leftOut && !(fetch.sample.isDefined && planner.holdersOf(hash).get(peer).exists(_.doubted))
           val failed =
-            if answered.nonEmpty && got.isEmpty then BitSet.empty
+            if again then BitSet.empty // of no effect for a request not awaited
             else if part && fetch.sample.isEmpty then All
             else request.cells -- got.keys
           val taken =
@@ -233,7 +238,11 @@ final private[transactions] case class BlobFetchPlanner[B] private (
                 else f.copy(cells = f.cells.updated(index, Given(peer, ofBlobs)), asked = f.asked - index)
               }
           val blamed = if fetch.awaits(key) then planner.failing(hash, peer, failed) else planner
-          blamed.copy(fetches = blamed.fetches.updated(hash, taken.without(key)))
+          val left = if leftOut && fetch.sample.isDefined then blamed.doubt(hash, peer) else blamed
+          left.copy(fetches =
+            left.fetches
+              .updated(hash, taken.without(key).copy(sample = taken.sample.map(s => if leftOut then s.redrawn else s)))
+          )
         }
       }
     }
@@ -251,6 +260,10 @@ final private[transactions] case class BlobFetchPlanner[B] private (
   /** `hash`, one of the [[completed]], is being checked: it stays, whatever its age, until the caller says otherwise.
     */
   def checking(hash: ByteString): BlobFetchPlanner[B] = withFetch(hash)(_.copy(checking = true))
+
+  /** Every fetch is for the whole from now on, but those whose sample is being checked. */
+  def withoutSamples: BlobFetchPlanner[B] =
+    copy(fetches = fetches.transform((_, f) => if f.checking then f else f.copy(sample = None)))
 
   /** `hash` could not be checked, for a reason that is not its cells': it is [[completed]] again, for as long again as
     * a fetch may take.
@@ -407,13 +420,24 @@ final private[transactions] case class BlobFetchPlanner[B] private (
     }
     vain.foldLeft(this)(_.withFetch(_)(_.copy(sample = None)))
 
-  /** Who to ask for a sample: any of those that have every cell, if they are enough. */
-  private def sampleShare(turn: Turn[B], sample: Sample, free: (PeerId, BitSet) => Boolean): Vector[(PeerId, BitSet)] =
+  /** Who to ask for a sample: any of those that have every cell, if they are enough. One that is being asked for a
+    * sample of the same cells is asked for this one with it.
+    */
+  private def sampleShare(
+      turn: Turn[B],
+      sample: Sample,
+      asks: Vector[Ask],
+      free: (PeerId, BitSet) => Boolean
+  ): Vector[(PeerId, BitSet)] =
+    def cellsOf(peer: PeerId): BitSet =
+      asks
+        .find(ask => joins(ask, peer, turn.fetch.blobs) && ask.hashes.exists(isSampleOf(_, sample.cells)))
+        .fold(sample.asked(peer))(_.cells)
     val left = providers(turn.hash, turn.fetch)
     if turn.want.isEmpty || left.size < SampleProviders then Vector.empty
     else
       left.toVector
-        .map((peer, h) => (h.doubted || h.unservedAt.isDefined, sample.draw(peer), peer, sample.asked(peer)))
+        .map((peer, h) => (h.doubted || h.unservedAt.isDefined, sample.draw(peer), peer, cellsOf(peer)))
         .filter((_, _, peer, cells) => free(peer, cells))
         .minByOption((doubted, draw, peer, _) => (doubted, draw, peer.value))
         .map((_, _, peer, cells) => peer -> cells)
@@ -426,12 +450,12 @@ final private[transactions] case class BlobFetchPlanner[B] private (
     val Turn(hash, fetch, want) = turn
     def free(peer: PeerId): Boolean =
       val load = loads.getOrElse(peer, Load.none)
-      hasTurn(load) || asks.exists(ask => ask.peer == peer && ask.hashes.size < limits.hashesPerRequest)
+      hasTurn(load) || asks.exists(joins(_, peer, fetch.blobs))
     def room(peer: PeerId, cells: BitSet): Boolean =
       hasRoom(loads.get(peer).fold(0)(_.cells), fetch.blobs * cells.size) &&
         (mayAsk(loads.getOrElse(peer, Load.none), cells) ||
-          asks.exists(ask => ask.peer == peer && ask.cells == cells && ask.hashes.size < limits.hashesPerRequest))
-    val sampled = fetch.sample.map(sampleShare(turn, _, (peer, cells) => free(peer) && room(peer, cells)))
+          asks.exists(ask => ask.cells == cells && joins(ask, peer, fetch.blobs)))
+    val sampled = fetch.sample.map(sampleShare(turn, _, asks, (peer, cells) => free(peer) && room(peer, cells)))
     val askable =
       if want.isEmpty || sampled.isDefined then Vector.empty
       else
@@ -459,6 +483,18 @@ final private[transactions] case class BlobFetchPlanner[B] private (
       )
     val first = share(want, trusted, Vector.empty)
     sampled.getOrElse(first ++ share(want -- first.iterator.flatMap(_._2), doubted, Vector.empty))
+
+  /** Whether a transaction of `blobs` blobs can be asked of `peer` with those of `ask`: for others than data cells, as
+    * far as it computes them for one request.
+    */
+  private def joins(ask: Ask, peer: PeerId, blobs: Int): Boolean =
+    ask.peer == peer && ask.hashes.size < limits.hashesPerRequest &&
+      (ask.cells.subsetOf(Data) ||
+        requests.get((peer, ask.id)).fold(0)(_.blobs.valuesIterator.sum) + blobs <= limits.computedPerRequest)
+
+  /** Whether `hash` is fetched for a sample of `cells`. */
+  private def isSampleOf(hash: ByteString, cells: BitSet): Boolean =
+    fetches.get(hash).flatMap(_.sample).exists(_.cells == cells)
 
   /** Whether a peer that owes `cells` cells may be asked for `more`: any number where it owes none. */
   private def hasRoom(cells: Int, more: Int): Boolean = cells == 0 || cells + more <= limits.cellsPerPeer
@@ -489,7 +525,7 @@ final private[transactions] case class BlobFetchPlanner[B] private (
   ): (BlobFetchPlanner[B], Map[PeerId, Load], Vector[Ask]) =
     val load = loads.getOrElse(peer, Load.none)
     val count = blobs * cells.size
-    val at = asks.indexWhere(a => a.peer == peer && a.cells == cells && a.hashes.size < limits.hashesPerRequest)
+    val at = asks.indexWhere(a => a.cells == cells && joins(a, peer, blobs))
     if !hasRoom(load.cells, count) || (at < 0 && !(hasTurn(load) && mayAsk(load, cells))) then (this, loads, asks)
     else
       val ask =
@@ -539,6 +575,9 @@ private[transactions] object BlobFetchPlanner:
     *   for which one that did not give a body is not asked for it again
     * @param cellsPerPeer
     *   that one peer is asked for at a time, unless it is one transaction's
+    * @param computedPerRequest
+    *   of how many blobs one request asks for others than data cells, unless it is one transaction's: what this node
+    *   itself computes for one. More would be left out of the reply.
     * @param recovery
     *   whether the caller can recover blobs from other cells than the data cells; if not, no others are asked for
     */
@@ -554,6 +593,7 @@ private[transactions] object BlobFetchPlanner:
       requestsPerPeer: Int = 4,
       requestsPerSecond: Int = 16,
       cellsPerPeer: Int = 64 * 64,
+      computedPerRequest: Int = BlobCells.MaxParityBlobsPerReply,
       requestMillis: Long = 5000,
       fetchMillis: Long = 120000,
       unservedMillis: Long = 60000,
@@ -598,7 +638,10 @@ private[transactions] object BlobFetchPlanner:
       BigInt(1, crypto.kec256((seed ++ ByteString(of) ++ ByteString(peer.value)).toArray))
     private[transactions] def draw(peer: PeerId): BigInt = number(peer, 0)
 
-    /** What `peer` is asked for. */
+    /** As this, for another peer and another cell. */
+    private[transactions] def redrawn: Sample = copy(seed = ByteString(crypto.kec256(seed.toArray)))
+
+    /** What `peer` is asked for, where it is asked for this one alone. */
     private[transactions] def asked(peer: PeerId): BitSet =
       val others = (All -- cells).toVector
       if others.isEmpty then cells else cells + others((number(peer, 1) % others.size).toInt)
