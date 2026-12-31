@@ -7,10 +7,11 @@ import com.chipprbots.ethereum.vm.EvmConfig
 /** What a transaction asks for that its type does not say, by the names `find_transactions` takes (B-1306). It is read
   * from the transaction alone, without its receipt: whether it took effect is for `get_transaction` to say.
   *
-  * @param condition
-  *   what must be so for the transaction to ask for it at all, where the transaction does not tell
+  * @param ofDefaultCode
+  *   whether it is an operation of the protocol's default code (EIP-8141), which runs only where the sender had no code
+  *   or was a keyed account when the frame ran: with other code, that ran instead. The transaction does not tell
   */
-private[mcp] enum TxAction(val name: String, val what: String, val condition: Option[String] = None):
+private[mcp] enum TxAction(val name: String, val what: String, val ofDefaultCode: Boolean = false):
   case CreateContract
       extends TxAction(
         "create_contract",
@@ -21,25 +22,38 @@ private[mcp] enum TxAction(val name: String, val what: String, val condition: Op
   case SetDelegate
       extends TxAction(
         "set_delegate",
-        "a frame that, only where the sender had no code, has it run another's code and ends its key's use (EIP-7851)",
-        Some("only where the sender had no code, else an ordinary call to itself")
+        "a frame that has the sender run another's code and ends its key's use, EIP-7851",
+        true
       )
+  case SetKey extends TxAction("set_key", "a frame that makes a key the sender's only one, EIP-8141", true)
+  case Vouch extends TxAction("vouch", "a frame that gives or withdraws a vouch for a signature, EIP-8565", true)
   case Deadline extends TxAction("deadline", "a frame has the transaction expire")
 
-  /** The name, with the condition where there is one. */
-  def asked: String = name + condition.fold("")(c => s" ($c)")
+  /** As the line of a frame has it: `set-delegate`. */
+  def hyphened: String = name.replace('_', '-')
 
 private[mcp] object TxAction:
-  /** `create_contract (creates a contract), ...`. */
-  val All: String = values.map(a => s"${a.name} (${a.what})").mkString(", ")
+  /** One a transaction asks for, with what the name leaves open. */
+  final case class Asked(action: TxAction, detail: Option[String] = None):
+    def text: String = action.name + detail.fold("")(d => s" ($d)")
 
-  def named(name: String): Option[TxAction] = values.find(_.name == name)
+  /** What the actions of the default code depend on. */
+  val Condition: String = "only where the sender had no code or was a keyed account"
+
+  /** `create_contract (is itself a contract creation...), ...`. */
+  val All: String =
+    val (conditional, others) = values.toList.partition(_.ofDefaultCode)
+    def list(actions: List[TxAction]) = actions.map(a => s"${a.name} (${a.what})").mkString(", ")
+    s"${list(others)}, and, $Condition, ${list(conditional)}"
+
+  /** By its name, or as the line of a frame has it. */
+  def named(name: String): Option[TxAction] = values.find(a => a.name == name || a.hyphened == name)
 
   /** By the readings `get_transaction` shows a transaction by, and the rules of its block. */
-  def of(tx: Transaction, rules: EvmConfig): Vector[TxAction] = tx match
+  def of(tx: Transaction, rules: EvmConfig): Vector[Asked] = tx match
     case f: FrameTransaction => f.frames.flatMap(McpFrames.action(_, f.sender, rules)).distinct
     case _ =>
       Vector(
-        Option.when(tx.isContractInit)(CreateContract),
-        Option.when(McpNodeReads.authorizations(tx).nonEmpty)(Delegate)
+        Option.when(tx.isContractInit)(Asked(CreateContract)),
+        Option.when(McpNodeReads.authorizations(tx).nonEmpty)(Asked(Delegate))
       ).flatten

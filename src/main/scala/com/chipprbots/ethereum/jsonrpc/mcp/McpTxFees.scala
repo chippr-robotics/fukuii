@@ -72,7 +72,7 @@ private[mcp] object McpTxFees:
       intrinsic <- t.intrinsicGas
       used <- t.gasUsed
       why <- t.frameReceipt match
-        case Some(r) => ofFrames(r, floor, intrinsic, used)
+        case Some(r) => ofFrames(r, t.frames.exists(_.frames.exists(_.isProof)), floor, intrinsic, used)
         case None    => ofCall(floor, intrinsic, used, deps, t)
     yield (floor, why)
     told.fold(Nothing) { case (floor, (before, why)) =>
@@ -84,9 +84,12 @@ private[mcp] object McpTxFees:
       )
     }
 
-  /** As `FrameTxExecutor` settles: the floor is held against all but the state gas, after refunds. */
+  /** As `FrameTxExecutor` settles: the floor is held against all but the state gas, after refunds. A proof frame counts
+    * with the whole of its gas limit, and the bytes of a proof for a protocol verifier cost less than the others do.
+    */
   private def ofFrames(
       r: FrameTxReceipt,
+      proofs: Boolean,
       floor: BigInt,
       intrinsic: BigInt,
       used: BigInt
@@ -98,7 +101,9 @@ private[mcp] object McpTxFees:
       val how =
         if before < floor then s"less than the $floor its frames' bytes cost at least (EIP-8141), which it paid instead"
         else s"and refunds cannot take that below the $floor its frames' bytes cost at least (EIP-8141)"
-      Some(before) -> s"the intrinsic gas and what the frames used are $before before refunds, $how$beside"
+      val whole = if proofs then " (a proof frame its whole gas limit)" else ""
+      Some(before) ->
+        s"the intrinsic gas and what the frames used$whole are $before before refunds, $how$beside"
     }
 
   private def ofCall(

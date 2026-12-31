@@ -15,6 +15,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
+import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.domain.*
@@ -30,6 +31,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
+import com.chipprbots.ethereum.vm.FrameDefaultCode
 
 /** Where a transaction's fee went, and the floor its calldata costs at least (B-1306). Each transaction is run as block
   * import runs it, and what the tool says is held against the balances that left.
@@ -43,6 +45,7 @@ class McpTxFeesSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVecto
   private val stopping = Address(0x5700)
   private val refunding = Address(0x4ef0)
   private val smart = Address(0x5a7a)
+  private val paying = Address(0x9a7e4)
   private val absent = Address(0xab5e27)
   private val coinbase = Address(0xcafe)
   private val treasury = Address(0x74ea)
@@ -52,7 +55,8 @@ class McpTxFeesSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVecto
     stopping -> "00",
     // stores 1 and then 0 in slot 0, which gives most of the first store back
     refunding -> "60016000556000600055",
-    smart -> "60035f5faa" // APPROVE(0, 0, execution and payment)
+    smart -> "60035f5faa", // APPROVE(0, 0, execution and payment)
+    paying -> "60015f5faa" // APPROVE(0, 0, payment)
   )
 
   private def world: InMemoryWorldStateProxy =
@@ -127,13 +131,14 @@ class McpTxFeesSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVecto
       "wei per blob gas",
       "bytes of data",
       "run in this order",
-      "bytes of data, selector",
-      "logs, may approve execution and payment",
       "approved in frame",
       "ether transfer of",
       "no recipient of its own, each frame has a target"
     )
-    AnswerProse.unexplained(answer.text, answer.structured.get, labels) shouldBe empty
+    // the lines of the frames are McpFrameTransactionSpec's to check
+    val ofFrames = Seq("    [0-9]+ .*", "  What Stayed: .*", "  Failure: .*")
+    val prose = answer.text.linesIterator.filterNot(line => ofFrames.exists(line.matches)).mkString("\n")
+    AnswerProse.unexplained(prose, answer.structured.get, labels) shouldBe empty
     answer
 
   /** What `stx` left: the answer, and what its payer lost and the coinbase got beside what it sent. */
@@ -296,6 +301,18 @@ class McpTxFeesSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVecto
     above.json \ "calldataFloor" shouldBe JNothing
   }
 
+  /** `frames` of an account without code, behind a frame that proves its key by a signature of the transaction. */
+  private def proven(frames: Frame*): FrameTransaction =
+    val claim = FrameTransaction.encodeClaim(FrameTransaction.addressKey(senderAddress), bytes(32).map(_ => 0.toByte))
+    def tx(proof: ByteString) =
+      val first = Frame(Frame.ModeProof, 0, Some(FrameTransaction.Secp256k1Verifier), 10000, 0, 0, claim ++ proof)
+      framed(first +: frames*).copy(sender = senderAddress, nonce = 0)
+    val sig =
+      ECDSASignature.sign(FrameTransaction.signatureHash(tx(bytes(65))).toArray, senderKeyPair)
+    tx(
+      ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+        ByteString(UInt256(sig.s).bytes.toArray)
+    )
   private def framed(frames: Frame*): FrameTransaction =
     FrameTransaction(bogota.chainId.value, Vector.empty, 1, smart, frames.toVector, BigInt(10).pow(15), 2, Nil)
   private val approve =
@@ -325,6 +342,59 @@ class McpTxFeesSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVecto
     val out = ran(SignedTransaction(tx), after, bogota, payer = smart, sent = 1).balanced
     out.json \ "gasUsed" shouldBe JInt(FrameTransaction.calldataFloorGas(tx) + 183600)
     out.text should include("which it paid instead, beside the state gas of 183600")
+  }
+
+  it should "take the fee of an account without code from it, and the floor by the price of a proof's bytes" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val tx = proven(approve.copy(stateLimit = 200000), send(stopping, bytes(2000)))
+    val out = ran(SignedTransaction(tx), after, bogota).balanced
+    val encoded = tx.frames.map(FrameTransaction.encodedFrameLength).sum
+    out.json \ "calldataFloor" \ "gas" shouldBe JInt(12000 + 64 * (encoded - 65) + 48 * 65)
+    out.json \ "gasUsed" shouldBe JInt(FrameTransaction.calldataFloorGas(tx))
+    val listed = (out.json \ "frames" \ "listed").children
+    val used = listed.map(_ \ "gasUsed").collect { case JInt(n) => n }
+    used.head shouldBe 10000
+    out.json \ "calldataFloor" \ "usedBeforeRefunds" shouldBe JInt(FrameTransaction.intrinsicGas(tx) + used.sum)
+    out.text should include("what the frames used (a proof frame its whole gas limit) are")
+    out.text should include(s"Payment: by $senderAddress (the sender)")
+  }
+
+  it should "take the fee from the account that approved to pay it, and not from the sender" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val tx = proven(
+      approve.copy(flags = Frame.ApproveExecution, stateLimit = 200000),
+      Frame(Frame.ModeVerify, Frame.ApprovePayment, Some(paying), 5000, 0, 0, ByteString.empty),
+      send(stopping, bytes(8))
+    )
+    val out = ran(SignedTransaction(tx), after, bogota, payer = paying).balanced
+    ran(SignedTransaction(tx), after, bogota).lost shouldBe 0
+    out.json \ "feePayer" shouldBe JString(paying.toString)
+    out.text should include(s"Payment: by $paying, approved in frame 2")
+  }
+
+  private def toItself(selector: Byte, data: ByteString): Frame =
+    Frame(Frame.ModeSender, 0, None, 60000, 400000, 0, ByteString(selector) ++ data)
+
+  it should "say what a refused set-delegate asked for, as the executor left it" taggedAs (UnitTest, RPCTest) in {
+    def status(frame: Frame): (JValue, String) =
+      val out = ran(SignedTransaction(proven(approve.copy(stateLimit = 200000), frame)), after, bogota).balanced
+      (out.json \ "frames" \ "listed")(2) \ "status" -> out.text
+    for to <- Seq(Address(0), FrameDefaultCode.DefaultAccount) do
+      val (ended, text) = status(toItself(FrameDefaultCode.SetDelegateSelector, to.bytes))
+      ended shouldBe JString("failed")
+      text should include(s"asks for set-delegate to $to, which the default code refuses with a revert")
+    val (ended, text) = status(toItself(FrameDefaultCode.SetDelegateSelector, stopping.bytes))
+    ended shouldBe JString("success")
+    text should include(s"asks for set-delegate, to run the code of $stopping and end the use of its key")
+    for (value, words) <- Seq(1 -> "to give its vouch", 0 -> "to withdraw its vouch") do
+      val data = bytes(32) ++ ByteString(new Array[Byte](31)) ++ ByteString(value.toByte)
+      val (ended, text) = status(toItself(FrameDefaultCode.VouchSelector, data))
+      ended shouldBe JString("success")
+      text should include(s"asks for vouch, $words")
   }
 
   it should "say where the floor kept refunds of frames back" taggedAs (UnitTest, RPCTest) in {

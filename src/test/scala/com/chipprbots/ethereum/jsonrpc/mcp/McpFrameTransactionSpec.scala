@@ -181,7 +181,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ shop.bytes
     for target <- Seq(None, Some(sender)) do
       val (line, entry, notes) = toItself(data, target)
-      line should include(s"set-delegate, which has it run the code of $shop and ends the use of its key (EIP-7851)")
+      line should include(s"asks for set-delegate, to run the code of $shop and end the use of its key (EIP-7851)")
       (line should not).include("selector")
       sent(entry \ "operation") shouldBe JObject(
         "name" -> JString("set-delegate"),
@@ -196,7 +196,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     val lean = bytes(40, 0xab)
     val (line, entry, _) = toItself(selector ++ FrameTransaction.LeanSphincsVerifier.bytes ++ lean)
     line should include(
-      s"set-key, which makes the key 0x${"ab" * 40} under the verifier ${FrameTransaction.LeanSphincsVerifier} (the " +
+      s"asks for set-key, to make the key 0x${"ab" * 40} under the verifier ${FrameTransaction.LeanSphincsVerifier} (the " +
         "leanSPHINCS verifier) its only key"
     )
     sent(entry \ "operation") shouldBe JObject(
@@ -207,20 +207,56 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     )
     val secp =
       toItself(selector ++ FrameTransaction.Secp256k1Verifier.bytes ++ FrameTransaction.addressKey(sponsor))
-    secp._1 should include(s"makes the key of address $sponsor under")
+    secp._1 should include(s"asks for set-key, to make the key of address $sponsor under")
     secp._2 \ "operation" \ "keyAddress" shouldBe JString(sponsor.toString)
   }
 
   they should "name a vouch operation" taggedAs (UnitTest, RPCTest) in {
     val (line, entry, _) = toItself(ByteString(FrameDefaultCode.VouchSelector) ++ bytes(32, 0xaa) ++ bytes(32, 0xbb))
     line should include(
-      s"vouch, which sets its vouch for the ecrecover input of hash 0x${"aa" * 32} to 0x${"bb" * 32} (EIP-8565)"
+      s"asks for vouch, to give its vouch for the ecrecover input of hash 0x${"aa" * 32}, of value 0x${"bb" * 32} " +
+        "(EIP-8565)"
     )
     sent(entry \ "operation") shouldBe JObject(
       "name" -> JString("vouch"),
       "inputHash" -> JString("0x" + "aa" * 32),
-      "value" -> JString("0x" + "bb" * 32)
+      "value" -> JString("0x" + "bb" * 32),
+      "withdraws" -> JBool(false)
     )
+    // any bit of the value makes it one that is given
+    val least = bytes(32, 0xaa) ++ bytes(31, 0) ++ ByteString(1)
+    toItself(ByteString(FrameDefaultCode.VouchSelector) ++ least)._1 should include("asks for vouch, to give its vouch")
+  }
+
+  they should "say of a vouch of value 0 that it withdraws" taggedAs (UnitTest, RPCTest) in {
+    val (line, entry, notes) =
+      toItself(ByteString(FrameDefaultCode.VouchSelector) ++ bytes(32, 0xaa) ++ bytes(32, 0))
+    line should include(
+      s"asks for vouch, to withdraw its vouch for the ecrecover input of hash 0x${"aa" * 32} (value 0, EIP-8565)"
+    )
+    entry \ "operation" \ "withdraws" shouldBe JBool(true)
+    notes should include("A vouch lasts to the end of its transaction")
+  }
+
+  they should "say that the default code refuses to delegate to nobody or to itself" taggedAs (UnitTest, RPCTest) in {
+    val whys = Seq(
+      Address(0) -> "the zero address is no delegate",
+      FrameDefaultCode.DefaultAccount -> "it is the default account, which only set-key gives an account"
+    )
+    for (to, why) <- whys do
+      val tx =
+        frames(verify, frame(Frame.ModeSender, data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ to.bytes))
+      val failed = shown(tx, Seq(done(Success), done(Failure)))
+      failed.text should include(
+        s"asks for set-delegate to $to, which the default code refuses with a revert, changing nothing: $why"
+      )
+      (failed.text should not).include("to run the code of")
+      (failed.text should not).include("had other code")
+      val operation = (failed.json \ "frames" \ "listed")(1) \ "operation"
+      operation \ "refusedBecause" shouldBe JString(why)
+      // the default code never succeeds with it
+      shown(tx, Seq(done(Success), done(Success))).text should
+        include(s"$why. The frame succeeded, so the sender had other code, and that ran")
   }
 
   they should "name no operation where there is none" taggedAs (UnitTest, RPCTest) in {
@@ -445,6 +481,12 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     ) -> receiptOf(ok = true)
   private def framesOf(ended: Seq[Int], list: Frame*): (SignedTransaction, Receipt) =
     SignedTransaction(frames(list*), signature) -> FrameTxReceipt(40000, sender, ended.toVector.map(done(_)))
+  private val setKey = frame(
+    Frame.ModeSender,
+    data = ByteString(FrameDefaultCode.SetKeySelector) ++ FrameTransaction.LeanSphincsVerifier.bytes ++ bytes(40, 0xab)
+  )
+  private def vouch(value: Int): Frame =
+    frame(Frame.ModeSender, data = ByteString(FrameDefaultCode.VouchSelector) ++ bytes(32, 0xaa) ++ bytes(32, value))
   private val setDelegate =
     frame(Frame.ModeSender, data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ shop.bytes)
   private val expiring =
@@ -455,6 +497,8 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       creating(1),
       delegating(1),
       framesOf(Seq(Success, Success), verify, setDelegate),
+      framesOf(Seq(Success, Success), verify, setKey),
+      framesOf(Seq(Success, Success), verify, vouch(1)),
       framesOf(Seq(Success, Success, Success), expiring, verify, send())
     )
     // each beside one that is nearly it
@@ -463,21 +507,34 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       delegating(0),
       framesOf(Seq(Success, Success), verify, setDelegate.copy(target = Some(shop))),
       framesOf(Seq(Success, Success), verify, setDelegate.copy(data = setDelegate.data ++ ByteString(0))),
-      framesOf(Seq(Success, Success), verify, setDelegate.copy(mode = Frame.ModeVerify))
+      framesOf(Seq(Success, Success), verify, setDelegate.copy(mode = Frame.ModeVerify)),
+      framesOf(Seq(Success, Success), verify, setKey.copy(target = Some(shop))),
+      framesOf(Seq(Success, Success), verify, setKey.copy(data = setKey.data.take(21 + 31))),
+      framesOf(Seq(Success, Success), verify, vouch(1).copy(mode = Frame.ModeDefault)),
+      framesOf(Seq(Success, Success), verify, vouch(1).copy(data = vouch(1).data.take(64)))
     )
     val chain = new Chain(Seq(asked, near))
-    val names = Seq("create_contract", "delegate", "set_delegate", "deadline")
+    val names = Seq("create_contract", "delegate", "set_delegate", "set_key", "vouch", "deadline")
     names shouldBe TxAction.values.toSeq.map(_.name)
     val shows =
-      Seq("Created Contract: 0x", "Authorizations: 1", "set-delegate, which has it run", "the expiry verifier")
+      Seq(
+        "Created Contract: 0x",
+        "Authorizations: 1",
+        "asks for set-delegate",
+        "asks for set-key",
+        "asks for vouch",
+        "the expiry verifier"
+      )
     names.zip(shows).zipWithIndex.foreach { case ((name, shows), i) =>
       val out = chain.find("action" -> JString(name), "from_block" -> JInt(1))
       withClue(name)(places(out) shouldBe List(JInt(1) -> JInt(i)))
       out.text should startWith(s"1 transaction(s) of action $name in blocks 1 to 2")
       out.text should include(s", asks for $name")
-      out.text.contains("(only where the sender had no code, else an ordinary call to itself)") shouldBe
-        (name == "set_delegate")
-      out.text.contains("Where it had, the frame is an ordinary call to itself") shouldBe (name == "set_delegate")
+      val ofDefaultCode = Seq("set_delegate", "set_key", "vouch").contains(name)
+      out.text.contains(", only where the sender had no code or was a keyed account\n") shouldBe ofDefaultCode
+      out.text.contains("Where it had other code, that code ran instead") shouldBe ofDefaultCode
+      // the name as the line of a frame has it finds the same
+      places(chain.find("action" -> JString(name.replace('_', '-')), "from_block" -> JInt(1))) shouldBe places(out)
       out.text.contains("contracts that other contracts or frames made are not among them") shouldBe
         (name == "create_contract")
       (out.structured.get \ "transactions")(0) \ "actions" shouldBe JArray(List(JString(name)))
@@ -493,6 +550,46 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     }
     val one = new Chain(Seq(near))
     names.foreach(name => places(one.find("action" -> JString(name))) shouldBe Nil)
+  }
+
+  it should "tell what a name leaves open: vouches given and withdrawn, and a delegate that is refused" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val refused = setDelegate.copy(data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ Address(0).bytes)
+    val chain = new Chain(
+      Seq(
+        Seq(
+          framesOf(Seq(Success, Success, Success, Success), verify, vouch(1), vouch(2), vouch(0)),
+          framesOf(Seq(Success, Failure), verify, refused),
+          framesOf(Seq(Success, Success), verify, setDelegate)
+        )
+      )
+    )
+    val vouches = chain.find("action" -> JString("vouch"), "from_block" -> JInt(1))
+    places(vouches) shouldBe List(JInt(1) -> JInt(0))
+    val condition = "only where the sender had no code or was a keyed account"
+    vouches.text should include(s", asks for vouch (to give one), vouch (to withdraw one), $condition")
+    val row = (vouches.structured.get \ "transactions")(0)
+    row \ "actions" shouldBe JArray(List(JString("vouch")))
+    row \ "actionDetails" shouldBe JArray(List("vouch (to give one)", "vouch (to withdraw one)").map(JString(_)))
+    val delegates = chain.find("action" -> JString("set_delegate"), "from_block" -> JInt(1))
+    places(delegates).map(_._2) shouldBe List(JInt(2), JInt(1))
+    delegates.text should include(
+      s", asks for set_delegate (to ${Address(0)}, which the default code refuses), $condition"
+    )
+    delegates.text should include(s", asks for set_delegate, $condition")
+  }
+
+  it should "find no operation of before the fork that has them" taggedAs (UnitTest, RPCTest) in {
+    val block = Seq(framesOf(Seq(Success, Success, Success, Success), verify, setDelegate, setKey, vouch(1)))
+    val before = new Chain(Seq(block), McpTestConfigs.eth)
+    val since = new Chain(Seq(block))
+    for name <- Seq("set_delegate", "set_key", "vouch") do
+      withClue(name) {
+        places(before.find("action" -> JString(name), "from_block" -> JInt(1))) shouldBe Nil
+        places(since.find("action" -> JString(name), "from_block" -> JInt(1))) should have size 1
+      }
   }
 
   it should "find transactions with a failed frame, and say that failed ones may have done something" taggedAs (
@@ -998,7 +1095,13 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
     refused("action" -> JString("delegate"), "status" -> JString("frame_failed")) should include("no transaction can")
     // each action goes with its own types
     for
-      (action, types) <- Seq("create_contract" -> Seq(0, 1, 2), "delegate" -> Seq(4), "set_delegate" -> Seq(6));
+      (action, types) <- Seq(
+        "create_contract" -> Seq(0, 1, 2),
+        "delegate" -> Seq(4),
+        "set_delegate" -> Seq(6),
+        "set_key" -> Seq(6),
+        "vouch" -> Seq(6)
+      );
       t <- types
     do chain.find("action" -> JString(action), "type" -> JInt(t), "status" -> JString("failed"))
     refused("type" -> JInt(0), "before_index" -> JInt(1)) should include("give to_block too")

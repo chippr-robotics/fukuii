@@ -341,7 +341,7 @@ object McpNodeReads:
       authorizations: List[SetCodeAuthorization],
       intrinsicGas: Option[BigInt],
       calldataFloor: Option[BigInt],
-      actions: Vector[TxAction],
+      actions: Vector[TxAction.Asked],
       frames: Option[FrameTransaction] = None,
       frameReceipt: Option[FrameTxReceipt] = None
   )

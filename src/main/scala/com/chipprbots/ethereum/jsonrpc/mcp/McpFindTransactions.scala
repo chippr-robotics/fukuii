@@ -110,9 +110,9 @@ object FindTransactionsTool:
 
   /** The types a transaction that does `action` can have. */
   private def typesOf(action: TxAction): Set[Int] = action match
-    case TxAction.CreateContract                  => Set(0, 1, 2)
-    case TxAction.Delegate                        => Set(4)
-    case TxAction.SetDelegate | TxAction.Deadline => Set(FrameType)
+    case TxAction.CreateContract                                                     => Set(0, 1, 2)
+    case TxAction.Delegate                                                           => Set(4)
+    case TxAction.SetDelegate | TxAction.SetKey | TxAction.Vouch | TxAction.Deadline => Set(FrameType)
 
   private def typeNames(types: Set[Int]): String =
     Types.collect { case (name, n) if types(n) => s"$n ($name)" }.mkString(", ")
@@ -162,8 +162,8 @@ object FindTransactionsTool:
 
     /** What the transaction alone can say, before a receipt is read; but for its sender, which costs a recovery. */
     def admits(tx: Transaction, rules: => EvmConfig): Boolean =
-      kind.forall(_ == typeOf(tx)) && outcome.forall(_.possible(tx)) && action.forall(
-        TxAction.of(tx, rules).contains
+      kind.forall(_ == typeOf(tx)) && outcome.forall(_.possible(tx)) && action.forall(a =>
+        TxAction.of(tx, rules).exists(_.action == a)
       ) &&
         (!sponsored || typeOf(tx) == FrameType)
 
@@ -385,12 +385,16 @@ object FindTransactionsTool:
       val entries = found.txs.take(q.limit).map { t =>
         McpAnswer.Entry(
           s"\n  Block ${t.header.number}: ${McpTxText.line(t, deps)}" +
-            (if t.actions.isEmpty then "" else s", asks for ${t.actions.map(_.asked).mkString(", ")}"),
+            (if t.actions.isEmpty then "" else s", asks for ${t.actions.map(_.text).mkString(", ")}") +
+            (if t.actions.exists(_.action.ofDefaultCode) then s", ${TxAction.Condition}" else ""),
           ("blockNumber" -> Exact.number(t.header.number.value)) ~
             ("blockHash" -> McpNodeReads.hex(t.header.hash.value)) ~
             ("type" -> t.payment.kind) ~
             McpTxText.lineJson(t) ~
-            ("actions" -> Option.when(t.actions.nonEmpty)(t.actions.map(_.name)))
+            ("actions" -> Option.when(t.actions.nonEmpty)(t.actions.map(_.action.name).distinct)) ~
+            ("actionDetails" -> Option.when(t.actions.exists(_.detail.isDefined))(
+              t.actions.filter(_.detail.isDefined).map(_.text)
+            ))
         )
       }
       val shown = McpAnswer.fitting(entries.iterator)
@@ -469,9 +473,10 @@ object FindTransactionsTool:
             "These are only the transactions that are themselves a contract creation: contracts that other contracts or " +
               "frames made are not among them"
           ),
-          Option.when(found.txs.take(shown.size).exists(_.actions.contains(TxAction.SetDelegate)))(
-            "set_delegate is an operation of the protocol only where the sender had no code. Where it had, the frame is " +
-              "an ordinary call to itself: it need not delegate anything, and the key's use does not end by it"
+          Option.when(found.txs.take(shown.size).exists(_.actions.exists(_.action.ofDefaultCode)))(
+            "set_delegate, set_key and vouch are operations of the protocol's default code, which runs only where the " +
+              "sender had no code or was a keyed account when the frame ran. Where it had other code, that code ran " +
+              "instead: the frame was an ordinary call to itself, and its success says nothing of the operation"
           ),
           Option.when(q.outcome.contains(Outcome.Failed) && found.txs.exists(_.frameReceipt.isDefined))(
             "A frame transaction counts as failed where one of its frames did not succeed: what the others did may " +
