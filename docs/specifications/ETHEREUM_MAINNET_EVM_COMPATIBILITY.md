@@ -6,8 +6,8 @@ open. Read from the code on `staging` on **2026-12-31**, after release 1.0.1.
 **In short:** every opcode, precompile and transaction type of mainnet's fork schedule through Osaka and its two
 blob-parameter forks (BPO1, BPO2) is implemented, and so is Amsterdam, which activates on mainnet on 2027-01-26. The
 open points are not missing EVM features. They are listed under [Open gaps](#open-gaps): fukuii has not yet followed
-Ethereum mainnet at its head, no CI job runs the Osaka fixtures, and an import that executes mainnet from genesis
-stops at London.
+Ethereum mainnet at its head, the CI job for the Osaka fixtures is new and not required, and an import that executes
+mainnet from genesis stops at London.
 
 This page covers mainnet through Osaka. For Amsterdam's EIPs, Engine API and networking see
 [Glamsterdam](GLAMSTERDAM.md); for EIP-8141 see [Frame transactions](FRAME-TRANSACTIONS.md).
@@ -211,9 +211,11 @@ The `B-` numbers are items in the project's backlog.
 
 1. **Ethereum mainnet has not been followed at its head (B-1098).** No run of fukuii has synced mainnet and kept up
    with it. The 1.0.0 release notes list this as not tested. Sepolia has been synced and followed.
-2. **No CI job runs the Osaka fixtures (B-1313).** The required fixture job covers Amsterdam and the transition into
-   it, and Hive's shard plan uses a fixture release that ends at Prague. The required `consume-rlp` job is cut off by
-   its time limit, and the two runs looked at contained only Amsterdam tests (B-1314).
+2. **The Osaka fixtures do not block a merge yet (B-1313).** The `EEST Osaka` job replays the Osaka, Prague and BPO
+   fixtures on promotions to `main`, but it is new, has no CI result yet and is not required. The required fixture job
+   covers Amsterdam and the transition into it, and Hive's shard plan uses a fixture release that ends at Prague. The
+   required `consume-rlp` job is cut off by its time limit, and the two runs looked at contained only Amsterdam tests
+   (B-1314).
 3. **Executing mainnet from genesis stops at London (B-1315).** The difficulty-bomb delays of EIP-3554, EIP-4345 and
    EIP-5133 are not implemented, so the header check refuses block 12,965,000. This was found by reading the code; no
    recorded import has reached that block. SNAP sync, the default on mainnet, does not make this check.

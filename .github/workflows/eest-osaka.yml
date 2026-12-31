@@ -1,0 +1,141 @@
+name: EEST Osaka
+
+# Replays execution-specs' blockchain_tests for the forks Ethereum mainnet runs today (tests@v21.0.0, the release
+# eest-amsterdam.yml pins) through fukuii's block import path with EestFixtureCorpusSpec. Declared in
+# .github/gates.yml as `eest-osaka` (B-1313).
+#
+#   for_osaka 17,547   for_prague 16,787   Prague->Osaka 62   Osaka->BPO1 24   BPO1->BPO2 23   = 34,443 tests
+#
+# EEST_MIN_TESTS makes a missing corpus FAIL rather than cancel, and a partial one fail its count. There is no
+# expected-failures list: the spec fails on any divergence.
+#
+# The payload builder is not replayed here: EngineApiAmsterdamBuilderEestSpec covers Amsterdam only.
+#
+# The corpus is not vendored. scripts/eest/fetch_fixtures.py streams the ~1 GB release asset and stops after the last
+# prefix, for_praguetoosakaattime15k/ (~570 MB read, 2.8 GB unpacked). The result is cached per release tag.
+
+on:
+  # Starts on every PR into main and lets the `changes` job decide, as eest-amsterdam.yml does, so that the check
+  # reports on every PR once it is promoted to required.
+  # B-1053: not on PRs into or pushes to staging (CI load); these run on promotion PRs into main and main pushes.
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/**'
+      - 'modules/**'
+      - 'src/test/scala/com/chipprbots/ethereum/ledger/Eest*'
+      - 'scripts/eest/**'
+      - '.github/workflows/eest-osaka.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eest-osaka-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EEST_RELEASE: tests@v21.0.0
+
+jobs:
+  changes:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_hive-changes.yml
+    with:
+      paths: |
+        src/main/
+        modules/
+        src/test/scala/com/chipprbots/ethereum/ledger/Eest*
+        scripts/eest/
+        .github/workflows/eest-osaka.yml
+        build.sbt
+        project/
+
+  eest-osaka:
+    name: EEST Osaka
+    # Skipped (not absent) when the PR changes nothing it depends on, so the check still reports.
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      # The precompiles and sender recovery on the library, as a node with it runs them.
+      - name: Build the native library
+        uses: ./.github/actions/build-native-crypto
+
+      - name: Cache fixtures
+        id: fixtures-cache
+        uses: actions/cache@v6
+        with:
+          path: eest-fixtures
+          # The workflow is in the key because it holds the --prefix list the cache was fetched with.
+          key: eest-${{ env.EEST_RELEASE }}-osaka-${{ hashFiles('scripts/eest/fetch_fixtures.py', '.github/workflows/eest-osaka.yml') }}
+
+      - name: Fetch fixtures
+        if: steps.fixtures-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/eest/fetch_fixtures.py eest-fixtures --release "$EEST_RELEASE" \
+            --prefix fixtures/blockchain_tests/for_bpo1tobpo2attime15k/ \
+            --prefix fixtures/blockchain_tests/for_osaka/ \
+            --prefix fixtures/blockchain_tests/for_osakatobpo1attime15k/ \
+            --prefix fixtures/blockchain_tests/for_prague/ \
+            --prefix fixtures/blockchain_tests/for_praguetoosakaattime15k/
+
+      - name: Replay Prague, Osaka and the BPO forks through the import path
+        run: scripts/ci/sbt-retry.sh "testOnly *EestFixtureCorpusSpec"
+        env:
+          FUKUII_DEV: true
+          EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures
+          # The corpus holds 34,443 tests; fewer means a partial fetch, which must fail rather than pass.
+          EEST_MIN_TESTS: '34443'
+          EEST_REPORT: ${{ github.workspace }}/eest-report.txt
+          EEST_TRACE: "1"
+          FUKUII_TEST_HEAP: 4g
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            if [ -f eest-report.txt ]; then sed -n '1,/^failures/p' eest-report.txt; else echo "No eest-report.txt: the replay did not happen."; fi
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eest-osaka-report
+          path: eest-report.txt
+          if-no-files-found: warn
