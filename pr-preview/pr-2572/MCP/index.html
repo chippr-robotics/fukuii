@@ -3172,6 +3172,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#frame-transactions-and-delegations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frame transactions and delegations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#token-activity" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6726,6 +6737,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#frame-transactions-and-delegations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Frame transactions and delegations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#token-activity" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7062,13 +7084,13 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_transaction</code></td>
-<td><code>hash</code>; <code>input</code>: show the input, 8 KB at a time; <code>input_offset</code>: from which byte on; <code>access_list</code>: list its keys</td>
-<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, authorizations, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
+<td><code>hash</code>; <code>input</code>: show the input, 8 KB at a time; <code>input_offset</code>: from which byte on; <code>access_list</code>: list its keys, all frames and more authorizations</td>
+<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, <a href="#frame-transactions-and-delegations">authorizations and whether each applied</a>, <a href="#frame-transactions-and-delegations">frames</a>, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
 <td><code>address</code></td>
-<td>Balance, nonce and whether it has code, at the best block</td>
+<td>Balance, nonce and whether it has code or is a <a href="#frame-transactions-and-delegations">delegation</a>, at the best block</td>
 </tr>
 <tr>
 <td><code>get_gas_price</code></td>
@@ -7084,6 +7106,11 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <td><code>get_logs</code></td>
 <td><code>address</code>, <code>event</code>, <code>indexed</code>, <code>from_block</code>, <code>to_block</code>, <code>before_log</code>, <code>limit</code>: 1 to 200, default 25</td>
 <td>Event logs, newest first, decoded where the event's declaration is given</td>
+</tr>
+<tr>
+<td><code>find_transactions</code></td>
+<td><code>type</code>: 0 to 4 or 6, or its name; <code>status</code>: <code>success</code> or <code>failed</code>; <code>from_block</code> (default 100 blocks), <code>to_block</code>, <code>before_index</code>, <code>limit</code>: 1 to 100, default 25</td>
+<td>The mined transactions of a type, a status or both, newest first, a line each. At least one of the two is needed</td>
 </tr>
 <tr>
 <td><code>call_contract</code></td>
@@ -7201,7 +7228,7 @@ a transaction.</p>
   it (from Amsterdam more is charged before any code runs, so that is not said).</li>
 <li><strong>Token activity.</strong> See <a href="#token-activity">below</a>.</li>
 <li><strong>Access list and input.</strong> <code>get_transaction</code> shows five entries and authorizations and how many more there are.
-  <code>access_list</code> shows up to 200 entries and keys together, and up to 40 authorizations. Of the input it shows 132 bytes;
+  <code>access_list</code> shows up to 200 entries and keys together, and up to 30 authorizations. Of the input it shows 132 bytes;
   <code>input</code> shows 8,192 at a time, and <code>input_offset</code> the next ones. The two are asked for in two calls.</li>
 <li><strong>The verdict.</strong> <code>mcp_node_status</code> calls a node healthy where sync has not stopped, its best block is at most 300 s
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
@@ -7280,6 +7307,21 @@ moment, how many seconds before, and the next block with its number and time. Wi
   parent, and is still canonical) and the search made anew, three times at most; then the tool says <code>BUSY</code>.</li>
 <li>The search halves the chain: about 30 reads for one of 25 million blocks, 400 at most.</li>
 </ul>
+<h3 id="frame-transactions-and-delegations">Frame transactions and delegations<a class="headerlink" href="#frame-transactions-and-delegations" title="Permanent link">&para;</a></h3>
+<p>A frame transaction (type 6, EIP-8141) has no recipient of its own. <code>get_transaction</code> lists its frames in order: mode,
+target, gas used of its limit, status, logs, and why one failed. It names the payer and the frame that approved the
+payment; the receipt has the payer alone, so the frame is told by the flags and targets. Where a frame failed it says what
+stayed: a failed frame undoes itself, one of an atomic batch the whole batch, also frames whose receipts say success. The
+first 16 frames are shown, and up to 16 later ones that did not succeed; <code>access_list</code> shows all. Each reason stands once,
+at its frame, shortened: to 300 characters, and to less where more than 20 frames failed.</p>
+<p><code>get_account</code> says whether an account's code is a delegation, and to whom: by EIP-7702 the account's key still counts, by
+EIP-7851 it is disabled, and <code>ecrecover</code> no longer gives the address (EIP-8151).</p>
+<p><code>get_transaction</code> says of each authorization (EIP-7702) whether it applied, and why not. That is found by running the
+transaction again, within the limits of a failed transaction's lookup and 4 s at most; else it is "not known". For a
+transaction that failed the two lookups share 10 s.</p>
+<p><code>find_transactions</code> reads at most 1,000 blocks a call and for 8 s, and says how to go on: its <code>next</code> has all the
+arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
+skipped in silence.</p>
 <h3 id="token-activity">Token activity<a class="headerlink" href="#token-activity" title="Permanent link">&para;</a></h3>
 <p><code>get_transaction</code> decodes the token events in the transaction's logs: ERC-20 and ERC-721 <code>Transfer</code> and <code>Approval</code> (told
 apart by the number of topics), ERC-1155 <code>TransferSingle</code> and <code>TransferBatch</code>, and <code>ApprovalForAll</code>. Transfers from the
@@ -7376,8 +7418,8 @@ an approval for all as such.</p>
 <p>A code comes from what happened, never from the words of a message: a miner's or a contract's text cannot choose it.
 Codes may be added; none changes its meaning. JSON-RPC errors, for an unknown tool or a resource, are as before.</p>
 <h3 id="structured-results">Structured results<a class="headerlink" href="#structured-results" title="Permanent link">&para;</a></h3>
-<p>Nine tools answer <code>structuredContent</code> beside the text: <code>mcp_node_status</code>, <code>mcp_sync_status</code>, <code>mcp_mining_status</code>,
-<code>get_block</code>, <code>get_transaction</code>, <code>get_account</code>, <code>get_gas_price</code>, <code>get_logs</code> and <code>call_contract</code>. So does every error. Both
+<p>Ten tools answer <code>structuredContent</code> beside the text: <code>mcp_node_status</code>, <code>mcp_sync_status</code>, <code>mcp_mining_status</code>,
+<code>get_block</code>, <code>get_transaction</code>, <code>get_account</code>, <code>get_gas_price</code>, <code>get_logs</code>, <code>find_transactions</code> and <code>call_contract</code>. So does every error. Both
 forms come from one read of the node.</p>
 <p><strong>Each form is complete by itself.</strong> Common clients show their model one of the two: Claude Code and Codex hand over
 <code>structuredContent</code> alone where there is one, and of an error Claude Code hands over the text alone. So neither form is
