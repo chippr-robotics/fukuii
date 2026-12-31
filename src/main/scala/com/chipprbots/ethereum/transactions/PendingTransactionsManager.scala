@@ -507,7 +507,10 @@ object PendingTransactionsManager:
       // runs by hand.
       sidecarExecutor: Option[ExecutionContext] = None,
       // The blobs of the pooled transactions by versioned hash, written here and read by the Engine API (B-1281).
-      blobIndex: BlobIndex = new BlobIndex
+      blobIndex: BlobIndex = new BlobIndex,
+      // The number of the last finalized block, once a consensus client has named one: the sidecars of the transactions
+      // included up to it are not kept (B-1281).
+      finalizedNumber: () => Option[BigInt] = () => None
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -866,7 +869,8 @@ object PendingTransactionsManager:
       * [[verifySidecars]] first (skipped only for the very bytes already held, [[alreadyVerified]]); and
       * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent: a
       * blob transaction's, and a blob-carrying frame transaction's, B-901) and from [[AddOrOverrideTransaction]], which
-      * stores its bytes unverified and is for the specs only.
+      * stores its bytes unverified and is for the specs only. A [[HeadReset]] admits again with the bytes that were
+      * here before ([[includedBlobs]]).
       */
     var blobTxNetworkBytes: VectorMap[ByteString, ByteString] = VectorMap.empty
 
@@ -910,6 +914,45 @@ object PendingTransactionsManager:
         blobSidecarBytes -= networkForm.length
         blobIndex.remove(hash)
       }
+
+    /** The sidecars of the transactions that left the pool in a block that is not final yet (B-1281). */
+    val includedBlobs: IncludedBlobs = new IncludedBlobs(blobIndex, txPoolConfig.includedBlobsBudgetBytes)
+
+    /** `removed` were included in blocks of the chain and are about to leave the pool: keep the sidecars it holds of
+      * them. The blocks are told without their numbers, so each is kept as of the best block's, which is not below
+      * them.
+      */
+    def keepIncludedBlobs(removed: Seq[SignedTransaction]): Unit =
+      val carriers = removed.filter(tx => Transaction.blobVersionedHashes(tx.tx).nonEmpty)
+      if carriers.nonEmpty then
+        Option(blockchainReader).flatMap(_.getBestBlockHeader).foreach { head =>
+          carriers.foreach { tx =>
+            val hash = tx.hash.value
+            blobTxNetworkBytes.get(hash) match
+              case Some(form) =>
+                includedBlobs
+                  .keep(hash, Transaction.blobVersionedHashes(tx.tx).map(_.value), form, head.number.value)
+              case None => includedBlobs.includedAgain(hash, head.number.value)
+          }
+        }
+      if !includedBlobs.isEmpty then finalizedNumber().foreach(includedBlobs.finalizedAt)
+
+    def isBlobTx(tx: SignedTransaction): Boolean =
+      tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.BlobTransaction]
+
+    /** The sidecars kept of the blob transactions among `reinject`, those the fork active at the head takes. Their
+      * proofs were verified on the way into the pool and are not verified again.
+      */
+    def keptSidecars(reinject: Seq[SignedTransaction]): Map[ByteString, ByteString] =
+      reinject.iterator
+        .filter(isBlobTx)
+        .flatMap(tx => includedBlobs.get(tx.hash.value).map(tx -> _))
+        .filter { case (tx, form) =>
+          parseSidecar(form).toOption
+            .exists(s => TxAdmission.verifiedSidecarRejection(tx.tx, Some(s), headTimestamp()).isEmpty)
+        }
+        .map { case (tx, form) => tx.hash.value -> form }
+        .toMap
 
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
       * max(current, N+1). Every sender with a tx pooled has one. It is cleared on ClearPendingTransactions, and set
@@ -4637,6 +4680,12 @@ object PendingTransactionsManager:
         case HeadReset(included, reinject) =>
           val removed = included.flatten
           if reinject.nonEmpty then refusedTxs.clear() // a reorganisation can undo a used nonce
+          // A blob transaction comes back only with its sidecar; the admission below refuses a frame transaction that
+          // carries blobs. Read before the sidecars of this reset's blocks are kept, which can push it out for room, and
+          // before those of a block now final go: the same reset can finalize the height its block was at
+          val sidecars = keptSidecars(reinject)
+          // before [[refresh]], which can age out a transaction these blocks hold
+          keepIncludedBlobs(removed)
           refresh()
           val pool = pendingTransactions.asMap()
           // read before the removal, which empties what they are read from
@@ -4649,7 +4698,20 @@ object PendingTransactionsManager:
           }
           if minedLocal.size > MinedLocalMemory then minedLocal = minedLocal.drop(minedLocal.size - MinedLocalMemory)
           remove(removed)
-          val reinjected = SignedTransactionWithSender.getSignedTransactions(reinject, headTimestamp())
+          reinject
+            .filter(tx => isBlobTx(tx) && !sidecars.contains(tx.hash.value) && minedLocal.contains(tx.hash.value))
+            .foreach { tx =>
+              context.log.warn(
+                "Local blob transaction {} was moved off the chain and does not return to the pool: {}",
+                tx.hash.toHex,
+                if includedBlobs.get(tx.hash.value).isEmpty then "its sidecar is no longer held"
+                else "the new head does not take its sidecar's version"
+              )
+            }
+          val reinjected = SignedTransactionWithSender.getSignedTransactions(
+            reinject.filter(tx => !isBlobTx(tx) || sidecars.contains(tx.hash.value)),
+            headTimestamp()
+          )
           val senders = removedSenders ++ reinjected.map(_.senderAddress)
           // The gate is the high-water mark of every nonce the pool ever took, which a tx moved back off the chain is
           // below: lifted for these senders, so that the state check alone (nonce not below the account's at the new
@@ -4661,7 +4723,8 @@ object PendingTransactionsManager:
           // the tallies. One refused with `FrameRetry` (its prefix not simulated for want of state) is not retried: it
           // came back from a block, and is not remembered, so a peer or the sender can deliver it again.
           val admitted =
-            admit(replaced.toAdmit, Map.empty, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
+            admit(replaced.toAdmit, sidecars, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
+          admitted.foreach(tx => includedBlobs.drop(tx.tx.hash.value)) // the pool holds it now
           minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
           // EIP-7851: the pending txs of a sender the new head has made ECDSA-disabled leave the pool
           evictEcdsaDisabledSenders()
@@ -4754,6 +4817,7 @@ object PendingTransactionsManager:
           cellFetches = Map.empty
           cellsInFlight = Set.empty
           blobTxNetworkBytes = VectorMap.empty
+          includedBlobs.clear()
           blobIndex.clear()
           blobSidecarBytes = 0L
           // frame transactions waiting for verification go; those running come back and are decided as usual. A peer's

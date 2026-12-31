@@ -874,6 +874,12 @@ trait PendingTransactionsManagerBuilder:
   /** The pooled blobs by versioned hash: written by the pool, read by `engine_getBlobs` (B-1281). */
   lazy val blobIndex: com.chipprbots.ethereum.transactions.BlobIndex =
     new com.chipprbots.ethereum.transactions.BlobIndex
+
+  /** The number of the last block the consensus client named final; none on a chain without one. Overridden in
+    * [[Node]], which has the fork choice.
+    */
+  protected def finalizedBlockNumber: () => Option[BigInt] = () => None
+
   // Alias kept for callers that reference the Typed ref by the old name.
   def pendingTransactionsManagerTyped: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
     pendingTransactionsManager
@@ -904,7 +910,8 @@ object PendingTransactionsManagerBuilder:
                   storagesInstance.storages.evmCodeStorage
                 )
               ),
-              blobIndex = blobIndex
+              blobIndex = blobIndex,
+              finalizedNumber = finalizedBlockNumber
             )
           )
           .onFailure[Throwable](
@@ -3298,6 +3305,9 @@ trait Node
   // Wire ForkChoiceManager to RPC services for "safe"/"finalized" block tag resolution
   override def forkChoiceManagerForRpc: Option[com.chipprbots.ethereum.consensus.engine.ForkChoiceManager] =
     Some(forkChoiceManager)
+
+  // Read at each call, on the pool's actor: how long the blobs of included transactions are kept (B-1281)
+  override protected def finalizedBlockNumber: () => Option[BigInt] = () => forkChoiceManager.finalizedBlockNumber
 
   // Wire ForkChoiceManager to the sync layer so SNAP can pivot off CL-driven heads on
   // post-merge chains. Closes #1207.

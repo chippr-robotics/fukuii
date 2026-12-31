@@ -181,6 +181,17 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     fcm.getRequestedHeadBlockHash shouldBe Some(knownHeadHash)
     fcm.getHeadBlockHash shouldBe Some(knownHeadHash)
 
+  it should "tell the finalized block's number once one it holds is named (B-1281)" taggedAs UnitTest in new Fixture:
+    def finalize(hash: ByteString): Unit =
+      fcm.applyForkChoiceState(ForkChoiceState(knownHeadHash, ForkChoiceManager.ZeroHash, hash)) shouldBe Right(())
+    fcm.finalizedBlockNumber shouldBe None
+    finalize(ForkChoiceManager.ZeroHash)
+    fcm.finalizedBlockNumber shouldBe None
+    finalize(unknownHeadHash)
+    fcm.finalizedBlockNumber shouldBe None
+    finalize(knownHeadHash)
+    fcm.finalizedBlockNumber shouldBe Some(BigInt(12345))
+
   it should "clear both the executed and the requested head" taggedAs UnitTest in new Fixture:
     fcm.applyForkChoiceState(ForkChoiceState(knownHeadHash, ByteString.empty, ByteString.empty))
     fcm.notifyBeaconHead(ForkChoiceState(unknownHeadHash, ByteString.empty, ByteString.empty))

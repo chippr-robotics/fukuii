@@ -1581,8 +1581,7 @@ class PendingTransactionsManagerSpec
     // the byte budget pushes the oldest out
     add(third)
     indexed shouldBe hashes(1, 2)
-    // mined
-    ptm ! HeadReset(Seq(Seq(second)), Nil)
+    ptm ! RemoveTransactions(Seq(second))
     indexed shouldBe hashes(2)
     ptm ! ClearPendingTransactions
     indexed shouldBe empty
@@ -1651,6 +1650,16 @@ class PendingTransactionsManagerSpec
   // Osaka (version-1 sidecar, cell proofs).
 
   /** The sender of the blob replacement test: its account is in the pool's state, so it is fixed before the pool. */
+  private object BlobReorg:
+    val keyPairs: Seq[AsymmetricCipherKeyPair] = Seq.fill(3)(crypto.generateKeyPair(new java.security.SecureRandom))
+    def accounts(nonce: Int): Map[Address, com.chipprbots.ethereum.domain.Account] =
+      keyPairs.map { keyPair =>
+        Address(keyPair) -> com.chipprbots.ethereum.domain.Account(
+          nonce = com.chipprbots.ethereum.domain.UInt256(nonce),
+          balance = com.chipprbots.ethereum.domain.UInt256(BigInt(10).pow(24))
+        )
+      }.toMap
+
   private object BlobReplacement:
     val keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(new java.security.SecureRandom())
 
@@ -2945,6 +2954,130 @@ class PendingTransactionsManagerSpec
     eventually(pooled shouldBe Seq(blob.hash.value))
     peerManager.expectNoMessage(200.millis)
 
+  // ---- a blob tx whose block a reorganisation moves off the chain (B-1281) -----------------------------------------
+
+  /** Pools blob txs of three accounts, each with its own blobs' sidecar, at a head in `state`. */
+  class ReorgSetup(headTimestamp: Long = 100L, version: Int = BlobSidecar.Version0)
+      extends BlobDeliverySetup(headTimestamp, state = BlobReorg.accounts(nonce = 0)):
+    def form(stx: SignedTransaction): ByteString =
+      if version == BlobSidecar.Version0 then
+        RealSidecar.version0(stx, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+      else RealSidecar.version1(stx, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+    val txs: Seq[SignedTransaction] = BlobReorg.keyPairs.map(keyPair => realBlobTx(keyPair = keyPair))
+    val forms: Map[ByteString, ByteString] = txs.map(stx => stx.hash.value -> form(stx)).toMap
+    deliver(txs, forms)
+    eventually(pooled.toSet shouldBe txs.map(_.hash.value).toSet)
+    val checksToPool: Int = sidecarChecks.get()
+
+    def sidecars: Map[ByteString, ByteString] = pool(this, pendingTransactionsManager).blobTxNetworkBytes
+    def found: Boolean = blobIndex.lookup(Seq(RealSidecar.versionedHash), BlobSidecar.Version0).head.isDefined
+    def reset(included: Seq[Seq[SignedTransaction]], back: Seq[SignedTransaction] = Nil): Unit =
+      pendingTransactionsManager ! HeadReset(included, back)
+      pool(this, pendingTransactionsManager): Unit
+
+  it should "take back a blob tx with its sidecar, verified no second time" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs.take(1)))
+    sidecars shouldBe forms - txs.head.hash.value
+    reset(Nil, back = txs.take(1))
+    pooled.toSet shouldBe txs.map(_.hash.value).toSet
+    sidecars shouldBe forms
+    sidecarChecks.get() shouldBe checksToPool
+
+  it should "take back the blob txs of several blocks, those only the old chain holds" taggedAs UnitTest in new ReorgSetup:
+    reset(txs.map(Seq(_)))
+    sidecars shouldBe empty
+    // the new chain holds the last one too: the reset does not tell it back
+    reset(Seq(txs.takeRight(1)), back = txs.dropRight(1))
+    sidecars shouldBe forms - txs.last.hash.value
+    // and back to the old chain: the one both hold is still kept, whichever block it was in last
+    reset(Seq(txs.dropRight(1)), back = txs.takeRight(1))
+    sidecars shouldBe forms.view.filterKeys(_ == txs.last.hash.value).toMap
+
+  it should "not take back a blob tx it holds no sidecar of" taggedAs UnitTest in new ReorgSetup:
+    pendingTransactionsManager ! RemoveTransactions(txs)
+    reset(Nil, back = txs)
+    pooled shouldBe empty
+
+  it should "take back a blob tx in the reset that finalizes the height its block was at" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    finalizedNumber.set(Some(BigInt(100)))
+    reset(Nil, back = txs)
+    sidecars shouldBe forms
+
+  it should "take back a blob tx in the reset whose own blobs fill the byte limit" taggedAs UnitTest in new ReorgSetup:
+    override def headPoolConfig: TxPoolConfig = poolConfig(includedBudget = 200000L) // one sidecar
+    val Seq(old, other, third) = txs: @unchecked
+    reset(Seq(Seq(old)))
+    reset(Seq(Seq(other)), back = Seq(old))
+    sidecars shouldBe forms - other.hash.value
+    // two in one block: the later one is kept
+    reset(Seq(Seq(old, third)))
+    reset(Nil, back = Seq(old, other, third))
+    sidecars shouldBe forms.view.filterKeys(_ == third.hash.value).toMap
+
+  it should "keep the pooled tx at the nonce of a returning blob tx that does not outbid it" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    val pooledNow: SignedTransaction = realBlobTx(keyPair = BlobReorg.keyPairs.head, value = 1)
+    deliver(Seq(pooledNow), Map(pooledNow.hash.value -> form(pooledNow)))
+    eventually(pooled shouldBe Seq(pooledNow.hash.value))
+    reset(Nil, back = txs.take(1))
+    sidecars shouldBe Map(pooledNow.hash.value -> form(pooledNow))
+
+  it should "take back a local blob tx as local" taggedAs UnitTest in new ReorgSetup:
+    pendingTransactionsManager ! RemoveTransactions(txs)
+    pendingTransactionsManager ! AddOrOverrideTransaction(txs.head, forms.get(txs.head.hash.value))
+    reset(Seq(txs.take(1)))
+    pooled shouldBe empty
+    reset(Nil, back = txs.take(1))
+    val back: Seq[PendingTransaction] = pool(this, pendingTransactionsManager).pendingTransactions
+    back.map(p => p.stx.tx.hash -> p.receivedFromLocalSource) shouldBe Seq(txs.head.hash -> true)
+
+  it should "not take back a blob tx whose nonce the new chain used" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    setHeadState(BlobReorg.accounts(nonce = 1))
+    reset(Nil, back = txs)
+    pooled shouldBe empty
+    sidecars shouldBe empty
+
+  it should "not take back a blob tx whose sidecar is of a version the new head does not take" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    headNow.set(200L) // Osaka
+    reset(Nil, back = txs)
+    pooled shouldBe empty
+
+  it should "not take back a blob tx with cell proofs at a head before Osaka" taggedAs UnitTest in
+    (new ReorgSetup(headTimestamp = 200L, version = BlobSidecar.Version1):
+      reset(Seq(txs))
+      headNow.set(100L) // Cancun
+      reset(Nil, back = txs)
+      pooled shouldBe empty
+      // still kept: back at a head that takes it, it returns
+      headNow.set(200L)
+      reset(Nil, back = txs)
+      sidecars shouldBe forms
+    )
+
+  it should "answer for the blobs of an included tx until its block is final" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    sidecars shouldBe empty
+    found shouldBe true
+    finalizedNumber.set(Some(BigInt(99)))
+    reset(Seq(Nil))
+    found shouldBe true
+    finalizedNumber.set(Some(BigInt(100)))
+    reset(Seq(Nil))
+    found shouldBe false
+    reset(Nil, back = txs)
+    pooled shouldBe empty
+
+  it should "forget the blobs of included txs when it is cleared" taggedAs UnitTest in new ReorgSetup:
+    reset(Seq(txs))
+    pendingTransactionsManager ! ClearPendingTransactions
+    pool(this, pendingTransactionsManager).pendingTransactions shouldBe empty
+    found shouldBe false
+    reset(Nil, back = txs)
+    pooled shouldBe empty
+
   // B-875 review N6c: a peer's blob replacement, delivered with its sidecar, takes the old tx's place and sidecar: the
   // old one is not served again, the new one is, with its own.
   it should "replace a pooled blob tx with a peer's delivered one at blobpool's 100% bump, sidecar and all" taggedAs (
@@ -3406,10 +3539,10 @@ class PendingTransactionsManagerSpec
       )
 
     private val states = new com.chipprbots.ethereum.domain.StatesByHash
-    private val stateRoot: Array[Byte] =
+    private def rootOf(accounts: Map[Address, com.chipprbots.ethereum.domain.Account]): Array[Byte] =
       import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
       import MerklePatriciaTrie.defaultByteArraySerializable
-      state
+      accounts
         .foldLeft(
           MerklePatriciaTrie[Array[Byte], com.chipprbots.ethereum.domain.Account](states.storage)(using
             defaultByteArraySerializable,
@@ -3420,6 +3553,19 @@ class PendingTransactionsManagerSpec
 
     /** The head's timestamp, which a spec may move (B-910: a sidecar delivered at one fork, again at the next). */
     val headNow: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(headTimestamp)
+
+    /** Read as this is constructed: an override reads nothing of its own instance. */
+    def headPoolConfig: TxPoolConfig = poolTimeout.fold(txPoolConfig)(t => poolConfig(timeout = t))
+
+    /** The head's state, which a spec may change; its number; and the last final block's number (B-1281). */
+    private val stateRoot: java.util.concurrent.atomic.AtomicReference[Array[Byte]] =
+      new java.util.concurrent.atomic.AtomicReference(rootOf(state))
+    def setHeadState(accounts: Map[Address, com.chipprbots.ethereum.domain.Account]): Unit =
+      stateRoot.set(rootOf(accounts))
+    val headNumber: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(100)
+    val finalizedNumber: java.util.concurrent.atomic.AtomicReference[Option[BigInt]] =
+      new java.util.concurrent.atomic.AtomicReference(None)
+    val blobIndex: BlobIndex = new BlobIndex
 
     /** The check itself: the real one, unless a spec stands in for the KZG library. */
     def sidecarVerdict(
@@ -3434,11 +3580,12 @@ class PendingTransactionsManagerSpec
     private def head: Block = Block(
       header = locally {
         val header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          number = com.chipprbots.ethereum.domain.BlockNumber(headNumber.get()),
           unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headNow.get()),
           extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
         )
         if state.isEmpty then header
-        else header.copy(stateRoot = com.chipprbots.ethereum.domain.TrieRoot(ByteString(stateRoot)))
+        else header.copy(stateRoot = com.chipprbots.ethereum.domain.TrieRoot(ByteString(stateRoot.get())))
       },
       body = BlockBody(transactionList = Nil, uncleNodesList = Nil)
     )
@@ -3450,7 +3597,7 @@ class PendingTransactionsManagerSpec
 
     override val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
-        poolTimeout.fold(txPoolConfig)(t => poolConfig(timeout = t)),
+        headPoolConfig,
         peerManager.ref,
         etcPeerManager.ref,
         peerMessageBus.ref,
@@ -3463,7 +3610,9 @@ class PendingTransactionsManagerSpec
           sidecarChecks.incrementAndGet()
           sidecarVerdict(tx, sidecar, at)
         },
-        sidecarExecutor = sidecarExecutor
+        sidecarExecutor = sidecarExecutor,
+        blobIndex = blobIndex,
+        finalizedNumber = () => finalizedNumber.get()
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
@@ -3889,13 +4038,15 @@ class PendingTransactionsManagerSpec
     def poolConfig(
         size: Int = 300,
         timeout: FiniteDuration = Timeouts.veryLongTimeout,
-        sidecarBudget: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
+        sidecarBudget: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes,
+        includedBudget: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes
     ): TxPoolConfig = new TxPoolConfig:
       override val txPoolSize: Int = size
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val transactionTimeout: FiniteDuration = timeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val blobSidecarBudgetBytes: Long = sidecarBudget
+      override val includedBlobsBudgetBytes: Long = includedBudget
 
     /** A one-blob EIP-4844 tx on the test chain (id 0x3d), with a tip well above any floor. */
     def blobStx(keyPair: AsymmetricCipherKeyPair, nonce: BigInt = 0): SignedTransaction =

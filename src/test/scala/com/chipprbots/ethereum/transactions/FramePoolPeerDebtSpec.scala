@@ -1408,10 +1408,10 @@ class FramePoolPeerDebtSpec
     // p1: one more place (its running job holds the other); p2: two places, but three in all
     pool.broadcast("p1", selfRelay(keys(1)), selfRelay(keys(2)))
     eventually(pool.metrics.snapshot.frameParked shouldBe 1L)
-    pool.metrics.snapshot.frameDeferred shouldBe 1L
+    eventually(pool.metrics.snapshot.frameDeferred shouldBe 1L)
     pool.broadcast("p2", selfRelay(keys(3)), selfRelay(keys(4)), selfRelay(keys(5)))
     eventually(pool.metrics.snapshot.frameParked shouldBe 3L)
-    pool.metrics.snapshot.frameDeferred shouldBe 2L
+    eventually(pool.metrics.snapshot.frameDeferred shouldBe 2L)
     pool.floodCounted shouldBe 0L
     pool.rejected shouldBe empty
   }
