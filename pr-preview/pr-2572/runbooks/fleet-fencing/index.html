@@ -6728,7 +6728,8 @@ survives a restart: a fenced node comes back fenced.</p>
 <ul>
 <li>before the consensus client is repointed to a standby ingest node;</li>
 <li>before the datadir is copied to seed a standby (or stop it: a stop also leaves the datadir consistent, but the copy
-  then has no running source to compare with);</li>
+  then has no running source to compare with). Leave <code>blobpool/</code> out of the copy, or delete it there: it holds the
+  source's pooled blob transactions, its own submissions among them, which the standby would pool as its own;</li>
 <li>before a standby is promoted after a failover drill.</li>
 </ul>
 <p>The fence is the control plane's tool. fukuii does not know about the fleet (spec 023 DC-4); see
