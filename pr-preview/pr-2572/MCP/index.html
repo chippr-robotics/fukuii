@@ -3183,6 +3183,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#fees-of-a-transaction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fees of a transaction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#token-activity" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6748,6 +6759,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#fees-of-a-transaction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fees of a transaction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#token-activity" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7085,7 +7107,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_transaction</code></td>
 <td><code>hash</code>; <code>input</code>: show the input, 8 KB at a time; <code>input_offset</code>: from which byte on; <code>access_list</code>: list its keys, all frames and more authorizations</td>
-<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid, access list, <a href="#frame-transactions-and-delegations">authorizations and whether each applied</a>, <a href="#frame-transactions-and-delegations">frames</a>, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
+<td>A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid and <a href="#fees-of-a-transaction">where it went</a>, access list, <a href="#frame-transactions-and-delegations">authorizations and whether each applied</a>, <a href="#frame-transactions-and-delegations">frames</a>, status, why it failed, log count and token activity; or that it waits in this node's pool</td>
 </tr>
 <tr>
 <td><code>get_account</code></td>
@@ -7109,8 +7131,8 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>find_transactions</code></td>
-<td><code>type</code>: 0 to 4 or 6, or its name; <code>status</code>: <code>success</code> or <code>failed</code>; <code>from_block</code> (default 100 blocks), <code>to_block</code>, <code>before_index</code>, <code>limit</code>: 1 to 100, default 25</td>
-<td>The mined transactions of a type, a status or both, newest first, a line each. At least one of the two is needed</td>
+<td><code>type</code>: 0 to 4 or 6, or its name; <code>status</code>: <code>success</code>, <code>failed</code> or <code>frame_failed</code>; <code>action</code>: <code>create_contract</code>, <code>delegate</code>, <code>set_delegate</code> or <code>deadline</code>; <code>from</code>: the sender's address; <code>sponsored</code>: <code>true</code> for a fee another account paid; <code>from_block</code> (default 100 blocks), <code>to_block</code>, <code>before_index</code>, <code>limit</code>: 1 to 100, default 25</td>
+<td>The mined transactions of a type, a status, an <a href="#frame-transactions-and-delegations">action</a>, a sender, a fee another account paid, or several of these: how many there are, and a line each, newest first. At least one of the five is needed</td>
 </tr>
 <tr>
 <td><code>call_contract</code></td>
@@ -7321,7 +7343,33 @@ transaction again, within the limits of a failed transaction's lookup and 4 s at
 transaction that failed the two lookups share 10 s.</p>
 <p><code>find_transactions</code> reads at most 1,000 blocks a call and for 8 s, and says how to go on: its <code>next</code> has all the
 arguments of the call for the rest of the range. Blocks this node holds no transactions or receipts of are counted, not
-skipped in silence.</p>
+skipped in silence. Every answer has the number of matches (<code>matches</code>), also of those it does not list, with the blocks
+that were counted: the count is <code>exact</code> where the whole range was read and nothing was missing, and else a lower bound,
+with how many blocks this node does not hold and from which block on it does. An answer to <code>next</code> counts from where it
+goes on, on the chain as it is then: after a reorg between two pages a transaction can be missing or stand twice. So a question of how many needs one call for up to 1,000 blocks, if
+they are read within the 8 s. Two searches run at once; one more is refused as <code>BUSY</code>. So are filters that no
+transaction can meet together, such as <code>type</code> <code>legacy</code> with <code>status</code> <code>frame_failed</code>, as <code>INVALID_INPUT</code>.</p>
+<p>Its <code>action</code> names what a transaction asks for: <code>create_contract</code>, a transaction that is itself a creation (contracts that
+other contracts or frames make are not found); <code>delegate</code>, an EIP-7702 authorization; <code>set_delegate</code>, a frame that
+delegates its sender's account and ends its key's use (EIP-7851), but only where the sender had no code: where it had, the
+same frame is an ordinary call to itself, and the transaction does not tell which; <code>deadline</code>, a frame that has the transaction expire. It is read
+from the transaction, so it does not say that the action took effect. <code>status</code> <code>failed</code> includes a frame transaction of
+which only a part failed, and each line says how many frames did; <code>frame_failed</code> finds only frame transactions with a
+failed frame.</p>
+<p><code>from</code> finds what one address sent. The sender of a frame transaction is the one it names, not the account that paid its
+fee.</p>
+<p>Only a frame transaction can have its fee paid by another account than its sender. <code>find_transactions</code> and <code>get_block</code>
+name that account at the transaction, and say in one line that the sender paid every other fee; <code>structuredContent</code> has
+the payer of each frame transaction. <code>sponsored=true</code> finds only those another account paid for. An answer without a
+match says that the whole range was searched, or which blocks were not read or are not held.</p>
+<h3 id="fees-of-a-transaction">Fees of a transaction<a class="headerlink" href="#fees-of-a-transaction" title="Permanent link">&para;</a></h3>
+<p>In a block with a base fee, <code>get_transaction</code> splits the fee paid: base fee, priority fee and whom it went to, and the
+fee for blobs. The parts add up to the fee. On Ethereum the base fee and the blob fee are burnt. Ethereum Classic burns
+nothing: its base fee goes to the chain's treasury where one is set (ECIP-1111), and is 0 under the rules this version
+has. Before a chain has a base fee, nothing is added.</p>
+<p>A transaction pays at least a floor for its calldata (EIP-7623, EIP-7976 from Amsterdam, EIP-8141 for frames). Where that
+is why the gas used is more than the intrinsic gas and what ran, <code>Calldata Floor</code> says so. For frames it gives the gas
+that was used before refunds; for other transactions the node knows only that it was no more than the floor.</p>
 <h3 id="token-activity">Token activity<a class="headerlink" href="#token-activity" title="Permanent link">&para;</a></h3>
 <p><code>get_transaction</code> decodes the token events in the transaction's logs: ERC-20 and ERC-721 <code>Transfer</code> and <code>Approval</code> (told
 apart by the number of topics), ERC-1155 <code>TransferSingle</code> and <code>TransferBatch</code>, and <code>ApprovalForAll</code>. Transfers from the
