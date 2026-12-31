@@ -2756,6 +2756,90 @@ class PendingTransactionsManagerSpec
       nobodyDropped()
     )
 
+  // ---- blob txs held in part (EIP-8070, the sampler role) --------------------------------------------------------------
+
+  /** `blob` is pooled with cells 3 and 70 only, of which peers are told of 3. */
+  private class HeldInPart extends PartHolders:
+    val held: BlobHolding.Sampled =
+      val cells = Seq(3, 70)
+      BlobHolding.Sampled(
+        body(),
+        1,
+        BlobCells.byIndex(BlobCells.cellsOf(Seq(ByteString(RealSidecar.patterned)), BlobCells.maskOf(cells)), cells, 1),
+        scala.collection.immutable.BitSet(3)
+      )
+    val sender: Address = SignedTransaction.getSender(blob)(using chainConfig).get
+
+    def poolIt(): Unit =
+      pendingTransactionsManager ! AddSampledTransaction(SignedTransactionWithSender(blob, sender), held)
+      pooled shouldBe Seq(hash)
+
+    def response: PendingTransactionsResponse = pool(this, pendingTransactionsManager)
+
+    /** The announcements sent, by peer. */
+    def announcements(count: Int): Set[(PeerId, Any)] =
+      (1 to count).map { _ =>
+        val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+        (sent.peerId, sent.message.underlyingMsg)
+      }.toSet
+
+    def told(tx: SignedTransaction, size: Int, mask: ByteString): ETHPackets.NewPooledTransactionHashes72 =
+      ETHPackets.NewPooledTransactionHashes72(Seq(Transaction.Type03), Seq(BigInt(size)), Seq(tx.hash.value), mask)
+
+  it should "hold a blob tx in part, apart from those it holds whole" taggedAs UnitTest in
+    (new HeldInPart:
+      poolIt()
+      response.blobTxNetworkBytes shouldBe empty
+      response.sampled shouldBe Set(hash)
+      private val cells =
+        pendingTransactionsManager.ask[BlobSidecarsResponse](ref => GetBlobSidecarsReq(Seq(hash), ref)).futureValue
+      cells shouldBe BlobSidecarsResponse(Map.empty, Map(hash -> held))
+      pendingTransactionsManager ! RemoveTransactions(Seq(blob))
+      response shouldBe PendingTransactionsResponse(Nil)
+    )
+
+  it should "announce one held in part to eth/72 peers only, with the cells it keeps" taggedAs UnitTest in
+    (new HeldInPart:
+      handshake(pendingTransactionsManager, peer3, com.chipprbots.ethereum.network.p2p.messages.Capability.ETH71)
+      poolIt()
+      announcements(2) shouldBe Set(peer1.id, peer2.id).map(_ -> told(blob, body().length, cellMask(3 to 3)))
+      etcPeerManager.expectNoMessage(200.millis)
+      // held whole, it is news to the other
+      pendingTransactionsManager ! AddOrOverrideTransaction(blob, Some(whole))
+      sidecars shouldBe Map(hash -> whole)
+      response.sampled shouldBe empty
+    )
+
+  it should "announce those held whole and in part in messages of their own" taggedAs UnitTest in
+    (new HeldInPart:
+      poolIt()
+      announcements(3)
+      private val other = realBlobTx(RealSidecar.patternedHash)
+      private val form =
+        RealSidecar.version1(other, Seq(RealSidecar.patterned), proofs, RealSidecar.patternedCommitment)
+      pendingTransactionsManager ! AddOrOverrideTransaction(other, Some(form))
+      announcements(3)
+      private val late = Peer(PeerId("late"), peer1.remoteAddress, peer1.ref, incomingConnection = false)
+      handshake(pendingTransactionsManager, late, com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+      announcements(2) shouldBe Set(
+        late.id -> told(blob, body().length, cellMask(3 to 3)),
+        late.id -> told(other, BlobCells.stripBlobs(form).toOption.get.length, BlobCells.AllMask)
+      )
+    )
+
+  it should "serve the body of one held in part to eth/72 peers, and leave it out for others" taggedAs UnitTest in
+    (new HeldInPart:
+      handshake(pendingTransactionsManager, peer3, com.chipprbots.ethereum.network.p2p.messages.Capability.ETH71)
+      poolIt()
+      announcements(2)
+      pendingTransactionsManager ! ServePooledTransactions(7, Seq(hash), peer1.id)
+      pendingTransactionsManager ! ServePooledTransactions(8, Seq(hash), peer3.id)
+      announcements(2) shouldBe Set(
+        peer1.id -> ETHPackets.PooledTransactions(7, Seq(blob), blobTxRawBytes = Map(hash -> body())),
+        peer3.id -> ETHPackets.PooledTransactions(8, Nil)
+      )
+    )
+
   it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(
     headTimestamp = 200L
   ):
@@ -3652,6 +3736,58 @@ class PendingTransactionsManagerSpec
     shouldHold(old, high)
     submit(bigger) shouldBe Right(())
     shouldHold(bigger, high)
+
+  /** A [[RoomSetup]] that takes blob txs in part too, each charged as if it were whole. */
+  class PartRoomSetup extends RoomSetup:
+    def addPart(stx: SignedTransaction): Unit =
+      pendingTransactionsManager ! AddSampledTransaction(
+        SignedTransactionWithSender(stx, SignedTransaction.getSender(stx)(using chainConfig).get),
+        BlobHolding.Sampled(
+          ByteString(new Array[Byte](258)),
+          1,
+          Map(3 -> Seq(ByteString(3))),
+          scala.collection.immutable.BitSet(3)
+        )
+      )
+    def inPart: Set[ByteString] = pool(this, pendingTransactionsManager).sampled
+
+  it should "rank a blob tx held in part by its fees like one held whole" taggedAs UnitTest in new PartRoomSetup:
+    val (low, high) = (blobTx(first, fees = 2), blobTx(second, fees = 3))
+    addPart(low)
+    addPart(high)
+    shouldHold(low, high)
+    addPart(blobTx(third, fees = 1))
+    shouldHold(low, high)
+    val better: SignedTransaction = blobTx(third, fees = 4)
+    addPart(better)
+    shouldHold(high, better)
+    inPart shouldBe Set(high.hash.value, better.hash.value)
+
+  it should "hold a blob tx whole once it is submitted here with its blobs, and tell of it once" taggedAs UnitTest in new PartRoomSetup:
+    val told: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewPendingTransaction] =
+      testKit.createTestProbe[NewPendingTransaction]()
+    pendingTxTopic ! Topic.Subscribe(told.ref)
+    val mine: SignedTransaction = blobTx(first)
+    addPart(mine)
+    inPart shouldBe Set(mine.hash.value)
+    submit(mine) shouldBe Right(())
+    shouldHold(mine)
+    inPart shouldBe empty
+    pool(this, pendingTransactionsManager).blobTxNetworkBytes.keySet shouldBe Set(mine.hash.value)
+    submit(mine) shouldBe Left(TxAdmission.Rejection.AlreadyKnown)
+    val other: SignedTransaction = blobTx(second)
+    submit(other) shouldBe Right(())
+    Seq.fill(2)(told.receiveMessage().stx.tx.hash) shouldBe Seq(mine.hash, other.hash)
+
+  it should "drop a blob tx held in part whose nonce the chain has used, at the new head" taggedAs UnitTest in new PartRoomSetup:
+    val (spent, next) = (blobTx(first), blobTx(first, nonce = 1))
+    addPart(spent)
+    addPart(next)
+    shouldHold(spent, next)
+    setHeadState(BlobReorg.accounts(nonce = 1))
+    pendingTransactionsManager ! HeadReset(Seq(Nil), Nil)
+    shouldHold(next)
+    inPart shouldBe Set(next.hash.value)
 
   it should "refuse a local blob tx without its sidecar" taggedAs UnitTest in new RoomSetup:
     submit(blobTx(first), None) shouldBe Left(TxAdmission.Rejection.MissingSidecar)

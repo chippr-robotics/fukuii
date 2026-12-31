@@ -220,17 +220,19 @@ object BlobCells:
 
   /** The entries of a `Cells` reply (go-ethereum `answerGetCells`): for each of `hashes` in request order whose network
     * form is in `forms` with blobs in it, the cells `mask` selects of every blob, blob-major. A tx this node holds no
-    * blobs of, or whose cells cannot be had, is left out. Stops once `maxCells` cells are in the reply, checked before
-    * a tx is added as go-ethereum does, so the last tx may take it past the limit; and, for a mask that selects parity
-    * cells, before a tx that would take the blobs computed past `maxParityBlobs` ([[MaxParityBlobsPerReply]]): what
-    * fits is returned, and the rest is for the peer to ask again, as for a reply cut at the size limit.
+    * blobs of, or whose cells cannot be had, is left out, and so is one held in part (`sampled`) that lacks one of
+    * them. Stops once `maxCells` cells are in the reply, checked before a tx is added as go-ethereum does, so the last
+    * tx may take it past the limit; and, for a mask that selects parity cells, before a tx that would take the blobs
+    * computed past `maxParityBlobs` ([[MaxParityBlobsPerReply]]): what fits is returned, and the rest is for the peer
+    * to ask again, as for a reply cut at the size limit.
     */
   def answer(
       hashes: Seq[ByteString],
       forms: Map[ByteString, ByteString],
       mask: ByteString,
       maxCells: Int,
-      maxParityBlobs: Int = MaxParityBlobsPerReply
+      maxParityBlobs: Int = MaxParityBlobsPerReply,
+      sampled: Map[ByteString, BlobHolding.Sampled] = Map.empty
   ): Vector[(ByteString, Seq[ByteString])] =
     val parity = needsParity(mask)
     val served = Vector.newBuilder[(ByteString, Seq[ByteString])]
@@ -240,6 +242,10 @@ object BlobCells:
     val remaining = hashes.iterator
     while remaining.hasNext && cellCount < maxCells && !full do
       val hash = remaining.next()
+      sampled.get(hash).flatMap(_.cellsAt(mask)).filter(_.nonEmpty).foreach { cells =>
+        served += (hash -> cells)
+        cellCount += cells.size
+      }
       val sidecar = forms.get(hash).flatMap(form => BlobSidecar.fromNetworkForm(form.toArray[Byte]).toOption)
       sidecar.filter(_.blobs.nonEmpty).foreach { sc =>
         if parity && parityBlobs + sc.blobs.size > maxParityBlobs then full = true
