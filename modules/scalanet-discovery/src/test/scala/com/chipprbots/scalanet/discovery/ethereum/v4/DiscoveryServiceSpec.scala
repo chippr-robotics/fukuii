@@ -1227,7 +1227,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       }
 
     def hasRoomForNode(state: State[InetSocketAddress], peer: Peer[InetSocketAddress], hasPlace: Boolean = false) =
-      state.hasRoomForNode(peer.id, peer.address.getAddress, hasPlace, Set(bootstrap))
+      state.hasRoomForNode(peer, hasPlace, Set(bootstrap))
 
     def hasRoomForBond(state: State[InetSocketAddress], peer: Peer[InetSocketAddress]) =
       state.hasRoomForBond(peer, Set(bootstrap), nodeAddressToInetSocketAddress)
@@ -1248,49 +1248,75 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       checkChange(state.nodeMap.keySet, state.enrMap.keySet)()()
       checkChange(state.nodeMap.keySet, state.kademliaIdToNodeId.values.toSet)()()
       state.elsewhere.keySet.diff(state.nodeMap.keySet) shouldBe empty
-      val nodes = state.nodeMap.values.foldLeft(Shares.empty)((t, node) => t.add(node.address.ip))
+      checkChange(state.nodeMap.keySet, state.storedFrom.keySet)()()
+      val nodes = state.storedFrom.values.foldLeft(Shares.empty)(_ `add` _)
       val bonds = state.lastPongTimestampMap.keys.foldLeft(Shares.empty)((t, peer) => t.add(peer.address.getAddress))
       (state.nodeTally == nodes) shouldBe true
       (state.bondTally == bonds) shouldBe true
 
-  it should "forget a bond once it has expired, without a further contact" in {
+  /** Runs a service for as long as `test`, which gets its stats and what handles the packets. Lookups end at once as
+    * long as `lookupsEnd`.
+    */
+  private def whileRunning(lookupsEnd: => Boolean = true)(
+      test: (DiscoveryStats, DiscoveryRPC[Peer[InetSocketAddress]]) => IO[Assertion]
+  ): Assertion =
     val (publicKey, privateKey) = sigalg.newKeyPair
     val stats = new DiscoveryStats
     var handler: DiscoveryRPC[Peer[InetSocketAddress]] = null
     val network = new DiscoveryNetwork[InetSocketAddress]:
       override def startHandling(h: DiscoveryRPC[Peer[InetSocketAddress]]) = IO { handler = h } >> Deferred[IO, Unit]
       override val ping = _ => _ => IO.pure(Some(None))
-      override val findNode = _ => _ => IO.pure(Some(Nil))
+      override val findNode = _ => _ => IO(lookupsEnd).ifM(IO.pure(Some(Nil)), IO.never)
       override val enrRequest = _ => _ => IO.pure(None)
     def node(peer: Peer[InetSocketAddress]) = Node(peer.id, addressOf(peer))
-    val config = defaultConfig.copy(discoveryPeriod = 1.minute, knownPeers = Set(node(peerNo(1))))
     val program = DiscoveryService[InetSocketAddress](
       publicKey,
       () => EthereumNodeRecord.fromNode(node(peerNo(0)).copy(id = publicKey), privateKey, seq = 1).require,
-      config,
+      defaultConfig.copy(discoveryPeriod = 1.minute, knownPeers = Set(node(peerNo(1)))),
       network,
       nodeAddressToInetSocketAddress,
       stats = stats
-    ).surround {
-      def bonds = IO(stats.table.remembered("bonds"))
-      for
-        // The bootstrap node, from another address than the one we know.
-        _ <- IO.defer(handler.ping(Peer(peerNo(1).id, peerNo(0).address))(None))
-        _ <- (2 to 11).toList.traverse_(n => IO.defer(handler.ping(peerNo(n))(None)))
-        _ <- IO.sleep(config.bondExpiration - 1.minute)
-        before <- bonds
-        oldest = stats.table.oldestBondSeconds
-        _ <- IO.sleep(3.minutes)
-        after <- bonds
-      yield
-        before shouldBe 12
-        oldest should ((be > 43000L).and(be < 43200L))
-        after shouldBe 1
-        stats.table.bootnodesAnswered shouldBe 1
-        // The bond of the bootstrap node is left out.
-        stats.table.oldestBondSeconds shouldBe 0
-    }
+    ).surround(IO.defer(test(stats, handler)))
     TestControl.executeEmbed(program).unsafeRunSync()
+
+  it should "forget a bond once it has expired, without a further contact" in whileRunning() { (stats, handler) =>
+    def bonds = IO(stats.table.remembered("bonds"))
+    for
+      // The bootstrap node, from another address than the one we know.
+      _ <- handler.ping(Peer(peerNo(1).id, peerNo(0).address))(None)
+      _ <- (2 to 11).toList.traverse_(n => handler.ping(peerNo(n))(None))
+      _ <- IO.sleep(defaultConfig.bondExpiration - 1.minute)
+      before <- bonds
+      now <- IO.realTime
+      oldest = stats.oldestBondSeconds(now.toMillis)
+      // It is computed when it is read.
+      later = stats.oldestBondSeconds(now.toMillis + 5000)
+      _ <- IO.sleep(3.minutes)
+      after <- bonds
+    yield
+      before shouldBe 12
+      oldest should ((be > 43000L).and(be < 43200L))
+      later shouldBe oldest + 5
+      after shouldBe 1
+      stats.table.bootnodesAnswered shouldBe 1
+      // The bond of the bootstrap node is left out.
+      stats.oldestBondSeconds() shouldBe 0
+  }
+
+  it should "forget a bond while a lookup does not end" in {
+    var lookupsEnd = true
+    whileRunning(lookupsEnd) { (stats, handler) =>
+      for
+        _ <- handler.ping(peerNo(2))(None)
+        _ <- IO { lookupsEnd = false }
+        _ <- IO.sleep(defaultConfig.bondExpiration - 1.minute)
+        now <- IO.realTime
+        oldest = stats.oldestBondSeconds(now.toMillis)
+        _ <- IO.sleep(3.minutes)
+      yield
+        oldest should be > 43000L
+        stats.oldestBondSeconds() shouldBe 0
+    }
   }
 
   it should "forget the expired bond of a node it has a record of, and still know that it has asked it" in test {
@@ -1343,6 +1369,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         after <- stateRef.get
       yield
         (refused == full) shouldBe true
+        stats.rejected(RejectReason.BondLimit) shouldBe 1
         renewed.lastPongTimestampMap(peerNo(most)) should be >= now
         val gone = 2 +: (4 to MaxBonds / 8 + 2)
         checkChange(full.lastPongTimestampMap.keySet, swept.lastPongTimestampMap.keySet)(gone.map(peerNo)*)()
@@ -1418,7 +1445,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       yield
         stored shouldBe None
         (state == full) shouldBe true
-        stats.rejected(RejectReason.Limit) should be > 0L
+        stats.rejected(RejectReason.RecordLimit) shouldBe 1
         storedThen shouldBe Some(remoteENR)
         checkChange(full.nodeMap.keySet, after.nodeMap.keySet)(peerNo(2).id)(newcomer.id)
         checkMaps(after)
@@ -1457,6 +1484,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       yield
         asked shouldBe 47
         callers shouldBe 47
+        stats.rejected(RejectReason.BondingLimit) shouldBe 94
         fetched shouldBe None
   }
 
@@ -1521,6 +1549,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       yield
         List(address, network, other) shouldBe List(5, 5, 1)
         List(address6, network6, other6) shouldBe List(5, 5, 1)
+        stats.rejected(RejectReason.CallerLimit) shouldBe 60
         callers.size shouldBe 22
         checkMaps(state)
 
@@ -1531,6 +1560,44 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         hasRoomForBond(crowded, bootstrap) shouldBe true
         val node = peerAt(601, "20.0.3.101")
         hasRoomForBond(crowded.withEnrAndAddress(node, remoteENR, addressOf(node)), node) shouldBe true
+  }
+
+  it should "count a node at the address it answers from, not at the one in its record" in test {
+    new MemoryFixture:
+      private val records = new java.util.concurrent.ConcurrentHashMap[PublicKey, EthereumNodeRecord]
+
+      /** Answers from `ip` with a record that names `named`. */
+      private def nodeAt(ip: String, named: String) =
+        val (id, key) = sigalg.newKeyPair
+        val address = Node.Address(InetAddress.getByName(named), 30303, Some(30303))
+        records.put(id, EthereumNodeRecord.fromNode(Node(id, address), key, seq = 1).require)
+        Peer(id, new InetSocketAddress(ip, 30303))
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None)),
+        enrRequest = peer => _ => IO(Some(records.get(peer.id)))
+      )
+      private def stored(peers: Seq[Peer[InetSocketAddress]]) =
+        peers.toList.traverse(peer => service.fetchEnr(peer) >> service.isBonded(peer)) >>
+          stateRef.get.map(state => peers.count(peer => state.nodeMap.contains(peer.id)))
+      override val test = for
+        // One node of a network can have a place in the k-buckets.
+        _ <- stateRef.set(State(localPublicKey, SubnetLimits(prefixLength = 24, forBucket = 1, forTable = 1)))
+        named <- stored((1 to 12).map(n => nodeAt(s"82.1.1.$n", s"82.2.2.$n")))
+        honest = (101 to 103).map(n => nodeAt(s"82.2.2.$n", s"82.2.2.$n"))
+        there <- stored(honest)
+        bonded <- honest.toList.traverse(service.isBonded)
+        state <- stateRef.get
+        // One of them answers from another network now.
+        moved = Peer(honest.last.id, new InetSocketAddress("82.3.3.3", 30303))
+        _ <- service.fetchEnr(moved)
+        after <- stateRef.get
+      yield
+        named shouldBe 10
+        there shouldBe 3
+        bonded shouldBe List(true, true, true)
+        checkMaps(state)
+        after.storedFrom(moved.id) shouldBe moved.address.getAddress
+        checkMaps(after)
   }
 
   it should "bond with all nodes of the local network, on one address or many" in test {
@@ -1603,7 +1670,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         val one = peer()
         random.nextInt(7) match
           case 0 | 1 => state.withLastPongTimestamp(one, if random.nextBoolean() then Now else expired)
-          case 2 | 3 => state.withEnrAndAddress(one, remoteENR, addressOf(one), addToBucket = random.nextBoolean())
+          // The record can name another address than the one it comes from.
+          case 2 | 3 => state.withEnrAndAddress(one, remoteENR, addressOf(peer()), addToBucket = random.nextBoolean())
           case 4     => state.clearLastPongTimestamp(one)
           case 5 =>
             if random.nextBoolean() then state.removePeer(one, nodeAddressToInetSocketAddress)

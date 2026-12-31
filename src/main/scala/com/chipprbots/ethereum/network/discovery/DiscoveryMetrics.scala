@@ -85,7 +85,7 @@ object DiscoveryMetrics extends MetricsContainer:
   gauge("nodes.discovery.only", "Nodes without a TCP port, which are never dialled.")(_.withoutTcp)
 
   Gauge
-    .builder("network.discovery.oldest.bond.seconds", observed, _.get.v4.table.oldestBondSeconds.toDouble)
+    .builder("network.discovery.oldest.bond.seconds", observed, _.get.v4.oldestBondSeconds().toDouble)
     .description("How long ago the bonded discv4 node answered that answered longest ago, bootstrap nodes left out.")
     .tag("protocol", "v4")
     .register(metrics.registry)
@@ -99,7 +99,14 @@ object DiscoveryMetrics extends MetricsContainer:
       stats(_).nodesFound
     )
     RejectReason.values.foreach { reason =>
-      counter("rejected", "Node records not used in full.", "protocol", protocol, "reason", reason.label)(
+      counter(
+        "rejected",
+        "Node records not used in full, and nodes not bonded with.",
+        "protocol",
+        protocol,
+        "reason",
+        reason.label
+      )(
         stats(_).rejected(reason)
       )
     }

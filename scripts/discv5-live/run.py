@@ -36,6 +36,7 @@ import contextlib
 import csv
 import fcntl
 import http.client
+import itertools
 import json
 import os
 import re
@@ -74,8 +75,9 @@ STORES = {
     "v5 connected": 64, "v5 callers": 1024, "v4 nodes": 16384, "v4 bonds": 32768, "v4 bonding": 1024, "v4 record-requests": 1024,
     "v4 elsewhere": 16384, "v4 callers": 32768,
 }  # fmt: skip
-# The age of the oldest bond of discv4. A bond lasts 12 hours. After that it leaves with the next search in the
-# background, one every two minutes and the time that a search takes; 5 minutes are enough for both.
+# The age of the oldest bond of discv4 when it is read. A bond lasts 12 hours. After that it leaves within two minutes, the
+# scan-interval, however long a lookup takes. The margin of 5 minutes leaves room for one that is missed on a busy host.
+# If the node stops looking for expired bonds, the age goes on growing and passes the limit.
 OLDEST = "oldest v4 bond, s"
 OLDEST_LIMIT = 12 * 3600 + 300
 HEAP, OUTSIDE = "heap in use, MB", "outside the heap, MB"
@@ -86,6 +88,11 @@ COUNTERS = {
     "v5 lookups": 'app_network_discovery_lookups_total{protocol="v5"}',
     "v5 nodes found": 'app_network_discovery_found_total{protocol="v5"}',
     "v4 nodes found": 'app_network_discovery_found_total{protocol="v4"}',
+    # Attempts: a node that comes back counts again.
+    "v4 records refused": 'app_network_discovery_rejected_total{protocol="v4",reason="record-limit"}',
+    "v4 bonds refused": 'app_network_discovery_rejected_total{protocol="v4",reason="bond-limit"}',
+    "v4 bondings refused": 'app_network_discovery_rejected_total{protocol="v4",reason="bonding-limit"}',
+    "v4 callers refused": 'app_network_discovery_rejected_total{protocol="v4",reason="caller-limit"}',
 }
 COLUMNS = ["hour", "peers", HEAP, OUTSIDE, "of that the JVM, MB", "CPU, s", *COUNTERS,
            *(store for store, _ in CLASSES.values()), *STORES, OLDEST, "failed"]  # fmt: skip
@@ -408,9 +415,9 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
     """What there was in the second quarter, in the last and at most, with the limit of each.
 
     Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit; if discv4 has no bond or
-    discv5 no node after an hour; if after the first 12 hours a reading does not show that the oldest bond is one that has
-    not expired, or there is no reading; if a warning or error of discovery comes in more than half of the hours; or if something
-    was not measured.
+    discv5 no node after an hour; if after the first 12 hours the oldest bond has expired, there is none, or two readings
+    in a row do not say; if a warning or error of discovery comes in more than half of the hours; or if something was not
+    measured.
     """
     limits = dict(CLASSES.values()) | STORES | {OLDEST: OLDEST_LIMIT}
     lines = [f"soak    {'':<26}{'2nd quarter':>12}{'last quarter':>13}{'most':>9}{'limit':>8}"]
@@ -421,7 +428,7 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
     problems = []
     for name in COLUMNS[1:-1]:
         values = [float(row[name]) for row in good if row.get(name)]
-        if len(values) < len(good):
+        if len(values) < len(good) and name != OLDEST:  # see below
             problems.append(f"not measured: {name}")
         if not values:
             continue
@@ -439,10 +446,13 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
         empty = [row["hour"] for row in good if int(row["hour"]) * every >= 3600 and row.get(name) and float(row[name]) == 0]
         if empty:
             problems.append(f"none in hours {', '.join(empty)}: {name}")
-    kept = [row["hour"] for row in rows
-            if int(row["hour"]) * every >= 13 * 3600 and not 0 < float(row.get(OLDEST) or 0) <= OLDEST_LIMIT]  # fmt: skip
-    if kept:
-        problems.append(f"not between 0 and {OLDEST_LIMIT} in hours {', '.join(kept)}: {OLDEST}")
+    ages = [(row["hour"], row.get(OLDEST)) for row in rows if int(row["hour"]) * every >= 13 * 3600]
+    wrong = [hour for hour, age in ages if age and not 0 < float(age) <= OLDEST_LIMIT]
+    if wrong:
+        problems.append(f"not between 0 and {OLDEST_LIMIT} in hours {', '.join(wrong)}: {OLDEST}")
+    unknown = [hour for (_, before), (hour, age) in itertools.pairwise(ages) if not before and not age]
+    if unknown:
+        problems.append(f"not measured twice in a row, up to hours {', '.join(unknown)}: {OLDEST}")
     often = {line: count for line, count in repeats.items() if count > max(2, len(rows) / 2)}
     lines += [f"soak    in {count} of {len(rows)} hours: {line}" for line, count in sorted(often.items(), key=lambda e: -e[1])]
     if any(DISCOVERY.match(line.split()[1]) or "iscovery" in line for line in often):

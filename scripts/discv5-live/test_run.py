@@ -98,13 +98,17 @@ class Soak(unittest.TestCase):
         name = run.OLDEST.replace(" ", "_")
         never_forgotten, fine = rows(24, **{name: lambda n: 3600 * n - 60}), rows(24, **{name: lambda n: min(3600 * n, 43260)})
         self.assertTrue(passes(fine))
-        for hour, value, passed in ((12, "0", True), (13, "0", False), (13, "43500", True), (24, "43501", False), (20, "", False)):
+        for hour, value, passed in ((12, "0", True), (13, "0", False), (13, "43500", True), (24, "43501", False), (20, "", True)):
             with self.subTest(hour=hour, value=value):
                 changed = [dict(row) for row in fine]
                 changed[hour - 1][run.OLDEST] = value
                 self.assertEqual(passes(changed), passed)
-        # A reading that failed shows nothing either.
-        self.assertFalse(passes(fine[:19] + [dict.fromkeys(run.COLUMNS, "") | {"hour": "20", "failed": "x"}] + fine[20:]))
+        failed = dict.fromkeys(run.COLUMNS, "") | {"failed": "x"}
+        for name, hours, passed in (("one", [20], True), ("two apart", [15, 20], True), ("two in a row", [19, 20], False)):
+            for kind, change in (("failed", failed), ("not published", {run.OLDEST: ""})):
+                with self.subTest(name, kind=kind):
+                    changed = [row | change | {"hour": row["hour"]} if int(row["hour"]) in hours else row for row in fine]
+                    self.assertEqual(passes(changed), passed)
         # From a file, as the run writes it.
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "soak.json").write_text(json.dumps({"hours": 24, "every": 3600}))

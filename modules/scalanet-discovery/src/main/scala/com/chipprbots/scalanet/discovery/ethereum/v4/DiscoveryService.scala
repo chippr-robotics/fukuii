@@ -131,7 +131,9 @@ object DiscoveryService extends LazyLogging:
 
   /** How many nodes, bonds and callers there can be of one address and of one network, each counted for itself. For a
     * network as many as the k-buckets take of one ([[DiscoveryConfig.subnetLimitForTable]]), for an address half of it.
-    * Nodes in the k-buckets and bootstrap nodes can be more. There is no limit for the local network.
+    * The address that counts is always the one that the peer's packets come from. It answered from there if we have a
+    * bond or a record of it. An address that is only named in its record does not count. Nodes in the k-buckets and
+    * bootstrap nodes can be more. There is no limit for the local network.
     */
   val Shares: AddressLimits = AddressLimits(perAddress = 5, perNetwork = 10, perProvider = 40)
 
@@ -207,8 +209,17 @@ object DiscoveryService extends LazyLogging:
           discover = Stream
             .fixedDelay[IO](config.discoveryPeriod)
             .evalMap(_ =>
-              (service.forgetExpired >> service.lookupRandom.void)
+              service.lookupRandom.void
                 .handleErrorWith(ex => IO(logger.error("discv4 lookup failed; going on", ex)))
+            )
+            // Beside the lookups, so that it does not wait for a long one.
+            .concurrently(
+              Stream
+                .fixedDelay[IO](config.discoveryPeriod)
+                .evalMap(_ =>
+                  service.forgetExpired
+                    .handleErrorWith(ex => IO(logger.error("discv4 could not forget what has expired; going on", ex)))
+                )
             )
             .compile
             .drain
@@ -255,7 +266,7 @@ object DiscoveryService extends LazyLogging:
 
   protected[v4] case class State[A: Addressable](
       localId: Node.Id,
-      // All of the maps have a limit: `nodeMap` MaxNodes, and with it `kademliaIdToNodeId`, `enrMap` and `elsewhere`, which
+      // All of the maps have a limit: `nodeMap` MaxNodes, and with it `kademliaIdToNodeId`, `enrMap`, `storedFrom` and `elsewhere`, which
       // have nodes of `nodeMap` only; the others MaxBonds, MaxBonding and MaxEnrFetches. A new entry is refused at the
       // limit. What `expired` lists leaves at a fixed interval, which makes room.
       // Kademlia buckets with hashes of the nodes' IDs in them, our own included. The maps below are of other nodes only.
@@ -273,6 +284,8 @@ object DiscoveryService extends LazyLogging:
       hasEnrolled: Boolean,
       // Where nodes answered us last, if that is another public IP address than the one in their record.
       elsewhere: Map[Node.Id, InetAddress] = Map.empty,
+      // The address from which each node of `nodeMap` sent its record, under which it counts in `nodeTally`.
+      storedFrom: Map[Node.Id, InetAddress] = Map.empty,
       // How many bonds and nodes there are of each address and network.
       bondTally: AddressTally = Shares.empty,
       nodeTally: AddressTally = Shares.empty
@@ -300,7 +313,8 @@ object DiscoveryService extends LazyLogging:
         enrMap = enrMap -- ids,
         elsewhere = elsewhere -- ids,
         kademliaIdToNodeId = kademliaIdToNodeId -- ids.map(Node.kademliaId),
-        nodeTally = ids.flatMap(nodeMap.get).foldLeft(nodeTally)((t, node) => t.remove(node.address.ip))
+        storedFrom = storedFrom -- ids,
+        nodeTally = ids.toList.flatMap(storedFrom.get).foldLeft(nodeTally)(_ `remove` _)
       )
 
     /** The peers that a node of which we have a record can be: at the address in it, and where it has answered. */
@@ -356,7 +370,7 @@ object DiscoveryService extends LazyLogging:
           state.peersOf(node, toAddress).exists(state.isLive(_, bondedSince))
       val hasMostNodes = nodeMap.size >= MaxNodes - ReservedNodes
       val nodes = nodeMap.valuesIterator
-        .filter(node => hasMostNodes || !nodeTally.hasRoom(node.address.ip))
+        .filter(node => hasMostNodes || !storedFrom.get(node.id).forall(nodeTally.hasRoom))
         .filterNot(node => bootstrapIds(node.id) || isInUse(this, node))
         .map(node =>
           (state: State[A]) =>
@@ -379,15 +393,17 @@ object DiscoveryService extends LazyLogging:
           bootstrap(peer) || isPlaced(peer, toAddress)
       )
 
-    /** Whether there is room for this record: always if it only replaces one, for the same address.
+    /** Whether there is room for a record that this peer sent: always if it replaces one sent from the same address.
       *
       * @param hasPlace
       *   the node is in the k-buckets, or would get in
       */
-    def hasRoomForNode(id: Node.Id, ip: InetAddress, hasPlace: Boolean, bootstrap: Set[Peer[A]]): Boolean =
-      val count = if nodeMap.contains(id) then nodeMap.size - 1 else nodeMap.size
-      nodeMap.get(id).exists(_.address.ip == ip) || count < MaxNodes && (
-        count < MaxNodes - ReservedNodes && nodeTally.hasRoom(ip) || hasPlace || bootstrap.exists(_.id == id)
+    def hasRoomForNode(peer: Peer[A], hasPlace: Boolean, bootstrap: Set[Peer[A]]): Boolean =
+      val count = if nodeMap.contains(peer.id) then nodeMap.size - 1 else nodeMap.size
+      storedFrom.get(peer.id).contains(ipOf(peer)) || count < MaxNodes && (
+        count < MaxNodes - ReservedNodes && nodeTally.hasRoom(ipOf(peer)) || hasPlace || bootstrap.exists(
+          _.id == peer.id
+        )
       )
 
     def withBondingResults(peer: Peer[A], results: BondingResults): State[A] =
@@ -402,7 +418,8 @@ object DiscoveryService extends LazyLogging:
       copy(
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
-        nodeTally = nodeMap.get(peer.id).fold(nodeTally)(node => nodeTally.remove(node.address.ip)).add(address.ip),
+        storedFrom = storedFrom.updated(peer.id, ipOf(peer)),
+        nodeTally = storedFrom.get(peer.id).fold(nodeTally)(nodeTally.remove).add(ipOf(peer)),
         kBuckets =
           if kBuckets.contains(peer) then kBuckets.touch(peer)
           else if addToBucket then kBuckets.add(peer)
@@ -620,7 +637,8 @@ object DiscoveryService extends LazyLogging:
         // A bond that has expired may be gone; the record of the node still says that we have asked it.
         val isKnown = state.bondingResultsMap.contains(peer) || state.lastPongTimestampMap.contains(peer) ||
           state.hasRecordOf(peer, toAddress)
-        IO(isKnown || callers.add(peer)).flatMap(bond(peer, MaxBondingForCaller).void.whenA(_))
+        IO(isKnown || callers.add(peer))
+          .ifM(bond(peer, MaxBondingForCaller).void, recordRejection(RejectReason.CallerLimit))
       }
 
     /** Handle incoming FindNode request. */
@@ -656,6 +674,12 @@ object DiscoveryService extends LazyLogging:
           state.lastPongTimestampMap.contains(peer) || state.bondingResultsMap.contains(peer) ||
           state.hasRecordOf(peer, toAddress)
         })
+        _ <- IO {
+          val bootstrapIds = bootstrapPeers.map(_.id)
+          stats.publishOldestBond(
+            state.lastPongTimestampMap.iterator.filterNot((peer, _) => bootstrapIds(peer.id)).map(_._2).minOption
+          )
+        }
       yield ()
 
     /** Without ourselves: we may be a bootstrap node of the network. */
@@ -767,28 +791,32 @@ object DiscoveryService extends LazyLogging:
         results <- BondingResults()
         refused <- BondingResults()
         _ <- refused.pongReceived.complete(false)
-        maybeExistingResults <- stateRef.modify { state =>
+        (maybeExistingResults, limit) <- stateRef.modify { state =>
           state.bondingResultsMap.get(peer) match
             case Some(results) =>
-              state -> Some(results)
+              state -> (Some(results), None)
 
-            case None
-                if state.bondingResultsMap.size >= maxBonding ||
-                  !state.hasRoomForBond(peer, bootstrapPeers, toAddress) =>
-              state -> Some(refused)
+            case None if state.bondingResultsMap.size >= maxBonding =>
+              state -> (Some(refused), Some(RejectReason.BondingLimit))
+
+            case None if !state.hasRoomForBond(peer, bootstrapPeers, toAddress) =>
+              state -> (Some(refused), Some(RejectReason.BondLimit))
 
             case None =>
-              state.withBondingResults(peer, results) -> None
+              state.withBondingResults(peer, results) -> (None, None)
         }
+        _ <- limit.traverse_(recordRejection)
       yield maybeExistingResults
 
     protected[v4] def updateLastPongTime(peer: Peer[A]): IO[Unit] =
       currentTimeMillis.flatMap { now =>
-        stateRef.update { state =>
-          if state.hasRoomForBond(peer, bootstrapPeers, toAddress) then
-            state.withLastPongTimestamp(peer, now).withAnswerFrom(peer, toAddress, bondedSince(now))
-          else state
-        }
+        stateRef
+          .modify { state =>
+            if state.hasRoomForBond(peer, bootstrapPeers, toAddress) then
+              state.withLastPongTimestamp(peer, now).withAnswerFrom(peer, toAddress, bondedSince(now)) -> true
+            else state -> false
+          }
+          .flatMap(recordRejection(RejectReason.BondLimit).unlessA(_))
       }
 
     /** Update the bonding state of the peer with the result, notifying all potentially waiting bonding processes about
@@ -975,27 +1003,27 @@ object DiscoveryService extends LazyLogging:
               // Store the ENR record and maybe update the k-buckets.
               val hasPlace =
                 state.kBuckets.contains(peer) || addToBucket && state.kBuckets.add(peer).contains(peer)
-              if !state.hasRoomForNode(peer.id, address.ip, hasPlace, bootstrapPeers) then
-                state -> (maybeEvict, Some("there are too many nodes, from its network or in all"))
+              if !state.hasRoomForNode(peer, hasPlace, bootstrapPeers) then
+                state -> (maybeEvict, Some(RejectReason.RecordLimit))
               else
                 val updated = state
                   .withEnrAndAddress(peer, enr, address, addToBucket)
                   .withAnswerFrom(peer, toAddress, bondedSince(now))
-                updated -> (maybeEvict, Option.when(addToBucket && !hasPlace)("too many nodes from its network"))
+                updated -> (maybeEvict, Option.when(addToBucket && !hasPlace)(RejectReason.Limit))
           }
         )
         .flatMap {
           case (None, Some(reason)) =>
-            IO(logger.debug(s"Not adding $peer to the k-buckets: $reason.")) >>
-              recordRejection(RejectReason.Limit) >>
+            IO(logger.debug(s"Not adding $peer to the k-buckets: ${reason.label}.")) >>
+              recordRejection(reason) >>
               stateRef.get.map(_.enrMap.get(peer.id))
 
           case (None, None) =>
             IO(logger.debug(s"Added $peer to the k-buckets.")).as(Some(enr))
 
-          case (Some(evictionCandidate), _) =>
+          case (Some(evictionCandidate), refused) =>
             val evictionPeer = toPeer(evictionCandidate)
-            pingAndMaybeUpdateTimestamp(evictionPeer).map(_.isDefined).flatMap {
+            refused.traverse_(recordRejection) >> pingAndMaybeUpdateTimestamp(evictionPeer).map(_.isDefined).flatMap {
               case true =>
                 // Keep the existing record, discard the new.
                 // NOTE: We'll still consider them bonded because they reponded to a ping,
@@ -1154,7 +1182,6 @@ object DiscoveryService extends LazyLogging:
         state <- stateRef.get
         answered = state.lastPongTimestampMap.keySet.map(_.id)
         bootnodes = bootstrapNodes(state)
-        bootnodeIds = bootnodes.map(_.id)
         nodes = state.nodeMap.values.toList
         _ <- IO {
           stats.publish(
@@ -1167,11 +1194,6 @@ object DiscoveryService extends LazyLogging:
               ),
               withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
               withoutTcp = nodes.count(_.address.tcpPort.isEmpty),
-              oldestBondSeconds = state.lastPongTimestampMap.iterator
-                .filterNot((peer, _) => bootnodeIds(peer.id))
-                .map((_, timestamp) => (now - timestamp) / 1000)
-                .maxOption
-                .getOrElse(0L),
               remembered = DiscoveryStats.RememberedByV4
                 .zip(
                   List(

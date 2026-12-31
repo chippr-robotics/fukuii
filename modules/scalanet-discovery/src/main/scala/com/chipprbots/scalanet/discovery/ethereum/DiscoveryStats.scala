@@ -3,7 +3,9 @@ package com.chipprbots.scalanet.discovery.ethereum
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.LongAdder
 
-/** Why a node's record was not used, or not in full. `label` names the reason in logs and metrics. */
+/** Why a node's record was not used, or not in full, or why we did not bond with a node. `label` names the reason in
+  * logs and metrics.
+  */
 enum RejectReason(val label: String):
   /** The record has no TCP port. The node is kept for lookups and never offered for dialling. */
   case NoTcp extends RejectReason("no-tcp")
@@ -20,8 +22,20 @@ enum RejectReason(val label: String):
   /** The record has no usable address, or one that the peer it came from cannot vouch for. */
   case Address extends RejectReason("address")
 
-  /** There are too many nodes already, from the same network or in all. */
+  /** There are too many nodes of its network in the routing table. A discv4 node can still be remembered. */
   case Limit extends RejectReason("limit")
+
+  /** There are too many records already, sent from the same address or network or in all. discv4 only, as below. */
+  case RecordLimit extends RejectReason("record-limit")
+
+  /** There are too many bonds already, with peers of the same address or network or in all. */
+  case BondLimit extends RejectReason("bond-limit")
+
+  /** There are too many peers already that we are bonding with at the moment. */
+  case BondingLimit extends RejectReason("bonding-limit")
+
+  /** There are too many peers already that contacted us first, of the same address or network or in all. */
+  case CallerLimit extends RejectReason("caller-limit")
 
 /** What one discovery protocol did and knows, for logs and metrics. Safe to use from several threads.
   *
@@ -32,6 +46,7 @@ final class DiscoveryStats:
   import DiscoveryStats.Table
 
   private val current = new AtomicReference[Table](Table.Empty)
+  private val oldestBond = new AtomicReference[Option[Long]](None)
   private val lookupCount = new LongAdder
   private val foundCount = new LongAdder
   private val rejections = RejectReason.values.map(_ => new LongAdder)
@@ -42,6 +57,15 @@ final class DiscoveryStats:
   def recordRejection(reason: RejectReason): Unit = rejections(reason.ordinal).increment()
 
   def table: Table = current.get
+
+  /** discv4: when the node answered that answered longest ago, of those that we are bonded with and that we did not
+    * enrol with. In milliseconds of the system clock. Published at a fixed interval.
+    */
+  def publishOldestBond(timestamp: Option[Long]): Unit = oldestBond.set(timestamp)
+
+  /** How long ago that was; 0 if there is none. Goes on growing if nothing is published any more. */
+  def oldestBondSeconds(now: Long = System.currentTimeMillis): Long =
+    oldestBond.get.fold(0L)(timestamp => (now - timestamp) / 1000)
 
   /** Lookups finished. */
   def lookups: Long = lookupCount.sum()
@@ -67,9 +91,6 @@ object DiscoveryStats:
     *   those of them that cannot be dialled, as their record has no TCP port
     * @param remembered
     *   how much the service remembers, for each of [[RememberedByV4]] or [[RememberedByV5]]
-    * @param oldestBondSeconds
-    *   discv4 only: how long ago the node answered that answered longest ago, of those that we are bonded with and that
-    *   are not among `bootnodes`; 0 if there is none
     */
   final case class Table(
       bootnodes: Int,
@@ -78,8 +99,7 @@ object DiscoveryStats:
       live: Int,
       withEth: Int,
       withoutTcp: Int,
-      remembered: Map[String, Int] = Map.empty,
-      oldestBondSeconds: Long = 0L
+      remembered: Map[String, Int] = Map.empty
   )
 
   /** What discv4 remembers: the nodes of which it has a record, when each node answered our PING, the PINGs and record
