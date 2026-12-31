@@ -517,6 +517,23 @@ object BlockchainConfig extends Logger:
       }
     }
 
+  /** The block of an optional block fork that only ETH-family chains have: Arrow Glacier, Gray Glacier and the merge
+    * netsplit (B-1317). Long.MaxValue when the key is absent.
+    *
+    * A malformed value is refused, not read as unscheduled: the glaciers set the difficulty a header must carry, the
+    * netsplit block says from where a block is after the merge, and all three enter the fork id. On ETC, any block is
+    * refused for the same reasons, except the two "never" values the fork id leaves out (`ForkId.isBlockForkEntry`):
+    * 10^18, which a copied conf may carry, and Long.MaxValue.
+    */
+  private def readEthOnlyBlockFork(chainConfig: TypesafeConfig, key: String, networkType: NetworkType): BigInt =
+    val absent = BigInt(Long.MaxValue)
+    val block = readOptionalBlockNumber(chainConfig, key).getOrElse(absent)
+    if networkType == NetworkType.ETC && block != UnscheduledBlock && block != absent then
+      throw new IllegalArgumentException(
+        s"$key = $block on a network-type = etc chain: it is an ETH fork; remove the key"
+      )
+    block
+
   /** ETH London's activation block of a chain conf (spec 032 FR-008).
     *
     *   - ETH-family: London is `london-block-number`. A conf that still names it `olympia-block-number`, the key that
@@ -647,15 +664,6 @@ object BlockchainConfig extends Logger:
     val berlinBlockNumber: BigInt = BigInt(blockchainConfig.getString("berlin-block-number"))
     val mystiqueBlockNumber: BigInt = BigInt(blockchainConfig.getString("mystique-block-number"))
     val spiralBlockNumber: BigInt = BigInt(blockchainConfig.getString("spiral-block-number"))
-    val mergeNetsplitBlockNumber: BigInt =
-      Try(BigInt(blockchainConfig.getString("merge-netsplit-block-number"))).getOrElse(BigInt(Long.MaxValue))
-    // Absent key → Long.MaxValue sentinel → filtered out of the fork-id chain. ETC/Mordor
-    // never declare these, so their checksums are unaffected.
-    // A malformed value is refused, not read as unscheduled: both forks change the difficulty a header must carry.
-    val arrowGlacierBlockNumber: BigInt =
-      readOptionalBlockNumber(blockchainConfig, "arrow-glacier-block-number").getOrElse(BigInt(Long.MaxValue))
-    val grayGlacierBlockNumber: BigInt =
-      readOptionalBlockNumber(blockchainConfig, "gray-glacier-block-number").getOrElse(BigInt(Long.MaxValue))
     val spiralGasTarget: Option[BigInt] =
       Try(BigInt(blockchainConfig.getString("spiral-gas-target"))).toOption
     // Absent key → None → no one-shot gas-limit scaling at the fork block (ETC default).
@@ -676,6 +684,11 @@ object BlockchainConfig extends Logger:
 
     // London on ETH-family chains (spec 032 FR-008); refuses a scheduled Olympia on ETC. See readLondonBlockNumber.
     val londonBlockNumber = readLondonBlockNumber(blockchainConfig, networkType)
+
+    // Absent key → Long.MaxValue sentinel → filtered out of the fork-id chain. ETH-family only (B-1317).
+    val arrowGlacierBlockNumber = readEthOnlyBlockFork(blockchainConfig, "arrow-glacier-block-number", networkType)
+    val grayGlacierBlockNumber = readEthOnlyBlockFork(blockchainConfig, "gray-glacier-block-number", networkType)
+    val mergeNetsplitBlockNumber = readEthOnlyBlockFork(blockchainConfig, "merge-netsplit-block-number", networkType)
 
     // A negative terminal TD fails here, outside the Try (#1654): it is a uint256 (EIP-3675), and
     // HeadChainWeight.posFromGenesis would read one as "PoS from genesis" on any chain.

@@ -29,13 +29,13 @@ Rules of thumb:
 | `sync.do-snap-sync` | boolean | yes | both | The chain's default sync mode. A profile may override `fukuii.sync.do-snap-sync`. Nothing else is allowed under `sync`. |
 | `pow-target-time` | HOCON duration | ethash-pow: yes | etc | Ethash target block time. ETH entries may write `null`. |
 | `terminal-total-difficulty` | integer or decimal string | engine-api: yes | eth | EIP-3675 TTD. Forbidden on ethash-pow. |
-| `merge-netsplit-block-number` | decimal string | optional | eth | EIP-3675 netsplit block, part of the fork-id chain. |
+| `merge-netsplit-block-number` | decimal string | optional | eth | EIP-3675 netsplit block, part of the fork-id chain. A scheduled block on an ETC entry, or a malformed value, refuses to start (B-1317). |
 | `*-timestamp` (`shanghai`, `cancun`, `prague`, `osaka`, `amsterdam`, `bpo1`, `bpo2`) | integer seconds | optional | eth only | Timestamp fork activations. Any of them on an ethash-pow entry is an error. |
 | `blob-schedule.{cancun,prague,bpo1,bpo2}` | `{ target, max, base-fee-update-fraction }` | when a blob fork is declared | eth | EIP-7840/7892 blob parameters. |
 | `deposit-contract-address` | address | optional | eth | EIP-6110 deposit contract. |
 | `validator-pq-registration-request-predeploy-address`, `builder-pq-registration-request-predeploy-address` | address | optional | eth | EIP-8483 PQ registration predeploys, called from Bogotá. Provisional; absent → the execution-specs devnet value. A declared value that is not a 20-byte address refuses to start. |
 | `*-block-number` (see schema `required`) | decimal string; `"1000000000000000000"` = never | yes (the 24 the loader reads unconditionally) | both | Block-number fork activations. ETH entries carry the ETC forks as sentinels and vice versa. |
-| `olympia-block-number`, `arrow-glacier-block-number`, `gray-glacier-block-number` | decimal string | optional | both / eth | Optional block forks (absent → never). |
+| `olympia-block-number`, `arrow-glacier-block-number`, `gray-glacier-block-number` | decimal string | optional | both / eth | Optional block forks (absent → never). A scheduled glacier block on an ETC entry, or a malformed one, refuses to start (B-1315, B-1317). |
 | `spiral-gas-target`, `olympia-gas-target` | integer or decimal string | optional | etc | Fork-embedded gas-limit targets (ECIP-1121). |
 | `olympia-gas-limit-elasticity` | integer | optional | both | EIP-1559 one-shot elasticity at the activation block. |
 | `max-code-size` | integer or decimal string | optional | both | EIP-170 limit. |
