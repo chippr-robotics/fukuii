@@ -3150,6 +3150,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-is-settled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is settled
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-block-at-a-moment" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6693,6 +6704,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-is-settled" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is settled
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-block-at-a-moment" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6986,7 +7008,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_node_status</code></td>
 <td></td>
-<td><code>healthy</code> or what needs attention, with the thresholds; sync state and progress, best block and its age, connected peers; on a mining node the next epoch and about when it begins. Start here</td>
+<td><code>healthy</code> or what needs attention, with the thresholds; sync state and progress, best block and its age, the <a href="#what-is-settled">safe and finalized blocks</a>, connected peers; on a mining node the next epoch and about when it begins. Start here</td>
 </tr>
 <tr>
 <td><code>mcp_node_info</code></td>
@@ -7011,7 +7033,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>mcp_sync_status</code></td>
 <td></td>
-<td>While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason</td>
+<td>While syncing: current, target and remaining blocks, speed, state nodes during SNAP. Synced: the best block and its age. Stopped: the reason. On proof of stake also the <a href="#what-is-settled">safe and finalized blocks</a></td>
 </tr>
 <tr>
 <td><code>mcp_peer_list</code></td>
@@ -7026,7 +7048,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 <tr>
 <td><code>get_chain_config</code></td>
 <td></td>
-<td>Chain and network ids, code size limit; on ETC the monetary policy</td>
+<td>Chain and network ids, the limits on code and init code in force at the best block; on ETC the monetary policy</td>
 </tr>
 <tr>
 <td><code>get_fork_schedule</code></td>
@@ -7035,8 +7057,8 @@ proof-of-work tools are not listed, and calling one is an unknown tool.</p>
 </tr>
 <tr>
 <td><code>get_block</code></td>
-<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default) or <code>earliest</code>; or <code>time</code>, a <a href="#the-block-at-a-moment">moment</a>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
-<td>The header, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee</td>
+<td><code>block</code>: number, <code>0x</code> number, hash, <code>latest</code> (default), <code>earliest</code>, or on proof of stake <code>safe</code> or <code>finalized</code>; or <code>time</code>, a <a href="#the-block-at-a-moment">moment</a>; <code>transactions</code>; <code>limit</code>: 1 to 200, default 50; <code>offset</code></td>
+<td>The header, the <a href="#what-is-settled">fees that were burnt, withdrawals and requests</a>, and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee</td>
 </tr>
 <tr>
 <td><code>get_transaction</code></td>
@@ -7185,7 +7207,9 @@ a transaction.</p>
   old and at most 10 blocks behind the median of the heads its peers claim (neither is asked while it syncs), it has at
   least 3 peers and 20 GiB of free disk, and logged no ERROR line in the last hour. Three things are noted and leave it
   healthy: fewer peers than the configured minimum, an address hosts on the internet cannot dial or no listener, and
-  WARN lines. Lines that differ only in their numbers count once. What could not be read is listed as not checked.</li>
+  WARN lines. ERROR lines that say an archive cannot follow its chain (<code>[STATE-HOLD]</code>, <code>[STATE-ESCALATION]</code>) are not
+  judged by themselves: the hold is, while it is on, and once it has ended a note says so. A node that is no archive does
+  not record whether that lasts, and there they count. Lines that differ only in their numbers count once. What could not be read is listed as not checked.</li>
 <li><strong>Address.</strong> The socket's bind address and the address told to peers are shown apart. The second is judged by its
   range alone (loopback, local network, <code>fc00::/7</code>, and <code>100.64.0.0/10</code> behind a provider's NAT): nothing is probed.</li>
 <li><strong>Blacklist.</strong> <code>mcp_peer_list</code> shows how many addresses were put on it in the last one to two minutes, and how many
@@ -7224,6 +7248,20 @@ does not serve <code>eth</code> or <code>txpool</code>.</p>
 up first and the call then run on that very block. <code>earliest</code> is block 0. Without <code>from</code>, the caller is the zero address.</p>
 <p>An argument a tool does not take is refused, not ignored. A block or transaction the node does not have is an ordinary
 answer that says so; a tool that cannot answer returns an <a href="#errors-an-agent-can-act-on">error</a>.</p>
+<h3 id="what-is-settled">What is settled<a class="headerlink" href="#what-is-settled" title="Permanent link">&para;</a></h3>
+<p>On proof of stake, <code>mcp_node_status</code> and <code>mcp_sync_status</code> tell the safe and the finalized block (number, hash, how far
+behind the head) and how long ago the consensus client last spoke; <code>get_block</code> takes <code>safe</code> and <code>finalized</code>. The node
+keeps neither over a restart: until the consensus client names them again they are "not known". On proof of work there is
+none, and the tools say so.</p>
+<p><code>get_block</code> also tells:</p>
+<ul>
+<li><strong>Burnt fees</strong>: the base fee times the gas the transactions paid for, and the blob fees. From Amsterdam on that gas is
+  not the header's gas used (EIP-7778, EIP-8037), so it is read from the receipts; without them the sum is "unknown". On
+  Ethereum Classic nothing is burnt: a block without a base fee pays its miner everything, and a base fee goes to the
+  treasury (ECIP-1111).</li>
+<li><strong>Withdrawals</strong>: how many, the total, and the first 16.</li>
+<li><strong>Consensus layer requests</strong> (EIP-7685): whether there were any, and their hash. The node does not store the list.</li>
+</ul>
 <h3 id="the-block-at-a-moment">The block at a moment<a class="headerlink" href="#the-block-at-a-moment" title="Permanent link">&para;</a></h3>
 <p><code>get_block</code> with <code>time</code> in place of <code>block</code> answers "what happened around 14:00?": the last block made at or before that
 moment, how many seconds before, and the next block with its number and time. With the numbers, <code>get_logs</code> reads a span.</p>
@@ -7255,6 +7293,8 @@ an approval for all as such.</p>
   scaled amount rests on those answers. A symbol is marked as a claim wherever it stands (<code>claims to be "USDC"</code> in the
   text, <code>claimedSymbol</code> in the structure): any contract may call itself anything. Where the state is no longer held, the
   node's role does not serve <code>eth_call</code> or the time is up, only the raw amount is shown.</li>
+<li>From Amsterdam on the protocol logs each transfer of ether itself, from the system address <code>0xffff…fffe</code> (EIP-7708).
+  That is shown as an ether transfer: it is no token and no claim. <code>get_logs</code> says it of such a log too.</li>
 <li>An answer has up to 50 lines, and up to 10 ids of one batch, and says how many it left out and which <code>get_logs</code> call
   shows them. A log with such an event's
   topic but not its standard's exact form is counted as undecoded.</li>
@@ -7416,7 +7456,7 @@ long fields are cut. A miner write takes a pool's URL and user as <code>stratum_
 </tr>
 <tr>
 <td><code>fukuii://node/config</code></td>
-<td>Version, network, consensus, chain ids, monetary policy (ETC)</td>
+<td>Version, network, consensus, chain ids, code size limits in force, monetary policy (ETC)</td>
 </tr>
 <tr>
 <td><code>fukuii://sync/status</code></td>
