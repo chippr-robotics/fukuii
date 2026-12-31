@@ -123,6 +123,10 @@ class EngineApiService(
   def noteCustody(columns: ByteString): Unit =
     pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.BlobCustody(columns))
 
+  /** The consensus client asks for a payload: this node builds blocks, and the pool is to hold what they need. */
+  def noteBuildsBlocks(): Unit =
+    pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.BuildsBlocks)
+
   /** The pool reset of a fork choice ([[resetThePool]]), for a head this service's pool follows that was set without
     * one: `testing_commitBlockV1`, which commits the block it built and makes it the head through the fork choice
     * manager directly (B-498). From the head the pool was last reset to, recorded in the node's one record of it, so

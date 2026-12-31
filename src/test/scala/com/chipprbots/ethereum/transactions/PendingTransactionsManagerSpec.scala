@@ -2871,7 +2871,7 @@ class PendingTransactionsManagerSpec
       gives(peer, request)
       eventually(inPart shouldBe Set(hash))
       sidecars shouldBe empty
-      // told to the one peer that did not have it, without the cell more
+      // told without the cell more
       etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg shouldBe
         ETHPackets.NewPooledTransactionHashes72(
           Seq(Transaction.Type03),
@@ -2925,6 +2925,86 @@ class PendingTransactionsManagerSpec
       pooled shouldBe empty
       now.addAndGet(txPoolConfig.announcementFetchTimeout.toMillis)
       eventually(inPart shouldBe Set(hash))
+    )
+
+  /** One that holds `blob` in part, with every peer told of it but the one that gave the body. */
+  private class HoldsSample extends SampleHolders:
+    private val source: Peer = startWith(2)
+    locally {
+      val (peer, request) = sampleRequest()
+      gives(peer, request)
+    }
+    told(kept) shouldBe allBut(source)
+    def allBut(peer: Peer): Set[PeerId] = Set(peer1.id, peer2.id, peer3.id) - peer.id
+
+    /** Who is told of the tx next, as one whose `cells` are here. */
+    def told(cells: Seq[Int]): Set[PeerId] =
+      (1 to 2).map { _ =>
+        val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+        sent.message.underlyingMsg shouldBe ETHPackets.NewPooledTransactionHashes72(
+          Seq(Transaction.Type03),
+          Seq(BigInt(body().length)),
+          Seq(hash),
+          BlobCells.maskOf(cells)
+        )
+        sent.peerId
+      }.toSet
+    def nothingAsked(): Unit = etcPeerManager.expectNoMessage(1500.millis)
+
+  it should "make a blob tx held in part whole once this node builds blocks, and tell its peers" taggedAs UnitTest in
+    (new HoldsSample:
+      pendingTransactionsManager ! BuildsBlocks
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      val (peer, request) = cellRequest()
+      request.mask shouldBe BlobCells.DataMask
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      inPart shouldBe empty
+      told(0 until 128) shouldBe allBut(source)
+      nothingAsked()
+    )
+
+  it should "fetch the cells its consensus client has come to keep, and tell its peers" taggedAs UnitTest in
+    (new HoldsSample:
+      val more: Seq[Int] = Seq(3, 5, 70, 90)
+      pendingTransactionsManager ! BlobCustody(BlobCells.maskOf(more))
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      val (peer, request) = cellRequest()
+      BlobCells.indices(request.mask) should ((contain allElementsOf more).and(have) size 5)
+      gives(peer, request)
+      told(more) shouldBe allBut(source)
+      inPart shouldBe Set(hash)
+      nothingAsked()
+    )
+
+  it should "ask for no more of a blob tx where its consensus client keeps fewer cells" taggedAs UnitTest in
+    (new HoldsSample:
+      Seq(BlobCells.maskOf(Seq(3)), BlobCells.NoMask).foreach(pendingTransactionsManager ! BlobCustody(_))
+      nothingAsked()
+      inPart shouldBe Set(hash)
+    )
+
+  it should "ask again for the rest of a blob tx held in part that nobody gave" taggedAs UnitTest in
+    (new HoldsSample:
+      pendingTransactionsManager ! BuildsBlocks
+      for _ <- 1 to 2 do
+        val (peer, id) = bodyRequest()
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(id, Nil), peer.id)
+        )
+      nothingAsked()
+      now.addAndGet(60000)
+      bodyRequest()
+      inPart shouldBe Set(hash)
+    )
+
+  it should "fetch every blob tx whole once this node builds blocks" taggedAs UnitTest in
+    (new SampleHolders:
+      pendingTransactionsManager ! BuildsBlocks
+      startWith(2)
+      cellRequest()._2.mask shouldBe BlobCells.DataMask
     )
 
   it should "take a blob tx whole where a sample does not fit the proofs, and drop only who gave both" taggedAs UnitTest in
