@@ -7547,8 +7547,11 @@ one shard of <code>consume-engine</code> 874 of 874, <code>rpc-compat</code> 471
 block 2,703,359.</p>
 <p><strong>2026-12-31, mainnet's own headers, London to the merge.</strong> All 2,572,394 headers from block 12,965,000 to 15,537,393
 pass the import validator's rules, the seal excepted: difficulty, gas limit, base fee, timestamp and the rest. The
-Ethash seal passes for 181 of them, at least two in each of the 86 epochs. The run was made by hand on the code after
-1.0.1; nine of the headers are in the test suite. It executed no transactions.</p>
+Ethash seal passes for 181 headers, at least two in each of the 86 epochs. The headers come from the AWS public
+blockchain dataset, which rounds large difficulties and has no <code>mixHash</code>: the difficulties were recomputed from
+genesis with go-ethereum's rules and match the dataset's rounded values, and fukuii computed the 181 mix hashes, each
+confirmed by the block hash. The run was made by hand on the code after 1.0.1; ten of these headers are in the test
+fixtures. It executed no transactions.</p>
 <h2 id="open-gaps">Open gaps<a class="headerlink" href="#open-gaps" title="Permanent link">&para;</a></h2>
 <p>The <code>B-</code> numbers are items in the project's backlog.</p>
 <ol>
