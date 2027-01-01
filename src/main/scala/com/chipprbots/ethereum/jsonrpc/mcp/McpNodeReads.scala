@@ -306,6 +306,17 @@ object McpNodeReads:
         .map(_.number.value)
         .getOrElse(throw noSuchBlock(block))
 
+  /** The blocks `from_block` and `to_block` name, by default `defaultBlocks` that end with the best one of `head`. */
+  def range(args: Option[JValue], deps: McpDependencies, head: HeadView, defaultBlocks: Int): (BigInt, BigInt) =
+    // 'latest' is the head this answer is made at: one read anew may be higher by now
+    def number(block: String): BigInt =
+      if blockParam(block) == BlockParam.Latest then head.number else blockNumber(deps, block)
+    val to = text(args, "to_block").fold(head.number)(number)
+    val from = text(args, "from_block").fold((to - defaultBlocks + 1).max(0))(number)
+    if to > head.number then throw new McpArgumentError(s"to_block $to is above the best block, ${head.number}")
+    if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
+    (from, to)
+
   def noSuchBlock(block: String): McpToolError =
     new McpToolError(McpErrorCode.NotFound, s"no such block in the chain: ${McpStratumTools.clean(block, 80)}")
 

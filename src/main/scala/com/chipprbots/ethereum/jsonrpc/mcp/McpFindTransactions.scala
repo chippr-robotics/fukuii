@@ -11,12 +11,11 @@ import org.json4s.JsonAST.*
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.domain.*
-import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.McpDependencies
 
 /** The mined transactions of a type, a status, an action or a sender, over a range of blocks (B-1302, B-1306, B-1311).
-  * A tool of its own: every argument of `get_block` names one block or a part of it, and a range, two filters and a
-  * cursor would each exclude those.
+  * A tool of its own: its filters and its cursor within a block are of transactions, and `get_block` takes a range for
+  * short lines of the blocks alone ([[McpBlockList]]).
   */
 object FindTransactionsTool:
   val name = "find_transactions"
@@ -34,14 +33,15 @@ object FindTransactionsTool:
   val MaxBlocks: Int = 1000
 
   /** When to stop reading and answer with what there is. */
-  private val Budget: FiniteDuration = 8.seconds
+  private[mcp] val Budget: FiniteDuration = 8.seconds
 
-  /** How many searches run at once. Each holds a thread of the blocking pool, and most of a core where it recovers
-    * senders, for up to [[Budget]]; one beyond these is refused, not queued.
+  /** How many reads over a range of blocks run at once: these searches and the block lists of `get_block`. Each holds a
+    * thread of the blocking pool, and most of a core where it recovers senders, for up to [[Budget]]; one beyond these
+    * is refused, not queued.
     */
   val MaxSearches: Int = 2
 
-  private lazy val searches: Semaphore[IO] = Semaphore.in[SyncIO, IO](MaxSearches.toLong).unsafeRunSync()
+  private[mcp] lazy val searches: Semaphore[IO] = Semaphore.in[SyncIO, IO](MaxSearches.toLong).unsafeRunSync()
 
   /** How many senders are recovered between two looks at the clock. */
   private[mcp] val SendersAtOnce: Int = 50
@@ -223,13 +223,7 @@ object FindTransactionsTool:
     if McpNodeReads.text(args, "before_index").isDefined && McpNodeReads.text(args, "to_block").isEmpty then
       throw new McpArgumentError("before_index is of the block to_block: give to_block too")
     val head = HeadView(deps)
-    // 'latest' is the head this answer is made at: one read anew may be higher by now
-    def number(block: String): BigInt =
-      if McpNodeReads.blockParam(block) == BlockParam.Latest then head.number else McpNodeReads.blockNumber(deps, block)
-    val to = McpNodeReads.text(args, "to_block").fold(head.number)(number)
-    val from = McpNodeReads.text(args, "from_block").fold((to - DefaultBlocks + 1).max(0))(number)
-    if to > head.number then throw new McpArgumentError(s"to_block $to is above the best block, ${head.number}")
-    if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
+    val (from, to) = McpNodeReads.range(args, deps, head, DefaultBlocks)
     val before =
       McpNodeReads.text(args, "before_index").map(_ => McpNodeReads.int(args, "before_index", 0, 0, Int.MaxValue))
     Query(
@@ -349,7 +343,7 @@ object FindTransactionsTool:
   def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = find(args, deps, IO.monotonic)
 
   /** `search` where one of `permits` is free, else a refusal. The permit is given back however the search ends. */
-  private def ifFree[A](permits: Semaphore[IO])(search: IO[A]): IO[A] =
+  private[mcp] def ifFree[A](permits: Semaphore[IO])(search: IO[A]): IO[A] =
     Resource
       .make(permits.tryAcquire)(got => IO.whenA(got)(permits.release))
       .use { got =>
@@ -358,7 +352,7 @@ object FindTransactionsTool:
           IO.raiseError(
             new McpToolError(
               McpErrorCode.Busy,
-              s"$MaxSearches searches for transactions run already, the most at once",
+              s"$MaxSearches reads over ranges of blocks run already, the most at once",
               Some(
                 s"Make the same call again when one has ended, in ${Budget.toSeconds} s at most: make such calls one " +
                   "after the other."
