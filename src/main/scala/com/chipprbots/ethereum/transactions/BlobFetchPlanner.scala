@@ -532,8 +532,17 @@ final private[transactions] case class BlobFetchPlanner[B] private (
         if at < 0 then Ask(peer, BigInt(counter), Vector(hash), cells)
         else asks(at).copy(hashes = asks(at).hashes :+ hash)
       val key = (peer, ask.id)
-      val others = requests.get(key).fold(Map.empty[ByteString, Int])(_.blobs)
-      val asked = copy(requests = requests.updated(key, Request(others.updated(hash, blobs), cells, now, late = false)))
+      val others = requests.get(key)
+      val request = Request(
+        others.fold(Map.empty[ByteString, Int])(_.blobs).updated(hash, blobs),
+        cells,
+        now,
+        late = false,
+        samples = others.fold(Set.empty[ByteString])(_.samples) ++ Option.when(
+          fetches.get(hash).exists(_.sample.isDefined)
+        )(hash)
+      )
+      val asked = copy(requests = requests.updated(key, request))
         .withFetch(hash)(f => f.copy(asked = f.asked ++ cells.iterator.map(_ -> key)))
       val more = load.copy(cells = load.cells + count)
       if at >= 0 then (asked, loads.updated(peer, more), asks.updated(at, ask))
@@ -688,8 +697,16 @@ private[transactions] object BlobFetchPlanner:
     def awaits(key: (PeerId, BigInt)): Boolean = asked.valuesIterator.contains(key)
     def without(key: (PeerId, BigInt)): Fetch[B] = copy(asked = asked.filterNot((_, by) => by == key))
 
-  /** The cells asked of a peer, and the transactions, each with its number of blobs. */
-  final case class Request(blobs: Map[ByteString, Int], cells: BitSet, sentAt: Long, late: Boolean):
+  /** The cells asked of a peer, and the transactions, each with its number of blobs. `samples` are those fetched in
+    * part as it was asked: for the count of what peers send, and nothing else.
+    */
+  final case class Request(
+      blobs: Map[ByteString, Int],
+      cells: BitSet,
+      sentAt: Long,
+      late: Boolean,
+      samples: Set[ByteString] = Set.empty
+  ):
     def cellCount: Int = blobs.valuesIterator.sum * cells.size
 
   /** Send `peer` a `GetCells` with this `id`. */

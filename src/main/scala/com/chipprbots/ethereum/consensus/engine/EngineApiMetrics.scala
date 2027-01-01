@@ -1,12 +1,17 @@
 package com.chipprbots.ethereum.consensus.engine
 
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
+import io.micrometer.core.instrument.Timer
+import org.json4s.JsonAST.JArray
 
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.metrics.MetricsContainer
 
 /** The last call of one Engine API method that [[EngineApiMetrics]] recorded: when (wall clock, epoch milliseconds) and
@@ -143,6 +148,28 @@ object EngineApiMetrics extends MetricsContainer:
     countGetBlobs(version, if found == wanted then "complete" else if found > 0 then "partial" else "missing")
 
   def recordGetBlobsWhileSyncing(version: Int): Unit = countGetBlobs(version, "syncing")
+
+  /** How long an `engine_getBlobs` answer that is a list took, as `engine_getblobs_duration{version}` (B-1319): from
+    * the request's body being read to the answer's being rendered, which for a full block is megabytes of text. Not the
+    * time to send it. An error and a `null` are not timed: they would hide how long the blobs take.
+    */
+  def recordGetBlobsTime(method: String, answer: JsonRpcResponse, nanos: Long): Unit =
+    for
+      version <- GetBlobsVersions.get(method)
+      case JArray(_) <- answer.result
+    do
+      Timer
+        .builder("engine.getblobs.duration")
+        .description("From an engine_getBlobs request being read to its answer, a list, being rendered")
+        .tag("version", version)
+        .serviceLevelObjectives(GetBlobsBuckets*)
+        .register(metrics.registry)
+        .record(nanos, TimeUnit.NANOSECONDS)
+
+  private val GetBlobsVersions: Map[String, String] = (1 to 4).map(v => s"engine_getBlobsV$v" -> v.toString).toMap
+
+  // the Engine API gives the consensus client's call one second
+  private val GetBlobsBuckets: Seq[Duration] = Seq(10, 50, 100, 250, 500, 1000, 2000).map(Duration.ofMillis(_))
 
   private def countGetBlobs(version: Int, outcome: String): Unit =
     Counter

@@ -197,8 +197,15 @@ class EngineApiHttpServer(
                 }
               case Some(single) =>
                 answerOne(single).map {
-                  case None       => HttpResponse(StatusCodes.OK)
-                  case Some(resp) => answerJson(responseToJson(resp))
+                  case None => HttpResponse(StatusCodes.OK)
+                  case Some(resp) =>
+                    val answered = answerJson(responseToJson(resp))
+                    EngineApiMetrics.recordGetBlobsTime(
+                      EngineApiHttpServer.methodOf(single),
+                      resp,
+                      System.nanoTime() - startedNanos
+                    )
+                    answered
                 }
           }
           complete(response)

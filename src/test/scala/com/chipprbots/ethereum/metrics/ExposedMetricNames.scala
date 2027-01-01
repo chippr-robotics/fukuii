@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.jsonrpc.JsonRpcControllerMetrics
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.ledger.BlockMetrics
 import com.chipprbots.ethereum.network.NetworkMetrics
@@ -51,6 +52,7 @@ import com.chipprbots.ethereum.tls.HandshakeFailureReason
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsHandshakeMetrics
 import com.chipprbots.ethereum.tls.TlsReloadMetrics
+import com.chipprbots.ethereum.transactions.BlobMetrics
 import com.chipprbots.ethereum.vm.PrecompileDivergence
 
 /** The metric names fukuii's `/metrics` endpoint exposes (B-200), obtained the way the node exports them:
@@ -145,11 +147,18 @@ object ExposedMetricNames:
     // Registered by the node once metrics are configured (StdNode).
     StateMetrics.register()
     NodeAllowlistMetrics.register()
+    BlobMetrics.Node.register(Metrics.get())
     // Made on first use.
     new HandoffsHeldForExcluded().handedOff()
     val _ = PrecompileDivergence.UnexplainedCounter
     JsonRpcControllerMetrics.recordMethodTime(Probe, Duration.ZERO)
     EngineApiMetrics.recordStateHole(Probe)
+    EngineApiMetrics.recordGetBlobs(version = 1, wanted = 1, found = 1)
+    EngineApiMetrics.recordGetBlobsTime(
+      "engine_getBlobsV1",
+      JsonRpcResponse("2.0", Some(org.json4s.JsonAST.JArray(Nil)), None, org.json4s.JsonAST.JNull),
+      1L
+    )
     SNAPSyncMetrics.incrementStateOnDemandFetch(Probe, Probe)
     SNAPSyncMetrics.incrementHeaderRejected(Probe, Probe)
     SNAPSyncMetrics.recordHealNodesPerRepeg(0L)

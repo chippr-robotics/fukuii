@@ -226,6 +226,26 @@ raise `block-cache-size` cautiously.
 | `app_network_peer_best_block` | gauge | Peer's advertised head block at handshake (labels: `peer`); refreshed by the periodic best-block re-probe. | — |
 | `app_network_lagging_peer_evicted_total` | counter | (Listed under SNAP peers above — emitted by the network peer manager.) | SNAP Sync: Peer Pool Health |
 
+## Blob transactions (`app_blobpool_*`, `app_engine_getblobs_*`)
+
+`app_blobpool_*` is exported on chains with blob transactions only, from the start of the node. ETC and Mordor have none.
+
+| Metric | Type | Meaning | Surfaced in |
+|--------|------|---------|-------------|
+| `app_blobpool_bytes` | gauge | Bytes of blob transactions, by `held`: `pooled`, against `txPool.blob-sidecar-budget`, and `included` (in a block that is not final yet), against `txPool.included-blobs-budget`. A transaction held in part counts as a whole one, as it does against the budget. | — |
+| `app_blobpool_transactions` | gauge | How many blob transactions those are, by `held`. | — |
+| `app_blobpool_evicted_total` | counter | Blob transactions pushed out of the pool to make room for others. | — |
+| `app_blobpool_evicted_bytes_total` | counter | Their bytes. | — |
+| `app_blobpool_received_bytes_total` | counter | Bytes of blob data in the `PooledTransactions` and `Cells` messages of peers, of use or not, by `form`: `whole` (transactions with their blobs), `body` (transactions without them, from eth/72 peers), `cells` (for transactions to be held whole) and `sample` (for transactions to be held in part). | — |
+| `app_blobpool_taken_total` | counter | Blob transactions from peers that were pooled, by `holding`: `full` or `sampled` (in part). One that leaves the pool and comes again counts again. One brought back after a restart or a reorganisation does not. | — |
+| `app_blobpool_completed_total` | counter | Blob transactions held in part that were made whole with what peers sent. | — |
+| `app_blobpool_peers_dropped_total` | counter | Peers the pool had disconnected over blob data, by `over` (`cells`, `sidecar`) and `client`: `geth`, `nethermind`, `besu`, `erigon`, `reth`, `ethrex`, `core-geth`, `fukuii` or `other`. The log line at INFO has the client's version. Not counted: a message that could not be decoded, a blob transaction sent unasked in `Transactions`, and the flood control's disconnections. | — |
+| `app_engine_getblobs_total` | counter | `engine_getBlobs` calls, by `version` and `outcome` (`complete`, `partial`, `missing`, `syncing`). Appears with the first call. | — |
+| `app_engine_getblobs_duration_seconds` | histogram | How long an `engine_getBlobs` answer that is a list took, by `version`: from the request being read to the answer being rendered. The time to send it is not in it, nor are `null` answers, errors, notifications and batched calls. An empty request is timed here and not counted above. Appears with the first such answer. | — |
+
+Blob bytes received per blob transaction taken:
+`sum(increase(app_blobpool_received_bytes_total[1d])) / sum(increase(app_blobpool_taken_total[1d]))`.
+
 ## JSON-RPC (`app_json_rpc_*`)
 
 | Metric | Type | Meaning | Surfaced in |

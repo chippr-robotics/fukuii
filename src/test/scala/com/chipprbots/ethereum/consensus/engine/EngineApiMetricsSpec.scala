@@ -3,10 +3,12 @@ package com.chipprbots.ethereum.consensus.engine
 import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Meter
+import org.json4s.JsonAST.*
 import org.scalatest.OptionValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** What `EngineApiMetrics` records for the TUI's consensus-layer panel (spec 027 slice 5, E1 and E3) while it keeps
@@ -50,6 +52,24 @@ class EngineApiMetricsSpec extends AnyFlatSpec with Matchers with OptionValues:
     val before = gauges.map(read)
     body
     gauges.map(read).zip(before).map((after, was) => after - was)
+
+  // ---- B-1319: how long the blobs take -------------------------------------------------------------------------------
+
+  "recordGetBlobsTime" should "time the answers that are lists, by version, and nothing else" taggedAs UnitTest in {
+    def times: Map[String, Long] = (1 to 4)
+      .map(_.toString)
+      .map(v => v -> Option(metrics.metrics.registry.find("engine.getblobs.duration").tag("version", v).timer()))
+      .map((v, timer) => v -> timer.fold(0L)(_.count()))
+      .toMap
+    def answer(result: Option[JValue]) = JsonRpcResponse("2.0", result, None, JInt(1))
+    val before = times
+    metrics.recordGetBlobsTime("engine_getBlobsV3", answer(Some(JArray(List(JNull)))), 5_000_000L)
+    metrics.recordGetBlobsTime("engine_getBlobsV3", answer(Some(JNull)), 5_000_000L)
+    metrics.recordGetBlobsTime("engine_getBlobsV2", answer(None), 5_000_000L)
+    metrics.recordGetBlobsTime("engine_getBlobsV9", answer(Some(JArray(Nil))), 5_000_000L)
+    metrics.recordGetBlobsTime("engine_newPayloadV4", answer(Some(JArray(Nil))), 5_000_000L)
+    times shouldBe before.updated("3", before("3") + 1)
+  }
 
   // ---- E1: the last call of each method -----------------------------------------------------------------------------
 

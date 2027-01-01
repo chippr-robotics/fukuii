@@ -336,6 +336,20 @@ class EngineApiHttpServerObservationSpec
     finally observed.stopSync()
   }
 
+  "The getBlobs timer" should "time a call with a list for an answer, and nothing in a batch" taggedAs (UnitTest) in {
+    def timed: Long =
+      Option(EngineApiMetrics.metrics.registry.find("engine.getblobs.duration").tag("version", "2").timer())
+        .fold(0L)(_.count())
+    val before = timed
+    val blobs = call("engine_getBlobsV2", """[["0x01","0x02"]]""")
+    reply(servers(1), blobs)
+    timed shouldBe before + 1
+    reply(servers(1), s"[$blobs]")
+    reply(servers(1), blobs.replace(""""id":7,""", "")) // a notification: no answer
+    reply(servers(1), call("engine_getPayloadV1"))
+    timed shouldBe before + 1
+  }
+
   // beacon, slice 5: the stand-in's answers have the real ones' shapes by reading; this goes through the real,
   // unmodified controller for the two methods that need no chain behind them, so a field renamed there is caught.
   "The real controller behind the route" should "answer as it does without the observation, and be noted from the request" taggedAs (
