@@ -53,8 +53,8 @@ Partial fetching does nothing, without an error, unless all of these hold:
   `The consensus client keeps N of 128 blob cells`. At 64 or more everything is fetched whole.
 - No validators, and no setting that prepares a payload for every slot. If the log says `This node builds blocks`, the
   node fetches everything whole until it is restarted, and the run is void.
-- At least two connected peers speak eth/72 and announce every cell. Check `capability` in `app_network_peer_info`. If
-  Sepolia has too few, record that as the result.
+- At least two connected peers speak eth/72 and announce every cell. `capability` in `app_network_peer_info` is the
+  negotiated version, so it shows `eth/72` only while `eth72 = true`. If Sepolia has too few, record that as the result.
 
 ### Logs
 
@@ -63,6 +63,12 @@ The pool logs at `ERROR` by default, so the lines above do not appear. Two logge
 in a copy of `logback.xml`, given with `-Dlogback.configurationFile=<file>`, so that the lines written at start are kept
 too. `admin_changeLogLevel` with both names does it on a running node. `DEBUG` also shows each request for cells. A
 disconnection reads `Cells from peer … are invalid — disconnecting`.
+
+### Run D
+
+`conf/hive.conf` (not under `hive/`) has `eth72 = true` already. Set the percentage there on a test branch that is never
+merged, then run `hive-devp2p.yml` on that branch. The simulator is not known to send custody columns, and without them
+nothing is fetched in part: expect run D to show only that the setting breaks nothing.
 
 ## Rules
 
