@@ -7345,13 +7345,16 @@ blocks (the busiest, the emptiest, how fees or fullness moved, the time between 
   (EIP-7778, EIP-8037).</li>
 <li><strong>Totals</strong> cover every block that was read, also those without a row: the transactions and empty blocks, and the most
   and fewest transactions, the highest and lowest gas used and base fee, and the longest and shortest time between a
-  block and its parent, each with how many blocks have that value and the numbers of up to 5 of them. <code>totals</code> names the
+  block and its parent, each with how many blocks have that value and the numbers of up to 5 of them; where all have
+  the same value it is told once, as <code>all</code>. <code>totals</code> names the
   blocks it covers; <code>fromBlock</code> and <code>toBlock</code> beside it name those the rows speak for.</li>
-<li><strong>Range and pages:</strong> <code>to_block</code> is the best block by default, and <code>from_block</code> is <code>limit</code> blocks up to it (<code>limit</code>: 1 to
-  200, default 50). So <code>{"to_block": "latest"}</code> lists the latest 50. One call reads at most 1,000 blocks and for 8 s, and
-  <code>next</code> has the arguments of the call for the rest: with <code>from_block</code>, <code>to_block</code> and <code>limit</code> as given there. The totals
-  of a next page are of the blocks that page reads. After a reorganisation between two pages the later one shows the
+<li><strong>Range and pages:</strong> <code>from_block</code> and <code>to_block</code> take what <code>block</code> takes. <code>to_block</code> is the best block by default, and
+  <code>from_block</code> is <code>limit</code> blocks up to it (<code>limit</code>: 1 to 200, default 50). So <code>{"to_block": "latest"}</code> lists the latest</li>
+<li>One call reads at most 1,000 blocks and for 8 s. After a reorganisation between two pages the later one shows the
   chain as it is then.</li>
+<li><strong>Two ways on:</strong> <code>next</code> continues the rows, <code>unread</code> continues the totals; each has the arguments of its call. <code>unread</code>
+  is there where blocks of the range were not read: add the totals of the calls that follow it to these. The totals of a
+  call that follows <code>next</code> count blocks again that the totals before it have, so do not add those.</li>
 <li><strong>What is not here:</strong> blocks without a header have no row and are in no total, and are named. A block with its header
   but without its body (after a history cutoff) keeps the header's figures; its transactions are unknown and counted in
   no total, and <code>heldFromBlock</code> says where the history begins.</li>
