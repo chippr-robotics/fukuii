@@ -338,6 +338,29 @@ class McpBlockListSpec extends AnyFlatSpec with Matchers:
     numbers(chain.get("to_block" -> s(2), "transactions" -> JBool(false))) shouldBe List(2, 1, 0)
   }
 
+  it should "refuse a bound that is no string inside the IO" taggedAs (UnitTest, RPCTest) in {
+    val io = GetBlockTool.execute(Some(JObject("to_block" -> JBool(true))), new Chain(Seq(B())).deps())
+    io.attempt.unsafeRunSync().left.toOption.get shouldBe a[McpArgumentError]
+  }
+
+  it should "be BUSY where the chain changes under the read" taggedAs (UnitTest, RPCTest) in {
+    val chain = new Chain(Seq.fill(3)(B()))
+    val storages = chain.storagesInstance.storages
+    val other = new BlockchainReader(
+      storages.blockHeadersStorage,
+      storages.blockBodiesStorage,
+      storages.blockNumberMappingStorage,
+      storages.receiptStorage,
+      storages.appStateStorage,
+      storages.chainWeightStorage,
+      storages.blockAccessListStorage
+    ):
+      override def getBlockHeaderByNumber(number: BigInt): Option[BlockHeader] =
+        val found = super.getBlockHeaderByNumber(number)
+        if number == 2 then found.map(_.copy(extraData = ByteString("another"))) else found
+    the[McpToolError].thrownBy(ask(chain.deps(other), range(1, 3)*)).code shouldBe McpErrorCode.Busy
+  }
+
   it should "keep the longest answer within what a client takes" taggedAs (UnitTest, RPCTest) in {
     val huge = BigInt(2).pow(62)
     val chain = new Chain(

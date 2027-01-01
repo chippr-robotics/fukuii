@@ -551,8 +551,11 @@ object GetBlockTool:
   )
 
   def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] =
-    if McpBlockList.asked(args) then McpBlockList.execute(args, deps, DefaultTransactions, MaxTransactions)
-    else one(args, deps)
+    // deferred: an argument of the wrong kind is refused inside the IO, as every other refusal is
+    IO.defer {
+      if McpBlockList.asked(args) then McpBlockList.execute(args, deps, DefaultTransactions, MaxTransactions)
+      else one(args, deps)
+    }
 
   private def one(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO.blocking {
     val blockArg = McpNodeReads.text(args, "block").getOrElse("latest")
