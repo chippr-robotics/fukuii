@@ -10,6 +10,9 @@ import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Timer
 import org.json4s.JsonAST.JArray
+import org.json4s.JsonAST.JNull
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonAST.JValue
 
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.metrics.MetricsContainer
@@ -145,23 +148,38 @@ object EngineApiMetrics extends MetricsContainer:
     * is answered `null` unless it is complete. `syncing` counts the calls answered `null` because the node is syncing.
     */
   def recordGetBlobs(version: Int, wanted: Int, found: Int): Unit =
-    countGetBlobs(version, if found == wanted then "complete" else if found > 0 then "partial" else "missing")
+    countGetBlobs(version, getBlobsOutcome(wanted, found))
+
+  private def getBlobsOutcome(wanted: Int, found: Int): String =
+    if found == wanted then "complete" else if found > 0 then "partial" else "missing"
 
   def recordGetBlobsWhileSyncing(version: Int): Unit = countGetBlobs(version, "syncing")
 
-  /** How long an `engine_getBlobs` answer that is a list took, as `engine_getblobs_duration{version}` (B-1319): from
-    * the request's body being read to the answer's being rendered, which for a full block is megabytes of text. Not the
-    * time to send it. An error and a `null` are not timed: they would hide how long the blobs take.
+  /** Whether an entry of an `engine_getBlobs` answer is a blob, with every cell that was asked for (version 4). */
+  private def isFound(entry: JValue): Boolean = entry match
+    case JObject(fields) =>
+      fields.forall {
+        case (_, JArray(values)) => !values.contains(JNull)
+        case _                   => true
+      }
+    case _ => false
+
+  /** How long an `engine_getBlobs` answer that is a list took, as `engine_getblobs_duration{version,outcome}` (B-1319),
+    * the outcome as [[recordGetBlobs]] has it, since an answer without blobs is quick: from the request's body being
+    * read to the answer's being rendered, which for a full block is megabytes of text. Not the time to send it. An
+    * error, a `null` and the answer to an empty request are not timed.
     */
   def recordGetBlobsTime(method: String, answer: JsonRpcResponse, nanos: Long): Unit =
     for
       version <- GetBlobsVersions.get(method)
-      case JArray(_) <- answer.result
+      case JArray(entries) <- answer.result
+      if entries.nonEmpty
     do
       Timer
         .builder("engine.getblobs.duration")
         .description("From an engine_getBlobs request being read to its answer, a list, being rendered")
         .tag("version", version)
+        .tag("outcome", getBlobsOutcome(entries.size, entries.count(isFound)))
         .serviceLevelObjectives(GetBlobsBuckets*)
         .register(metrics.registry)
         .record(nanos, TimeUnit.NANOSECONDS)

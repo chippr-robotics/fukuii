@@ -241,7 +241,7 @@ raise `block-cache-size` cautiously.
 | `app_blobpool_completed_total` | counter | Blob transactions held in part that were made whole with what peers sent. | — |
 | `app_blobpool_peers_dropped_total` | counter | Peers the pool had disconnected over blob data, by `over` (`cells`, `sidecar`) and `client`: `geth`, `nethermind`, `besu`, `erigon`, `reth`, `ethrex`, `core-geth`, `fukuii` or `other`. The log line at INFO has the client's version. Not counted: a message that could not be decoded, a blob transaction sent unasked in `Transactions`, and the flood control's disconnections. | — |
 | `app_engine_getblobs_total` | counter | `engine_getBlobs` calls, by `version` and `outcome` (`complete`, `partial`, `missing`, `syncing`). Appears with the first call. | — |
-| `app_engine_getblobs_duration_seconds` | histogram | How long an `engine_getBlobs` answer that is a list took, by `version`: from the request being read to the answer being rendered. The time to send it is not in it, nor are `null` answers, errors, notifications and batched calls. An empty request is timed here and not counted above. Appears with the first such answer. | — |
+| `app_engine_getblobs_duration_seconds` | histogram | How long an `engine_getBlobs` answer that is a list took, by `version` and `outcome` (`complete`, `partial`, `missing`, as above): from the request being read to the answer being rendered. The time to send it is not in it, nor are `null` answers, errors, empty requests, notifications and batched calls. Appears with the first such answer. | — |
 
 Blob bytes received per blob transaction taken:
 `sum(increase(app_blobpool_received_bytes_total[1d])) / sum(increase(app_blobpool_taken_total[1d]))`.

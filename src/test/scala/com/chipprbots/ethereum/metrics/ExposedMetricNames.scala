@@ -156,7 +156,12 @@ object ExposedMetricNames:
     EngineApiMetrics.recordGetBlobs(version = 1, wanted = 1, found = 1)
     EngineApiMetrics.recordGetBlobsTime(
       "engine_getBlobsV1",
-      JsonRpcResponse("2.0", Some(org.json4s.JsonAST.JArray(Nil)), None, org.json4s.JsonAST.JNull),
+      JsonRpcResponse(
+        "2.0",
+        Some(org.json4s.JsonAST.JArray(List(org.json4s.JsonAST.JNull))),
+        None,
+        org.json4s.JsonAST.JNull
+      ),
       1L
     )
     SNAPSyncMetrics.incrementStateOnDemandFetch(Probe, Probe)

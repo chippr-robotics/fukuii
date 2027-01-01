@@ -3172,6 +3172,10 @@ class PendingTransactionsManagerSpec
     counted.transactions(BlobMetrics.Held.Pooled) shouldBe 2
     counted.bytes(BlobMetrics.Held.Pooled) shouldBe 2L * 131330
     counted.taken.values.sum shouldBe 0
+    ptm ! ClearPendingTransactions
+    pool(this, ptm).pendingTransactions shouldBe empty
+    blobMetrics.snapshot.bytes(BlobMetrics.Held.Pooled) shouldBe 0
+    blobMetrics.snapshot.transactions(BlobMetrics.Held.Pooled) shouldBe 0
 
   it should "count the blobs kept of an included tx apart from those pooled" taggedAs UnitTest in new ReorgSetup:
     import BlobMetrics.Held

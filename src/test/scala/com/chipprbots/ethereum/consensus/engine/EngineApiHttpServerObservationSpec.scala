@@ -338,7 +338,13 @@ class EngineApiHttpServerObservationSpec
 
   "The getBlobs timer" should "time a call with a list for an answer, and nothing in a batch" taggedAs (UnitTest) in {
     def timed: Long =
-      Option(EngineApiMetrics.metrics.registry.find("engine.getblobs.duration").tag("version", "2").timer())
+      Option(
+        EngineApiMetrics.metrics.registry
+          .find("engine.getblobs.duration")
+          .tag("version", "2")
+          .tag("outcome", "missing")
+          .timer()
+      )
         .fold(0L)(_.count())
     val before = timed
     val blobs = call("engine_getBlobsV2", """[["0x01","0x02"]]""")

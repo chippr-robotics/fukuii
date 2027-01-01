@@ -55,20 +55,39 @@ class EngineApiMetricsSpec extends AnyFlatSpec with Matchers with OptionValues:
 
   // ---- B-1319: how long the blobs take -------------------------------------------------------------------------------
 
-  "recordGetBlobsTime" should "time the answers that are lists, by version, and nothing else" taggedAs UnitTest in {
-    def times: Map[String, Long] = (1 to 4)
-      .map(_.toString)
-      .map(v => v -> Option(metrics.metrics.registry.find("engine.getblobs.duration").tag("version", v).timer()))
-      .map((v, timer) => v -> timer.fold(0L)(_.count()))
-      .toMap
+  "recordGetBlobsTime" should "time the answers that are lists, by version and outcome, and nothing else" taggedAs UnitTest in {
+    def times: Map[(String, String), Long] =
+      (for
+        version <- 1 to 4
+        outcome <- Seq("complete", "partial", "missing")
+      yield
+        val timer = metrics.metrics.registry
+          .find("engine.getblobs.duration")
+          .tag("version", version.toString)
+          .tag("outcome", outcome)
+          .timer()
+        (version.toString, outcome) -> Option(timer).fold(0L)(_.count())
+      ).toMap
     def answer(result: Option[JValue]) = JsonRpcResponse("2.0", result, None, JInt(1))
+    def list(entries: JValue*) = answer(Some(JArray(entries.toList)))
+    val blob = JObject("blob" -> JString("0x01"), "proofs" -> JArray(List(JString("0x02"))))
+    val someCells = JObject("blob_cells" -> JArray(List(JString("0x01"), JNull)), "proofs" -> JArray(Nil))
     val before = times
-    metrics.recordGetBlobsTime("engine_getBlobsV3", answer(Some(JArray(List(JNull)))), 5_000_000L)
-    metrics.recordGetBlobsTime("engine_getBlobsV3", answer(Some(JNull)), 5_000_000L)
-    metrics.recordGetBlobsTime("engine_getBlobsV2", answer(None), 5_000_000L)
-    metrics.recordGetBlobsTime("engine_getBlobsV9", answer(Some(JArray(Nil))), 5_000_000L)
-    metrics.recordGetBlobsTime("engine_newPayloadV4", answer(Some(JArray(Nil))), 5_000_000L)
-    times shouldBe before.updated("3", before("3") + 1)
+    def time(method: String, answer: JsonRpcResponse): Unit = metrics.recordGetBlobsTime(method, answer, 5_000_000L)
+    time("engine_getBlobsV3", list(blob, blob))
+    time("engine_getBlobsV3", list(blob, JNull))
+    time("engine_getBlobsV1", list(JNull, JNull))
+    time("engine_getBlobsV4", list(blob, someCells))
+    time("engine_getBlobsV4", list(someCells))
+
+    time("engine_getBlobsV3", list())
+    time("engine_getBlobsV3", answer(Some(JNull)))
+    time("engine_getBlobsV2", answer(None))
+    time("engine_getBlobsV9", list(blob))
+    time("engine_newPayloadV4", list(blob))
+    val timed =
+      Seq("3" -> "complete", "3" -> "partial", "1" -> "missing", "4" -> "partial", "4" -> "missing")
+    times shouldBe timed.foldLeft(before)((all, key) => all.updated(key, all(key) + 1))
   }
 
   // ---- E1: the last call of each method -----------------------------------------------------------------------------
