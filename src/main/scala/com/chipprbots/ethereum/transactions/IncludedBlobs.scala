@@ -9,8 +9,11 @@ import scala.collection.immutable.VectorMap
   * pool with the one kept here, and `engine_getBlobs` still finds its blobs through `index`.
   *
   * Every sidecar here was verified on its way into the pool. For the pool's actor alone: it is not thread-safe.
+  *
+  * @param changed
+  *   told how many are held, and their bytes, at each change
   */
-final class IncludedBlobs(index: BlobIndex, maxBytes: Long):
+final class IncludedBlobs(index: BlobIndex, maxBytes: Long, changed: (Int, Long) => Unit = (_, _) => ()):
   import IncludedBlobs.*
 
   private var held: VectorMap[ByteString, Kept] = VectorMap.empty
@@ -22,6 +25,7 @@ final class IncludedBlobs(index: BlobIndex, maxBytes: Long):
     if networkForm.length.toLong <= maxBytes then
       held = held.updated(txHash, Kept(networkForm, head))
       bytes += networkForm.length
+      changed(held.size, bytes)
       index.put(txHash, versionedHashes, networkForm, BlobIndex.Holder.Included)
       while bytes > maxBytes do drop(held.head._1)
 
@@ -40,6 +44,7 @@ final class IncludedBlobs(index: BlobIndex, maxBytes: Long):
     held.get(txHash).foreach { kept =>
       held -= txHash
       bytes -= kept.networkForm.length
+      changed(held.size, bytes)
       index.remove(txHash, BlobIndex.Holder.Included)
     }
 

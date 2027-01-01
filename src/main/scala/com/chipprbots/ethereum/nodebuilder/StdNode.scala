@@ -469,6 +469,10 @@ abstract class BaseNode extends Node:
           // The state layout's meters (B-425): made when the storages were built, before this registry was installed;
           // they are on it from here, so db.state.* is exported from the start.
           com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.register()
+
+          // What the pool holds and is sent of blobs (B-1319): only on a chain with blob transactions.
+          if blockchainConfig.forkTimestamps.cancunTimestamp.isDefined then
+            com.chipprbots.ethereum.transactions.BlobMetrics.Node.register(Metrics.get())
       case Failure(exception) => throw exception
 
   /** The metrics endpoint over TLS (spec 030 FR-016): bound through the node's TLS stack and awaited; a bind that fails
