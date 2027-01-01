@@ -259,13 +259,16 @@ blocks (the busiest, the emptiest, how fees or fullness moved, the time between 
   (EIP-7778, EIP-8037).
 - **Totals** cover every block that was read, also those without a row: the transactions and empty blocks, and the most
   and fewest transactions, the highest and lowest gas used and base fee, and the longest and shortest time between a
-  block and its parent, each with how many blocks have that value and the numbers of up to 5 of them. `totals` names the
+  block and its parent, each with how many blocks have that value and the numbers of up to 5 of them; where all have
+  the same value it is told once, as `all`. `totals` names the
   blocks it covers; `fromBlock` and `toBlock` beside it name those the rows speak for.
-- **Range and pages:** `to_block` is the best block by default, and `from_block` is `limit` blocks up to it (`limit`: 1 to
-  200, default 50). So `{"to_block": "latest"}` lists the latest 50. One call reads at most 1,000 blocks and for 8 s, and
-  `next` has the arguments of the call for the rest: with `from_block`, `to_block` and `limit` as given there. The totals
-  of a next page are of the blocks that page reads. After a reorganisation between two pages the later one shows the
+- **Range and pages:** `from_block` and `to_block` take what `block` takes. `to_block` is the best block by default, and
+  `from_block` is `limit` blocks up to it (`limit`: 1 to 200, default 50). So `{"to_block": "latest"}` lists the latest
+  50. One call reads at most 1,000 blocks and for 8 s. After a reorganisation between two pages the later one shows the
   chain as it is then.
+- **Two ways on:** `next` continues the rows, `unread` continues the totals; each has the arguments of its call. `unread`
+  is there where blocks of the range were not read: add the totals of the calls that follow it to these. The totals of a
+  call that follows `next` count blocks again that the totals before it have, so do not add those.
 - **What is not here:** blocks without a header have no row and are in no total, and are named. A block with its header
   but without its body (after a history cutoff) keeps the header's figures; its transactions are unknown and counted in
   no total, and `heldFromBlock` says where the history begins.

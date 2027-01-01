@@ -542,11 +542,11 @@ object GetBlockTool:
     "offset" -> Schema.prop("integer", "The index of the first one to list (default 0)"),
     "from_block" -> Schema.prop(
       "string",
-      "First block of a range, number or hash (default: limit blocks up to to_block). Not with block or time"
+      "Range start, as block (default: limit blocks to to_block). Not with block, time, offset, transactions"
     ),
     "to_block" -> Schema.prop(
       "string",
-      s"Last block of a range, number, hash or 'latest' (default latest). A call reads at most ${McpBlockList.MaxBlocks}"
+      s"Range end, as block (default latest). A call reads at most ${McpBlockList.MaxBlocks}"
     )
   )
 

@@ -306,11 +306,23 @@ object McpNodeReads:
         .map(_.number.value)
         .getOrElse(throw noSuchBlock(block))
 
-  /** The blocks `from_block` and `to_block` name, by default `defaultBlocks` that end with the best one of `head`. */
-  def range(args: Option[JValue], deps: McpDependencies, head: HeadView, defaultBlocks: Int): (BigInt, BigInt) =
+  /** The blocks `from_block` and `to_block` name, by default `defaultBlocks` that end with the best one of `head`.
+    *
+    * @param named
+    *   the block of a name the caller takes beside those of [[blockNumber]]
+    */
+  def range(
+      args: Option[JValue],
+      deps: McpDependencies,
+      head: HeadView,
+      defaultBlocks: Int,
+      named: String => Option[BlockHeader] = _ => None
+  ): (BigInt, BigInt) =
     // 'latest' is the head this answer is made at: one read anew may be higher by now
     def number(block: String): BigInt =
-      if blockParam(block) == BlockParam.Latest then head.number else blockNumber(deps, block)
+      named(block).fold(
+        if blockParam(block) == BlockParam.Latest then head.number else blockNumber(deps, block)
+      )(_.number.value)
     val to = text(args, "to_block").fold(head.number)(number)
     val from = text(args, "from_block").fold((to - defaultBlocks + 1).max(0))(number)
     if to > head.number then throw new McpArgumentError(s"to_block $to is above the best block, ${head.number}")

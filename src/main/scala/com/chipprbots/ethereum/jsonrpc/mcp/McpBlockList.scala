@@ -44,7 +44,7 @@ private[mcp] object McpBlockList:
       )
     val limit = McpNodeReads.int(args, "limit", defaultLimit, 1, maxLimit)
     val head = HeadView(deps)
-    val (from, to) = McpNodeReads.range(args, deps, head, limit)
+    val (from, to) = McpNodeReads.range(args, deps, head, limit, Finality.named(deps, _))
     Query(from, to, limit, head)
 
   /** What one header and, where it is here, its body say. */
@@ -96,13 +96,19 @@ private[mcp] object McpBlockList:
       Ends(keep(highest, _ > _), keep(lowest, _ < _))
     }
 
+    /** Both ends, or the one figure where every block that has one has the same. */
     def line(label: String, high: String, low: String, unit: String): Option[String] =
       for h <- highest; l <- lowest
-      yield s"\n  $label: $high ${h.text(unit)}; $low ${l.text(unit)}"
+      yield
+        if h.value != l.value then s"\n  $label: $high ${h.text(unit)}; $low ${l.text(unit)}"
+        else if h.count == 1 then s"\n  $label: ${h.text(unit)}"
+        else s"\n  $label: ${h.value}$unit, the same in ${h.count} blocks"
 
     def json(high: String, low: String, value: BigInt => JValue): Option[JObject] =
       for h <- highest; l <- lowest
-      yield JObject(high -> h.json(value), low -> l.json(value))
+      yield
+        if h.value != l.value then JObject(high -> h.json(value), low -> l.json(value))
+        else JObject("all" -> h.json(value))
 
   /** Blocks that are not here, as runs: they are met from the newest down. */
   final private case class Missing(count: Int = 0, spans: Vector[(BigInt, BigInt)] = Vector.empty):
@@ -253,15 +259,28 @@ private[mcp] object McpBlockList:
       val rules = EvmConfig.forBlock(h.number.value, h.unixTimestamp, deps.blockchainConfig)
       rules.eip7778Enabled || rules.eip8037Enabled
     }
+    // two ways on where the range is longer than one answer: one for the rows, one for the totals
+    val paging = all.stopped match
+      case Some(end) if cut =>
+        Some(
+          s"next (to_block ${listed - 1}) continues the rows and unread (to_block $end) the totals, both from_block " +
+            s"${q.from}: add the totals of unread calls to these, never those of next"
+        )
+      case Some(end) =>
+        Some(
+          s"next and unread are the same call here, to_block $end and from_block ${q.from}: it continues the rows " +
+            "and the totals"
+        )
+      case None =>
+        Option.when(cut)(
+          s"next (to_block ${listed - 1}, from_block ${q.from}) continues the rows: the totals here cover those " +
+            "blocks already, so do not add the next answer's to them"
+        )
     val notes = List(
-      Option.when(cut)(
-        s"Not every block that was read has a line: call again with to_block ${listed - 1} and from_block ${q.from} " +
-          "for the next ones. The totals here cover those too"
-      ),
+      paging,
       all.stopped.map(end =>
         s"Blocks ${q.from} to $end were not read and are not in the totals (one call reads at most $MaxBlocks " +
-          s"blocks, for ${FindTransactionsTool.Budget.toSeconds} s): call again with to_block $end and from_block " +
-          s"${q.from} for them"
+          s"blocks, for ${FindTransactionsTool.Budget.toSeconds} s)"
       ),
       Option.when(all.noHeader.count > 0)(
         s"This node does not hold ${all.noHeader.count} of the ${all.blocks} blocks read, and says nothing of them: " +
@@ -274,7 +293,9 @@ private[mcp] object McpBlockList:
       heldFrom.map(first => s"This node holds the transactions and receipts of the blocks from $first on"),
       Option.when(all.headers > 0 && all.withoutBaseFee > 0)(
         if all.withoutBaseFee == all.headers then "None of these blocks has a base fee"
-        else s"${all.withoutBaseFee} of these blocks have no base fee, and are not in its highest and lowest"
+        else
+          val (has, is) = if all.withoutBaseFee == 1 then "has" -> "is" else "have" -> "are"
+          s"${all.withoutBaseFee} of these blocks $has no base fee, and $is not in the base fee totals"
       ),
       Option.when(all.headers > 0)(
         "Gas used is the header's figure" + (
@@ -296,6 +317,7 @@ private[mcp] object McpBlockList:
         )) ~
         ("complete" -> (next.isEmpty && !missing)) ~
         ("next" -> next.map(q.next)) ~
+        ("unread" -> all.stopped.map(q.next)) ~
         ("at" -> q.head.json),
       notes
     )
