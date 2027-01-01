@@ -7499,7 +7499,7 @@ raise <code>block-cache-size</code> cautiously.</p>
 <tr>
 <td><code>app_engine_getblobs_duration_seconds</code></td>
 <td>histogram</td>
-<td>How long an <code>engine_getBlobs</code> answer that is a list took, by <code>version</code>: from the request being read to the answer being rendered. The time to send it is not in it, nor are <code>null</code> answers, errors, notifications and batched calls. An empty request is timed here and not counted above. Appears with the first such answer.</td>
+<td>How long an <code>engine_getBlobs</code> answer that is a list took, by <code>version</code> and <code>outcome</code> (<code>complete</code>, <code>partial</code>, <code>missing</code>, as above): from the request being read to the answer being rendered. The time to send it is not in it, nor are <code>null</code> answers, errors, empty requests, notifications and batched calls. Appears with the first such answer.</td>
 <td>—</td>
 </tr>
 </tbody>
