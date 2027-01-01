@@ -51,6 +51,7 @@ All tools here are 🟢 reads but for the five in "Miner writes".
 | Are we mining? | `mcp_mining_status`; then `stratum_status`, `stratum_workers` and `stratum_miners` where miners connect to the node; `get_etc_emission` for the reward |
 | What happened to this transaction? | `get_transaction`; if it failed, its reason; `call_contract` at the block before; `get_gas_price` and `get_txpool` if it waits. The prompt `mcp_diagnose_transaction` has the steps |
 | What happened around 14:00? | `get_block` with `time`; then `get_logs` over those block numbers, or `get_block` with `transactions`; `mcp_recent_logs` for the node's own trouble |
+| Which was the busiest or emptiest block, how did fees or fullness move, were there gaps? | `get_block` with `from_block` and `to_block`: a row a block and the totals of the range, in one call |
 | What does an account or contract hold? | `get_account`; `call_contract` with a signature such as `balanceOf(address)(uint256)` |
 | Was there a reorganisation? | `mcp_chain_activity` |
 

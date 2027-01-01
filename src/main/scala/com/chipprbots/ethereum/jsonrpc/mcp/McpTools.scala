@@ -517,7 +517,9 @@ object GetBlockTool:
   val name = "get_block"
   val description: Some[String] = Some(
     "A block by number, hash, 'latest', 'safe' or 'finalized', or the one at a moment: hash, parent, miner, gas, base " +
-      "fee, burnt fees, withdrawals, time and roots, and on request its transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid"
+      "fee, burnt fees, withdrawals, time and roots, and on request its transactions, a line each: index, hash, sender, recipient, type, status, gas used and fee paid. " +
+      "Or with from_block or to_block a range: a short line a block, and totals (most and fewest transactions and gas, " +
+      "base fee, time between blocks)"
   )
 
   /** The most transactions one answer lists, and how many it does where it is not told. */
@@ -535,12 +537,27 @@ object GetBlockTool:
     "transactions" -> Schema.prop("boolean", "List the transactions (default false)"),
     "limit" -> Schema.prop(
       "integer",
-      s"The most transactions to list, 1 to $MaxTransactions (default $DefaultTransactions)"
+      s"The most transactions, or blocks of a range, to list, 1 to $MaxTransactions (default $DefaultTransactions)"
     ),
-    "offset" -> Schema.prop("integer", "The index of the first one to list (default 0)")
+    "offset" -> Schema.prop("integer", "The index of the first one to list (default 0)"),
+    "from_block" -> Schema.prop(
+      "string",
+      "Range start, as block (default: limit blocks to to_block). Not with block, time, offset, transactions"
+    ),
+    "to_block" -> Schema.prop(
+      "string",
+      s"Range end, as block (default latest). A call reads at most ${McpBlockList.MaxBlocks}"
+    )
   )
 
-  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO.blocking {
+  def execute(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] =
+    // deferred: an argument of the wrong kind is refused inside the IO, as every other refusal is
+    IO.defer {
+      if McpBlockList.asked(args) then McpBlockList.execute(args, deps, DefaultTransactions, MaxTransactions)
+      else one(args, deps)
+    }
+
+  private def one(args: Option[JValue], deps: McpDependencies): IO[McpAnswer] = IO.blocking {
     val blockArg = McpNodeReads.text(args, "block").getOrElse("latest")
     val listTransactions = McpNodeReads.flag(args, "transactions")
     val limit = McpNodeReads.int(args, "limit", DefaultTransactions, 1, MaxTransactions)

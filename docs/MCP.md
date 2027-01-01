@@ -105,7 +105,7 @@ proof-of-work tools are not listed, and calling one is an unknown tool.
 | `mcp_blockchain_info` | | Best block number, hash and time, total difficulty, genesis hash |
 | `get_chain_config` | | Chain and network ids, the limits on code and init code in force at the best block; on ETC the monetary policy |
 | `get_fork_schedule` | | Every fork by block (ETC) or time (ETH), active or pending, when an active one began, and what each changed; forks not scheduled |
-| `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee |
+| `get_block` | `block`: number, `0x` number, hash, `latest` (default), `earliest`, or on proof of stake `safe` or `finalized`; or `time`, a [moment](#the-block-at-a-moment); `transactions`; `limit`: 1 to 200, default 50; `offset`; or a [range](#many-blocks-at-once) with `from_block`, `to_block`, `limit` | The header, the [fees that were burnt, withdrawals and requests](#what-is-settled), and on request its transactions, a line each: index, hash, from, to, type, status, gas used, fee. Of a range: a short row a block, and totals |
 | `get_transaction` | `hash`; `input`: show the input, 8 KB at a time; `input_offset`: from which byte on; `access_list`: list its keys, all frames and more authorizations | A mined transaction: block, type, sender, recipient or created contract, value, nonce, gas limit, intrinsic gas and gas used, effective gas price, fee paid and [where it went](#fees-of-a-transaction), access list, [authorizations and whether each applied](#frame-transactions-and-delegations), [frames](#frame-transactions-and-delegations), status, why it failed, log count and token activity; or that it waits in this node's pool |
 | `get_account` | `address` | Balance, nonce and whether it has code or is a [delegation](#frame-transactions-and-delegations), at the best block |
 | `get_gas_price` | | Suggested gas price and tip, the next base fee or that the chain has none, blob gas on Ethereum, how full recent blocks were |
@@ -244,6 +244,38 @@ none, and the tools say so.
 - **Withdrawals**: how many, the total, and the first 16.
 - **Consensus layer requests** (EIP-7685): whether there were any, and their hash. The node does not store the list.
 
+### Many blocks at once
+
+`get_block` with `from_block` or `to_block` in place of `block` lists a range, newest first, so that a question about many
+blocks (the busiest, the emptiest, how fees or fullness moved, the time between blocks) is one call.
+
+```json
+{ "name": "get_block", "arguments": { "from_block": "1000", "to_block": "1999", "limit": 20 } }
+```
+
+- **A row** has the number, time, seconds since the parent block, transaction count, gas used, gas limit and percent used,
+  and where the block has them the base fee and blob gas. It is read from the header and the body: no receipt is read,
+  nothing is run. Gas used is the header's figure; from Amsterdam on it is not the sum of what the receipts say was paid
+  (EIP-7778, EIP-8037).
+- **Totals** cover every block that was read, also those without a row: the transactions and empty blocks, and the most
+  and fewest transactions, the highest and lowest gas used and base fee, and the longest and shortest time between a
+  block and its parent, each with how many blocks have that value and the numbers of up to 5 of them; where all have
+  the same value it is told once, as `all`. `totals` names the
+  blocks it covers; `fromBlock` and `toBlock` beside it name those the rows speak for.
+- **Range and pages:** `from_block` and `to_block` take what `block` takes. `to_block` is the best block by default, and
+  `from_block` is `limit` blocks up to it (`limit`: 1 to 200, default 50). So `{"to_block": "latest"}` lists the latest
+  50. One call reads at most 1,000 blocks and for 8 s. After a reorganisation between two pages the later one shows the
+  chain as it is then.
+- **Two ways on:** `next` continues the rows, `unread` continues the totals; each has the arguments of its call. `unread`
+  is there where blocks of the range were not read: add the totals of the calls that follow it to these. The totals of a
+  call that follows `next` count blocks again that the totals before it have, so do not add those.
+- **What is not here:** blocks without a header have no row and are in no total, and are named. A block with its header
+  but without its body (after a history cutoff) keeps the header's figures; its transactions are unknown and counted in
+  no total, and `heldFromBlock` says where the history begins.
+- `block`, `time`, `offset` and `transactions` are of one block, and are refused with a range. A range counts as one of
+  the two reads over ranges that run at once (`find_transactions` is the other kind); one more is refused as `BUSY`. A
+  reorganisation during the read is `BUSY` too.
+
 ### The block at a moment
 
 `get_block` with `time` in place of `block` answers "what happened around 14:00?": the last block made at or before that
@@ -285,7 +317,8 @@ skipped in silence. Every answer has the number of matches (`matches`), also of 
 that were counted: the count is `exact` where the whole range was read and nothing was missing, and else a lower bound,
 with how many blocks this node does not hold and from which block on it does. An answer to `next` counts from where it
 goes on, on the chain as it is then: after a reorg between two pages a transaction can be missing or stand twice. So a question of how many needs one call for up to 1,000 blocks, if
-they are read within the 8 s. Two searches run at once; one more is refused as `BUSY`. So are filters that no
+they are read within the 8 s. Two reads over ranges of blocks run at once (these searches, and the
+lists of [many blocks](#many-blocks-at-once)); one more is refused as `BUSY`. So are filters that no
 transaction can meet together, such as `type` `legacy` with `status` `frame_failed`, as `INVALID_INPUT`.
 
 Its `action` names what a transaction asks for: `create_contract`, a transaction that is itself a creation (contracts that

@@ -848,7 +848,7 @@ class McpFrameTransactionSpec extends AnyFlatSpec with Matchers:
       val busy = refused.left.toOption.get.asInstanceOf[McpToolError]
       busy.code shouldBe McpErrorCode.Busy
       busy.retriable shouldBe true
-      busy.getMessage should include(s"$most searches for transactions run already")
+      busy.getMessage should include(s"$most reads over ranges of blocks run already")
       busy.next should include("Make the same call again when one has ended, in 8 s at most")
       // a call that is wrong is told so, also then
       wrong.left.toOption.get shouldBe a[McpArgumentError]
