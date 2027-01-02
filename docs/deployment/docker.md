@@ -526,12 +526,20 @@ livenessProbe:
 
 readinessProbe:
   exec:
-    command:
-    - /usr/local/bin/healthcheck.sh
-  initialDelaySeconds: 30
+    command: ["curl", "-sf", "--max-time", "4", "http://localhost:8546/readiness"]
   periodSeconds: 10
   timeoutSeconds: 5
 ```
+
+`healthcheck.sh` says that the process runs, and answers its RPC where that is on. It is for liveness only: it does
+not fail while the node syncs or has lost its consensus client, and must not, for Docker tools and Kubernetes restart
+on it. `/readiness` is the opposite: 503 while the node syncs or its head is old, and never a reason to restart. See
+[Probes](../api/admin-api.md#probes).
+
+A node whose Engine API listens on an address that is not loopback answers as in 1.0.x instead, until you set
+`fukuii.network.rpc.health.strict-ready = on`: a Service leaves out pods that are not ready, and could cut it off from
+its consensus client. First give the Engine API port (8551) a Service of its own with `publishNotReadyAddresses: true`.
+See [Strict or as before](../api/admin-api.md#strict-or-as-before).
 
 For distroless images, use HTTP-based probes:
 ```yaml

@@ -162,7 +162,7 @@ VOLUME ["/app/data", "/app/conf"]
 
 # Note: Distroless images don't support HEALTHCHECK with shell scripts
 # Health checks should be performed externally (e.g., by orchestration platform)
-# For Kubernetes, use liveness/readiness probes with exec command checking process
+# For Kubernetes: livenessProbe httpGet /health, readinessProbe httpGet /readiness, both on 8546
 
 # Set entrypoint to Java with the main class
 # Distroless images don't have bash, so we must invoke Java directly

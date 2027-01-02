@@ -78,6 +78,7 @@ depositContractAddress = none
 validatorPqRegistrationAddress = none
 builderPqRegistrationAddress = none
 gasPriceOracleDefault = none
+readyMaxHeadAge = none
 blobSchedule.cancun = none
 blobSchedule.prague = none
 blobSchedule.bpo1 = none

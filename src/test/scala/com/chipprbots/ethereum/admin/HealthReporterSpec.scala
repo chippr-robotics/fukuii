@@ -23,20 +23,23 @@ import com.chipprbots.ethereum.utils.Role
 class HealthReporterSpec extends AnyFlatSpec with Matchers:
 
   private def hash(byte: Int): ByteString = ByteString(Array.fill(32)(byte.toByte))
-  private val headBlock = BlockRef(9123456, hash(0x6b))
+  // as old as the clock's start, so that the head's age is the time a test moves the clock by
+  private val headBlock = BlockRef(9123456, hash(0x6b), Some(1793490000L))
   private val finalizedByForkChoice = BlockRef(9123392, hash(0x2c))
   private val genesis = BlockRef(0, hash(0x00))
   private val config = AdminConfig(enabled = true, "localhost", 8560, allowInsecureBind = false, readyLagBlocks = 64)
 
   /** Fake sources: every field a test varies is a var, the clock is the test's. */
   private class Sources(val role: Role, val ethFamily: Boolean = false) extends HealthSources:
-    var clock: Instant = Instant.parse("2026-12-11T00:00:00Z")
+    var clock: Instant = Instant.ofEpochMilli(1793490000000L)
     var headRef: Option[BlockRef] = Some(headBlock)
     var fcFinalized: Option[BlockRef] = None
     var status: IO[Status] = IO.pure(Status.SyncDone)
     var peers: IO[Int] = IO.pure(3)
     var engine: Boolean = false
     var fcSeen: Boolean = false
+    // the client has called, and sent no fork choice yet
+    var called: Boolean = false
     var state: LifecycleState = LifecycleState.Running
     var lag: IO[Option[Long]] = IO.pure(None)
     var simFollower: Option[IO[Boolean]] = None
@@ -63,7 +66,17 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     override def retention: Option[RetentionWindowSource] = retentionSource
     override def followerFault: Option[FollowerFaultSource] = faultSource
     override def followerHealth: Option[IO[Boolean]] = simFollower
-    override def now: () => Long = () => 1793490000000L
+    override def now: () => Long = () => clock.toEpochMilli
+    // no wait before ready again and no age limit here: ReadinessSpec has both
+    def readinessRules: ReadinessRules = ReadinessRules.Strict
+    val readiness: ReadinessGate = new ReadinessGate(ReadinessLimits(None, scala.concurrent.duration.Duration.Zero))
+    def consensusClient: () => ConsensusClientView = () =>
+      if fcSeen then
+        ConsensusClientView(Some(clock.toEpochMilli), Some(clock.toEpochMilli), refusedSince = None, Some("VALID"))
+      else ConsensusClientView(lastCallAt = Option.when(called)(clock.toEpochMilli))
+    var namedHead: Option[Long] = None
+    def behindNamedHead: BlockRef => Option[Long] = _ => namedHead
+    override def monotonic: () => Long = () => clock.toEpochMilli
 
   private def snap(s: Sources): HealthSnapshot = HealthReporter.snapshot(s, config).unsafeRunSync()
   private def keys(s: HealthSnapshot): List[String] = HealthReporter.toJson(s).obj.map(_._1)
@@ -71,12 +84,18 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
   // ---- the JSON ----
 
   private val common =
-    List("role", "chainKey", "chainId", "head", "finalized", "sourceLag", "ready", "fenced", "lifecycle")
+    List("role", "chainKey", "chainId", "head", "finalized", "sourceLag", "ready", "notReady", "fenced", "lifecycle")
   private val exportKeys = List("exportLag", "exportQueueDepth", "exportBufferBytes", "exportLastError", "exportState")
   private val followerKeys = List("retentionWindow", "fault", "seedBlock")
 
   "the health body" should "carry the exporter fields on ingest only" taggedAs UnitTest in {
-    keys(snap(new Sources(Role.Ingest))) shouldBe common ++ exportKeys ++ List("syncStopped", "version", "timestamp")
+    keys(snap(new Sources(Role.Ingest))) shouldBe common ++ exportKeys ++ List(
+      "syncStopped",
+      "headAge",
+      "waived",
+      "version",
+      "timestamp"
+    )
   }
 
   it should "carry the retention window, fault and seed block on the followers only" taggedAs UnitTest in {
@@ -102,9 +121,9 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
         s"""{"role":"ingest","chainKey":"sepolia","chainId":11155111,""" +
         s""""head":{"number":9123456,"hash":"0x$h"},""" +
         s""""finalized":{"number":9123392,"hash":"0x$f"},""" +
-        """"sourceLag":0,"ready":true,"fenced":false,"lifecycle":"running",""" +
+        """"sourceLag":0,"ready":true,"notReady":[],"fenced":false,"lifecycle":"running",""" +
         """"exportLag":null,"exportQueueDepth":null,"exportBufferBytes":null,"exportLastError":null,"exportState":null,""" +
-        """"syncStopped":null,"version":"fukuii/test","timestamp":1793490000000}"""
+        """"syncStopped":null,"headAge":0,"waived":[],"version":"fukuii/test","timestamp":1793490000000}"""
     }
 
   it should "match the golden string for a fixed replica snapshot (ETC family, 026's sources registered)" taggedAs
@@ -126,7 +145,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
         s"""{"role":"replica","chainKey":"mordor","chainId":63,""" +
         s""""head":{"number":9123456,"hash":"0x$h"},""" +
         s""""finalized":{"number":0,"hash":"0x$g"},""" +
-        """"sourceLag":3,"ready":true,"fenced":false,"lifecycle":"running",""" +
+        """"sourceLag":3,"ready":true,"notReady":[],"fenced":false,"lifecycle":"running",""" +
         """"retentionWindow":{"fromBlock":1200000,"toBlock":1206400},"fault":null,""" +
         s""""seedBlock":{"number":1200000,"hash":"0x$seed"},""" +
         """"version":"fukuii/test","timestamp":1793490000000}"""
@@ -189,18 +208,23 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     snap(s).ready shouldBe false
   }
 
-  it should "need, on the ETH family, the Engine API and a forkchoiceUpdated, or a peer" taggedAs UnitTest in {
+  it should "need, on the ETH family, a fork choice followed where the Engine API is on, else a peer" taggedAs UnitTest in {
     val s = new Sources(Role.Ingest, ethFamily = true)
     s.peers = IO.pure(0)
     snap(s).ready shouldBe false
     s.engine = true
-    snap(s).ready shouldBe false // enabled but no forkchoiceUpdated yet
+    snap(s).notReady.map(_.code) shouldBe List(NotReady.ConsensusClientSilent) // not called yet
+    s.called = true
+    snap(s).notReady.map(_.code) shouldBe List(NotReady.NoForkChoice)
     s.fcSeen = true
     snap(s).ready shouldBe true
     s.engine = false
     snap(s).ready shouldBe false // a forkchoiceUpdated seen with no Engine API is no signal
     s.peers = IO.pure(1)
     snap(s).ready shouldBe true // pre-merge or devnet: a peer is enough
+    s.engine = true
+    s.fcSeen = false
+    snap(s).ready shouldBe false // a peer does not stand in for the consensus client (B-1336)
   }
 
   it should "be false in every state but Running" taggedAs UnitTest in {
@@ -239,7 +263,27 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     snap(s).sourceLag shouldBe Some(0L)
   }
 
-  it should "report SyncDone as lag 0 and NotSyncing as unknown, and stay ready on both" taggedAs UnitTest in {
+  it should "not read a sync without a target as a lag of 0 (B-1336)" taggedAs UnitTest in {
+    // what the sync controller answers before a sync begins, while it is paused, and between two attempts
+    val s = new Sources(Role.Ingest)
+    s.status = IO.pure(Status.Syncing(0, Status.Progress(9123456, 0), None))
+    (snap(s).sourceLag, snap(s).notReady.map(_.code)) shouldBe (None, List(NotReady.LagUnknown))
+  }
+
+  it should "take the lag from the head the consensus client named when the sync gives none (B-1336)" taggedAs
+    UnitTest in {
+      val s = new Sources(Role.Ingest, ethFamily = true)
+      s.engine = true
+      s.fcSeen = true
+      s.status = IO.pure(Status.NotSyncing)
+      (snap(s).sourceLag, snap(s).notReady.map(_.code)) shouldBe (None, List(NotReady.LagUnknown))
+      s.namedHead = Some(0L)
+      (snap(s).sourceLag, snap(s).ready) shouldBe (Some(0L), true)
+      s.namedHead = Some(65L)
+      (snap(s).sourceLag, snap(s).notReady.map(_.code)) shouldBe (Some(65L), List(NotReady.Behind))
+    }
+
+  it should "report SyncDone as lag 0 and NotSyncing as unknown, and stay ready on both (proof of work)" taggedAs UnitTest in {
     val s = new Sources(Role.Ingest)
     s.status = IO.pure(Status.SyncDone)
     (snap(s).sourceLag, snap(s).ready) shouldBe (Some(0L), true)

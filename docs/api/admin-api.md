@@ -69,9 +69,9 @@ curl -s localhost:8560/health
   "role": "ingest", "chainKey": "sepolia", "chainId": 11155111,
   "head": { "number": 9123456, "hash": "0x6b..e1" },
   "finalized": { "number": 9123392, "hash": "0x2c..9a" },
-  "sourceLag": 0, "ready": true, "fenced": false, "lifecycle": "running",
+  "sourceLag": 0, "ready": true, "notReady": [], "fenced": false, "lifecycle": "running",
   "exportLag": null, "exportQueueDepth": null, "exportBufferBytes": null, "exportLastError": null,
-  "exportState": null, "syncStopped": null,
+  "exportState": null, "syncStopped": null, "headAge": 7, "waived": [],
   "version": "fukuii/v0.12.0/linux-amd64/openjdk-25", "timestamp": 1793490000000
 }
 ```
@@ -83,14 +83,17 @@ curl -s localhost:8560/health
 | `chainId` | integer | all | The chain's chain id (not the network id). |
 | `head` | `{ "number", "hash" }` | all | The best stored block. Both fields are `null` until there is one. |
 | `finalized` | `{ "number", "hash" }` | all | ETH family: the fork choice's finalized block, `null` fields until the consensus client names one. ETC family: block 0 (only genesis is final). |
-| `sourceLag` | integer or `null` | all | Blocks behind the source. On `ingest`: the best known peer height minus the head while syncing, `0` once synced, `null` when the node cannot tell. |
+| `sourceLag` | integer or `null` | all | Blocks behind the source. On `ingest`: the best known peer height minus the head while syncing, `0` once synced, `null` when the node cannot tell. Behind a consensus client the source is the head that client named last, so `0` does not say that the client is alive: `notReady` does. |
 | `ready` | boolean | all | Readiness (below). |
+| `notReady` | list of `{ "code", "message" }` | all | Why `ready` is false, one entry per reason ([the codes](#why-a-node-is-not-ready)); empty when it is true. |
 | `fenced` | boolean | all | `true` only in the `fenced` lifecycle state. |
 | `lifecycle` | `running`, `draining`, `fenced`, `stopping` | all | `running`; `draining` after a drain; `fenced` from the first step of a fence until an unfence, and from the start of a process whose datadir carries the fence; `stopping` once the process has begun to stop. |
 | `exportLag`, `exportQueueDepth`, `exportBufferBytes` | integer or `null` | `ingest` only | The record exporter's figures; `null` until an exporter is installed. |
 | `exportLastError` | string or `null` | `ingest` only | The exporter's last error. |
 | `exportState` | `0` running, `1` halted, `2` fenced, or `null` | `ingest` only | The exporter's state. |
 | `syncStopped` | string or `null` | `ingest` only | Why the sync has stopped; `null` while it has not. `ready` is false with it. One case is an archive that [waits for its operator](../runbooks/operating-modes.md#when-an-archive-stops-and-waits). |
+| `headAge` | integer or `null` | `ingest` only | Seconds since the head block's own timestamp. |
+| `waived` | list of `{ "code", "message" }` | `ingest` only | What the strict rules would refuse for, where [they are not in force](#strict-or-as-before). |
 | `retentionWindow` | `{ "fromBlock", "toBlock" }` or `null` | `replica`, `archive` only | The blocks a follower serves; `null` until the follower reports one. |
 | `fault` | string or `null` | `replica`, `archive` only | The fault that halted the follower; `null` when healthy. |
 | `seedBlock` | `{ "number", "hash" }` | `replica`, `archive` only | The block the follower was seeded from. |
@@ -103,7 +106,7 @@ are `0x`-prefixed lower-case hex.
 ## `GET /ready`
 
 The status-code form of readiness, for a probe that cannot read JSON: `200` with `{"ready":true}` when `ready` is
-true, `503` with the full health body when it is false.
+true (and the list `waived`, where it is not empty), `503` with the full health body when it is false.
 
 ## Readiness
 
@@ -111,9 +114,131 @@ true, `503` with the full health body when it is false.
 
 | Role | `ready` is true when |
 |------|----------------------|
-| `ingest` | A best block is stored, **and** the head moved within `network.rpc.health.no-update-duration-threshold`, **and** the sync has not stopped, **and** (ETC family: at least one peer; ETH family: the Engine API is enabled and the consensus client has sent a `forkchoiceUpdated`, or at least one peer), **and** `sourceLag` is unknown or at most `fukuii.admin.ready-lag-blocks`. |
+| `ingest` | A best block is stored, **and** it is [young enough](#how-old-the-head-may-be), **and** the sync has not stopped, **and** `sourceLag` is at most `fukuii.admin.ready-lag-blocks`, **and** the node is fed: where the Engine API is enabled, its consensus client calls, and its fork choices are followed; elsewhere there is at least one peer. |
 | `replica`, `archive` | A best block is stored **and** `sourceLag` is known and at most `ready-lag-blocks`. Never depends on peers: a follower has none. |
 | `sim` | The follower it reads is ready **and** `sourceLag` is known and at most `ready-lag-blocks`. Never depends on peers. |
+
+These are the strict rules. An `ingest` node whose Engine API listens on an address that is not loopback goes [by those of
+1.0.x](#strict-or-as-before), unless it is set otherwise.
+
+### How old the head may be
+
+The head's age, by its block's own timestamp, decides whether an `ingest` node is ready. It survives a restart and a
+pause. The limit is the chain's:
+
+| Chain | Limit | Why |
+|-------|-------|-----|
+| Ethereum mainnet | 48 seconds | Three slots missed in a row. At 1 % of slots missed, a healthy node meets it about once in 140 days. |
+| Other chains with a consensus client | 2 minutes | Nine slots missed in a row: test networks miss many (Sepolia one in seven when this was measured). |
+| ETC | 4 minutes | Gaps vary on proof of work. With 13 s on average, a healthy node meets it once in some decades; five block times (65 s) would be met 45 times a day. |
+| Mordor, other proof-of-work chains | 10 minutes | Mordor's gaps grow several times over when a miner leaves. |
+| `gorgoroth`, `hive`, `test` | Not judged | The chain moves when somebody moves it. |
+
+`fukuii.network.rpc.health.max-head-age` sets another limit, and `0` switches it off, for a network that may stand
+still. **A chain that stands still makes its nodes not ready**: a node cannot tell it from a chain whose blocks it is
+not told of. The reason says so. `no-update-duration-threshold` (30 minutes) still applies beside it: raise that too
+where a chain may stand still for longer.
+
+The age is measured with the clock of the machine, and no other number here is. A clock that is wrong makes a young
+head look old, or an old one young: the message of `head_old` gives the time that the machine believes. Keep it
+synchronised.
+
+Behind a consensus client, the same limit is how long the client may be silent or send no fork choice, and its fork
+choices may be answered with anything but `VALID` for 24 seconds (two slots). With `max-head-age = 0` the 24 seconds
+still count, and so does a client that has called and whose fork choices were never followed. Its silence does not: a
+client of a chain that stands still has nothing to send, and the two look the same. It is named as a reason once the
+head has stood still for 30 minutes, which refuses by itself.
+
+A node that was not ready is ready again when nothing has been wrong for `fukuii.network.rpc.health.ready-after` (30
+seconds), so that it does not go in and out of a load balancer with every block. A node on which nothing is wrong when
+it starts is ready at once.
+
+### Why a node is not ready
+
+`notReady` gives each reason as a `code`, which does not change between releases, and a `message` to read. The
+log of an `ingest` node says its state once after the start, and each change of it or of the reasons: WARN when it is
+not ready, INFO when it is.
+
+| Code | Role | Meaning |
+|------|------|---------|
+| `lifecycle` | all | Draining, fenced or stopping |
+| `no_head` | all but `sim` | No block is stored |
+| `sync_stopped` | `ingest` | The sync has stopped; `syncStopped` says why |
+| `sync_silent` | `ingest` | The sync controller does not answer |
+| `no_peers` | `ingest`, no consensus client | No peer is connected |
+| `consensus_client_silent` | `ingest`, Engine API on | The consensus client has never called, or made no engine call for longer than the limit. A count of requests refused for their JWT is added |
+| `no_fork_choice` | `ingest`, Engine API on | It calls, and sends no fork choice, or none was followed yet |
+| `fork_choice_refused` | `ingest`, Engine API on | The node has not followed its fork choices for two slots: blocks are missing, or the state is being repaired |
+| `head_old` | `ingest` | The head is older than the limit |
+| `head_not_advancing` | `ingest` | The head did not change within `no-update-duration-threshold` |
+| `behind` | all | `sourceLag` is above `ready-lag-blocks` |
+| `lag_unknown` | all | `sourceLag` should be known and is not |
+| `follower_not_ready` | `sim` | The follower it reads is not ready |
+| `settling` | `ingest` | Nothing is wrong now, and `ready-after` is not over |
+
+### Probes
+
+- **Liveness**: `GET /health`. It is 200 while the process answers. Never restart a node because `/ready` refuses: a
+  restart brings no consensus client and no peers, and a node that syncs would be restarted for ever.
+- **Readiness**: `GET /ready`, or `GET /readiness` of the JSON-RPC port, which refuses for the same reasons and also
+  without a peer.
+
+**A stall of the chain takes every node out at once.** All nodes of a chain see the same old head, so when the chain
+itself stands still, or the consensus clients share one fault, all nodes behind a load balancer stop being ready within
+seconds of each other, and the balancer has no target. If old answers are better than none there, set it to fall back
+to nodes that are not ready (many call it panic mode), or raise `max-head-age`.
+
+### Strict or as before
+
+A node behind a consensus client follows no chain without it. Where the client reaches the node only through something
+that leaves out nodes that are not ready (a Kubernetes Service, a proxy with a readiness check), a node that is refused
+for being behind loses its client, and can then never be ready again. So `fukuii.network.rpc.health.strict-ready`
+decides whether the rules above are in force:
+
+| Value | Rules |
+|-------|-------|
+| `auto` (default) | Strict, unless the Engine API is on and listens on an address that is not loopback. There, as before. |
+| `on` | Strict. |
+| `off` | As before. |
+
+**As before** means the codes of 1.0.x. `/ready` is `503` while the node is drained, fenced or stopping, no block is
+stored, the sync has stopped or does not answer, the head has not changed for `no-update-duration-threshold` (30
+minutes), the node is known to be more than `ready-lag-blocks` behind, or it has neither a peer nor ever followed a fork
+choice since its start. `/readiness` is `503` without a peer or a stored block, after the same 30 minutes, and when the
+sync has stopped; and, other than in 1.0.x, while the node is drained, fenced or stopping. `ready-after` does not apply.
+What the strict rules would add is in `waived`, and with `auto` the log says so once, with what to set.
+
+| Setup | What `auto` does | What to set |
+|-------|------------------|-------------|
+| Proof of work, or a follower: no Engine API | Strict | Nothing |
+| Node and client on one host, Engine API on `localhost` (packages, the shipped confs) | Strict | Nothing |
+| Node and client as two containers in one pod, Engine API on `localhost` | Strict | Nothing |
+| One Compose network, Engine API on `0.0.0.0` | As before | `on`: Compose does not go by readiness. The stacks in `ops/barad-dur/eth` and `ops/barad-dur/sepolia` have it |
+| Client on another host, by the node's own address | As before | `on` |
+| Kubernetes, client in another pod, by a Service | As before | First the Service below, then `on` |
+| Client through a proxy or a load balancer | As before | Turn the readiness check off for port 8551, then `on` |
+| Engine API on `localhost`, and a sidecar or a proxy on the same host passes it on | **Strict: `auto` cannot see the proxy** | `off`, until the client reaches the proxy whatever the node's readiness |
+
+The Engine API port of a node in Kubernetes needs a Service of its own:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: fukuii-engine
+spec:
+  selector: { app: fukuii }
+  publishNotReadyAddresses: true
+  ports:
+    - { name: engine, port: 8551 }
+```
+
+Do not set `publishNotReadyAddresses` on a Service that also has the JSON-RPC port: it would send requests to nodes that
+are not ready. A Service for P2P may have it.
+
+**For an orchestrator**: under the strict rules a standby `ingest` is not ready until a consensus client drives it, so
+point the client at it first and then wait. Under the rules as before it is ready with one peer, and `200` does not say
+that it is at the head: read `waived` and `headAge` in `/health`.
 
 The same figures are exported as Prometheus gauges tagged with `role` and `chain`: see `app_fleet_*` in the
 [metrics reference](../operations/metrics-reference.md).

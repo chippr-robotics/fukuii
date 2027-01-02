@@ -272,7 +272,7 @@ with `fukuii.admin.enabled = false` serves none.
 | `app_fleet_head_number` | gauge | The best stored block number; `-1` when there is none. | — |
 | `app_fleet_finalized_number` | gauge | The finalized block number: the fork choice's on the ETH family (`-1` until one is named), `0` on the ETC family. | — |
 | `app_fleet_source_lag` | gauge | Blocks behind the source (`sourceLag`); `-1` when unknown. | — |
-| `app_fleet_ready` | gauge | `1` when the node is ready (the `ready` field), else `0`. | — |
+| `app_fleet_ready` | gauge | `1` when the node is ready (the `ready` field), else `0`. `GET /health` gives the reasons in `notReady`. | — |
 | `app_fleet_fenced` | gauge | `1` in the fenced lifecycle state, else `0`. | — |
 | `app_fleet_lifecycle_state` | gauge | `0` running, `1` draining, `2` fenced, `3` stopping. | — |
 

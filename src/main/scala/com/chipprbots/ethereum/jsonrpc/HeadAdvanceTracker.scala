@@ -11,9 +11,13 @@ import java.time.Instant
   * first seen. Each caller owns its tracker: the state is the caller's own polling history.
   *
   * @param clock
-  *   the time source, injectable so that a test moves time without sleeping
+  *   the time source, injectable so that a test moves time without sleeping. A monotonic one by default: only the time
+  *   between two readings counts, and a correction of the wall clock is none (B-1336)
   */
-final class HeadAdvanceTracker(threshold: Duration, clock: () => Instant = () => Instant.now()):
+final class HeadAdvanceTracker(
+    threshold: Duration,
+    clock: () => Instant = () => Instant.ofEpochSecond(0L, System.nanoTime())
+):
 
   private var previous: Option[(Instant, BigInt)] = None
 

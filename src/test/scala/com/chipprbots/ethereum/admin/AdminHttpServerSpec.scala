@@ -94,6 +94,15 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
     }
   }
 
+  it should "answer 200 and name what was waived with it" taggedAs (UnitTest, RPCTest) in {
+    val s = snapshot(ready = true).copy(waived = List(NotReady(NotReady.ConsensusClientSilent, "none called")))
+    get("/ready") ~> server(s).route ~> check {
+      status shouldBe StatusCodes.OK
+      responseAs[String] shouldBe
+        """{"ready":true,"waived":[{"code":"consensus_client_silent","message":"none called"}]}"""
+    }
+  }
+
   it should "answer 503 with the full health body when not ready" taggedAs (UnitTest, RPCTest) in {
     val s = snapshot(ready = false)
     get("/ready") ~> server(s).route ~> check {

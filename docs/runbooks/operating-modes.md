@@ -408,12 +408,12 @@ While it waits:
 | Consensus client | Answered `SYNCING` for heads of the chain it cannot follow. **A validator on this node is not on duty**: see below |
 | `eth_syncing` | On the public port an error, `the sync stopped: ...`, with the reason. On the Engine API port the usual sync object, so that the consensus client goes on sending the fork choices that can end the wait |
 | `/health` of the RPC port | 200, as always: it says that the process runs |
-| `/readiness` (503) and `/healthcheck` (500) of the RPC port; `/ready` of the admin API | Not ready, with the reason (`syncStopped` in the admin body) |
+| `/readiness` (503) and `/healthcheck` (500) of the RPC port; `/ready` of the admin API | Not ready, with the reason (`sync_stopped` in `notReady`, and `syncStopped`, in the admin body) |
 | Log | One ERROR line at `[STATE-HOLD]` when it begins, each hour, and at each start |
 | Metric | `app_db_state_archive_held` is 1 |
 
-**Probes.** Use `/health` for liveness, and `/readiness` or `/healthcheck` to take the node out of a load balancer. Do
-not let a failing `/readiness` or `/healthcheck` restart it: a restart ends no hold, and the probe would restart it for
+**Probes.** Use `/health` for liveness, and `/readiness` to take the node out of a load balancer. Do not let a failing
+`/readiness` or `/healthcheck` restart it: a restart ends no hold, and the probe would restart it for
 ever. The images' own health check asks for the client version and is not affected.
 
 **Validators.** While the node answers `SYNCING`, its consensus client is optimistic: it proposes no block and attests
