@@ -198,7 +198,7 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
     val before = ran.get
     Seq(
       json().addHeader(host("localhost")).addHeader(Origin(Own)),
-      json().addHeader(host("evil.example")).addHeader(Origin(HttpOrigin("http://evil.example:8546"))),
+      json().addHeader(host("elsewhere.example")).addHeader(Origin(HttpOrigin("http://elsewhere.example:8546"))),
       json().addHeader(Origin(Seq.empty[HttpOrigin])),
       json().addHeader(RawHeader("Origin", "not an origin")),
       HttpRequest(HttpMethods.GET, "/health").addHeader(Origin(Own))
@@ -254,12 +254,12 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
       send(local, json) shouldBe 200
       send("HOST: [::1]:8546", json) shouldBe 200
       send("Host: FUKUII:8546", "content-type: Application/JSON; charset=utf-8") shouldBe 200
-      send("Host: evil.example:8546", json) shouldBe 403
+      send("Host: elsewhere.example:8546", json) shouldBe 403
       // no Host, two of them, one that cannot be read: Pekko's parser refuses these itself
       send(json) shouldBe 400
-      send(local, "Host: evil.example", json) shouldBe 400
+      send(local, "Host: elsewhere.example", json) shouldBe 400
       send("Host: a b", json) shouldBe 400
-      Seq("null", "", "junk", "http://a.example:999999", "http://a.example").foreach { origin =>
+      Seq("null", "", "junk", "file://", "app://.", "http://a.example:999999", "http://a.example").foreach { origin =>
         withClue(s"Origin: $origin: ")(send(local, json, s"Origin: $origin") shouldBe 403)
       }
       send(local, json, "Origin: http://a.example", "Origin: http://b.example") shouldBe 403

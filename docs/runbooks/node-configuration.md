@@ -404,6 +404,9 @@ fukuii {
 
         cors-allowed-origins = []
 
+        # Host names the listener is reached by. Empty serves any name and logs the others; see the security runbook
+        allowed-hosts = []
+
         rate-limit {
           enabled = false
           min-request-interval = 10.seconds
@@ -1013,6 +1016,9 @@ fukuii {
 
         # Restrict CORS origins
         cors-allowed-origins = ["https://mydapp.example.com"]
+
+        # Serve only the host names clients, probes and the proxy use (loopback names and IP addresses are always served)
+        allowed-hosts = ["rpc.example.com"]
       }
     }
   }
