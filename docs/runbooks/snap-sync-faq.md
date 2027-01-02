@@ -234,7 +234,7 @@ tail -f logs/fukuii.log | grep "SNAP Sync Progress"
 
 **Via JSON-RPC:**
 ```bash
-curl -X POST http://localhost:8545 -H "Content-Type: application/json" \
+curl -X POST http://localhost:8546 -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'
 ```
 
@@ -432,10 +432,7 @@ df -h ~/.fukuii
 **Free up space:**
 ```bash
 # Remove old logs
-rm ~/.fukuii/logs/*.log.gz
-
-# Remove old snapshots (if not using)
-rm -rf ~/.fukuii/snapshots/old-*
+rm ~/.fukuii/<network>/logs/fukuii.*.log.zip
 ```
 
 See [Disk Management Runbook](disk-management.md) for more options.
@@ -480,8 +477,8 @@ Yes, for optimal peer connectivity:
 - TCP/UDP 30303 (P2P communication)
 
 **Optional:**
-- TCP 8545 (JSON-RPC, if serving RPC)
-- TCP 8546 (WebSocket, if enabled)
+- TCP 8546 (JSON-RPC, if serving RPC)
+- TCP 8552 (WebSocket, if enabled)
 
 **Firewall rules:**
 ```bash

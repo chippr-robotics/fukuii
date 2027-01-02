@@ -607,7 +607,7 @@ curl -X POST --data '{
   "method":"eth_getBlockByNumber",
   "params":["0x1000", false],
   "id":1
-}' http://primary-node.internal:8545
+}' http://primary-node.internal:8546
 
 # Verify against secondary nodes
 curl -X POST --data '{
@@ -615,7 +615,7 @@ curl -X POST --data '{
   "method":"eth_getBlockByNumber",
   "params":["0x1000", false],
   "id":1
-}' http://secondary-node.internal:8545
+}' http://secondary-node.internal:8546
 
 # Extract just the hash
 curl ... | jq -r '.result.hash'
@@ -775,14 +775,15 @@ val consortiumCheckpointSources = Seq(
     url = "http://checkpoint.consortium.internal:8080/api/checkpoints.json",
     priority = 1
   ),
+  // The node has no /checkpoints endpoint: serve the file with a web server on each host
   CheckpointSource(
     name = "Validator Node 1",
-    url = "http://validator1.consortium.internal:8545/checkpoints",
+    url = "http://validator1.consortium.internal:8080/api/checkpoints.json",
     priority = 2
   ),
   CheckpointSource(
     name = "Archive Node",
-    url = "http://archive.consortium.internal:8545/checkpoints",
+    url = "http://archive.consortium.internal:8080/api/checkpoints.json",
     priority = 2
   )
 )
@@ -1101,8 +1102,9 @@ bootstrap-checkpoints = [
   "19250000:0x<CORRECT_HASH_HERE>"
 ]
 
-# 4. Delete database and restart
-rm -rf ~/.fukuii/etc/rocksdb
+# 4. DESTRUCTIVE: move the database aside and sync again (node stopped).
+#    Delete the moved directory once the new node is good.
+mv ~/.fukuii/etc/rocksdb ~/.fukuii/etc/rocksdb.bad-$(date +%Y%m%d)
 ./bin/fukuii etc
 ```
 
@@ -1146,7 +1148,7 @@ for block in 1000 5000 10000; do
     \"method\":\"eth_getBlockByNumber\",
     \"params\":[\"0x$(printf '%x' $block)\", false],
     \"id\":1
-  }" http://primary-node:8545 | jq -r ".result.hash"
+  }" http://primary-node:8546 | jq -r ".result.hash"
 done
 ```
 

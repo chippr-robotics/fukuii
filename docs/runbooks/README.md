@@ -63,8 +63,9 @@ tail -f ~/.fukuii/etc/logs/fukuii.log
 ### Essential Ports
 - **30303** - Ethereum protocol (P2P)
 - **30303** - Discovery protocol (UDP)
-- **8545** - JSON-RPC HTTP API
-- **8546** - Alternative JSON-RPC port (WebSocket, configurable)
+- **8546** - JSON-RPC HTTP API (default; not 8545)
+- **8552** - JSON-RPC WebSocket (default port, off unless enabled)
+- **8551** - Engine API (ETH chains)
 
 ## Node Configurator
 

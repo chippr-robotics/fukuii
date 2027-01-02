@@ -163,8 +163,8 @@ df -h ~/.fukuii/
 # Check data directory size
 du -sh ~/.fukuii/etc/
 
-# Check database size breakdown
-du -sh ~/.fukuii/etc/rocksdb/*
+# Database size (one RocksDB: its files do not split into blocks and state)
+du -sh ~/.fukuii/etc/rocksdb/
 ```
 
 Expected output:
@@ -173,9 +173,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 /dev/sda1       1.0T  350G  650G  35% /
 
 350G    /home/user/.fukuii/etc/
-300G    /home/user/.fukuii/etc/rocksdb/blockchain/
-45G     /home/user/.fukuii/etc/rocksdb/state/
-500M    /home/user/.fukuii/etc/logs/
+349G    /home/user/.fukuii/etc/rocksdb/
 ```
 
 ### Monitor Growth Over Time
@@ -271,18 +269,13 @@ grep -r "pruning" src/main/resources/conf/
 
 ### Manual Database Compaction
 
-RocksDB performs automatic compaction, but you can trigger manual compaction if needed.
+RocksDB compacts by itself. To compact by hand, use `compact` in the
+[terminal console](../architecture/console-ui.md).
 
 **Warning**: Manual compaction is intensive and may impact performance.
 
-```bash
-# Stop the node first
-# Compaction happens automatically during normal operation
-# To force compaction on next start, delete LOG files (RocksDB will rebuild)
-
-# Backup first!
-# Then restart the node - RocksDB will compact during startup
-```
+There is no file to delete to force a compaction. In particular, the `*.log` files in `rocksdb/` are the write-ahead
+log, not text logs: deleting them loses data.
 
 ### Cleaning Logs
 
@@ -297,22 +290,10 @@ ls -t fukuii.*.log.zip | tail -n +11 | xargs rm -f
 rm -f fukuii.*.log.zip
 ```
 
-### Removing Orphaned Data
+### After a Crash
 
-After crashes or unclean shutdowns:
-
-```bash
-# Stop Fukuii
-
-# Remove RocksDB lock files (if stuck)
-rm ~/.fukuii/etc/rocksdb/*/LOCK
-
-# Remove WAL logs (if corrupted - will lose recent uncommitted data)
-# DANGER: Only do this if database won't start
-# rm -rf ~/.fukuii/etc/rocksdb/*/log/
-
-# Restart Fukuii
-```
+There is nothing to remove. Do not delete `LOCK` or `*.log` files under `rocksdb/`: see
+[Database Recovery After Unclean Shutdown](known-issues.md#issue-1-database-recovery-after-unclean-shutdown).
 
 ## Optimization Strategies
 
@@ -470,40 +451,10 @@ sudo hdparm -Tt /dev/sda
 grep -i "corrupt\|error" ~/.fukuii/etc/logs/fukuii.log | tail -20
 ```
 
-**Recovery Options**:
-
-**Option 1: Let RocksDB auto-repair**
-```bash
-# Often RocksDB can self-repair on restart
-# Simply restart the node
-./bin/fukuii etc
-```
-
-**Option 2: Manual repair** (if built-in repair exists)
-```bash
-# Check if Fukuii has a repair command
-./bin/fukuii --help | grep repair
-```
-
-**Option 3: Restore from backup**
-```bash
-# Stop node
-# Restore from backup (see backup-restore.md)
-# Restart node
-```
-
-**Option 4: Resync from genesis**
-```bash
-# Last resort - delete database and resync
-# Backup node key first!
-cp ~/.fukuii/etc/node.key ~/node.key.backup
-
-# Remove database
-rm -rf ~/.fukuii/etc/rocksdb/
-
-# Restart - will resync from genesis
-./bin/fukuii etc
-```
+**Recovery**: follow
+[Database Recovery After Unclean Shutdown](known-issues.md#issue-1-database-recovery-after-unclean-shutdown): check for
+a running node, the free space and the disk, keep a copy, and only then restore or resync. `fukuii` has no repair
+command.
 
 See [known-issues.md](known-issues.md) for RocksDB-specific issues.
 
@@ -566,7 +517,7 @@ See [known-issues.md](known-issues.md) for RocksDB-specific issues.
 2. **Check for WAL file accumulation**
    ```bash
    find ~/.fukuii/etc/rocksdb/ -name "*.log" -ls
-   # A few WAL files is normal, hundreds indicates a problem
+   # These are the write-ahead log: look, do not delete. A few is normal, hundreds indicates a problem
    ```
 
 3. **Ensure sufficient free space**

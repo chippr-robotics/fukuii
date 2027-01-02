@@ -303,7 +303,7 @@ Query sync status via JSON-RPC:
 
 ```bash
 # Get sync status
-curl -X POST http://localhost:8545 -H "Content-Type: application/json" \
+curl -X POST http://localhost:8546 -H "Content-Type: application/json" \
   --data '{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'
 ```
 

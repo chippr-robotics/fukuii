@@ -1,7 +1,7 @@
 # Known Issues and Solutions
 
 **Audience**: Operators troubleshooting common problems  
-**Last Updated**: 2025-11-26  
+**Last Updated**: 2027-01-02  
 **Status**: Living Document
 
 ## Overview
@@ -11,6 +11,8 @@ This document provides practical solutions for common operational scenarios with
 ## Table of Contents
 
 1. [RocksDB Operations](#rocksdb-operations)
+   - [Issue 1: Database Recovery After Unclean Shutdown](#issue-1-database-recovery-after-unclean-shutdown)
+   - [Issue 19: The Node Refuses to Start, or Stops](#issue-19-the-node-refuses-to-start-or-stops-to-protect-its-data)
 2. [Temporary Directory Configuration](#temporary-directory-configuration)
    - [Issue 17: Native secp256k1 Falls Back to the JVM](#issue-17-native-secp256k1-falls-back-to-the-jvm)
 3. [JVM Optimization](#jvm-optimization)
@@ -28,102 +30,129 @@ RocksDB is a robust embedded key-value database used by Fukuii for blockchain da
 
 **Severity**: High  
 **Frequency**: Uncommon  
-**Impact**: Node fails to start
+**Impact**: Node fails to start, or starts a few blocks behind
 
-#### Symptoms
+> **Never delete a `LOCK` file or a write-ahead log.**
+>
+> - The write-ahead log is the numbered `rocksdb/*.log` files. They hold writes that are nowhere else yet. Deleting
+>   them loses data and can leave the database inconsistent.
+> - `rocksdb/LOCK` is empty and stays on disk after every stop. What locks the database is the running process, not
+>   the file: the operating system releases the lock when that process ends, also after a crash. So a "stale lock" does
+>   not exist. Deleting the file of a running node lets a second process open the same database and write to it.
 
-```
-ERROR [RocksDbDataSource] - Failed to open database
-ERROR [RocksDbDataSource] - Corruption: block checksum mismatch
-ERROR [RocksDbDataSource] - Corruption: bad magic number
-```
+The database is one RocksDB in `<datadir>/rocksdb/`. The data directory is `~/.fukuii/<network>/` unless
+`fukuii.datadir` or `FUKUII_DATADIR` says otherwise. The examples use `~/.fukuii/etc`.
 
-#### Root Cause
+#### First: stop restarts and save the logs
 
-- Power loss or system crash during write operations
-- Disk errors or failing storage hardware
-- Out-of-memory conditions during database writes
-- Improper shutdown (SIGKILL instead of SIGTERM)
+**Every start of the node empties `logs/fukuii.log` and `logs/milestone.log`**, before it opens the database. So a
+start that is then refused, for example because another node holds the lock, has already emptied the log, also the log
+of the running node that shares the data directory. The rotated `fukuii.N.log.zip` files are not emptied, but they only
+hold what was rolled over when the log reached 10 MB.
 
-#### Workaround
+Before you start the node again, stop whatever restarts it (`systemctl stop fukuii`, `docker stop -t 180 fukuii`, your
+supervisor) and copy the logs:
 
-**Option 1: Automatic repair** (try first)
 ```bash
-# Simply restart - RocksDB will attempt auto-repair
+cp -a ~/.fukuii/etc/logs ~/fukuii-logs-$(date +%Y%m%d-%H%M%S)
+# Docker (also on a stopped container)
+docker cp fukuii:/app/data/logs ./fukuii-logs-$(date +%Y%m%d-%H%M%S)
+```
+
+#### What repairs itself at the next start
+
+With the logs saved and the [checks below](#check-first) clean, start the node again. At a start:
+
+1. RocksDB replays the write-ahead log up to the first record that does not read back. What comes back is a prefix of
+   the writes, in order, and each batch whole or not at all. After a power loss the node may be some blocks behind.
+2. A clear of the state that was interrupted is finished (`[STATE-CLEAR]`).
+3. The best block and the index of blocks by number are set to the block whose state is on disk (`[STATE-ANCHOR]`).
+   Blocks above it stay stored and are executed again.
+4. Stored block bodies that are missing or contradict their header are rewritten, or removed and fetched again.
+
+The `[STATE-ANCHOR]` repair lines are WARN and the default logging configuration does not write them, so a start that
+repaired something can look like any other.
+
+This replays a log. It does not repair damaged files, and `fukuii` has no command that does.
+
+#### Check first
+
+1. **Is a node still running on this data directory?** This lists the process that holds the lock. Use `sudo` if the
+   node runs as another user. No output means nobody on this host holds it (also check containers and other hosts that
+   mount the same disk).
+   ```bash
+   sudo fuser -v ~/.fukuii/etc/rocksdb/LOCK
+   # or
+   sudo lsof ~/.fukuii/etc/rocksdb/LOCK
+   ```
+   In Docker the database is `/app/data/rocksdb` and the images have neither `fuser` nor `lsof`. Run the check on the
+   host, on the volume's path, and always with `sudo`: without it an empty answer proves nothing.
+   ```bash
+   data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' fukuii)
+   sudo fuser -v "${data:?no /app/data mount}/rocksdb/LOCK"
+   ```
+   If a process is listed, that is your node, or a second one you did not know of. Stop it properly
+   (`systemctl stop fukuii`, `docker stop -t 180 fukuii`, or `kill -TERM <pid>`) and wait for it to end. A start
+   against a held lock fails with `While lock file: .../LOCK: Resource temporarily unavailable`.
+2. **Is the disk full?**
+   ```bash
+   df -h ~/.fukuii/etc
+   df -i ~/.fukuii/etc
+   ```
+3. **Is the disk failing?**
+   ```bash
+   sudo dmesg -T | grep -iE 'i/o error|ext4-fs error|xfs.*(error|corrupt)|nvme.*(error|reset)'
+   sudo smartctl -a /dev/<device>
+   ```
+4. **What did the node and RocksDB say?**
+   ```bash
+   grep -E 'ERROR|Refusing' ~/.fukuii/etc/logs/fukuii.log | tail -n 40
+   tail -n 100 ~/.fukuii/etc/rocksdb/LOG    # RocksDB's own text log; not the write-ahead log
+   ```
+
+#### Keep before you change anything
+
+With the node stopped:
+
+- the [logs saved above](#first-stop-restarts-and-save-the-logs), and `<datadir>/rocksdb/LOG*`;
+- `<datadir>/node.key` and `<datadir>/keystore/`;
+- if there is room, a copy of the whole database, on another disk:
+  ```bash
+  cp -a ~/.fukuii/etc/rocksdb /path/on/another/disk/rocksdb.damaged-$(date +%Y%m%d)
+  ```
+
+#### Restore or resync
+
+Resync (or restore a [backup](backup-restore.md)) only when a healthy disk still gives one of these:
+
+- the open fails on a damaged file (messages such as `... may be corrupted`, `checksum mismatch`, `bad magic number`
+  or `Corruption:`);
+- `[STATE-ANCHOR] The datadir cannot be reconciled at start`;
+- a database format or state layout refusal that says the directory is damaged or too old;
+- a recorded state fault (`[STATE-MOVE]`) that the node does not clear itself.
+
+**Destructive step.** Move the database aside rather than deleting it, and delete the copy only once the new node is
+good (it needs the disk space of both):
+
+```bash
+# node stopped, and `fuser` above lists nothing
+mv ~/.fukuii/etc/rocksdb ~/.fukuii/etc/rocksdb.bad-$(date +%Y%m%d)
 ./bin/fukuii etc
 ```
 
-**Option 2: Manual database repair** (if auto-repair fails)
+`node.key` and `keystore/` are beside `rocksdb/`, not in it, and stay. The node syncs from the beginning.
 
-RocksDB can sometimes repair itself on restart. If not:
+#### Prevention
+
+Stop the node with SIGTERM and give it time to close the database:
 
 ```bash
-# Stop Fukuii
-pkill -f fukuii
-
-# Remove LOCK files (prevents "database is locked" errors)
-find ~/.fukuii/etc/rocksdb/ -name "LOCK" -delete
-
-# Remove WAL (Write-Ahead Log) if corrupted
-# WARNING: Loses recent uncommitted transactions
-# Only do this if node won't start
-# rm -rf ~/.fukuii/etc/rocksdb/*/log/
-
-# Restart
-./bin/fukuii etc
+systemctl stop fukuii
+# Docker:
+docker stop -t 180 fukuii  # the default 10 s is too short
 ```
 
-**Option 3: Restore from backup**
-```bash
-# See backup-restore.md for detailed procedures
-./restore-full.sh
-```
-
-**Option 4: Resync from genesis** (last resort)
-```bash
-# Backup keys first!
-cp ~/.fukuii/etc/node.key ~/node.key.backup
-cp -r ~/.fukuii/etc/keystore ~/keystore.backup
-
-# Remove corrupted database
-rm -rf ~/.fukuii/etc/rocksdb/
-
-# Restore keys
-cp ~/node.key.backup ~/.fukuii/etc/node.key
-cp -r ~/keystore.backup ~/.fukuii/etc/keystore/
-
-# Resync (takes days)
-./bin/fukuii etc
-```
-
-#### Prevention (Recommended)
-
-**Set up proper shutdown procedures**:
-
-1. **Proper shutdown procedure**:
-   ```bash
-   # Use SIGTERM, not SIGKILL
-   pkill -TERM -f fukuii
-   # Or for systemd:
-   systemctl stop fukuii
-   # Or for Docker:
-   docker stop -t 180 fukuii  # SIGTERM, then up to 180 s to close the database (the default 10 s is too short)
-   ```
-
-2. **Enable journaling filesystem** (ext4 journal, XFS):
-   ```bash
-   # Verify journaling is enabled
-   tune2fs -l /dev/sda1 | grep "Filesystem features" | grep -i journal
-   ```
-
-3. **Use UPS** (Uninterruptible Power Supply) for physical servers
-
-4. **Regular backups**: See [backup-restore.md](backup-restore.md)
-
-5. **Monitor disk health**:
-   ```bash
-   sudo smartctl -a /dev/sda | grep -i "health\|error"
-   ```
+Use a UPS on physical servers, watch disk health and free space, and take [backups](backup-restore.md).
 
 ---
 
@@ -137,6 +166,142 @@ cp -r ~/keystore.backup ~/.fukuii/etc/keystore/
 directory and leaves it unchanged: the earlier release still runs on it. Move or delete the `rocksdb` directory inside
 the data directory, keep the node key and the keystore, and start again; the node syncs from the beginning. Later
 releases upgrade the data directory in place. See the [1.0.0 release notes](../releases/1.0.0.md).
+
+---
+
+### Issue 19: The Node Refuses to Start, or Stops to Protect Its Data
+
+Find your message below. [Save the logs](#first-stop-restarts-and-save-the-logs) before you start the node again: a
+start empties them. For all of them: do not delete `LOCK`, `*.log`, `MANIFEST` or `*.sst` files, do not edit the
+database with RocksDB tools, and keep the [copies listed above](#keep-before-you-change-anything) before you resync.
+
+#### Refusals at start
+
+| The message says | It means | What to do |
+|---|---|---|
+| `While lock file: .../LOCK` | Another process holds the database. The stratum event store, `<datadir>/pool-events`, is a second RocksDB with its own lock | Find and stop that process ([check 1](#check-first)) |
+| `RocksDB failed to open database at path` or `This data directory cannot be checked`, naming a corrupt file, a checksum or a magic number | A file is damaged | Check the disk, keep a copy, restore or resync |
+| `it has column families this build does not know`, or `written by a later version` | A newer release wrote this directory | Start that version or a later one. Do not try to downgrade the directory |
+| `This data directory cannot be checked`, otherwise | The read-only look before opening failed; nothing was changed | Fix what the message names (permissions, disk), then start again |
+| `database format`, `state layout`, `earlier storage layout` | The directory is from another release or layout, or is damaged | Follow the message. For a pre-1.0.0 directory see [Issue 18](#issue-18-100-refuses-the-data-directory-of-an-earlier-release) |
+| `this datadir holds chain`, a fork schedule error, `does not match genesis block` | Wrong data directory or configuration | Use the right directory or configuration. No resync needed |
+| `[STATE-ANCHOR] The datadir cannot be reconciled at start` | The block whose state is held, its header or its weight does not fit. Nothing was written | Restore or resync |
+| `An offline chain import into this data directory did not finish` | `import` was interrupted | Run the same `import` again. `fukuii.state.import.accept-incomplete = true` starts anyway, at the price the message states |
+| `do-snap-sync = false on a node that holds no state` | A SNAP sync cleared the state and did not go on | Set `fukuii.sync.do-snap-sync = true` |
+| `clearDoneOnStart=true cannot run` | A property that does not apply to this layout | Remove it |
+| Other `Refusing to start:` | A setting, certificate, port or history policy | Fix what the line names. The data is not at fault |
+
+#### `[STORE-FAILED]`: the node stops, exit code non-zero
+
+A write or read of the database failed during an import, or the store stayed busy (at least 5 times over at least 10
+minutes with no new head). The line names the RocksDB status (for example `IOError/NoSpace`).
+
+- Do: check free space and the disk, fix the cause, start again.
+- Do not: let a service manager restart it in a loop onto a full or failing disk.
+
+#### `Database seems to be in inconsistent state, shutting down`
+
+The consistency check found a block number with no header, and the node shuts itself down. Do not count on the process
+ending by itself: check, and stop it if it still runs. Check the disk, keep a copy, restore or resync. The check is
+skipped with the Engine API on, and during and after a SNAP sync.
+
+#### `Configuration error`, `Native backend check failed`: exit 1 at start
+
+A setting, or a native library that a configured fork needs, is not usable. The data is not at fault. Fix what the line
+names.
+
+#### `... Halting.`: the node halts, exit code 1
+
+Either a native library of a precompile is missing at call time (`... is unavailable at call time`), or an error such as
+a stack overflow stopped the runtimes (`Cats Effect shut its runtimes down after a fatal error in a fiber`). The halt
+is like `kill -9`; the next start replays the log. Save the logs, fix the installation for a missing library, and report
+the second kind with the logs. Delete nothing.
+
+#### `Terminating due to java.lang.OutOfMemoryError`: exit code 3
+
+The JVM ends itself (`-XX:+ExitOnOutOfMemoryError`, set by `bin/fukuii` and the Docker images; a plain `java -jar` has
+it only if you pass it). The line is on the console or in the journal, not in `fukuii.log`, and a heap dump may have
+been written to `HeapDumpPath`. Give the node more memory, check the free space that the dump took, and start again.
+
+#### `[STATE-MOVE] This node's state takes no further write and is not read`
+
+The node found its own changeset records corrupt (the line before may be `[STATE-RECORDS-CORRUPT]`). The fault is
+recorded in the database, so a restart does not lift it; only clearing the state does.
+
+- Do: check the disk. If the node then reports `[STATE-ESCALATION]`, let it clear and sync. Otherwise restore or resync.
+- Do not: expect a restart to help.
+
+`[STATE-MOVE] The move from ... was not written` is the same damage met during a move of the head.
+
+#### `[STATE-ESCALATION]`: a node that cannot follow the chain with its state
+
+While it runs regular sync, a `basic` node **clears its state by itself** and syncs it again. Blocks stay. It does this at most once per
+`state.recovery.escalation-cooldown` (6 h). An archive does not: see `[STATE-HOLD]`.
+
+- `The state was not cleared`: nothing was given up; the node asks again later.
+- `The clear of the state failed. The node stops syncing; restart it.` (also `[STATE-ESCALATION-PIVOT]`, and
+  `[STATE-CLEAR] The check before a SNAP sync failed`): restart. The clear is finished at the start.
+- `Its state is not given up: the record of its escalations cannot be read`: start once with
+  `-Dfukuii.state.recovery.forget-given-up-branches=true`, then remove the flag.
+
+#### `[STATE-ESCALATION-GIVEN-UP]`
+
+The node already gave its state up once for this branch and will not again. It stays on its own chain. Compare its head
+with an explorer or another client. If the other chain is right, start **once** with
+`-Dfukuii.state.recovery.forget-given-up-branches=true` and remove the flag: left set, the node can clear its state
+again and again.
+
+#### During a SNAP sync: `[HANDOFF]`, `[HEAL-COMMIT]`
+
+- `[HANDOFF] ... the sync cannot hand off` or `stopped the hand-off`: the sync restarts itself. Wait.
+- `[HANDOFF] ... the store failed under it`, or `[HEAL-COMMIT] Write of ... failed` (after repeated failures healing is
+  abandoned): check the disk and free space, then restart. Delete nothing.
+
+#### `[HISTORY-PRUNE]`: pruning of old history stops
+
+The node goes on; only the pruning stops, and the line says why. A failure is retried from what is on disk at the next
+start of regular sync. Do not delete history files by hand.
+
+#### `[FENCE] fleet.fenced could not be written back`
+
+A restart would come up unfenced. Fence the node again before you restart it.
+
+#### `[STATE-HOLD]`: an archive stops and waits for you
+
+Head, state and history are kept and served; mining and validator duty stop. With a consensus client, a head the node
+cannot follow is answered `SYNCING`, not `VALID` (or error `-38002` where it would reverse the finalized block), so the
+consensus client treats the node as still syncing. Follow
+[When an archive stops and waits](operating-modes.md#when-an-archive-stops-and-waits). Do not use
+`fukuii.state.archive.allow-clear` without a copy of the data directory: it **deletes the history**. A restart changes
+nothing.
+
+#### `[STATE-REORG-TOO-DEEP]`
+
+A heavier or named branch leaves the chain below what the node can undo; nothing was moved. The line says what follows.
+Compare the head with another source, and see [operating modes](operating-modes.md#when-an-archive-stops-and-waits).
+
+#### `[STATE-CORRUPT]`, `[CORRUPT-NODE]`, `[CORRUPT-CODE]`, `[STATE-REPAIR]`, `[STATE-HISTORY]`
+
+Bytes on disk do not match their hash, or a root in an archive's history is damaged. The node does not use them: it
+answers nothing for them, or deletes or overwrites the entry and fetches it from peers.
+
+- Do: treat it as a hardware warning (disk and memory). Watch for repeats.
+- Do not: delete database files. For damaged history, restore or resync is the only way to get those blocks' state back.
+
+#### `[STATE-REEXEC-DIVERGED]`
+
+A block this node had accepted fails when executed again: its state or its configuration is not what it was. The block
+is not marked invalid. Check for a changed version, fork schedule or configuration, then the disk.
+
+#### `[STATE-FAULT]`, `[LOCAL-STATE-FAULT]`, `[STATE-BUSY]`, `[STATE-HOLE]`
+
+A block was not judged because of this node's own state or a busy store. No peer is blamed and the block is tried
+again. One line needs nothing. If they keep coming, check the disk, and look for `[STORE-FAILED]`,
+`[STATE-ESCALATION]` or `[STATE-HOLD]`.
+
+#### `[SHUTDOWN] The database did not close cleanly`
+
+The next start replays the log. Start again; delete nothing.
 
 ---
 
@@ -1157,5 +1322,5 @@ See [CON-006: ForkId Compatibility During Initial Sync](../adr/consensus/CON-006
 ---
 
 **Document Version**: 1.2  
-**Last Updated**: 2025-11-26  
+**Last Updated**: 2027-01-02  
 **Maintainer**: Chippr Robotics LLC

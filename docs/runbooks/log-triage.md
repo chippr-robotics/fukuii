@@ -280,7 +280,9 @@ ERROR [RocksDbDataSource] - Failed to open database
 ERROR [RocksDbDataSource] - Corruption: ...
 ```
 
-**Solution**: See [known-issues.md](known-issues.md#issue-1-database-recovery-after-unclean-shutdown)
+**Solution**: See [known-issues.md](known-issues.md#issue-1-database-recovery-after-unclean-shutdown). For
+`Refusing to start`, `[STORE-FAILED]`, `[STATE-...]` and the other messages with which the node stops, see
+[Issue 19](known-issues.md#issue-19-the-node-refuses-to-start-or-stops-to-protect-its-data).
 
 #### Problem: Genesis Data Load Failure
 

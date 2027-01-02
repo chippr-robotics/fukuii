@@ -67,8 +67,8 @@ differs sharply across that boundary:
 
 ## Verify sync
 ```bash
-cast rpc eth_syncing     --rpc-url http://localhost:8545   # false = caught up
-cast rpc eth_blockNumber --rpc-url http://localhost:8545
+cast rpc eth_syncing     --rpc-url http://localhost:8546   # false = caught up
+cast rpc eth_blockNumber --rpc-url http://localhost:8546
 ```
 `eth_syncing` returns `false` once at the tip. While syncing, watch Fukuii
 `BlockImporter` logs for steady import progress. Cross-check with

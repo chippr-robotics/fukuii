@@ -69,8 +69,8 @@ an un-synced EL.
 
 **Fix:** Let the EL catch up. Check `eth_blockNumber` and `net_peerCount`:
 ```bash
-cast rpc eth_blockNumber  --rpc-url http://localhost:8545
-cast rpc net_peerCount    --rpc-url http://localhost:8545
+cast rpc eth_blockNumber  --rpc-url http://localhost:8546
+cast rpc net_peerCount    --rpc-url http://localhost:8546
 ```
 If `eth_blockNumber` is advancing, wait. If flat with healthy peers, see
 `fukuii-sepolia-sync` to identify which sync phase is stuck.

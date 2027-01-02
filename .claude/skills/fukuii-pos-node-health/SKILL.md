@@ -38,7 +38,7 @@ does not repeat them. ETC/Mordor operators: use `fukuii-node-health-check` only.
 
 2. **EL sync status**
    ```bash
-   cast rpc eth_syncing --rpc-url http://localhost:8545      # false = synced
+   cast rpc eth_syncing --rpc-url http://localhost:8546      # false = synced
    ```
    `false` = at the tip. An object = still catching up; confirm `eth_blockNumber`
    is advancing. If stuck, identify the sync phase via `fukuii-sepolia-sync`.
@@ -58,7 +58,7 @@ does not repeat them. ETC/Mordor operators: use `fukuii-node-health-check` only.
    `net_peerCount`. A low **CL** peer count → missed blob sidecars → the EL
    receives payloads it can't fully validate. Check both:
    ```bash
-   cast rpc net_peerCount --rpc-url http://localhost:8545    # EL peers (hex)
+   cast rpc net_peerCount --rpc-url http://localhost:8546    # EL peers (hex)
    ```
    and the CL's peer count (e.g. `curl http://localhost:5052/eth/v1/node/peer_count`).
    Low CL peers is the usual root cause of "blob sidecar not found" — fix on the
