@@ -1068,6 +1068,26 @@ class PendingTransactionsManagerPoolRulesSpec
       pool.evicted shouldBe 0L
     }
 
+    it should s"count a large transaction by its size, and push out all it takes the place of or none ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 6, capacity = 4)
+      import pool.tx
+      def large(from: Int, price: BigInt): SignedTransaction =
+        signed(withGas(0, 4_000_000, data = 70 * 1024).copy(gasPrice = GasPrice(price * Gwei)), pool.keys(from))(using
+          cfg
+        )
+      val held = (0 until 4).map(n => tx(n, n + 2))
+      pool.fromPeer("a", held*)
+      pool.pooled should have size 4
+      // it ranks above two, and needs the room of three
+      pool.fromPeer("a", large(4, 4))
+      pool.pooled.toSet shouldBe held.toSet
+      pool.evicted shouldBe 0L
+      val better = large(4, 9)
+      pool.fromPeer("a", better)
+      pool.pooled.toSet shouldBe Set(held(3), better)
+      pool.evicted shouldBe 3L
+    }
+
     it should s"take a replacement, which needs no room ($name)" taggedAs UnitTest in {
       val pool = full(senders = 2, capacity = 2)
       import pool.tx

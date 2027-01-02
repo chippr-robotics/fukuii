@@ -72,6 +72,8 @@ class MempoolViewSpec extends AnyFlatSpec with Matchers with OptionValues with B
     row(TuiFixtures.withPool(s, pool.copy(size = 4_096)), "Pool") should include("100% of 4,096")
     row(TuiFixtures.withPool(s, pool.copy(size = 3)), "Pool") should include("<1% of 4,096")
     row(TuiFixtures.withPool(s, pool.copy(size = 0)), "Pool") should include(" 0% of 4,096")
+    // a large transaction takes several slots
+    row(TuiFixtures.withPool(s, pool.copy(size = 1_024, slots = Some(4_096))), "Pool") should include("100% of 4,096")
   }
 
   it should "count blob transactions where the chain has them, and not say 0 blob on a chain that has none" taggedAs (

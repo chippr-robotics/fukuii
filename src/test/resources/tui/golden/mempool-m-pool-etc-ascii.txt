@@ -4,7 +4,7 @@
                   | Peers   41/50 ##########  Block  21,884,102 (at head)                    Txpool  142                
                   | Sync    + at head                                                                                   
                   |-----------------------------------------------------------------------------------------------------
-                  | Pool    142 pending . 3% of 4,096 . oldest 14m 59s . 5 sent from this node                          
+                  | Pool    142 pending . 3% of 4,096 slots . oldest 14m 59s . 5 sent from this node                    
        ETC        | Flow    3.4 in/s . 2.9 mined/s . 0.1 dropped/s . 7 replaced in the 3m 12s watched                   
                   |-----------------------------------------------------------------------------------------------------
                   | Radar   gas prices against the price this node would suggest, 1.00 gwei                             

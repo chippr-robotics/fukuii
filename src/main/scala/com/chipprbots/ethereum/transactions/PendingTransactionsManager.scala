@@ -91,7 +91,7 @@ object PendingTransactionsManager:
 
   /** EIP-8141 "Replacement and Eviction" (slice P6): the pool's capacity for frame transactions, in go-ethereum's
     * framepool slots of [[FrameSlotSize]] bytes (`config.go` `DefaultConfig.GlobalSlots`, `txSlotSize`). Policy. The
-    * pool's own size bounds it too (`tx-pool-size`, which counts transactions of every type).
+    * pool's own size bounds it too (`tx-pool-size`, which counts slots of every type but blob transactions).
     */
   private[transactions] val FrameSlots: Int = 1024
 
@@ -422,7 +422,7 @@ object PendingTransactionsManager:
     * @param blobs
     *   the pooled blob transactions
     * @param capacity
-    *   the most the pool holds (`tx-pool-size`), blob transactions not counted
+    *   the slots of 32 KiB the pool holds (`tx-pool-size`), blob transactions not counted; most transactions take one
     */
   case class PoolSize(size: Int, blobs: Int, capacity: Int)
 
@@ -461,11 +461,14 @@ object PendingTransactionsManager:
     *   the network forms of the blob transactions held whole
     * @param sampled
     *   the blob transactions held in part, which no block can be built with
+    * @param slots
+    *   how much of `tx-pool-size` is taken
     */
   case class PendingTransactionsResponse(
       pendingTransactions: Seq[PendingTransaction],
       blobTxNetworkBytes: Map[ByteString, ByteString] = Map.empty,
-      sampled: Set[ByteString] = Set.empty
+      sampled: Set[ByteString] = Set.empty,
+      slots: Int = 0
   )
 
   case class RemoveTransactions(signedTransactions: Seq[SignedTransaction]) extends Command
@@ -1255,6 +1258,8 @@ object PendingTransactionsManager:
       frameDependencies -= hash
       frameSignerUses -= hash
 
+    def networkLength(stx: SignedTransaction): Int = SignedTransaction.byteArraySerializable.toBytes(stx).length
+
     /** Put `ptx` in the pool, and in what is kept of it. */
     def putPooled(tx: PendingTransaction): Unit =
       val hash = tx.stx.tx.hash.value
@@ -1271,7 +1276,7 @@ object PendingTransactionsManager:
             case sct: com.chipprbots.ethereum.domain.SetCodeTransaction => TxAdmission.setCodeAuthorities(sct)
             case _                                                      => Nil
         )
-        if !isBlobTx(stx) then ranking.add(ptx.stx.senderAddress, hash, ptx.receivedFromLocalSource)
+        if !isBlobTx(stx) then ranking.add(ptx.stx.senderAddress, hash, networkLength(stx), ptx.receivedFromLocalSource)
       ptx.stx.tx.tx match
         case ft: FrameTransaction if pendingTransactions.asMap().containsKey(hash) =>
           FramePoolAdmission.PayerUse.of(ft).foreach(use => framePayerUses = framePayerUses.updated(hash, use))
@@ -1386,6 +1391,7 @@ object PendingTransactionsManager:
             t.senderAddress,
             t.tx.hash.value,
             t.tx.tx,
+            networkLength(t.tx),
             local,
             account.map(fundsOf),
             leaving.groupMap(_._1.senderAddress)(_._1.tx.hash.value).transform((_, hashes) => hashes.toSet),
@@ -1822,6 +1828,24 @@ object PendingTransactionsManager:
           cellFetches = cellFetches.announced(peer, hash, BigInt(body.length), BlobFetchPlanner.Data)
         }
 
+    /** What a new peer is told of: the pool, or [[MaxTxAnnounces]] of a larger one, as a peer tracks no more of one
+      * other (go-ethereum's `maxQueuedTxAnns`). Each sender's earliest nonces are first, so that what is left out
+      * leaves no gap.
+      */
+    def toldOnHandshake(): Seq[SignedTransactionWithSender] =
+      val pool = pendingTransactions.asMap()
+      if pool.size <= MaxTxAnnounces then pool.values().asScala.toSeq.map(_.stx)
+      else
+        senderIndex.senders
+          .flatMap(senderIndex.entriesFrom(_).sortBy(_._2.nonce).map(_._1).zipWithIndex)
+          .toVector
+          .sortBy(_._2)
+          .iterator
+          .flatMap((hash, _) => Option(pool.get(hash)))
+          .take(MaxTxAnnounces)
+          .map(_.stx)
+          .toVector
+
     /** Announce transaction hashes to connected peers via NewPooledTransactionHashes. */
     def notifyPeersOfTransactions(txs: Seq[SignedTransaction], peers: Seq[Peer]): Unit =
       if txs.nonEmpty && peers.nonEmpty then
@@ -1880,7 +1904,7 @@ object PendingTransactionsManager:
                 case Some(BlobHolding.Full(networkForm)) =>
                   val served = if eth72 then BlobCells.stripBlobs(networkForm).getOrElse(networkForm) else networkForm
                   BigInt(served.length)
-                case None => BigInt(SignedTransaction.byteArraySerializable.toBytes(stx).length)
+                case None => BigInt(ranking.bytesOf(stx.hash.value).getOrElse(networkLength(stx)))
             }
             // ETH72 peers require the 4-field announcement (adds a cell mask, EIP-8070) — same wire code as the
             // 3-field ETH68+ form, but a strictly different RLP shape (see ETHPackets.NewPooledTransactionHashes72's
@@ -5133,8 +5157,7 @@ object PendingTransactionsManager:
               peerClients += (peer.id -> pi.remoteStatus.remoteClientId)
             case _ => // non-ETH handshake result — leave unset, falls back to the ETH68 wire shape
           refresh()
-          val stxs = pendingTransactions.asMap().values().asScala.toSeq.map(_.stx)
-          context.self ! NotifyPeers(stxs, Seq(peer))
+          context.self ! NotifyPeers(toldOnHandshake(), Seq(peer))
           Behaviors.same
 
         case WrappedPeerEvent(PeerEvent.MaintainedPeersChanged(nodeIds)) =>
@@ -5612,7 +5635,8 @@ object PendingTransactionsManager:
           replyTo ! PendingTransactionsResponse(
             pendingTransactions.asMap().asScala.values.toSeq,
             blobHoldings.collect { case (hash, BlobHolding.Full(form)) => hash -> form },
-            blobHoldings.iterator.collect { case (hash, _: BlobHolding.Sampled) => hash }.toSet
+            blobHoldings.iterator.collect { case (hash, _: BlobHolding.Sampled) => hash }.toSet,
+            ranking.size
           )
           Behaviors.same
 

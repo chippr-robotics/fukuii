@@ -374,6 +374,23 @@ class PendingTransactionsManagerSpec
       case SignedTransactions(txs)                             => txs shouldBe Seq(stx.tx)
       case other                                               => fail(s"Unexpected: $other")
 
+  it should "tell a new peer of no more than it tracks, each sender's earliest nonces first" taggedAs (UnitTest) in new TestSetup:
+    val senders: Int = PendingTransactionsManager.MaxTxAnnounces / 2 + 10
+    val large: ActorRef[Command] = spawnPtm(config = poolConfig(size = 3 * senders))
+    val keys: Seq[AsymmetricCipherKeyPair] = Seq.fill(senders)(crypto.generateKeyPair(secureRandom))
+    def at(nonce: Int): Seq[SignedTransactionWithSender] =
+      keys.map(newStx(nonce, tx.copy(nonce = nonce), _))
+    val (first, second, third) = (at(0), at(1), at(2))
+    large ! AddTransactions((third ++ second ++ first).toSet)
+    large ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer1, new HandshakeResult {}))
+    val told: Seq[ByteString] =
+      etcPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd](30.seconds).message.underlyingMsg match
+        case ETHPackets.NewPooledTransactionHashes(_, _, hashes) => hashes
+        case other                                               => fail(s"Unexpected: $other")
+    told should have size PendingTransactionsManager.MaxTxAnnounces.toLong
+    first.map(_.tx.hash.value).toSet.diff(told.toSet) shouldBe empty
+    third.map(_.tx.hash.value).toSet.intersect(told.toSet) shouldBe empty
+
   it should "announce a blob tx at the length of the network form it serves" taggedAs (UnitTest) in new TestSetup:
     // A peer checks the PooledTransactions reply against the announced size, and a blob tx is
     // served in its network form (tx, blobs, commitments, proofs). 131,330 bytes is one blob's
