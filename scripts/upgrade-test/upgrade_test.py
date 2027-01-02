@@ -16,6 +16,7 @@ import gzip
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -32,6 +33,7 @@ P2P_PORT = 30622
 ADMIN_PORT = 30623
 HEAP = ["-J-Xms256m", "-J-Xmx2g"]
 PASSPHRASE = "upgrade-test-passphrase"
+# A published example key: it holds nothing on any chain.
 TEST_KEY = "0x" + "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
 
 
@@ -398,6 +400,17 @@ def state_reads(answers, height):
     return len(good), len(proofs), slots
 
 
+def history(answers):
+    """The account reads answered and refused at each height read. Two equal refusals compare as identical, so this is
+    what says how much was compared."""
+    counts = {}
+    for key, reads in answers["state"].items():
+        answered = counts.setdefault(int(key.split()[0]), [0, 0])
+        for value in reads.values():
+            answered[isinstance(value, dict) and "error" in value] += 1
+    return counts
+
+
 def same(left, right, what):
     for key in ("head", "headHash", "stateRoot"):
         check(left[key] == right[key], f"{what}: {key} differs: {left[key]} and {right[key]}")
@@ -515,6 +528,16 @@ def upgrade(scenario, old, new, report):
     good, total, slots = state_reads(before, before["head"])
     check(good == total and total > 0, f"{old.name} answers {good} of {total} state reads at its head")
     check(slots > 0, "no storage slot that holds anything was read")
+    check(isinstance(before["logs"], list) and before["logs"] != [], f"no logs read: {before['logs']}")
+    check(all(isinstance(r, list) for r in before["receipts"].values()), "eth_getBlockReceipts was refused")
+    heights = history(before)
+    if scenario.mode == "archive":
+        refused = {h: c[1] for h, c in heights.items() if c[1]}
+        check(not refused, f"an archive datadir of {old.name} refuses state reads at {refused}")
+    answered = ", ".join(f"{h}: {c[0]}/{c[0] + c[1]}" for h, c in sorted(heights.items()))
+    imported = (main.root / "01-release-import.log").read_text(errors="replace")
+    records = re.findall(r"records are written from block (\d+)", imported)
+    report[scenario.name + " history"] = f"state reads answered by {old.name} per height {answered}; undo records from block {', '.join(records) or 'no line'}"
     node_key = (main.data / "node.key").read_bytes()
     as_released = Datadir(scenario, "as-released", copy_of=main)
 
@@ -583,15 +606,17 @@ def release_conf(scenario, old, new, datadir, before, genesis):
     # fukuii.conf includes the other base files; pekko.conf and logging.conf are app.conf's own.
     operator = "".join(f'include file("{base / name}")\n' for name in ("fukuii.conf", "pekko.conf", "logging.conf"))
     logback = f"-Dlogback.configurationFile={old.directory / 'conf' / 'logback.xml'}"
+    # Settings 1.0.0 removed or renamed, as an old file may still carry them: 1.0.1 and the candidate ignore or take
+    # them with a warning that names them.
+    stale = ["node-caching", "db.state-node-reads", "state-read-caches.decoded-node-cache-bytes"]
+    operator += "".join(f"fukuii.{key} = 1048576\n" for key in stale)
     with datadir.node(new, operator=operator, properties=[logback]) as node:
         seen = read_chain_answers(node, genesis)
     same(before, seen, "with the release's configuration")
-    warnings = [
-        line
-        for line in node.log.read_text(errors="replace").splitlines()
-        if " WARN " in line and ("was renamed" in line or "is ignored" in line or "deprecated" in line.lower())
-    ]
-    return f"starts and reads the same ({len(warnings)} warnings about settings)"
+    text = node.log.read_text(errors="replace")
+    unnamed = [key for key in stale if not any(" WARN " in line and f"fukuii.{key}" in line for line in text.splitlines())]
+    check(not unnamed, f"no warning names {unnamed}: see {node.log}")
+    return f"starts and reads the same; warnings name the settings of before 1.0.0 that were added: {', '.join(stale)}"
 
 
 def killed(scenario, old, new, report):
@@ -613,7 +638,7 @@ def killed(scenario, old, new, report):
                 start_new_session=True,
             )
         flushes = 0
-        while process.poll() is None and flushes < 2 + attempt:
+        while process.poll() is None and flushes < 3:
             flushes = log.read_text(errors="replace").count("Durable to block")
             time.sleep(0.01)
         if process.poll() is None:
