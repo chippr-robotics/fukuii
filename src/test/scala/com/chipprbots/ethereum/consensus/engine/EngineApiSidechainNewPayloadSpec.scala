@@ -9,8 +9,11 @@ import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.util.ByteString
 
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
+import cats.syntax.all.*
 
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 import org.scalatest.matchers.should.Matchers
@@ -28,6 +31,10 @@ import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.EvmThreadSettings
+import com.chipprbots.ethereum.vm.EvmThreads
+import com.chipprbots.ethereum.vm.ProgramContext
+import com.chipprbots.ethereum.vm.ProgramResult
 
 /** engine_newPayload must not move the canonical chain: only engine_forkchoiceUpdated does.
   *
@@ -128,7 +135,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
-    private def transfer(nonce: BigInt): SignedTransaction =
+    def transfer(nonce: BigInt): SignedTransaction =
       SignedTransaction.sign(
         LegacyTransaction(
           nonce = nonce,
@@ -204,7 +211,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         .getOrElse(fail("build failed"))
         .block
 
-    def newPayload(block: Block): PayloadStatusV1 =
+    def newPayload(block: Block): PayloadStatusV1 = newPayloadIO(block).unsafeRunSync()
+
+    def newPayloadIO(block: Block): IO[PayloadStatusV1] =
       import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
       import com.chipprbots.ethereum.rlp.encode as rlpEncode
       engineApi
@@ -227,7 +236,6 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
               block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
           )
         )
-        .unsafeRunSync()
 
     def forkchoice(head: Block): Unit =
       engineApi
@@ -288,6 +296,154 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       (b1, b2)
     def block1: Block = canonicalChain._1
     def block2: Block = canonicalChain._2
+
+  /** A node that notes the thread each execution is asked for on, and holds the first one after [[hold]] is armed. */
+  private trait ThreadSetup extends Setup:
+    lazy val askedOn = new ConcurrentLinkedQueue[Thread]()
+    lazy val hold = new java.util.concurrent.atomic.AtomicBoolean(false)
+    lazy val entered = new CountDownLatch(1)
+    lazy val release = new CountDownLatch(1)
+
+    override lazy val vm: VMImpl = new VMImpl:
+      override def run(
+          context: ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage]
+      ): ProgramResult[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage] =
+        askedOn.add(Thread.currentThread())
+        if hold.compareAndSet(true, false) then
+          entered.countDown()
+          release.await(60, TimeUnit.SECONDS) shouldBe true
+        super.run(context)
+
+    /** `io`, bounded: a deadlock fails the test, and does not hang the run. */
+    def bounded[A](io: IO[A]): A = io.timeoutAndForget(60.seconds).guarantee(IO(release.countDown())).unsafeRunSync()
+
+    def awaiting(latch: CountDownLatch): IO[Unit] =
+      IO.blocking(latch.await(60, TimeUnit.SECONDS)).flatMap(ok => IO(ok shouldBe true).void)
+
+  // B-1057: a payload's block runs on one EVM thread, as an imported block does; each transaction used to change threads
+  "a payload's execution" should {
+
+    "change threads once for the whole block, and give the same answers" taggedAs (UnitTest, ConsensusTest) in
+      (new ThreadSetup:
+        val three: Block = payloadOn(block1, Seq(tx1, transfer(2), transfer(3)), randao = 0x21)
+        askedOn.clear()
+        // VALID: the state root, the receipts root, the gas and the bloom are those the other node sealed
+        newPayload(three) shouldBe PayloadStatusV1(Valid, latestValidHash = Some(three.hash.value))
+
+        // every execution was asked for on one and the same EVM thread, where VM.run stays: so the call changed threads
+        // once, to get there
+        val threads: Seq[Thread] = askedOn.asScala.toSeq
+        threads.size should be >= 3
+        threads.distinct should have size 1
+        threads.head shouldBe a[EvmThreads.EvmThread]
+
+        // and a block that is wrong is refused with the reason execution gives on any thread
+        val sealedWrong: Block = payloadOn(block1, Seq(tx1, transfer(2)), randao = 0x22)
+        val wrong: Block =
+          sealedWrong
+            .copy(header = sealedWrong.header.copy(stateRoot = TrieRoot(ByteString(Array.fill(32)(0x5a.toByte)))))
+        askedOn.clear()
+        val direct: String = blockExec
+          .executeAndValidateBlockFull(wrong, alreadyValidated = true)
+          .fold(_.describe, _ => fail("a wrong state root was accepted"))
+        // what newPayload did before: each execution was asked for off the EVM threads, and changed threads
+        askedOn.asScala.count(!_.isInstanceOf[EvmThreads.EvmThread]) should be >= 2
+        newPayload(wrong) shouldBe
+          PayloadStatusV1(Invalid, latestValidHash = Some(block1.hash.value), validationError = Some(direct))
+      )
+
+    "change threads once for a payload build" taggedAs (UnitTest, ConsensusTest) in
+      (new ThreadSetup:
+        block2
+        poolContents.set(Seq(transfer(2), transfer(3)))
+        askedOn.clear()
+        val id: ByteString = fcu(block2, withAttributes = true).payloadId.getOrElse(fail("no payload id"))
+        engineApi.getPayload(id).unsafeRunSync().fold(fail(_), identity).body.numberOfTxs shouldBe 2
+        askedOn.asScala.toSeq.distinct should have size 1
+        askedOn.asScala.head shouldBe a[EvmThreads.EvmThread]
+      )
+
+    "finish for every one of many at once, with RPC calls holding every permit and more threads in use than are warned of" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new ThreadSetup:
+      val siblings: Seq[Block] = (0x30 until 0x38).map(r => payloadOn(block1, Seq(tx1, transfer(2)), r.toByte))
+      val parked: Int = EvmThreadSettings.LargePoolThreads
+      val permits: Int = com.chipprbots.ethereum.jsonrpc.StateRead.ReadingPermits
+      val inUse = new CountDownLatch(parked + permits)
+      def park: Boolean =
+        inUse.countDown()
+        release.await(60, TimeUnit.SECONDS)
+      val statuses: List[PayloadStatus] = bounded(
+        for
+          held <- List.fill(parked)(EvmThreads.blocking(park)).traverse(_.start)
+          calls <- List.fill(permits)(com.chipprbots.ethereum.jsonrpc.StateRead.reading(park)).traverse(_.start)
+          _ <- awaiting(inUse)
+          // each of them twice: two calls for one block meet at its gate
+          answers <- (siblings ++ siblings).toList.parTraverse(newPayloadIO)
+          _ <- IO(release.countDown())
+          _ <- (held ++ calls).traverse(_.joinWithNever)
+        yield answers.map(_.status)
+      )
+      statuses should have size 16
+      statuses.distinct shouldBe List(Valid)
+      executions.get should be >= siblings.size
+
+    // The hash layout's: there newPayload takes the head's lock for the block's entry, as an import holds it for a batch
+    "finish beside an import of the same block that holds the head's lock" taggedAs (UnitTest, ConsensusTest) in
+      (new ThreadSetup with EveryStateReadable:
+        val three: Block = payloadOn(block2, Seq(transfer(2), transfer(3)), randao = 0x41)
+        val headHeld = new CountDownLatch(1)
+        val asked = new CountDownLatch(1)
+        // what a branch import does: the head's lock, then the block's gate and its execution, on one EVM thread
+        val importing: IO[Boolean] = EvmThreads.blocking(CanonicalHeadLock.held("an import") {
+          headHeld.countDown()
+          asked.await(60, TimeUnit.SECONDS) shouldBe true
+          blockExec.executeAndValidateBlockFull(three, alreadyValidated = true).isRight
+        })
+        askedOn.clear()
+        hold.set(true) // the payload's first execution waits, inside the block's gate, until the import is under way
+        val (imported, status) = bounded(
+          for
+            running <- importing.start
+            _ <- awaiting(headHeld)
+            payload <- newPayloadIO(three).start
+            _ <- awaiting(entered)
+            _ <- IO(asked.countDown()) // the import now goes for the gate newPayload holds
+            _ <- IO(
+              release.countDown()
+            ) // and newPayload for the head's lock the import holds, once it has let go of it
+            imported <- running.joinWithNever
+            answer <- payload.joinWithNever
+          yield (imported, answer.status)
+        )
+        imported shouldBe true
+        status shouldBe Valid
+        canonicalAt(3) shouldBe Some(three.hash)
+      )
+
+    "run to its end when its caller is cancelled, and leave no lock held" taggedAs (UnitTest, ConsensusTest) in
+      (new ThreadSetup:
+        val three: Block = payloadOn(block1, Seq(tx1, transfer(2)), randao = 0x51)
+        val executedBefore: Int = executions.get
+        hold.set(true)
+        val cancelled: Boolean = bounded(
+          for
+            payload <- newPayloadIO(three).start
+            _ <- awaiting(entered)
+            cancelling <- payload.cancel.start
+            _ <- IO(release.countDown())
+            _ <- cancelling.joinWithNever
+            outcome <- payload.join
+          yield outcome.isCanceled
+        )
+        cancelled shouldBe true
+        // the locks are free, and the block is executed and stored: asked again, it is not executed again
+        ChainInsertLock.tryExclusive(1.second)(true) shouldBe Some(true)
+        bounded(newPayloadIO(three)).status shouldBe Valid
+        executions.get shouldBe (executedBefore + 1)
+      )
+  }
 
   "engine_newPayload" should {
 

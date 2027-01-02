@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTr
 import com.chipprbots.ethereum.transactions.TxPoolReset
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.vm.EvmThreads
 
 /** Core Engine API logic. Converts ExecutionPayloads to Blocks, validates, and executes them. Integrates with
   * ForkChoiceManager for CL-driven fork choice.
@@ -437,30 +438,32 @@ class EngineApiService(
       parent: Block,
       attrs: PayloadAttributes
   ): IO[Option[String]] =
-    // executes a block, on the blocking pool as every payload build does (B-916)
-    IO.blocking {
-      EngineCallLog.Node.payloadBuildFailed()
-      val noPool = PendingTransactionsResponse(Seq.empty)
-      val payload = buildEnginePayload(parent, attrs, noPool)
-      keepFirstBuild(payloadId, parent, attrs, noPool, payload)
-      EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackEmptyKept)
-      log.error(
-        s"[ENGINE-API] forkchoiceUpdated: the build of payload ${hexOf(payloadId)} on block ${parent.header.number} " +
-          s"failed (${why(failure)}); the empty block ${payload.built.block.header.number} was kept in its place",
-        failure
-      )
-      Option.empty[String]
-    }.handleError { emptyFailure =>
-      // no id is handed out, so nothing either build may have stored for it stays
-      removePayloadEntry(payloadId)
-      EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackFailed)
-      log.error(
-        s"[ENGINE-API] forkchoiceUpdated: no payload ${hexOf(payloadId)} built on block ${parent.header.number}: the " +
-          s"build failed (${why(failure)}), and so did the empty block's (${why(emptyFailure)})",
-        emptyFailure
-      )
-      Some(s"no payload could be built on the head: ${why(failure)}; the empty block: ${why(emptyFailure)}")
-    }
+    // executes a block, off the compute pool as every payload build does (B-916), on one EVM thread (B-1057)
+    EvmThreads
+      .blocking {
+        EngineCallLog.Node.payloadBuildFailed()
+        val noPool = PendingTransactionsResponse(Seq.empty)
+        val payload = buildEnginePayload(parent, attrs, noPool)
+        keepFirstBuild(payloadId, parent, attrs, noPool, payload)
+        EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackEmptyKept)
+        log.error(
+          s"[ENGINE-API] forkchoiceUpdated: the build of payload ${hexOf(payloadId)} on block ${parent.header.number} " +
+            s"failed (${why(failure)}); the empty block ${payload.built.block.header.number} was kept in its place",
+          failure
+        )
+        Option.empty[String]
+      }
+      .handleError { emptyFailure =>
+        // no id is handed out, so nothing either build may have stored for it stays
+        removePayloadEntry(payloadId)
+        EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackFailed)
+        log.error(
+          s"[ENGINE-API] forkchoiceUpdated: no payload ${hexOf(payloadId)} built on block ${parent.header.number}: the " +
+            s"build failed (${why(failure)}), and so did the empty block's (${why(emptyFailure)})",
+          emptyFailure
+        )
+        Some(s"no payload could be built on the head: ${why(failure)}; the empty block: ${why(emptyFailure)}")
+      }
 
   private def why(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
 
@@ -912,8 +915,11 @@ class EngineApiService(
     * On a thread that may block (B-511): on the hash layout the look at the index and the write of the payload's entry
     * wait for the head's lock, which a branch the p2p import executes and settles holds; on the unified layout the
     * payload's state is written under the state's lock. A compute thread parked behind either starves the runtime.
+    *
+    * That thread is an EVM thread, for the whole of the call, as block import's is (B-1057): the block's transactions
+    * and system calls execute on the thread that holds its locks, and none of them changes threads.
     */
-  def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] = IO.blocking {
+  def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] = EvmThreads.blocking {
     // A transaction that does not decode makes the payload INVALID with latestValidHash null, decided first, as
     // go-ethereum's ExecutableDataToBlock ("invalid transaction %d: %v") answered through api.invalid(err, nil). The
     // verdict is about the envelope, so the block is not recorded as invalid.
@@ -1915,40 +1921,42 @@ class EngineApiService(
                           IO(log.debug("Payload {} is already being built; not restarting it", hexOf(id))).as(None)
                         case false =>
                           pendingPoolTransactions.flatMap { pool =>
-                            // A build executes a block (about a second at 60M gas of transfers): on the blocking pool,
-                            // as engine_getPayload's rebuild and newPayload run, not on a compute thread (B-916).
-                            IO.blocking {
-                              val payload = buildEnginePayload(parent, attrs, pool)
-                              keepFirstBuild(id, parent, attrs, pool, payload)
-                              log.info(
-                                "Built payload {} for block {} (baseFee={}, parent={}, fork={}, requests={})",
-                                hexOf(id),
-                                payload.built.block.header.number,
-                                payload.built.block.header.baseFee.getOrElse(BigInt(0)),
-                                parent.header.number,
-                                forkNameAt(payload.built.block.header.unixTimestamp),
-                                payload.built.executionRequests.size
-                              )
-                              Option.empty[String]
-                            }.handleErrorWith {
-                              case fault: com.chipprbots.ethereum.db.storage.pathstate.StateFault
-                                  if stateHeldInPlace.isDefined =>
-                                // The head is set and stays set; no payload was built, none is stored, and the
-                                // consensus client is told so where an id would be one getPayload cannot serve.
-                                // go-ethereum answers a BuildPayload that fails the same way (eth/catalyst/api.go:
-                                // `valid(nil), engine.InvalidPayloadAttributes.With(err)`).
-                                IO {
-                                  log.warn(
-                                    "[ENGINE-API] forkchoiceUpdated: no payload built on block {}: {}",
-                                    parent.header.number,
-                                    fault.getMessage
-                                  )
-                                  EngineCallLog.Node.payloadBuildFailed()
-                                  Some(s"no payload could be built on the head: ${fault.getMessage}")
-                                }
-                              case failure =>
-                                emptyPayloadAfter(failure, id, parent, attrs)
-                            }
+                            // A build executes a block (about a second at 60M gas of transfers): on an EVM thread, as
+                            // engine_getPayload's rebuild and newPayload run, not on a compute thread (B-916, B-1057).
+                            EvmThreads
+                              .blocking {
+                                val payload = buildEnginePayload(parent, attrs, pool)
+                                keepFirstBuild(id, parent, attrs, pool, payload)
+                                log.info(
+                                  "Built payload {} for block {} (baseFee={}, parent={}, fork={}, requests={})",
+                                  hexOf(id),
+                                  payload.built.block.header.number,
+                                  payload.built.block.header.baseFee.getOrElse(BigInt(0)),
+                                  parent.header.number,
+                                  forkNameAt(payload.built.block.header.unixTimestamp),
+                                  payload.built.executionRequests.size
+                                )
+                                Option.empty[String]
+                              }
+                              .handleErrorWith {
+                                case fault: com.chipprbots.ethereum.db.storage.pathstate.StateFault
+                                    if stateHeldInPlace.isDefined =>
+                                  // The head is set and stays set; no payload was built, none is stored, and the
+                                  // consensus client is told so where an id would be one getPayload cannot serve.
+                                  // go-ethereum answers a BuildPayload that fails the same way (eth/catalyst/api.go:
+                                  // `valid(nil), engine.InvalidPayloadAttributes.With(err)`).
+                                  IO {
+                                    log.warn(
+                                      "[ENGINE-API] forkchoiceUpdated: no payload built on block {}: {}",
+                                      parent.header.number,
+                                      fault.getMessage
+                                    )
+                                    EngineCallLog.Node.payloadBuildFailed()
+                                    Some(s"no payload could be built on the head: ${fault.getMessage}")
+                                  }
+                                case failure =>
+                                  emptyPayloadAfter(failure, id, parent, attrs)
+                              }
                           }
                       })
                       build
@@ -2698,8 +2706,8 @@ class EngineApiService(
         proofOfWork = !blockchainConfig.isPostMerge(parent.header.number.value + 1, Timestamp(attrs.timestamp))
       )
       pendingPoolTransactions.flatMap { pool =>
-        // block execution and the parent-state reads of the selection read the store: a blocking thread
-        IO.blocking {
+        // block execution and the parent-state reads of the selection read the store: an EVM thread, which may block
+        EvmThreads.blocking {
           val (transactions, _) =
             selectFromPool(pool, parent.header, Timestamp(attrs.timestamp), attrs.withdrawals, purpose)
           buildLeniently(
@@ -3378,9 +3386,11 @@ class EngineApiService(
             val poolTxs = poolTxHashes(pool)
             if poolTxs == process.poolTxs then IO.pure(None)
             else
-              IO.blocking(Some(buildEnginePayload(process.parent, process.attrs, pool) -> poolTxs)).onError { case e =>
-                IO(log.warn("[ENGINE-API] payload {}: rebuild failed: {}", hexOf(payloadId), e.getMessage))
-              }
+              EvmThreads
+                .blocking(Some(buildEnginePayload(process.parent, process.attrs, pool) -> poolTxs))
+                .onError { case e =>
+                  IO(log.warn("[ENGINE-API] payload {}: rebuild failed: {}", hexOf(payloadId), e.getMessage))
+                }
           }
         // The rebuild runs in its own fiber so the budget can abandon it: a started build is not interruptible, and
         // waiting on it through a timeout would wait for it to finish anyway.

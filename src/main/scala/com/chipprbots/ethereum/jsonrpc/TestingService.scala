@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.vm.EvmThreads
 
 /** The execution-apis `testing_*` namespace.
   *
@@ -370,9 +371,9 @@ class TestingService(
       rawTransactions: Option[Seq[ByteString]],
       extraData: Option[ByteString]
   ): IO[Either[JsonRpcError, (BuiltBlock, BlobsBundleData)]] =
-    // the build executes a block: on the blocking pool, as the Engine API's builds run (B-916)
+    // the build executes a block: on an EVM thread, as the Engine API's builds run (B-916, B-1057)
     resolveTransactions(parent.header, attrs, rawTransactions).flatMap(resolved =>
-      IO.blocking(resolved.flatMap { case (txs, bundleOf) =>
+      EvmThreads.blocking(resolved.flatMap { case (txs, bundleOf) =>
         // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
         // The execution-apis fixtures are generated against it (hive's rpc-compat sets
         // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas

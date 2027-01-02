@@ -6,6 +6,8 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+import cats.effect.IO
+
 import scala.compiletime.uninitialized
 import scala.concurrent.ExecutionContext
 
@@ -25,8 +27,10 @@ import com.chipprbots.ethereum.utils.Logger
   * [[VM.run]], the top-level frame of every execution (a transaction, a system call, a frame of a frame transaction, an
   * `eth_call`, an estimate, a trace, a block a builder seals), runs its body through [[run]]: on the calling thread
   * when that is one of these threads, otherwise on one of them, the caller waiting for it. Block import shifts onto
-  * [[executionContext]] for the whole of a branch (`ConsensusImpl`), so it pays for no hop per transaction, and the
-  * executors fukuii makes for work that executes blocks or transactions make their threads with [[newThread]].
+  * [[executionContext]] for the whole of a branch (`ConsensusImpl`), so it pays for no hop per transaction. The Engine
+  * API's `newPayload` and payload builds, and the JSON-RPC methods that execute (`StateRead.reading`), do so through
+  * [[blocking]] (B-1057), and the executors fukuii makes for work that executes blocks or transactions make their
+  * threads with [[newThread]].
   *
   * What the hop carries: the caller's [[ReadScope]], and, for [[ImportProfile]], the thread the work is done for
   * ([[onBehalfOf]]). The caller waits until the body has returned, so nothing is read by two threads at once, and the
@@ -67,11 +71,12 @@ object EvmThreads extends Logger:
   private val lastLargePoolWarn = new AtomicLong(Long.MinValue)
 
   /** The pool's threads. Unbounded by design, as Cats Effect's blocking pool: a caller never waits for a thread, so no
-    * caller waits on another one that waits on it. Each thread runs one caller's execution while that caller waits, so
-    * its callers bound it: block import, one branch at a time; the JSON-RPC methods that execute (`eth_call`,
-    * `eth_estimateGas`, `eth_createAccessList`, the traces, `eth_simulateV1`), behind `StateRead.reading`'s permits,
-    * one per core; the Engine API's `newPayload`, for each request that executes; and the block a miner builds. Idle
-    * threads go after a minute. Daemon threads: the pool is never shut down, and holds no JVM open. A pool larger than
+    * caller waits on another one that waits on it. Each thread runs one caller's work, so its callers bound it: block
+    * import, one branch at a time; the JSON-RPC methods that execute (`eth_call`, `eth_estimateGas`,
+    * `eth_createAccessList`, the traces, `eth_simulateV1`), behind `StateRead`'s permits, one per core; the Engine
+    * API's `newPayload` and payload builds, one for each request; and the block a miner builds. Idle threads go after a
+    * minute. Daemon threads: the pool is never shut down, and holds no JVM open. Both matter to [[blocking]] too: Cats
+    * Effect drops a fiber whose executor rejects it, without a word, and this pool never rejects. A pool larger than
     * [[EvmThreadSettings.LargePoolThreads]] is reported at WARN, at most once a minute.
     */
   private val pool: ThreadPoolExecutor =
@@ -105,6 +110,16 @@ object EvmThreads extends Logger:
     * halts the node.
     */
   val executionContext: ExecutionContext = ExecutionContext.fromExecutor(pool)
+
+  /** `body`, all of it, as one step on one EVM thread: what `IO.blocking` is to Cats Effect's blocking pool, for a
+    * `body` that executes blocks or transactions (B-1057). It may block as it may there, and the executions in it
+    * ([[run]]) stay on its thread instead of each handing over to another one. So the locks `body` takes, and its read
+    * scope, are held by the thread the EVM runs on.
+    *
+    * As with `IO.blocking`, a `body` that has started is not cut short: a cancelled or timed-out caller waits for it. A
+    * caller must hold no lock of the chain: `body` runs on another thread, for which it is someone else's.
+    */
+  def blocking[A](body: => A): IO[A] = IO.delay(body).evalOn(executionContext)
 
   // On an EVM thread, while it runs a body for a caller: that caller.
   private val caller = new ThreadLocal[Thread]

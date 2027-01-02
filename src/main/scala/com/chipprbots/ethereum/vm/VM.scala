@@ -37,8 +37,8 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     // call, and a caller's own stack may not hold 1,025 of them.
     //
     // Nothing the execution runs may take a lock of the chain: CanonicalHeadLock, ChainInsertLock, BlockImportGate,
-    // ImportLock or a StateLock. Its caller may hold any of them while it waits here (the Engine API's newPayload holds
-    // ChainInsertLock and executes each transaction through here), and the execution runs on another thread, for which
+    // ImportLock or a StateLock. Its caller may hold any of them while it waits here, and unless the caller is itself on
+    // an EVM thread (block import, newPayload and the RPC's calls are), the execution runs on another thread, for which
     // a reentrant lock its caller holds is someone else's: it would wait for its own caller, forever.
     // EvmThreadsSpec runs a deep execution with the head's lock and the insert lock held to pin this.
     // `exec`, `call`, `create` and `runTopLevel` are `private[vm]`, and the only override of this is a test mock
