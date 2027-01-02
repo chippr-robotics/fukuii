@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.domain.Transaction
   * transactions have a bound of their own, [[BlobEviction]].
   *
   * A transaction ranks, best first:
+  *   1. one submitted here that the chain can include, if it came while those held less than half of the pool (B-736);
   *   1. one the chain can include, nonce after nonce from its sender's account, within the sender's balance;
   *   1. one of the first [[PoolRanking.SenderSlots]] of its sender, so that no sender fills the pool;
   *   1. the fewest fee steps short of the next base fee ([[BlobEviction.stepsShort]]);
@@ -32,11 +33,14 @@ import com.chipprbots.ethereum.domain.Transaction
   * @param readsState
   *   whether accounts are read at all. If so, one not read yet ranks as one that cannot pay; if not, a sender's lowest
   *   nonce counts as its next and its balance as enough
+  * @param limit
+  *   how many transactions the pool is to hold
   */
 final private[transactions] class PoolRanking(
     pooledFrom: Address => Seq[(ByteString, Transaction)],
     funds: Address => Option[BlobEviction.Funds],
-    readsState: Boolean
+    readsState: Boolean,
+    limit: Int
 ):
   import PoolRanking.*
 
@@ -50,22 +54,30 @@ final private[transactions] class PoolRanking(
   /** The last of each in [[senders]], the one to leave next first. */
   private val lasts = mutable.TreeSet.empty[Ranked](using givesWayFirst)
 
+  /** The transactions submitted here that rank before the others, at most [[localShare]]. */
+  private val favoured = mutable.HashSet.empty[ByteString]
+  private val localShare = limit / 2
+
   /** The senders to rank again before [[lasts]] is read. */
   private val stale = mutable.HashSet.empty[Address]
 
   /** How many transactions are ranked: all the pool holds but the blob transactions. */
   def size: Int = arrivals.size
 
-  /** `hash` was put in the pool. One put again keeps its place. */
-  def add(sender: Address, hash: ByteString): Unit =
-    if !arrivals.contains(hash) then
+  /** `hash` was put in the pool, `local` if it was submitted here. One put again keeps its place. */
+  def add(sender: Address, hash: ByteString, local: Boolean): Unit =
+    val isNew = !arrivals.contains(hash)
+    if isNew then
       arrived += 1
       arrivals += hash -> arrived
-      changed(sender)
+    val newlyFavoured = local && favoured.size < localShare && favoured.add(hash)
+    if isNew || newlyFavoured then changed(sender)
 
   /** `hash` left the pool, and what [[pooledFrom]] reads. */
   def remove(sender: Address, hash: ByteString): Unit =
-    if arrivals.remove(hash).isDefined then changed(sender)
+    if arrivals.remove(hash).isDefined then
+      favoured -= hash
+      changed(sender)
 
   /** `sender`'s account was read. */
   def accountRead(sender: Address): Unit = if senders.contains(sender) then changed(sender)
@@ -75,9 +87,11 @@ final private[transactions] class PoolRanking(
     if pooledFrom(sender).exists((hash, _) => arrivals.contains(hash)) then stale += sender
     else stale -= sender
 
-  /** The pooled transactions to evict for `tx` (hash `hash`) in a pool of `limit`, in order, each of which ranks lower;
-    * none if `tx` itself would be one of them.
+  /** The pooled transactions to evict for `tx` (hash `hash`, `local` if submitted here), in order, each of which ranks
+    * lower; none if `tx` itself would be one of them. Changes nothing.
     *
+    * @param account
+    *   `sender`'s account as just read, if it was: a sender with nothing pooled has none kept
     * @param leaving
     *   those that leave for it already, by sender. The one at its own sender and nonce, which it replaces, is not among
     *   them and not counted either.
@@ -88,8 +102,9 @@ final private[transactions] class PoolRanking(
       sender: Address,
       hash: ByteString,
       tx: Transaction,
+      local: Boolean,
+      account: Option[BlobEviction.Funds],
       leaving: Map[Address, Set[ByteString]],
-      limit: Int,
       nextBaseFee: => BigInt
   ): Option[Vector[ByteString]] =
     def staying(from: Address) =
@@ -97,21 +112,31 @@ final private[transactions] class PoolRanking(
         leaving.get(from).exists(_(h)) || h == hash || (from == sender && t.nonce == tx.nonce)
       )
     val changes = (leaving.keySet + sender).iterator.map(from => from -> staying(from)).toMap
-    val gone = changes.iterator.map((from, left) => pooled(from).size - left.size).sum
-    val over = size - gone + 1 - limit
+    val gone = changes.keysIterator.flatMap(from => pooled(from).map(_._1)).toSet -- changes.values.flatten.map(_._1)
+    val over = size - gone.size + 1 - limit
     if over <= 0 then Some(Vector.empty)
     else
       settle(nextBaseFee)
+      val favours = local && favoured.count(h => !gone(h)) < localShare
       val out = evict(
         over,
         changes.map { (from, left) =>
-          from -> ranked(from, if from == sender then left :+ (hash, tx, Long.MaxValue) else left)
+          from -> (
+            if from == sender then
+              ranked(
+                from,
+                left :+ (hash, tx, Long.MaxValue),
+                account.orElse(funds(from)),
+                h => favoured(h) || (favours && h == hash)
+              )
+            else ranked(from, left, funds(from), favoured)
+          )
         }
       )
       Option.unless(out.contains(hash))(out)
 
-  /** The transactions to evict for the pool to hold no more than `limit`, in order. */
-  def past(limit: Int, nextBaseFee: => BigInt): Vector[ByteString] =
+  /** The transactions to evict for the pool to hold no more than [[limit]], in order. */
+  def past(nextBaseFee: => BigInt): Vector[ByteString] =
     if size <= limit then Vector.empty
     else
       settle(nextBaseFee)
@@ -139,7 +164,7 @@ final private[transactions] class PoolRanking(
       senders.clear()
       lasts.clear()
     stale.foreach { sender =>
-      val own = ranked(sender, pooled(sender))
+      val own = ranked(sender, pooled(sender), funds(sender), favoured)
       if own.nonEmpty then
         senders += sender -> own
         lasts += own.last
@@ -164,8 +189,12 @@ final private[transactions] class PoolRanking(
       if own.sizeIs > 1 then opened.enqueue(own.init)
     out.result()
 
-  private def ranked(sender: Address, own: Seq[(ByteString, Transaction, Long)]): Vector[Ranked] =
-    val account = funds(sender)
+  private def ranked(
+      sender: Address,
+      own: Seq[(ByteString, Transaction, Long)],
+      account: Option[BlobEviction.Funds],
+      favours: ByteString => Boolean
+  ): Vector[Ranked] =
     val inOrder = own.sortBy((_, tx, arrival) => (tx.nonce, arrival))
     var next = account.map(_.nonce).orElse(inOrder.headOption.map(_._2.nonce)).getOrElse(BigInt(0))
     var cost = BigInt(0)
@@ -175,8 +204,11 @@ final private[transactions] class PoolRanking(
       val spent = account.exists(tx.nonce < _.nonce)
       // a frame transaction is paid for by its payer, whose account its own rules read
       if !spent && !tx.isInstanceOf[FrameTransaction] then cost += TxAdmission.upfrontCost(tx)
+      val includable =
+        !spent && tx.nonce <= next && account.map(_.balance >= cost).getOrElse(!readsState)
       val rank = Rank(
-        includable = !spent && tx.nonce <= next && account.map(_.balance >= cost).getOrElse(!readsState),
+        local = includable && favours(hash),
+        includable = includable,
         withinSlots = i < SenderSlots,
         short = stepsShort(tx),
         tip = TxAdmission.tipCap(tx).min(TxAdmission.feeCap(tx) - baseFee),
@@ -203,10 +235,17 @@ private[transactions] object PoolRanking:
   val GappedSlots: Int = 64
 
   /** Greater is better. */
-  final private case class Rank(includable: Boolean, withinSlots: Boolean, short: Int, tip: BigInt, feeCap: BigInt)
+  final private case class Rank(
+      local: Boolean,
+      includable: Boolean,
+      withinSlots: Boolean,
+      short: Int,
+      tip: BigInt,
+      feeCap: BigInt
+  )
 
   private given Ordering[Rank] =
-    Ordering.by((r: Rank) => (r.includable, r.withinSlots, -r.short, r.tip, r.feeCap))
+    Ordering.by((r: Rank) => (r.local, r.includable, r.withinSlots, -r.short, r.tip, r.feeCap))
 
   /** `newest`: the latest arrival among the sender's transactions up to this one, which no other sender has. */
   final private case class Ranked(sender: Address, hash: ByteString, rank: Rank, newest: Long)

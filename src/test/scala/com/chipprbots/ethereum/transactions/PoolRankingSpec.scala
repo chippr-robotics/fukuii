@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.testing.Tags.UnitTest
+import scala.collection.mutable.HashSet
 
 /** The ranking kept as transactions come and go, against one made anew from the same pool (B-1344). */
 class PoolRankingSpec extends AnyFlatSpec with Matchers:
@@ -22,17 +23,21 @@ class PoolRankingSpec extends AnyFlatSpec with Matchers:
   private class Pooled(readsState: Boolean):
     val txs: LinkedHashMap[ByteString, (Address, Transaction)] =
       mutable.LinkedHashMap.empty[ByteString, (Address, Transaction)]
+    val local: HashSet[ByteString] = mutable.HashSet.empty[ByteString]
     val index = new PoolSenderIndex
     var funds: Map[Address, BlobEviction.Funds] = Map.empty
-    def anew(): PoolRanking = new PoolRanking(index.entriesFrom, funds.get(_), readsState)
+    def anew(): PoolRanking = new PoolRanking(index.entriesFrom, funds.get(_), readsState, limit = 30)
     val kept: PoolRanking = anew()
 
-    def add(sender: Address, hash: ByteString, tx: Transaction): Unit =
+    def add(sender: Address, hash: ByteString, tx: Transaction, isLocal: Boolean): Unit =
+      // one past the share is as any other from then on
+      if isLocal && local.size < 15 then local += hash
       txs += hash -> (sender, tx)
       index.add(sender, hash, tx)
-      kept.add(sender, hash)
+      kept.add(sender, hash, isLocal)
 
     def remove(hash: ByteString): Unit =
+      local -= hash
       txs.remove(hash).foreach { (sender, _) =>
         index.remove(sender, hash)
         kept.remove(sender, hash)
@@ -40,7 +45,7 @@ class PoolRankingSpec extends AnyFlatSpec with Matchers:
 
     def recomputed: PoolRanking =
       val fresh = anew()
-      txs.foreach { case (hash, (sender, _)) => fresh.add(sender, hash) }
+      txs.foreach { case (hash, (sender, _)) => fresh.add(sender, hash, local(hash)) }
       fresh
 
   for readsState <- Seq(true, false) do
@@ -76,10 +81,9 @@ class PoolRankingSpec extends AnyFlatSpec with Matchers:
               .flatten
               .map { case (h, (from, _)) => from -> Set(h) }
               .toMap
-            val limit = 30 - random.nextInt(4)
-            val room = pool.kept.roomFor(sender, hash, tx, leaving, limit, base)
-            room shouldBe pool.recomputed.roomFor(sender, hash, tx, leaving, limit, base)
-            pool.kept.past(limit, base) shouldBe pool.recomputed.past(limit, base)
+            val (isLocal, account) = (random.nextInt(3) == 0, pool.funds.get(sender))
+            val room = pool.kept.roomFor(sender, hash, tx, isLocal, account, leaving, base)
+            room shouldBe pool.recomputed.roomFor(sender, hash, tx, isLocal, account, leaving, base)
             room match
               case None => refused += 1
               case Some(out) =>
@@ -93,7 +97,7 @@ class PoolRankingSpec extends AnyFlatSpec with Matchers:
                   left.forall(_._2.nonce <= first) shouldBe true
                 }
                 (out ++ leaving.values.flatten ++ pool.index.allAt(sender, tx.nonce, hash)).foreach(pool.remove)
-                pool.add(sender, hash, tx)
+                pool.add(sender, hash, tx, isLocal)
                 pool.kept.size should be <= 30
         pool.kept.size shouldBe pool.txs.size
       }

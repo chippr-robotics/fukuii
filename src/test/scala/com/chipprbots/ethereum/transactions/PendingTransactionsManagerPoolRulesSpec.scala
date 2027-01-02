@@ -120,6 +120,11 @@ class PendingTransactionsManagerPoolRulesSpec
       best = headOver(accounts)
       ref ! HeadReset(Seq(block), Nil)
 
+    /** The head moves off the block that held `block`, and leaves `accounts`. */
+    def moveOff(accounts: Map[Address, Account], block: SignedTransaction*): Unit =
+      best = headOver(accounts)
+      ref ! HeadReset(Nil, block)
+
     /** The head moves to a block whose state is not held. */
     def moveOntoUnread(): Unit =
       best = Block(head.copy(stateRoot = TrieRoot(ByteString(new Array[Byte](31)) ++ ByteString(7))), BlockBody.empty)
@@ -1050,16 +1055,15 @@ class PendingTransactionsManagerPoolRulesSpec
       pool.evicted shouldBe 2L
     }
 
-    it should s"refuse one that pays no more than the least, whoever sent it, and change nothing ($name)" taggedAs UnitTest in {
+    it should s"refuse one that pays no more than the least, and change nothing ($name)" taggedAs UnitTest in {
       val pool = full(senders = 4, capacity = 2)
       import pool.tx
       val held = Seq(tx(0, 3), tx(1, 3))
       pool.fromPeer("a", held*)
       pool.fromPeer("a", tx(2, 2))
       pool.fromPeer("a", tx(2, 3))
-      pool.submit(tx(3, 3), funded()) shouldBe Left(Rejection.PoolFull)
       pool.pooled.toSet shouldBe held.toSet
-      pool.rejected shouldBe Map("PoolFull" -> 3L)
+      pool.rejected shouldBe Map("PoolFull" -> 2L)
       pool.evicted shouldBe 0L
     }
 
@@ -1083,10 +1087,9 @@ class PendingTransactionsManagerPoolRulesSpec
       pool.fromPeer("a", other)
       pool.pooled.toSet shouldBe own.take(2).toSet + other
       // the nonce it left is free again, for one that pays more than the last now there
-      pool.submit(tx(0, 9, 2), funded()) shouldBe Left(Rejection.PoolFull)
-      pool.submit(tx(0, 9, 0), funded()) shouldBe Right(())
-      pool.submit(tx(0, 9, 2), funded()) shouldBe Right(())
-      pool.pooled.toSet shouldBe Set(tx(0, 9, 0), own(1), own(2))
+      pool.fromPeer("b", tx(0, 9, 0))
+      pool.fromPeer("b", tx(0, 8, 2))
+      pool.pooled.toSet shouldBe Set(tx(0, 9, 0), own(1), tx(0, 8, 2))
     }
 
     it should s"rank a sender's transactions past the first ${PoolRanking.SenderSlots} below everyone's ($name)" taggedAs UnitTest in {
@@ -1132,6 +1135,63 @@ class PendingTransactionsManagerPoolRulesSpec
       val _ = pool.connectPeer("b")
       Seq(low, lower, fresh).foreach(announceTo(pool, "b", _))
       requested(pool) shouldBe Some(Seq(fresh.hash.value))
+    }
+
+    it should s"keep the transactions submitted here, up to half of it, whatever they pay (B-736, $name)" taggedAs UnitTest in {
+      val pool = full(senders = 8, capacity = 4)
+      import pool.tx
+      val mine = Seq(tx(0, 2), tx(1, 2))
+      pool.fromPeer("a", (2 to 5).map(tx(_, 9))*)
+      mine.foreach(pool.submit(_, funded()) shouldBe Right(()))
+      pool.pooled should contain allElementsOf mine
+      pool.size.size shouldBe 4
+      // past the half, as anyone's
+      pool.submit(tx(6, 2), funded()) shouldBe Left(Rejection.PoolFull)
+      val better = tx(6, 20)
+      pool.submit(better, funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(7, 30))
+      pool.pooled.toSet shouldBe mine.toSet ++ Set(better, tx(7, 30))
+      // one that leaves gives its place up
+      pool.ref ! RemoveTransactions(mine.take(1))
+      pool.fromPeer("a", tx(2, 40))
+      pool.submit(tx(5, 2), funded()) shouldBe Right(())
+      pool.pooled.toSet shouldBe Set(mine(1), tx(7, 30), tx(2, 40), tx(5, 2))
+    }
+
+    it should s"not keep one submitted here that the chain cannot include ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 2)
+      import pool.tx
+      val gapped = tx(0, 50, nonce = 3)
+      pool.submit(gapped, funded()) shouldBe Right(())
+      val others = Seq(tx(1, 2), tx(2, 2))
+      others.foreach(pool.fromPeer("a", _))
+      pool.pooled.toSet shouldBe others.toSet
+    }
+
+    it should s"take one submitted here back when its block leaves the chain ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 2)
+      import pool.tx
+      val accounts = pool.keys.map(k => Address(k) -> funded()).toMap
+      val mine = tx(0, 3)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.moveOnto(accounts.updated(Address(pool.keys.head), funded(nonce = 1)), mine)
+      pool.fromPeer("a", tx(1, 3), tx(2, 3))
+      pool.pooled should have size 2
+      pool.moveOff(accounts, mine)
+      pool.pooled should (contain(mine).and(have) size 2)
+    }
+
+    it should s"rank one submitted here by its account when its sender's other leaves for it ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 3)
+      import pool.tx
+      // the half is taken
+      pool.submit(tx(1, 9), funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(0, 9, nonce = 5), tx(2, 2))
+      pool.pooled should have size 3
+      val mine = tx(0, 9)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(3, 5))
+      pool.pooled.toSet shouldBe Set(tx(1, 9), mine, tx(3, 5))
     }
 
     "a sender" should s"have at most ${PoolRanking.GappedSlots} transactions wait for an earlier nonce ($name)" taggedAs UnitTest in {

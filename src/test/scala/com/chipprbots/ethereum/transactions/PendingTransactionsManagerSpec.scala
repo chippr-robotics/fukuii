@@ -1527,7 +1527,8 @@ class PendingTransactionsManagerSpec
     pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe (blobs ++ others.take(2)).map(_.hash).toSet
     ptm ! AddOrOverrideTransaction(others(2))
     val response: PendingTransactionsResponse = pool(this, ptm)
-    response.pendingTransactions.map(_.stx.tx.hash).toSet shouldBe (blobs ++ others.drop(1)).map(_.hash).toSet
+    response.pendingTransactions.map(_.stx.tx.hash).toSet shouldBe
+      (blobs ++ Seq(others(0), others(2))).map(_.hash).toSet // the first has the local share
     response.blobTxNetworkBytes.keySet shouldBe blobs.map(_.hash.value).toSet
 
   // A peer's blob tx: since B-712 a locally submitted tx does not age out.
@@ -5365,6 +5366,22 @@ class PendingTransactionsManagerSpec
     floodMetrics.snapshot.floodDeferred shouldBe 1L
     floodMetrics.snapshot.floodCounted shouldBe 0L
     disconnectCmds() shouldBe empty
+  )
+
+  it should "not count a tx that a better one of the same delivery pushed out like a refused one" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    override def floodPoolSize: Int = 1
+    handshake(peer1)
+    val both: Seq[SignedTransactionWithSender] = Seq
+      .fill(2)(crypto.generateKeyPair(secureRandom))
+      .sortBy(k => Address(k).toUnprefixedString)
+      .zip(Seq(1000, 2000))
+      .map((k, price) => newStx(0, tx.copy(gasLimit = GasAmount(21000), gasPrice = GasPrice(price)), k))
+    floodPtm ! ProperSignedTransactions(both.toSet, peer1.id)
+    pooledHashes shouldBe Set(both(1).tx.hash)
+    floodMetrics.snapshot.floodDeferred shouldBe 1L
+    floodMetrics.snapshot.floodCounted shouldBe 0L
   )
 
   it should "count a tx the stateless filter dropped once, and not again with the rest of its message" taggedAs (
