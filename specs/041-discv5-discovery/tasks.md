@@ -78,14 +78,14 @@ private chain passes a fork and the crawl shows the new id. hive stays at 16 and
 
 ## Phase 5: Slice S5 — switches, defaults, ETC and documents (User Story 4)
 
-- [ ] T032 [US4] Both protocols on by default on every bundled network (FR-008); a spec loads each chain's configuration and checks the switches, that every bootnode parses, and the fork id in the record (FR-012). Both off, and the node allowlist on, bind no UDP port
-- [ ] T033 [P] [US4] `docs/runbooks/peering.md`: both protocols, `enr:` bootnodes, the switches, the warning, the metrics, a node without a public address, running a discv5 bootnode; the configuration reference
+- [x] T032 [US4] Both protocols on by default on every bundled network (FR-008); a spec loads each chain's configuration and checks the switches, that every bootnode parses, and the fork id in the record (FR-012). Both off, and the node allowlist on, bind no UDP port. **Result:** PR 2636, merged 2027-01-02.
+- [x] T033 [P] [US4] `docs/runbooks/peering.md`: both protocols, `enr:` bootnodes, the switches, the warning, the metrics, a node without a public address, running a discv5 bootnode; the configuration reference. **Result:** PR 2636 and the slices before it.
 - [ ] T034 [P] [US4] ETC and Mordor fork id in the record reviewed by `forge`; which other ETC clients and bootnodes answer v5.1 (Q1). Fork id reviewed 2026-12-30: pass. Open: which clients and bootnodes answer v5.1, from the live Mordor run
-- [ ] T035 [US4] Mordor, three fukuii nodes: two with discv4 off and the third as their only bootnode find each other (SC-007)
-- [ ] T036 [US4] Mordor, a fresh node beside the previous release: peers after 10 minutes, three starts each (SC-005)
-- [ ] T037 [US1] The finished build on hegota-devnet-1 or its successor, 3 of 3 (SC-008)
-- [ ] T038 [US3] 24 hours on a public network, both protocols: heap after a full collection each hour, sizes of every bounded store, repeating log lines (SC-006)
-- [ ] T039 [US3] hive once more (SC-004); all criteria recorded in the spec with date and build; changelog; PR; spec status
+- [x] T035 [US4] Mordor, three fukuii nodes: two with discv4 off and the third as their only bootnode find each other (SC-007). **Result:** 2026-12-30, 3 of 3 rounds: peers after 16, 16 and 21 seconds.
+- [x] T036 [US4] Mordor, a fresh node beside the previous release: peers after 10 minutes, three starts each (SC-005). **Result:** 2026-12-30: 8 peers after 10 minutes in every start of both builds. One of the three starts of the new build does not count, because two readings failed.
+- [ ] T037 [US1] The finished build on hegota-devnet-1 or its successor, 3 of 3 (SC-008). **So far:** on hegota-devnet-1, 2026-12-31: 15 of 21 bootnodes answered over discv5 and 2 over discv4; 187 live nodes, 23 of them on the chain; 19 peers, 17 of them outbound. The three counted starts are still to be run.
+- [x] T038 [US3] 24 hours on a public network, both protocols: heap after a full collection each hour, sizes of every bounded store, repeating log lines (SC-006). **Result:** on Ethereum mainnet. The first run (2026-12-30) did not pass: two stores of discv4 kept growing. They are bounded since PR 2636. The second run (2027-01-01 00:29 to 2027-01-02 00:29 UTC, 59dc317b37) passed: 24 of 24 readings, 19 to 21 peers after the first hour, 61 MB heap, 782 MB outside the heap and level, every store inside its limit, oldest bond at most 11.9 hours.
+- [ ] T039 [US3] hive once more (SC-004); all criteria recorded in the spec with date and build; changelog; PR; spec status. **So far:** hive `devp2p` and `sync` pass on 5eb4bc7636, the content of PR 2636.
 
 **Acceptance**: SC-004 to SC-008 recorded with their numbers.
 

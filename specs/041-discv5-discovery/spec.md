@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-29
 
-**Status**: Planned (2026-12-29). Plan and tasks written: the wire layer stays, the responder is repaired, the unused lookup service is rewritten; no code yet.
+**Status**: Active (2027-01-02). All five slices are on staging; discv5 is on by default since PR 2636 and ships in 1.1.0. Open: SC-008 (three counted starts on a devnet) and Q1 (which other ETC clients and bootnodes answer v5.1).
 
 **Input**: The maintainer, 2026-12-29: "we need to add a spec and ensure we are able to use the latest discv5 protocol if this is what el clients are expected to support". Backlog item B-1278.
 
