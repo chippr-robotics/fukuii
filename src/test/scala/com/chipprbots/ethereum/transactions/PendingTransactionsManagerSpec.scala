@@ -969,7 +969,9 @@ class PendingTransactionsManagerSpec
   ) in new TestSetup:
     val full = new TxPoolMetrics
     val small: ActorRef[Command] = spawnPtm(config = poolConfig(size = 4), metrics = full)
-    val sent: Seq[SignedTransactionWithSender] = (1 to 12).map(n => newStx(n))
+    // each pays more than the last, so that it is taken
+    val sent: Seq[SignedTransactionWithSender] =
+      (1 to 12).map(n => newStx(n, tx.copy(gasPrice = GasPrice(n * 1000)), crypto.generateKeyPair(secureRandom)))
     sent.foreach(stx => small ! AddTransactions(Set(stx)))
     // Every transaction sent is in the pool or was pushed out of it: none is counted twice, and none goes missing.
     eventually {
@@ -1518,7 +1520,8 @@ class PendingTransactionsManagerSpec
     val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(size = 2))
     def key(): AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
     val blobs: Seq[SignedTransaction] = Seq.fill(3)(blobStx(key()))
-    val others: Seq[SignedTransaction] = Seq.fill(3)(newStx(0, tx, key()).tx)
+    val others: Seq[SignedTransaction] =
+      (1 to 3).map(n => newStx(0, tx.copy(gasPrice = GasPrice(n * 1000)), key()).tx)
     others.take(2).foreach(ptm ! AddOrOverrideTransaction(_))
     blobs.foreach(ptm ! AddOrOverrideTransaction(_, Some(networkForm(131330))))
     pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe (blobs ++ others.take(2)).map(_.hash).toSet
@@ -5351,14 +5354,15 @@ class PendingTransactionsManagerSpec
     requestsTo(peer1) shouldBe true
   )
 
-  it should "count nothing for a tx that passed every rule and that the pool's size bound pushed out" taggedAs (
+  it should "count a tx the pool has no room for toward the throttle" taggedAs (
     UnitTest
   ) in (new FloodSetup:
-    override def floodPoolSize: Int = 0 // every put is evicted at once: the newcomer is the one pushed out
+    override def floodPoolSize: Int = 0
     handshake(peer1)
     val stx: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
     floodPtm ! ProperSignedTransactions(Set(stx), peer1.id)
     pooledHashes shouldBe empty // answered behind the delivery
+    floodMetrics.snapshot.floodDeferred shouldBe 1L
     floodMetrics.snapshot.floodCounted shouldBe 0L
     disconnectCmds() shouldBe empty
   )
