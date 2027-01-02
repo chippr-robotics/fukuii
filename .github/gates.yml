@@ -571,6 +571,24 @@ gates:
     status_note: >-
       New with B-1293. Promote after a green history on packaging PRs.
 
+  - id: upgrade-test
+    workflow: upgrade-test.yml
+    context: Upgrade from the published release
+    tier: informational
+    owner: realcodywburns
+    issue: B-1340
+    promote_by: 2027-02-28
+    covers: >-
+      A datadir made by the published release (scripts/upgrade-test/release.json)
+      opens with the candidate and goes on (B-1340): head, state root, block,
+      receipt, account and storage reads, more blocks, kill -9 during the
+      release's import, a datadir from a checkpoint, and what the release does
+      with the datadir afterwards (reported, not failed). An ETC-rules chain and
+      a proof-of-stake chain with Amsterdam, each pruned and archive. Runs on
+      pull requests to main and on workflow_dispatch.
+    status_note: >-
+      New with B-1340. Promote after a green promotion pull request.
+
   - id: windows-bls
     workflow: windows-bls.yml
     context: Windows BLS12-381 (blst)
