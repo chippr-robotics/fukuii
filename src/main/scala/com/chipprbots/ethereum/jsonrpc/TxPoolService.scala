@@ -119,7 +119,8 @@ class TxPoolService(
     * Besu: TxPoolBesuStatistics counts PendingTransaction.isReceivedFromLocalSource(). localCount: transactions
     * submitted via local RPC (AddOrOverrideTransaction path). remoteCount: transactions received from P2P peers
     * (AddTransactions path). Both counts include blob transactions, which maxSize does not bound (`blob-sidecar-budget`
-    * does), so together they can be above it.
+    * does), so together they can be above it; maxSize is in slots of 32 KiB, of which a large transaction takes
+    * several.
     */
   def besuStatistics(@unused req: TxPoolBesuStatisticsRequest): ServiceResponse[TxPoolBesuStatisticsResponse] =
     getTransactionsFromPool.map { resp =>

@@ -281,7 +281,7 @@ class TuiStatusProbe(
         at
       )
     poolObserver = next
-    observed
+    observed.copy(slots = Some(response.slots))
 
   /** What the head observer has seen (spec 029 FR-023): kept on the probe's thread, moved on by each poll. */
   private var headObserver: HeadObserver.State = HeadObserver.State()

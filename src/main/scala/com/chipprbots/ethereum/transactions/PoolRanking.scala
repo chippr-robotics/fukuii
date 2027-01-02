@@ -37,7 +37,7 @@ import com.chipprbots.ethereum.domain.Transaction
   *   whether accounts are read at all. If so, one not read yet ranks as one that cannot pay; if not, a sender's lowest
   *   nonce counts as its next and its balance as enough
   * @param limit
-  *   how many transactions the pool is to hold
+  *   how many slots of [[PoolRanking.SlotSize]] bytes the pool is to hold, a transaction taking as many as it fills
   */
 final private[transactions] class PoolRanking(
     pooledFrom: Address => Seq[(ByteString, Transaction)],
@@ -48,8 +48,9 @@ final private[transactions] class PoolRanking(
   import PoolRanking.*
 
   /** The ranked transactions, in the order they came. */
-  private val arrivals = mutable.HashMap.empty[ByteString, Long]
+  private val arrivals = mutable.HashMap.empty[ByteString, Arrival]
   private var arrived = 0L
+  private var taken = 0
 
   private var baseFee = BigInt(0)
   private val senders = mutable.HashMap.empty[Address, Vector[Ranked]]
@@ -57,30 +58,44 @@ final private[transactions] class PoolRanking(
   /** The last of each in [[senders]], the one to leave next first. */
   private val lasts = mutable.TreeSet.empty[Ranked](using givesWayFirst)
 
-  /** The transactions submitted here that rank before the others, at most [[localShare]]. */
+  /** The transactions submitted here that rank before the others, in at most [[localShare]] slots. */
   private val favoured = mutable.HashSet.empty[ByteString]
   private val localShare = limit / 2
 
   /** The senders to rank again before [[lasts]] is read. */
   private val stale = mutable.HashSet.empty[Address]
 
-  /** How many transactions are ranked: all the pool holds but the blob transactions. */
-  def size: Int = arrivals.size
+  /** The slots that the ranked transactions take: all the pool holds but the blob transactions. */
+  def size: Int = taken
 
-  /** `hash` was put in the pool, `local` if it was submitted here. One put again keeps its place. */
-  def add(sender: Address, hash: ByteString, local: Boolean): Unit =
+  /** The network form's length of the pooled transaction `hash`, if it is ranked. */
+  def bytesOf(hash: ByteString): Option[Int] = arrivals.get(hash).map(_.bytes)
+
+  private def slotsOf(hash: ByteString): Int = arrivals.get(hash).fold(0)(_.slots)
+  private def favouredSlots(without: ByteString => Boolean): Int =
+    favoured.iterator.filterNot(without).map(slotsOf).sum
+
+  /** `hash`, of `bytes` in its network form, was put in the pool, `local` if it was submitted here. One put again keeps
+    * its place.
+    */
+  def add(sender: Address, hash: ByteString, bytes: => Int, local: Boolean): Unit =
     val isNew = !arrivals.contains(hash)
     if isNew then
       arrived += 1
-      arrivals += hash -> arrived
-    val newlyFavoured = local && favoured.size < localShare && favoured.add(hash)
+      val arrival = Arrival(arrived, bytes)
+      arrivals += hash -> arrival
+      taken += arrival.slots
+    val newlyFavoured = local && !favoured(hash) && favouredSlots(_ => false) + slotsOf(hash) <= localShare
+    if newlyFavoured then favoured += hash
     if isNew || newlyFavoured then changed(sender)
 
   /** `hash` left the pool, and what [[pooledFrom]] reads. */
   def remove(sender: Address, hash: ByteString): Unit =
-    if arrivals.remove(hash).isDefined then
+    arrivals.remove(hash).foreach { arrival =>
+      taken -= arrival.slots
       favoured -= hash
       changed(sender)
+    }
 
   /** `sender`'s account was read. */
   def accountRead(sender: Address): Unit = if senders.contains(sender) then changed(sender)
@@ -90,8 +105,8 @@ final private[transactions] class PoolRanking(
     if pooledFrom(sender).exists((hash, _) => arrivals.contains(hash)) then stale += sender
     else stale -= sender
 
-  /** The pooled transactions to evict for `tx` (hash `hash`, `local` if submitted here), in order, each of which ranks
-    * lower; none if `tx` itself would be one of them. Changes nothing.
+  /** The pooled transactions to evict for `tx` (hash `hash`, `bytes` in its network form, `local` if submitted here),
+    * in order, each of which ranks lower; none if `tx` itself would be one of them. Changes nothing.
     *
     * @param account
     *   `sender`'s account as just read, if it was: a sender with nothing pooled has none kept
@@ -105,6 +120,7 @@ final private[transactions] class PoolRanking(
       sender: Address,
       hash: ByteString,
       tx: Transaction,
+      bytes: Int,
       local: Boolean,
       account: Option[BlobEviction.Funds],
       leaving: Map[Address, Set[ByteString]],
@@ -116,13 +132,14 @@ final private[transactions] class PoolRanking(
       )
     val changes = (leaving.keySet + sender).iterator.map(from => from -> staying(from)).toMap
     val gone = changes.keysIterator.flatMap(from => pooled(from).map(_._1)).toSet -- changes.values.flatten.map(_._1)
-    val over = size - gone.size + 1 - limit
+    val over = size - gone.iterator.map(slotsOf).sum + slotsFor(bytes) - limit
     if over <= 0 then Some(Vector.empty)
     else
       settle(nextBaseFee)
-      val favours = local && favoured.count(h => !gone(h)) < localShare
+      val favours = local && favouredSlots(without = gone) + slotsFor(bytes) <= localShare
       val out = evict(
         over,
+        h => if h == hash then slotsFor(bytes) else slotsOf(h),
         changes.map { (from, left) =>
           from -> (
             if from == sender then
@@ -143,7 +160,7 @@ final private[transactions] class PoolRanking(
     if size <= limit then Vector.empty
     else
       settle(nextBaseFee)
-      evict(size - limit, Map.empty)
+      evict(size - limit, slotsOf, Map.empty)
 
   /** Whether `tx` (hash `hash`) waits for an earlier nonce of `sender`'s, and [[GappedSlots]] of its pooled ones do
     * already. False for a sender whose account was not read.
@@ -158,7 +175,7 @@ final private[transactions] class PoolRanking(
     }
 
   private def pooled(sender: Address): Seq[(ByteString, Transaction, Long)] =
-    pooledFrom(sender).flatMap((hash, tx) => arrivals.get(hash).map((hash, tx, _)))
+    pooledFrom(sender).flatMap((hash, tx) => arrivals.get(hash).map(arrival => (hash, tx, arrival.at)))
 
   private def settle(nextBaseFee: BigInt): Unit =
     if nextBaseFee != baseFee then
@@ -174,21 +191,25 @@ final private[transactions] class PoolRanking(
     }
     stale.clear()
 
-  /** The lowest `count`, with the senders of `instead` as they are there. */
-  private def evict(count: Int, instead: Map[Address, Vector[Ranked]]): Vector[ByteString] =
+  /** The lowest that take `over` slots or more, with the senders of `instead` as they are there. */
+  private def evict(
+      over: Int,
+      slots: ByteString => Int,
+      instead: Map[Address, Vector[Ranked]]
+  ): Vector[ByteString] =
     val others = lasts.iterator.filterNot(r => instead.contains(r.sender)).buffered
     val opened = mutable.PriorityQueue.from(instead.valuesIterator.filter(_.nonEmpty))(using
       Ordering.by((own: Vector[Ranked]) => own.last)(using givesWayFirst).reverse
     )
     val out = Vector.newBuilder[ByteString]
-    var left = count
+    var left = over
     while left > 0 && (others.hasNext || opened.nonEmpty) do
       val own =
         if opened.isEmpty || (others.hasNext && givesWayFirst.lt(others.head, opened.head.last)) then
           senders(others.next().sender)
         else opened.dequeue()
       out += own.last.hash
-      left -= 1
+      left -= slots(own.last.hash)
       if own.sizeIs > 1 then opened.enqueue(own.init)
     out.result()
 
@@ -230,6 +251,15 @@ final private[transactions] class PoolRanking(
     case _ => BlobEviction.stepsShort(TxAdmission.feeCap(tx), baseFee)
 
 private[transactions] object PoolRanking:
+
+  /** go-ethereum's `txSlotSize`. */
+  val SlotSize: Int = 32 * 1024
+
+  def slotsFor(bytes: Int): Int = (bytes + SlotSize - 1) / SlotSize
+
+  /** A transaction's place in the order they came, and its length. */
+  final private case class Arrival(at: Long, bytes: Int):
+    def slots: Int = slotsFor(bytes)
 
   /** How many of a sender's transactions rank with everyone's: go-ethereum's `AccountSlots`. */
   val SenderSlots: Int = 16

@@ -75,6 +75,8 @@ object FeeTier:
   *   the senders with the most pending transactions, at most ten
   * @param txs
   *   the pending transactions by tip, highest first, at most [[PoolObserver.MaxListed]]
+  * @param slots
+  *   how much of `capacity` is taken, where the pool said: a large transaction takes several slots
   */
 final case class PoolSample(
     at: Instant,
@@ -93,7 +95,8 @@ final case class PoolSample(
     awaiting: Int,
     leftUnchecked: Long,
     topSenders: Seq[(String, Int)],
-    txs: Vector[PoolTx]
+    txs: Vector[PoolTx],
+    slots: Option[Int] = None
 )
 
 /** Watches the pool while the Mempool view is on screen (spec 029 FR-031 to FR-033, FR-037): from one poll's pending
