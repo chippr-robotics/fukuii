@@ -11,11 +11,12 @@ This runbook covers managing Fukuii's disk usage, including database growth, pru
 ## Table of Contents
 
 1. [Understanding Storage Layout](#understanding-storage-layout)
-2. [Disk Space Requirements](#disk-space-requirements)
-3. [Monitoring Disk Usage](#monitoring-disk-usage)
-4. [Pruning and Database Management](#pruning-and-database-management)
-5. [Optimization Strategies](#optimization-strategies)
-6. [Troubleshooting](#troubleshooting)
+2. [Low disk space: the node warns, then stops](#low-disk-space-the-node-warns-then-stops)
+3. [Disk Space Requirements](#disk-space-requirements)
+4. [Monitoring Disk Usage](#monitoring-disk-usage)
+5. [Pruning and Database Management](#pruning-and-database-management)
+6. [Optimization Strategies](#optimization-strategies)
+7. [Troubleshooting](#troubleshooting)
 
 ## Understanding Storage Layout
 
@@ -87,13 +88,18 @@ own is only warned about, below 512 MiB. A file system whose free space cannot b
 systems) is warned about once and left out. Metrics: `app_disk_free_bytes`, `app_disk_min_free_bytes`. The dashboard's
 own alerts (`fukuii.tui.alerts.disk-warn`, `disk-error`) are separate and change nothing.
 
+The node keeps writing for a while after the decision, until its writers have stopped (usually well under a minute).
+2 GiB leaves room for that at tens of MiB/s; on a node that writes faster, for example during a SNAP sync, set the
+limit higher.
+
 While it stops, the node refuses new JSON-RPC requests first, then closes the Engine API; a consensus client then sees
 the execution client offline. A validator misses its duties until the node is back, which costs little and is not
 slashable; point the consensus client at a second execution client if that matters.
 
 #### `[LOW-DISK-STOP]`: the node stops or does not start, exit code 74
 
-The data directory's or database's file system is nearly full. The database was closed (or never opened).
+The data directory's or database's file system is nearly full. The node closed the database (a `[SHUTDOWN]` line says
+if that close failed; the next start then replays the log) or never opened it.
 
 - Do: free space or move the data to a larger disk, then start the node. The line names the folder.
 - Do not: delete files inside `rocksdb/`, or let a service manager restart it in a loop.

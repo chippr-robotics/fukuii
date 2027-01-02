@@ -5,14 +5,18 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 import scala.collection.mutable
+import scala.collection.mutable.Buffer
 import scala.concurrent.duration.*
 
 import com.typesafe.config.ConfigException
 import com.typesafe.config.ConfigFactory
+import io.micrometer.prometheusmetrics.PrometheusConfig
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.db.DiskGuard.*
+import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-1358: the disk guard, on stand-in file systems and a controlled clock; no real file system is filled. */
@@ -30,8 +34,8 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     val readings: mutable.Map[Path, Reading] =
       mutable.Map(data -> Volume("d", 100 * GiB), db -> Volume("d", 100 * GiB), logs -> Volume("l", 100 * GiB))
     var now = 0L
-    val stops = mutable.Buffer.empty[String]
-    val lines = mutable.Buffer.empty[(Level, String)]
+    val stops: Buffer[String] = mutable.Buffer.empty[String]
+    val lines: Buffer[(Level, String)] = mutable.Buffer.empty[(Level, String)]
     val guard = new DiskGuard(
       limit,
       Dirs(Seq(data, db), Seq(logs)),
@@ -61,7 +65,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.pass(9.minutes)
     rig.guard.check()
     rig.warnings should have size 1
-    rig.warnings.head should (include("[LOW-DISK]") and include("stops below 2.0 GiB"))
+    rig.warnings.head should (include("[LOW-DISK]").and(include("stops below 2.0 GiB")))
     rig.pass(1.minute)
     rig.guard.check()
     rig.warnings should have size 2
@@ -76,7 +80,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.guard.check()
     rig.stops should have size 1
     rig.lines.collect { case (Level.Error, text) => text }.toSeq match
-      case Seq(text) => text should (include("[LOW-DISK-STOP]") and include("exits 74"))
+      case Seq(text) => text should (include("[LOW-DISK-STOP]").and(include("exits 74")))
       case other     => fail(s"one ERROR line, got $other")
   }
 
@@ -99,7 +103,9 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.dataFree(1 * GiB)
     rig.guard.check()
     rig.stops shouldBe empty
-    rig.warnings.head should (include("already below") and include("stops below 512 MiB"))
+    rig.lines.toSeq match
+      case Seq((Level.Error, text)) => text should (include("already below").and(include("stops below 512 MiB")))
+      case other                    => fail(s"one ERROR line, got $other")
     rig.dataFree(512 * MiB)
     rig.guard.check()
     rig.stops shouldBe empty
@@ -135,7 +141,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     second.stops should have size 1
     // and from then on it is refused before the database is opened
     refusalAtStart(Limit, Dirs(Seq(data), Nil), _ => Volume("d", 500 * MiB)).getOrElse(fail("not refused")) should
-      (include("[LOW-DISK-STOP]") and include("does not start"))
+      (include("[LOW-DISK-STOP]").and(include("does not start")))
     refusalAtStart(Limit, Dirs(Seq(data), Nil), _ => Volume("d", 512 * MiB)) shouldBe None
     refusalAtStart(Limit, Dirs(Seq(data), Nil), _ => Unreadable("no")) shouldBe None
   }
@@ -172,7 +178,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.readings(logs) = Volume("l", 10 * MiB)
     rig.guard.check() shouldBe CalmInterval
     rig.stops shouldBe empty
-    rig.warnings.head should (include("log folder") and include("not stopped"))
+    rig.warnings.head should (include("log folder").and(include("not stopped")))
   }
 
   it should "stop with room to spare when a SNAP sync fills the disk fast" taggedAs UnitTest in {
@@ -204,10 +210,30 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
       val stopped = new java.util.concurrent.atomic.AtomicBoolean(false)
       var ran = 0
       com.chipprbots.ethereum.Fukuii
-        .diskStop(() => { ran += 1; clean }, stopped, code => { exits += code; () })("full")
+        .diskStop(
+          () =>
+            ran += 1; clean
+          ,
+          stopped,
+          code =>
+            exits += code; ()
+        )("full")
       ran shouldBe 1
       stopped.get shouldBe true
       exits.toSeq shouldBe Seq(74)
+  }
+
+  "The metrics" should "export the lowest data free space and the limit" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.dataFree(30 * GiB)
+    rig.guard.check()
+    val registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+    Metrics.withRegistryAddedForTest(registry) {
+      DiskMetrics.register(rig.guard, Limit)
+      val scraped = registry.scrape()
+      scraped should include(s"app_disk_free_bytes ${(30 * GiB).toDouble}")
+      scraped should include(s"app_disk_min_free_bytes ${Limit.toDouble}")
+    }
   }
 
   "The real reader" should "read an existing folder's file system, also for a folder not made yet" taggedAs UnitTest in {

@@ -99,14 +99,20 @@ final class DiskGuard(
       )
       stop(why)
     else if free < warnBelow then
-      val text =
-        if free < limit then
+      // Below the limit and running on: at ERROR, so that it shows also under a logback.xml of an earlier release.
+      if free < limit then
+        warn(
+          id,
           s"[LOW-DISK] ${size(free)} free on the file system of $dir, already below fukuii.db.min-free-disk " +
-            s"(${size(limit)}) when the node started: free space now. The node runs on, and stops below ${size(floor)}"
-        else
+            s"(${size(limit)}) when the node started: free space now. The node runs on, and stops below ${size(floor)}",
+          Level.Error
+        )
+      else
+        warn(
+          id,
           s"[LOW-DISK] ${size(free)} free on the file system of $dir: the node stops below ${size(stopBelow)} " +
             "(fukuii.db.min-free-disk). Free space or move the data to a larger disk"
-      warn(id, text)
+        )
     else recovered(id, s"[LOW-DISK] ${size(free)} free again on the file system of $dir")
 
   private def judgeLogs(dir: Path, volume: Volume): Unit =
@@ -118,11 +124,11 @@ final class DiskGuard(
       )
     else recovered(volume.id, s"[LOW-DISK] ${size(volume.free)} free again on the file system of the log folder $dir")
 
-  private def warn(id: Any, text: String): Unit =
+  private def warn(id: Any, text: String, level: Level = Level.Warn): Unit =
     val now = nanoTime()
     if warnedAt.get(id).forall(last => now - last >= RepeatEvery.toNanos) then
       warnedAt = warnedAt.updated(id, now)
-      report(Level.Warn, text)
+      report(level, text)
 
   private def recovered(id: Any, text: String): Unit =
     if warnedAt.contains(id) then
