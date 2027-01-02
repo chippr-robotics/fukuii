@@ -155,4 +155,7 @@ class TraceRangeSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with
         onRead(header)
         null.asInstanceOf[InMemoryWorldStateProxy]
       }
-      mockLedger.replayTransaction.expects(*, *, *, *).anyNumberOfTimes().returning(null.asInstanceOf[TxResult])
+      mockLedger.replayTransaction
+        .expects(*, *, *, *)
+        .anyNumberOfTimes()
+        .returning(TxResult(null, 0, Nil, ByteString.empty, None))

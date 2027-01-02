@@ -216,6 +216,22 @@ class McpEndpointSpec extends AnyFlatSpec with Matchers with ScalatestRouteTest:
       })
   }
 
+  it should "hand a prompt its arguments, in both forms of request" taggedAs (UnitTest, RPCTest) in {
+    val prompt = "mcp_diagnose_transaction"
+    val params = s""""name":"$prompt","arguments":{"hash":"0x12"}"""
+    val earlier = post(s"""{"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{$params}}""")
+    val now = post(stateless("prompts/get", s"$params,"), mirrored("prompts/get", Some(prompt))*)
+    for request <- List(earlier, now) do
+      request ~> server() ~> check {
+        status shouldBe StatusCodes.OK
+        val JArray(List(_, JArray(List(sent)))) = parse(responseAs[String]) \ "result": @unchecked
+        sent \ "arguments" \ "hash" shouldBe JString("0x12")
+      }
+    refused(StatusCodes.BadRequest, -32020)(
+      post(stateless("prompts/get", s"$params,"), mirrored("prompts/get", Some("mcp_peer_management"))*)
+    )
+  }
+
   it should "refuse a stateless request whose headers are missing or say something else" taggedAs (
     UnitTest,
     RPCTest

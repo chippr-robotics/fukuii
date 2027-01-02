@@ -155,6 +155,24 @@ class ServerActorSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wit
       release.trySuccess(Some(detectedIp))
     }
 
+  it should "name in its warning only what the mode tried, and the setting to change" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val upnp = ServerActor.noPublicAddress(DetectionMode.Upnp)
+    upnp should include("by UPnP and on the local interfaces (external-ip-detection = upnp)")
+    (upnp should not).include("STUN")
+    ServerActor.noPublicAddress(DetectionMode.Full) should include("by UPnP, STUN, HTTPS and on the local interfaces")
+    ServerActor.noPublicAddress(DetectionMode.None) should startWith(
+      "Detection of this node's public IP address is off"
+    )
+    for mode <- DetectionMode.values do
+      val text = ServerActor.noPublicAddress(mode)
+      text should include("fukuii.network.server-address.advertised-address")
+      // whole in mcp_recent_logs, which cuts a line there
+      text.length should be <= 400
+  }
+
   it should "fall back to loopback when DetectedIP carries None, without affecting prior Listening status" taggedAs (
     UnitTest,
     NetworkTest

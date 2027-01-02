@@ -14,9 +14,11 @@ import com.chipprbots.ethereum.console.Tui
 import com.chipprbots.ethereum.console.TuiConfig
 import com.chipprbots.ethereum.console.TuiEnv
 import com.chipprbots.ethereum.crypto.Secp256k1Backend
+import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
+import com.chipprbots.ethereum.jsonrpc.mcp.RecentLogs
 import com.chipprbots.ethereum.nodebuilder.BaseNode
 import com.chipprbots.ethereum.nodebuilder.ChainTool
 import com.chipprbots.ethereum.nodebuilder.NodeStartup
@@ -93,6 +95,10 @@ object Fukuii extends Logger:
     // is the first line in each file and nothing from the current process is missed.
     if chainToolCommand.isEmpty then truncateLogs()
 
+    // The WARN and ERROR lines mcp_recent_logs shows (B-1279), from the configuration's own warnings on. After the
+    // Ephemery resolver, whose reload of the logging configuration drops every appender. A chain tool serves nothing.
+    if chainToolCommand.isEmpty then RecentLogs.Node.attachIfServed(Config.config)
+
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
     // The configuration's warnings with it.
     flushConfigWarnings()
@@ -159,6 +165,9 @@ object Fukuii extends Logger:
     // A native recovery that throws later turns the library off for the process; this logs that once.
     Secp256k1Backend.onNativeFailure(message => log.warn(message))
     log.info("secp256k1 public-key recovery runs on {}", Secp256k1Backend.description)
+    Bn254Backend.warning.foreach(warning => log.warn(warning))
+    Bn254Backend.onNativeFailure(message => log.warn(message))
+    log.info("BN254 precompiles run on {}", Bn254Backend.description)
     // From here on, a precompile that finds its backend missing halts the node where it finds it. Installed after the
     // self-check, whose probes report a missing backend instead of halting.
     FatalErrors.installCallTimeHalt()
@@ -276,7 +285,7 @@ object Fukuii extends Logger:
     * Total non-empty lines = 2 + feb + numG2 + feb. We deliberately reject the legacy (2 + feb + numG2) layout: loading
     * it natively is exactly what SIGSEGV-crashes the node.
     */
-  private def kzgTrustedSetupIsValid(resource: String): Boolean =
+  private[ethereum] def kzgTrustedSetupIsValid(resource: String): Boolean =
     Option(getClass.getResourceAsStream(resource)) match
       case None =>
         log.error("KZG trusted setup resource {} not found on classpath", resource)

@@ -51,7 +51,7 @@ class MempoolViewSpec extends AnyFlatSpec with Matchers with OptionValues with B
   ) in {
     val pool = row(TuiFixtures.mempoolSepolia(), "Pool")
     pool should include("1,240 pending")
-    pool should include("30% of 4,096")
+    pool should include("28% of 4,096") // the 73 blob transactions take no place of it
     (pool should not).include("read ") // a fresh reading does not say how old it is
     pool should include("73 blob")
     (pool should include).regex("oldest 1[45]m")

@@ -24,6 +24,7 @@ import com.google.common.cache.RemovalCause
 import com.google.common.cache.RemovalNotification
 
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.ProposerTxSelection
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.Account
@@ -34,6 +35,7 @@ import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -217,6 +219,16 @@ object PendingTransactionsManager:
     * (eth/fetcher/tx_fetcher.go @ 94a7e8fa, hegota-devnet-0), the set its tx fetcher keeps for the same purpose.
     */
   private[transactions] val RefusedFrameMemory: Int = 32768
+
+  /** The most sidecar bytes read back at once from the store at the start (B-1281). */
+  private val RestoreBatchBytes: Long = 16L * 1024 * 1024
+
+  /** How often a batch is tried again for which the head's state could not be read, though the head's is held. */
+  private val MaxRestoreTries: Int = 5
+
+  /** How long a blob transaction the pool had no room for is not fetched again (B-1281). FUKUII POLICY. */
+  private[transactions] val BlobRoomMemoryAge: scala.concurrent.duration.FiniteDuration =
+    scala.concurrent.duration.FiniteDuration(2, "minutes")
   private[transactions] val RefusedFrameMemoryAge: scala.concurrent.duration.FiniteDuration =
     scala.concurrent.duration.FiniteDuration(5, scala.concurrent.duration.MINUTES)
 
@@ -240,6 +252,14 @@ object PendingTransactionsManager:
   private[transactions] case class AddOrOverrideTransaction(
       signedTransaction: SignedTransaction,
       blobTxRawBytes: Option[ByteString] = None
+  ) extends Command
+
+  /** Pool a peer's blob transaction of which this node holds only some cells, verified. For the specs: nothing makes
+    * one yet.
+    */
+  private[transactions] case class AddSampledTransaction(
+      stx: SignedTransactionWithSender,
+      held: BlobHolding.Sampled
   ) extends Command
 
   /** A locally submitted transaction (eth_sendRawTransaction, eth_sendTransaction, personal_sendTransaction, GraphQL
@@ -287,7 +307,11 @@ object PendingTransactionsManager:
     */
   case class GetBlobSidecarsReq(hashes: Seq[ByteString], replyTo: ActorRef[BlobSidecarsResponse]) extends Command
 
-  case class BlobSidecarsResponse(networkForms: Map[ByteString, ByteString])
+  /** Those held whole, and those held in part. */
+  case class BlobSidecarsResponse(
+      networkForms: Map[ByteString, ByteString],
+      sampled: Map[ByteString, BlobHolding.Sampled] = Map.empty
+  )
 
   /** A blob tx an eth/72 peer delivered without its blobs, held while its cells are fetched (EIP-8070). */
   private[transactions] case class BloblessTx(
@@ -296,17 +320,84 @@ object PendingTransactionsManager:
       sidecar: BlobSidecar
   )
 
-  /** A GetCells in flight. `txs` are the txs asked about, in request order; `mask` the cells asked for. */
-  private[transactions] case class CellFetch(txs: Vector[BloblessTx], mask: ByteString, sentAt: Long)
+  private def blobCount(stx: SignedTransactionWithSender): Int = stx.tx.tx match
+    case bt: com.chipprbots.ethereum.domain.BlobTransaction => bt.blobVersionedHashes.size
+    case _                                                  => 0
 
-  /** The most blob txs whose cells are being fetched at once, across peers: a held tx is a blob-less sidecar. */
-  private[transactions] val MaxCellFetchTxs: Int = 256
+  /** The sidecar in a blob tx's network form, or why there is none to read. */
+  private def parseSidecar(form: ByteString): Either[String, BlobSidecar] =
+    try BlobSidecar.fromNetworkForm(form.toArray)
+    catch case scala.util.control.NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
 
-  /** The most blob tx hashes whose providers are remembered ([[PendingTransactionsManager]] `blobProviders`). */
-  private[transactions] val MaxBlobProviderHashes: Int = 4096
+  /** A blob tx delivered or rebuilt whole: `form` is its network form. With `cells`, which came from several peers, its
+    * blobs are yet to be put into it; or, with `sample`, it is to be held without them.
+    */
+  private[transactions] case class WholeBlobTx(
+      stx: SignedTransactionWithSender,
+      form: ByteString,
+      cells: Map[Int, BlobFetchPlanner.Given] = Map.empty,
+      sample: Option[scala.collection.immutable.BitSet] = None
+  ):
+    /** The length of the form with its blobs. */
+    def bytes: Long = form.length + (if cells.isEmpty then 0L else blobCount(stx).toLong * BlobCells.BlobSize)
 
-  /** The most blob tx hashes one peer is remembered as a provider of. */
-  private[transactions] val MaxBlobProvidersPerPeer: Int = 256
+  /** What the cheap checks of a reply's blob txs found: the txs that can be admitted now (none of them a blob tx whose
+    * proofs are yet to be verified), those, the blob-less ones whose cells are to be fetched, and, if one failed a rule
+    * that drops the peer, why.
+    */
+  private[transactions] case class SidecarsChecked(
+      kept: Seq[SignedTransactionWithSender],
+      toVerify: Seq[WholeBlobTx],
+      needCells: Seq[BloblessTx],
+      violation: Option[String]
+  )
+
+  private[transactions] case class SidecarVerified(
+      job: SidecarVerifier.Job,
+      result: Try[SidecarVerifier.Verdict]
+  ) extends Command
+
+  /** What a blob adds to the announced size of its tx, and what it adds (its commitment and 128 cell proofs) where the
+    * tx is announced without its blobs, on eth/72.
+    */
+  private val AnnouncedBytesPerBlob: Int = 131072
+  private val AnnouncedBytesPerBlobless: Int = 129 * 48
+
+  /** How long a blob tx is left to the peers that have all its cells, before it is put together from those that have
+    * some (in milliseconds, project policy): the proofs of the former were all checked, those of the latter only in
+    * part.
+    */
+  private val PartsDelay: Long = 2000L
+
+  /** Of how many blob txs held in part more is asked at one [[FetchTimeoutTick]], and how long until it is asked again
+    * of one that nobody gave (in milliseconds): project policy, so that a change of role does not displace new txs.
+    */
+  private val MoreAskedAtOnce: Int = 8
+  private val MoreAskedAgain: Long = 60000L
+  private val GuessedHolders: Int = 3
+
+  /** Those of `wanted` to ask more of at `now`, by when each was last `asked` for: never asked for first, and then the
+    * longest ago, so that those nobody has do not stand before the others.
+    */
+  private[transactions] def moreDue(
+      wanted: Iterator[ByteString],
+      asked: Map[ByteString, Long],
+      now: Long
+  ): Vector[ByteString] =
+    wanted
+      .map(hash => hash -> asked.get(hash))
+      .filter((_, at) => at.forall(_ + MoreAskedAgain <= now))
+      .toVector
+      .sortBy((_, at) => at.getOrElse(Long.MinValue))
+      .take(MoreAskedAtOnce)
+      .map(_._1)
+
+  /** The limits of the fetches of blob txs' cells ([[BlobFetchPlanner]]). */
+  private[transactions] def cellFetchLimits(requestTimeout: FiniteDuration): BlobFetchPlanner.Limits =
+    BlobFetchPlanner.Limits(
+      hashesPerRequest = MaxTxsPerCellRequest,
+      requestMillis = requestTimeout.toMillis
+    )
 
   /** The most txs one GetCells asks about. A reply is bounded by the responder's soft limit (go-ethereum: about 1024
     * cells, which is less than three six-blob txs' data cells), so a reply to a big request is cut short and the rest
@@ -317,10 +408,12 @@ object PendingTransactionsManager:
   /** How many transactions the pool holds, without copying them (B-196). */
   case class GetPoolSizeReq(replyTo: ActorRef[PoolSize]) extends Command
 
-  /** @param blobs
-    *   the pooled transactions that carry a blob sidecar
+  /** @param size
+    *   every pooled transaction
+    * @param blobs
+    *   the pooled blob transactions
     * @param capacity
-    *   the most the pool holds (`tx-pool-size`)
+    *   the most the pool holds (`tx-pool-size`), blob transactions not counted
     */
   case class PoolSize(size: Int, blobs: Int, capacity: Int)
 
@@ -355,9 +448,15 @@ object PendingTransactionsManager:
   // which translates it to GetPendingTransactionsReq for out-of-scope callers.
   case object GetPendingTransactions
 
+  /** @param blobTxNetworkBytes
+    *   the network forms of the blob transactions held whole
+    * @param sampled
+    *   the blob transactions held in part, which no block can be built with
+    */
   case class PendingTransactionsResponse(
       pendingTransactions: Seq[PendingTransaction],
-      blobTxNetworkBytes: Map[ByteString, ByteString] = Map.empty
+      blobTxNetworkBytes: Map[ByteString, ByteString] = Map.empty,
+      sampled: Set[ByteString] = Set.empty
   )
 
   case class RemoveTransactions(signedTransactions: Seq[SignedTransaction]) extends Command
@@ -391,8 +490,31 @@ object PendingTransactionsManager:
 
   case object ClearPendingTransactions extends Command
 
+  /** What the store holds from an earlier run (B-1281). */
+  final private case class BlobsStored(result: Try[Vector[BlobPoolStore.Stored]]) extends Command
+
+  /** That, in batches to be read, and the hashes of what is not worth reading. */
+  final private case class BlobsSorted(result: Try[(Vector[Vector[StoredBlobTx]], Vector[ByteString])]) extends Command
+
+  final private case class BlobsRead(
+      batch: Vector[StoredBlobTx],
+      result: Try[Vector[(ByteString, BlobPoolStore.Entry)]]
+  ) extends Command
+
+  final private case class StoredBlobTx(stx: SignedTransactionWithSender, local: Boolean, arrival: Long, bytes: Int)
+
   /** Periodic: move GetPooledTransactions requests a peer has not answered in time to another announcer. */
   private case object FetchTimeoutTick extends Command
+
+  /** The cells the consensus client keeps of every blob (engine_forkchoiceUpdatedV4's custodyColumns, a mask as in
+    * [[BlobCells.indices]]). Until it says, and where it keeps none, every blob tx is fetched whole.
+    */
+  case class BlobCustody(columns: ByteString) extends Command
+
+  /** The consensus client asked for a payload: this node builds blocks, for which it needs the blobs. From here on,
+    * until it is started again, every blob tx is fetched whole, and those held in part are made whole.
+    */
+  case object BuildsBlocks extends Command
 
   // Sent to PTM by SignedTransactionsFilterActor once sender recovery completes
   case class ProperSignedTransactions(signedTransactions: Set[SignedTransactionWithSender], peerId: PeerId)
@@ -434,6 +556,7 @@ object PendingTransactionsManager:
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
+      blobMetrics: BlobMetrics = BlobMetrics.Node,
       // The code store, for the rules on a sender's code: read at a peer's admission for a sender with code, on every
       // chain (TxAdmission.senderCodeRejection, B-859), and at each head reset where EIP-7851 is active
       // (TxAdmission.ecdsaDisabledRejection, B-844).
@@ -466,7 +589,21 @@ object PendingTransactionsManager:
       // None: that check. A spec wraps it to count how often a sidecar is verified.
       peerSidecarCheck: Option[
         (com.chipprbots.ethereum.domain.Transaction, Option[BlobSidecar], Timestamp) => Option[TxAdmission.Rejection]
-      ] = None
+      ] = None,
+      // Where the proofs of a peer's blob txs are verified, off this actor (B-1281). None: on threads of the pool's own
+      // (`txPool.blob-verify-threads`), started at the first such tx and stopped with the pool. A spec passes one it
+      // runs by hand.
+      sidecarExecutor: Option[ExecutionContext] = None,
+      // The blobs of the pooled transactions by versioned hash, written here and read by the Engine API (B-1281).
+      blobIndex: BlobIndex = new BlobIndex,
+      // The number of the last finalized block, once a consensus client has named one: the sidecars of the transactions
+      // included up to it are not kept (B-1281).
+      finalizedNumber: () => Option[BigInt] = () => None,
+      // Where the pooled blob transactions are written for the next start (B-1281). None: they do not survive one.
+      blobStore: Option[BlobPoolStore] = None,
+      // Of a hundred blob transactions, how many are fetched whole; of the others only some cells are (EIP-8070, the
+      // sampler role, B-1281). Not to be lowered yet: a node that builds blocks needs them whole.
+      blobFullFetchPercent: Int = 100
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -547,6 +684,14 @@ object PendingTransactionsManager:
       * ahead, a balance, a full pool, a fork not yet active), is not remembered.
       */
     val refusedTxs = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
+
+    /** Blob transactions evicted or refused for want of room (B-1281): not fetched again for [[BlobRoomMemoryAge]].
+      * Cleared as [[refusedTxs]] is.
+      */
+    val roomlessBlobs = new RefusedHashes(RefusedFrameMemory, BlobRoomMemoryAge, clock)
+
+    /** The accounts of the pooled blob transactions' senders, as read at their admission and at each head since. */
+    var blobFunds: Map[Address, BlobEviction.Funds] = Map.empty
 
     /** A peer's frame transactions have their proof claims verified off this actor, and a peer is charged for those
       * whose claims do not hold ([[FrameEvaluation]], B-871). The executor is made only for a frame transaction that
@@ -760,6 +905,42 @@ object PendingTransactionsManager:
       */
     def frameGateOpen: Boolean = runningBatch.isEmpty && waitingHead.isEmpty && !unreconciled && !headUnread
 
+    val sidecarQueue = new SidecarQueue(txPoolConfig.blobVerifyThreads)
+
+    /** The threads of [[sidecarVerifier]] when the pool made them itself; shut down when the pool stops. */
+    var ownSidecarExecutor: Option[java.util.concurrent.ExecutorService] = None
+
+    /** Made at the first blob tx to verify, so never on a chain without Cancun. */
+    lazy val sidecarVerifier: SidecarVerifier =
+      val ec = sidecarExecutor.getOrElse {
+        val executor = SidecarVerifier.newExecutor(txPoolConfig.blobVerifyThreads)
+        ownSidecarExecutor = Some(executor)
+        ExecutionContext.fromExecutorService(executor)
+      }
+      val check = peerSidecarCheck.getOrElse(
+        (
+            tx: com.chipprbots.ethereum.domain.Transaction,
+            sidecar: Option[BlobSidecar],
+            head: Timestamp
+        ) => TxAdmission.peerSidecarRejection(tx, sidecar, head)
+      )
+      SidecarVerifier.onExecutor(ec)(job =>
+        SidecarVerifier.judge(job)(sidecar => check(job.stx.tx.tx, Some(sidecar), job.head))
+      )
+
+    /** Peers with a blob tx left announced for want of room to verify it, in the order they are asked once there is
+      * ([[resumeSidecars]]).
+      */
+    val awaitingRoom: scala.collection.mutable.LinkedHashSet[PeerId] = scala.collection.mutable.LinkedHashSet.empty
+
+    /** Connected peers this pool has told the peer manager to disconnect over a blob tx: asked for nothing, and nothing
+      * they deliver verified, until their PeerDisconnected.
+      */
+    var droppedPeers: Set[PeerId] = Set.empty
+
+    /** Said once: every blob tx fails the same way on such a host. */
+    var kzgUnavailableSaid: Boolean = false
+
     /** The threads of [[revalidationContext]] when the pool made them itself; shut down when the pool stops. */
     var ownRevalidationExecutor: Option[java.util.concurrent.ExecutorService] = None
 
@@ -776,22 +957,31 @@ object PendingTransactionsManager:
       * to replay the sidecar in PooledTransactions responses (EIP-4844 requirement).
       *
       * Holds a sidecar only while its transaction is in `pendingTransactions`: it is stored after the transaction is
-      * admitted, and the cache's removal listener drops it on every way out of the pool. Insertion-ordered, so the byte
-      * budget evicts the oldest first. It used to be filled for every blob tx a peer delivered, BEFORE admission, and
+      * admitted, and the cache's removal listener drops it on every way out of the pool. Insertion-ordered, which tells
+      * [[BlobEviction]] who came last. It used to be filled for every blob tx a peer delivered, BEFORE admission, and
       * emptied only by the listener's eviction branch (which never fires for a tx that was never admitted): a node in
       * SNAP sync, rejecting every tx for want of state, grew it to 2.6 GB and was OOM-killed.
       *
       * INVARIANT (B-910): a sidecar stored here was verified, KZG proofs included, against its transaction's versioned
       * hashes and commitments; the payload build serves a version-1 sidecar's cell proofs from here as they are. Its
       * two writers, both through [[storeSidecar]]: [[admit]], with the forms a peer's reply brought, each checked by
-      * [[withValidSidecars]] first (skipped only for the very bytes already held, [[alreadyVerified]]); and
+      * [[verifySidecars]] first (skipped only for the very bytes already held, [[alreadyVerified]]); and
       * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent: a
       * blob transaction's, and a blob-carrying frame transaction's, B-901) and from [[AddOrOverrideTransaction]], which
-      * stores its bytes unverified and is for the specs only.
+      * stores its bytes unverified and is for the specs only. A [[HeadReset]] admits again with the bytes that were
+      * here before ([[includedBlobs]]), and [[restore]] with those of an earlier run, which its store read back whole
+      * by their digest.
       */
-    var blobTxNetworkBytes: VectorMap[ByteString, ByteString] = VectorMap.empty
+    var blobHoldings: VectorMap[ByteString, BlobHolding] = VectorMap.empty
 
-    /** Total length of the sidecars in `blobTxNetworkBytes`, kept within `txPoolConfig.blobSidecarBudgetBytes`. */
+    def isSampled(hash: ByteString): Boolean = blobHoldings.get(hash).exists(_.fullForm.isEmpty)
+
+    /** The network form of the pooled blob tx `hash`, if it is held whole. */
+    def fullForm(hash: ByteString): Option[ByteString] = blobHoldings.get(hash).flatMap(_.fullForm)
+
+    /** What the sidecars in `blobHoldings` count ([[BlobHolding.chargedBytes]]), kept within
+      * `txPoolConfig.blobSidecarBudgetBytes`.
+      */
     var blobSidecarBytes: Long = 0L
 
     /** Peer tx messages dropped because the node is not synced (see [[TxGossipGate]]). Only for periodic logging. */
@@ -823,13 +1013,98 @@ object PendingTransactionsManager:
       */
     var unpaidBuilds: Map[ByteString, Set[ByteString]] = Map.empty
 
+    def noteBlobsHeld(): Unit = blobMetrics.holds(BlobMetrics.Held.Pooled, blobHoldings.size, blobSidecarBytes)
+
     /** Forget the sidecar of `hash`, if there is one. Defined ahead of the cache because its removal listener calls it.
       */
     def dropSidecar(hash: ByteString): Unit =
-      blobTxNetworkBytes.get(hash).foreach { networkForm =>
-        blobTxNetworkBytes -= hash
-        blobSidecarBytes -= networkForm.length
+      blobHoldings.get(hash).foreach { held =>
+        blobHoldings -= hash
+        blobStore.foreach(_.delete(hash))
+        blobSidecarBytes -= held.chargedBytes
+        noteBlobsHeld()
+        blobIndex.remove(hash)
       }
+
+    /** Whether the store's entries of the last run are still to be brought back (B-1281, [[restoreNext]]). Read once a
+      * process: an entry that stops the pool must not stop it again at each of its supervised restarts, after which the
+      * store starts empty as the pool does.
+      */
+    var restoring: Boolean = blobStore.exists(!_.loadStarted)
+    // What it holds is asked at once, before this pool writes to it: origin and age are as the last run left them
+    blobStore.foreach { store =>
+      if restoring then context.pipeToSelf(store.stored())(BlobsStored(_))
+      else
+        context.log.warn("The pool was restarted: the blob transactions on disk are dropped with those it held")
+        store.clear()
+    }
+
+    /** Whether the next step waits for [[canRestore]]. */
+    var restoreDue: Boolean = false
+
+    /** What the store said it holds, until it is sorted at the head. */
+    var restoreFrom: Vector[BlobPoolStore.Stored] = Vector.empty
+
+    /** By hash, whether the last run held it as local and when it came, until it is brought back or given up. A
+      * transaction that comes again meanwhile, from a peer or its user, is pooled as that ([[putPooled]]).
+      */
+    var storedOrigins: Map[ByteString, (Boolean, Long)] = Map.empty
+
+    /** How often the head's state could not be read for the batch in hand. */
+    var restoreTries: Int = 0
+
+    /** The hashes being pooled from their files, which need not be written again. */
+    var fromStore: Set[ByteString] = Set.empty
+
+    /** The batches still to be read, once sorted. */
+    var restoreQueue: Option[Vector[Vector[StoredBlobTx]]] = None
+
+    /** The transactions brought back so far. */
+    var restored: Int = 0
+
+    /** The sidecars of the transactions that left the pool in a block that is not final yet (B-1281). */
+    val includedBlobs: IncludedBlobs =
+      new IncludedBlobs(
+        blobIndex,
+        txPoolConfig.includedBlobsBudgetBytes,
+        blobMetrics.holds(BlobMetrics.Held.Included, _, _)
+      )
+
+    /** `removed` were included in blocks of the chain and are about to leave the pool: keep the sidecars it holds of
+      * them. The blocks are told without their numbers, so each is kept as of the best block's, which is not below
+      * them.
+      */
+    def keepIncludedBlobs(removed: Seq[SignedTransaction]): Unit =
+      val carriers = removed.filter(tx => Transaction.blobVersionedHashes(tx.tx).nonEmpty)
+      if carriers.nonEmpty then
+        Option(blockchainReader).flatMap(_.getBestBlockHeader).foreach { head =>
+          carriers.foreach { tx =>
+            val hash = tx.hash.value
+            fullForm(hash) match
+              case Some(form) =>
+                includedBlobs
+                  .keep(hash, Transaction.blobVersionedHashes(tx.tx).map(_.value), form, head.number.value)
+              case None => includedBlobs.includedAgain(hash, head.number.value)
+          }
+        }
+      if !includedBlobs.isEmpty then finalizedNumber().foreach(includedBlobs.finalizedAt)
+
+    def isBlobTx(tx: SignedTransaction): Boolean =
+      tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.BlobTransaction]
+
+    /** The sidecars kept of the blob transactions among `reinject`, those the fork active at the head takes. Their
+      * proofs were verified on the way into the pool and are not verified again.
+      */
+    def keptSidecars(reinject: Seq[SignedTransaction]): Map[ByteString, ByteString] =
+      reinject.iterator
+        .filter(isBlobTx)
+        .flatMap(tx => includedBlobs.get(tx.hash.value).map(tx -> _))
+        .filter { case (tx, form) =>
+          parseSidecar(form).toOption
+            .exists(s => TxAdmission.verifiedSidecarRejection(tx.tx, Some(s), headTimestamp()).isEmpty)
+        }
+        .map { case (tx, form) => tx.hash.value -> form }
+        .toMap
 
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
       * max(current, N+1). Every sender with a tx pooled has one. It is cleared on ClearPendingTransactions, and set
@@ -860,7 +1135,13 @@ object PendingTransactionsManager:
       // the size, so a replacement's put could push out a bystander even after the replaced tx had left (B-875 review
       // W1). Only this actor reads and writes the pool, so it needs no concurrency.
       .concurrencyLevel(1)
-      .maximumSize(txPoolConfig.txPoolSize)
+      // Blob transactions weigh nothing here, and one that weighs nothing is not evicted for size: their bound is the
+      // sidecar budget ([[roomForBlobs]]), so neither kind pushes the other out (B-1281).
+      .maximumWeight(txPoolConfig.txPoolSize)
+      .weigher(
+        new com.google.common.cache.Weigher[ByteString, PendingTransaction]:
+          def weigh(hash: ByteString, ptx: PendingTransaction): Int = if isBlobTx(ptx.stx.tx) then 0 else 1
+      )
       .removalListener(
         new com.google.common.cache.RemovalListener[ByteString, PendingTransaction]:
           // Every way a transaction leaves the pool (size or age eviction, invalidate, invalidateAll) passes through
@@ -931,7 +1212,13 @@ object PendingTransactionsManager:
           }
         pendingNonces = (pendingNonces -- senders) ++ held
 
-    /** The pool's cache maintenance, then the peers' transactions older than `transaction-timeout` aged out (B-712).
+    /** How long `tx` from a peer stays pooled unmined: `blob-transaction-timeout`, or `transaction-timeout`. */
+    def lifetimeMillis(tx: SignedTransaction): Long =
+      (if isBlobTx(tx) then txPoolConfig.blobTransactionTimeout else txPoolConfig.transactionTimeout).toMillis.max(1L)
+
+    def expiryOf(ptx: PendingTransaction): Long = ptx.addTimestamp + lifetimeMillis(ptx.stx.tx)
+
+    /** The pool's cache maintenance, then the peers' transactions older than their [[lifetime]] aged out (B-712).
       *
       * A transaction submitted here (eth_sendRawTransaction and the other local paths, `receivedFromLocalSource`) does
       * not age out: its submitter was given a hash for it, and go-ethereum exempts locals from its pool `lifetime` too.
@@ -949,20 +1236,18 @@ object PendingTransactionsManager:
       pendingTransactions.cleanUp()
       val now = clock()
       if now >= nextRemoteExpiry then
-        val maxAgeMillis = txPoolConfig.transactionTimeout.toMillis.max(1L)
         val (stale, alive) = pendingTransactions
           .asMap()
           .asScala
           .iterator
           .filterNot(_._2.receivedFromLocalSource)
           .toSeq
-          .partition { case (_, ptx) => now - ptx.addTimestamp >= maxAgeMillis }
-        nextRemoteExpiry = alive.iterator.map(_._2.addTimestamp + maxAgeMillis).minOption.getOrElse(Long.MaxValue)
+          .partition { case (_, ptx) => now >= expiryOf(ptx) }
+        nextRemoteExpiry = alive.iterator.map((_, ptx) => expiryOf(ptx)).minOption.getOrElse(Long.MaxValue)
         if stale.nonEmpty then
           context.log.debug(
-            "Ageing out {} peer transaction(s) unmined after {}, e.g. {}",
+            "Ageing out {} peer transaction(s) unmined, e.g. {}",
             stale.size,
-            txPoolConfig.transactionTimeout,
             stale.iterator.take(3).map(_._1.toHex).mkString(", ")
           )
           // Counted, for the dashboard (spec 029 FR-034): aged out unmined.
@@ -998,8 +1283,11 @@ object PendingTransactionsManager:
       frameSignerUses -= hash
 
     /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
-    def putPooled(ptx: PendingTransaction): Unit =
-      val hash = ptx.stx.tx.hash.value
+    def putPooled(tx: PendingTransaction): Unit =
+      val hash = tx.stx.tx.hash.value
+      val ptx = withStoredOrigin(tx)
+      if ptx.addTimestamp < tx.addTimestamp && !ptx.receivedFromLocalSource then
+        nextRemoteExpiry = nextRemoteExpiry.min(expiryOf(ptx))
       pendingTransactions.put(hash, ptx)
       ptx.stx.tx.tx match
         case sct: com.chipprbots.ethereum.domain.SetCodeTransaction if pendingTransactions.asMap().containsKey(hash) =>
@@ -1009,6 +1297,18 @@ object PendingTransactionsManager:
           val signers = signerUsesOf(hash, ft)
           if signers.nonEmpty then frameSignerUses = frameSignerUses.updated(hash, ft.sender -> signers)
         case _ => ()
+
+    /** `p` with the origin and age the last run had it with ([[storedOrigins]]); as it is if those are past a peer's
+      * lifetime, for then it has come anew (B-910).
+      */
+    def withStoredOrigin(p: PendingTransaction): PendingTransaction =
+      storedOrigins.get(p.stx.tx.hash.value).fold(p) { (local, arrival) =>
+        val known = p.copy(
+          addTimestamp = p.addTimestamp.min(arrival),
+          receivedFromLocalSource = p.receivedFromLocalSource || local
+        )
+        if known.receivedFromLocalSource || clock() < expiryOf(known) then known else p
+      }
 
     /** The pool by sender, read in one pass ([[PoolSenderIndex]]), for the pool-state rules. */
     def poolSenderIndex(): PoolSenderIndex =
@@ -1029,17 +1329,104 @@ object PendingTransactionsManager:
         pooledFrom = address => index.pooledFrom(address)
       )
 
-    /** Keep `networkForm` for the pooled blob tx `hash`, evicting the oldest blob txs (sidecar and tx together) past
-      * the byte budget. A sidecar larger than the whole budget cannot be kept, and a blob tx cannot be served without
-      * it, so that tx leaves the pool.
+    /** The pooled transactions that hold a sidecar, in the order they came. */
+    def blobEntries(): Vector[BlobEviction.Entry] =
+      val pool = pendingTransactions.asMap()
+      blobHoldings.iterator.zipWithIndex.flatMap { case ((hash, held), i) =>
+        Option(pool.get(hash)).map { p =>
+          BlobEviction.Entry(hash, p.stx.senderAddress, p.stx.tx.tx, held.chargedBytes, i.toLong)
+        }
+      }.toVector
+
+    /** The fees of the block after the head, for [[BlobEviction]]. */
+    def nextFees(): Option[BlobEviction.Fees] =
+      Option(blockchainReader).flatMap(_.getBestBlockHeader).map { head =>
+        val base = BaseFeeCalculator.calcBaseFee(head, blockchainConfig)
+        val excess = BlobGasUtils.expectedExcessBlobGas(
+          head.excessBlobGas.getOrElse(BigInt(0)),
+          head.blobGasUsed.getOrElse(BigInt(0)),
+          head.baseFee.getOrElse(BigInt(0)),
+          head.unixTimestamp,
+          blockchainConfig
+        )
+        BlobEviction.Fees(base, BlobGasUtils.getBlobGasPrice(excess, head.unixTimestamp, blockchainConfig))
+      }
+
+    /** Whether the pool has room for `t` with a sidecar of `bytes`, in the place of the one that holds one at its
+      * sender and nonce: why not, or the pooled transactions to evict for it, each of which ranks lower
+      * ([[BlobEviction]]). Changes nothing.
+      *
+      * @param returning
+      *   it is back off the chain, or from the last run: the limit per sender is not applied, since later nonces of its
+      *   sender may have taken the places meanwhile
       */
-    def storeSidecar(hash: ByteString, networkForm: ByteString): Unit =
+    def roomForBlobs(
+        t: SignedTransactionWithSender,
+        bytes: Long,
+        returning: Boolean = false
+    ): Either[TxAdmission.Rejection, Seq[BlobEviction.Entry]] =
+      val (same, others) =
+        blobEntries().partition(e => e.sender == t.senderAddress && e.tx.nonce == t.tx.tx.nonce)
+      val limit = txPoolConfig.maxBlobTxsPerSender
+      if bytes > txPoolConfig.blobSidecarBudgetBytes then Left(TxAdmission.Rejection.SidecarOverBudget)
+      else if !returning && same.isEmpty && others.count(_.sender == t.senderAddress) >= limit then
+        Left(TxAdmission.Rejection.BlobSenderLimit(limit))
+      else
+        val hash = t.tx.hash.value
+        val out = BlobEviction.toFit(
+          others :+ BlobEviction.Entry(hash, t.senderAddress, t.tx.tx, bytes, Long.MaxValue),
+          txPoolConfig.blobSidecarBudgetBytes,
+          nextFees(),
+          blobFunds.get
+        )
+        Either.cond(!out.exists(_.hash == hash), out, TxAdmission.Rejection.BlobPoolFull)
+
+    /** Note the accounts of the blob transactions' senders among `txs`, as just read at the head. */
+    def noteBlobFunds(txs: Iterable[SignedTransactionWithSender], accounts: Map[Address, Account]): Unit =
+      blobFunds = blobFunds ++ txs.iterator
+        .filter(t => isBlobTx(t.tx))
+        .flatMap(t => accounts.get(t.senderAddress).map(t.senderAddress -> _))
+        .map((sender, a) => sender -> BlobEviction.Funds(a.nonce.toBigInt, a.balance.toBigInt))
+
+    /** Evict the blob transactions `out`, sidecar and transaction together. */
+    def evictBlobs(out: Seq[BlobEviction.Entry]): Unit =
+      out.foreach { e =>
+        context.log.debug("Evicting blob tx {}: the sidecar budget is full", e.hash.toHex)
+        // A local tx (one its submitter was given a hash for) leaving unmined is said, as on a size eviction (B-712).
+        if Option(pendingTransactions.getIfPresent(e.hash)).exists(_.receivedFromLocalSource) then
+          context.log.warn(
+            "Dropping local transaction {} from the pool unmined: blob sidecar budget of {} bytes reached",
+            e.hash.toHex,
+            txPoolConfig.blobSidecarBudgetBytes
+          )
+        // Pushed out for room, like a transaction past the pool's size: the cache calls this removal explicit, so
+        // its listener neither counts it nor queues its sender's gate to be settled (B-898)
+        metrics.evicted()
+        blobHoldings.get(e.hash).foreach(held => blobMetrics.evicted(held.chargedBytes))
+        gatesToSettle += e.sender
+        roomlessBlobs.add(e.hash)
+        pendingTransactions.invalidate(e.hash)
+      }
+
+    /** Write the pooled blob transaction `p` for the next start. */
+    def persist(p: PendingTransaction, networkForm: ByteString): Unit =
+      blobStore.foreach { store =>
+        val tx = ByteString.fromArrayUnsafe(SignedTransaction.byteArraySerializable.toBytes(p.stx.tx))
+        val entry = BlobPoolStore.Entry(p.receivedFromLocalSource, p.addTimestamp, tx, networkForm)
+        store.put(p.stx.tx.hash.value, entry)
+      }
+
+    /** Keep `held` for the pooled blob tx `hash`, which [[roomForBlobs]] found room for. Past the byte budget all the
+      * same (a caller that did not ask), the lowest-ranked blob txs leave. A sidecar larger than the whole budget
+      * cannot be kept, and a blob tx cannot be served without it, so that tx leaves the pool.
+      */
+    def storeSidecar(hash: ByteString, held: BlobHolding): Unit =
       val budget = txPoolConfig.blobSidecarBudgetBytes
-      if networkForm.length.toLong > budget then
+      if held.chargedBytes > budget then
         context.log.warn(
           "Dropping blob tx {}: its {}-byte sidecar exceeds the whole sidecar budget of {} bytes",
           hash.toHex,
-          networkForm.length,
+          held.chargedBytes,
           budget
         )
         metrics.rejected(TxPoolMetrics.SidecarOverBudget)
@@ -1050,26 +1437,21 @@ object PendingTransactionsManager:
         dropSidecar(hash)
       else
         dropSidecar(hash)
-        blobTxNetworkBytes = blobTxNetworkBytes.updated(hash, networkForm)
-        blobSidecarBytes += networkForm.length
-        while blobSidecarBytes > budget do
-          val (oldest, _) = blobTxNetworkBytes.head
-          context.log.debug("Blob sidecar budget of {} bytes reached: evicting blob tx {}", budget, oldest.toHex)
-          // A local tx (one its submitter was given a hash for) leaving unmined is said, as on a size eviction (B-712).
-          Option(pendingTransactions.getIfPresent(oldest)).filter(_.receivedFromLocalSource).foreach { _ =>
-            context.log.warn(
-              "Dropping local transaction {} from the pool unmined: blob sidecar budget of {} bytes reached",
-              oldest.toHex,
-              budget
+        blobHoldings = blobHoldings.updated(hash, held)
+        blobSidecarBytes += held.chargedBytes
+        noteBlobsHeld()
+        // a consensus client can have the cells of one held in part; it would be of no use after a restart
+        held match
+          case part: BlobHolding.Sampled =>
+            Option(pendingTransactions.getIfPresent(hash)).foreach(p =>
+              blobIndex.putPart(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), part)
             )
-          }
-          // dropSidecar first: progress is guaranteed even for a sidecar whose tx has somehow already left the pool.
-          dropSidecar(oldest)
-          // Pushed out for room, like a transaction past the pool's size: the cache calls this removal explicit, so
-          // its listener neither counts it nor queues its sender's gate to be settled (B-898)
-          metrics.evicted()
-          Option(pendingTransactions.getIfPresent(oldest)).foreach(p => gatesToSettle += p.stx.senderAddress)
-          pendingTransactions.invalidate(oldest)
+          case _: BlobHolding.Full => ()
+        for networkForm <- held.fullForm; p <- Option(pendingTransactions.getIfPresent(hash)) do
+          blobIndex.put(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), networkForm)
+          if isBlobTx(p.stx.tx) && !fromStore(hash) then persist(p, networkForm)
+        if blobSidecarBytes > budget then
+          evictBlobs(BlobEviction.toFit(blobEntries(), budget, nextFees(), blobFunds.get))
 
     /** Whether to process a peer's tx message. When not, the message is dropped whole: nothing requested, stored or
       * marked known — go-ethereum's `if !backend.AcceptTxs() { return nil }`.
@@ -1094,6 +1476,9 @@ object PendingTransactionsManager:
       * 3-field shape) for any peer this map has no entry for — matches the shape every version below ETH72 expects.
       */
     var connectedPeerCapabilities: Map[PeerId, Capability] = Map.empty
+
+    /** What each connected peer says it runs, in its own words. */
+    var peerClients: Map[PeerId, String] = Map.empty
 
     /** The node ids (lowercase hex) of the operator's maintained and trusted peers, as the peer manager last said them
       * on the event bus; the connected peers among them are the ones flood control leaves alone (B-873). The bus
@@ -1174,95 +1559,257 @@ object PendingTransactionsManager:
       */
     var fetchWhenGossipResumes: Set[PeerId] = Set.empty
 
-    /** GetCells in flight (EIP-8070), by the peer asked and the request id. */
-    var cellFetches: Map[(PeerId, BigInt), CellFetch] = Map.empty
-
-    /** The blob txs `cellFetches` asks about: not asked about again, from whoever announces them, until answered. */
-    var cellsInFlight: Set[ByteString] = Set.empty
-
-    /** Ask `peerId` for the data cells of the blob-less blob txs `txs` it delivered (EIP-8070, provider role: this node
-      * fetches every blob tx in full, so it asks for the first half of the extended blob, as go-ethereum's blob fetcher
-      * does for a full fetch). What cannot be held now (past [[MaxCellFetchTxs]]) is left out: a later announcement of
-      * it starts over.
+    /** The blob txs whose cells are fetched over eth/72 (EIP-8070), and the peers that announced a blob tx as a
+      * provider (every cell), so that a tx whose cells could not be had from one of them is fetched from another
+      * (go-ethereum's blob fetcher keeps alternates). A provider goes when its tx is pooled, or when it fails to serve.
       */
-    def requestCells(txs: Seq[BloblessTx], peerId: PeerId): Unit =
-      val room = math.max(0, MaxCellFetchTxs - cellsInFlight.size)
-      val accepted = txs.filterNot(t => cellsInFlight.contains(t.stx.tx.hash.value)).take(room)
-      if accepted.size < txs.size then
-        context.log.debug(
-          "Not fetching cells of {} of {} blob tx(s) from {}",
-          txs.size - accepted.size,
-          txs.size,
-          peerId
-        )
-      accepted.grouped(MaxTxsPerCellRequest).foreach { group =>
-        val requestId = ETHPackets.nextRequestId
-        val hashes = group.map(_.stx.tx.hash.value)
-        cellFetches = cellFetches.updated((peerId, requestId), CellFetch(group.toVector, BlobCells.DataMask, clock()))
-        cellsInFlight ++= hashes
-        context.log.debug("Requesting cells of {} blob tx(s) from peer {}", hashes.size, peerId)
-        networkPeerManager ! NetworkPeerManagerActor.SendMessageCmd(
-          ETHPackets.GetCells(requestId, hashes, BlobCells.DataMask),
-          peerId
-        )
+    var cellFetches: BlobFetchPlanner[BloblessTx] =
+      BlobFetchPlanner(
+        cellFetchLimits(txPoolConfig.announcementFetchTimeout),
+        salt = new java.security.SecureRandom().nextInt()
+      )
+
+    /** The blob txs whose cells of several peers did not fit together. */
+    var cellDisputes: CellDisputes = CellDisputes.empty
+
+    /** The cells the consensus client keeps; none if it did not say. */
+    var custody: scala.collection.immutable.BitSet = scala.collection.immutable.BitSet.empty
+    lazy val sampleRandom = new java.security.SecureRandom()
+    def randomBytes(): ByteString =
+      val bytes = new Array[Byte](32)
+      sampleRandom.nextBytes(bytes)
+      ByteString.fromArrayUnsafe(bytes)
+    lazy val roleSecret: ByteString = randomBytes()
+    var buildsBlocks: Boolean = false
+
+    /** Whether the pooled blob tx `hash` is held in part, and more of it is wanted than its cells: the whole, or the
+      * cells the consensus client has come to keep since.
+      */
+    def wantsMore(hash: ByteString): Boolean = blobHoldings.get(hash) match
+      case Some(held: BlobHolding.Sampled) =>
+        buildsBlocks || custody.size >= BlobCells.DataCellsPerBlob || !custody.subsetOf(held.announced)
+      case _ => false
+
+    /** Whether the tx `hash` is pooled, and nothing more of it is wanted. */
+    def heldEnough(hash: ByteString): Boolean = pendingTransactions.asMap().containsKey(hash) && !wantsMore(hash)
+
+    /** When more was last asked of those that [[wantsMore]]. */
+    var moreAsked: Map[ByteString, Long] = Map.empty
+
+    /** Whether some cells of the blob tx `stx` are enough here. The draw is the same each time, so that a tx announced
+      * again is not drawn for again, and nobody else can tell what it is.
+      */
+    def samples(stx: SignedTransactionWithSender): Boolean =
+      val hash = stx.tx.hash.value
+      blobFullFetchPercent < 100 && !buildsBlocks &&
+      // one that keeps half the cells can as well have the blobs
+      custody.nonEmpty && custody.size < BlobCells.DataCellsPerBlob &&
+      BigInt(1, com.chipprbots.ethereum.crypto.kec256((roleSecret ++ hash).toArray)) % 100 >= blobFullFetchPercent &&
+      // the blobs settle whose cells were wrong; and the store has it whole
+      !cellDisputes.byHash.contains(hash) && !restoring && !storedOrigins.contains(hash) &&
+      chainConfig.isOsakaTimestamp(headTimestamp()) && !replacesWhole(stx)
+
+    /** Whether `stx` would take the place of a tx submitted here or held whole, which one held in part may not. */
+    def replacesWhole(stx: SignedTransactionWithSender): Boolean =
+      pendingNonces.contains(stx.senderAddress) &&
+        poolSenderIndex()
+          .pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value)
+          .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
+          .exists(notForPart)
+    def notForPart(old: PendingTransaction): Boolean =
+      old.receivedFromLocalSource || !isSampled(old.stx.tx.hash.value)
+
+    /** The blob txs that wait for enough peers with a part of their cells, by when they were first announced so, or for
+      * a peer that can be asked for them ([[askPartHolders]]). Held to what [[cellFetches]] remembers.
+      */
+    var awaitingParts: Map[ByteString, Long] = Map.empty
+
+    /** The peers that would not be asked now: too late with cells, judged for the largest blob tx, or with an answer.
+      */
+    def peersBehind(): Set[PeerId] =
+      cellFetches.allBehind(TxAdmission.MaxBlobsPerTx, clock()) ++ pendingAnnouncements.stalled
+
+    /** Blob txs asked for and not given: others are asked in the place of those that did not. */
+    def noteUndelivered(): Unit =
+      pendingAnnouncements.takeUndelivered().foreach { (hash, peer) =>
+        if cellFetches.holders.contains(hash) then
+          cellFetches = cellFetches.bodyUnserved(hash, peer, clock())
+          awaitingParts = awaitingParts.updated(hash, 0L)
       }
 
-    /** Forget the cell requests that `drop` selects, returning them; the caller decides whether their txs are tried
-      * again ([[retryFromOtherProviders]]).
+    /** Who is to be asked for the blob tx `hash`, connected and not `behind` with cells, if its cells can be had: those
+      * that hold them all before those that hold a part, and those that serve it with its blobs.
       */
-    def dropCellFetches(drop: ((PeerId, BigInt), CellFetch) => Boolean): Seq[(PeerId, CellFetch)] =
-      val (dropped, kept) = cellFetches.partition { case (key, fetch) => drop(key, fetch) }
-      cellFetches = kept
-      dropped.valuesIterator.foreach(f => cellsInFlight --= f.txs.map(_.stx.tx.hash.value))
-      dropped.map { case ((peerId, _), fetch) => peerId -> fetch }.toSeq
+    def blobSources(hash: ByteString, behind: => Set[PeerId]): Map[PeerId, BlobFetchPlanner.Holder] =
+      if !cellFetches.holders.contains(hash) then Map.empty
+      else
+        cellFetches
+          .bodySources(hash, behind, clock(), peer => connectedPeers.contains(peer) && mayServe(hash, peer))
 
-    /** Peers that announced a blob tx as a provider (every cell), with the size each announced, so that a tx whose
-      * cells could not be had from one of them is fetched from another (go-ethereum's blob fetcher keeps alternates).
-      * Insertion-ordered and held to [[MaxBlobProviderHashes]]: the oldest hash goes first. An entry goes when its tx
-      * is pooled, and a peer's goes when it fails to serve.
+    /** Whether `peerId` may be asked for the body of the blob tx `hash`, after disputes over it: one that has every
+      * cell, or serves it with its blobs, always may.
       */
-    var blobProviders: VectorMap[ByteString, Map[PeerId, BigInt]] = VectorMap.empty
+    def mayServe(hash: ByteString, peerId: PeerId): Boolean =
+      cellDisputes.allows(hash, peerId) ||
+        cellFetches.holders
+          .get(hash)
+          .flatMap(_.byPeer.get(peerId))
+          .forall(h => h.whole || h.cells == BlobFetchPlanner.All)
 
-    /** Remember `peerId` as a provider of `hash`, for at most [[MaxBlobProvidersPerPeer]] hashes per peer: a peer that
-      * announces thousands of hashes it does not hold cannot push the entries of real announcers out, only its own
-      * oldest.
+    /** Whether the blob tx `hash` is here, on its way, or not wanted. */
+    def blobTxSettled(hash: ByteString): Boolean =
+      heldEnough(hash) || refusedTxs.contains(hash) || roomlessBlobs.contains(hash)
+
+    /** `peerId` announced blob txs of which it has only `cells`, not all the data cells: remembered, and fetched from
+      * several peers once they have enough between them and nobody has them all.
       */
-    def noteBlobProvider(hash: ByteString, peerId: PeerId, size: BigInt): Unit =
-      blobProviders = blobProviders.updated(hash, blobProviders.getOrElse(hash, Map.empty).updated(peerId, size))
-      val mine = blobProviders.iterator.collect { case (h, ps) if ps.contains(peerId) => h }.toVector
-      mine.take(mine.size - MaxBlobProvidersPerPeer).foreach { h =>
-        val rest = blobProviders(h) - peerId
-        blobProviders = if rest.isEmpty then blobProviders - h else blobProviders.updated(h, rest)
+    def onPartAnnounced(
+        txs: Seq[(ByteString, BigInt)],
+        cells: scala.collection.immutable.BitSet,
+        peerId: PeerId
+    ): Unit =
+      val now = clock()
+      txs.iterator.filterNot((hash, _) => blobTxSettled(hash)).foreach { (hash, size) =>
+        // it has none any more
+        if cells.isEmpty then cellFetches = cellFetches.withdrawn(hash, peerId)
+        else
+          cellFetches = cellFetches.announced(peerId, hash, size, cells)
+          if !awaitingParts.contains(hash) then awaitingParts = awaitingParts.updated(hash, now)
       }
-      while blobProviders.size > MaxBlobProviderHashes do blobProviders = blobProviders.tail
+      // no more than are remembered: an announcement may push others out
+      if awaitingParts.size > 2 * cellFetches.limits.hashes then
+        awaitingParts = awaitingParts.filter((hash, _) => cellFetches.holders.contains(hash))
 
-    /** `hashes` could not be had from `failed` (its cells timed out, never came, or were bad, or it left): announce
-      * them again as from the other providers that announced them and are still connected, and ask the first. `failed`
-      * is forgotten as a provider of them, so each provider is tried at most once. The tx is fetched afresh, with that
-      * peer's own sidecar proofs, so a bad copy from `failed` is not held against the next one.
-      */
-    def retryFromOtherProviders(hashes: Seq[ByteString], failed: PeerId, why: String): Unit =
-      val toAsk = Set.newBuilder[PeerId]
-      hashes.foreach { hash =>
-        blobProviders.get(hash).foreach { providers =>
-          val others = providers - failed
-          blobProviders = if others.isEmpty then blobProviders - hash else blobProviders.updated(hash, others)
-          others.foreach { case (peer, size) =>
-            if connectedPeers.contains(peer) && !pendingTransactions.asMap().containsKey(hash) then
-              pendingAnnouncements.announce(hash, com.chipprbots.ethereum.domain.Transaction.Type03, size, peer)
-              toAsk += peer
+    /** Ask for the blob txs that have waited [[PartsDelay]] and can be put together now. */
+    def askPartHolders(): Unit =
+      if awaitingParts.nonEmpty && txGossipGate.acceptTxs then
+        val now = clock()
+        awaitingParts = awaitingParts.filter((hash, _) => cellFetches.holders.contains(hash) && !blobTxSettled(hash))
+        lazy val behind = peersBehind()
+        val ready = awaitingParts.iterator
+          .collect { case (hash, since) if now - since >= PartsDelay => hash }
+          .filterNot { hash =>
+            cellFetches.fetches.contains(hash) || sidecarQueue.holds(hash) ||
+            pendingAnnouncements.requestedFrom(hash).isDefined
           }
+          .map(hash => hash -> blobSources(hash, behind))
+          .filter((_, sources) => sources.keysIterator.exists(!behind(_)))
+          .toVector
+        askSources(ready, "enough cells")
+
+    /** Announce blob txs again as from these, and ask. Those that no peer could be asked for yet wait. */
+    def askSources(txs: Seq[(ByteString, Map[PeerId, BlobFetchPlanner.Holder])], why: String): Unit =
+      txs.foreach { (hash, sources) =>
+        sources.foreach { (peer, h) =>
+          if pendingAnnouncements.announcedBy(peer) < MaxTxAnnounces then
+            pendingAnnouncements.announce(hash, com.chipprbots.ethereum.domain.Transaction.Type03, h.size, peer)
         }
       }
-      fetchFrom(toAsk.result(), why)
-
-    /** Give up the cell requests that `drop` selects and try their txs from other providers. */
-    def abandonCellFetches(why: String)(drop: ((PeerId, BigInt), CellFetch) => Boolean): Int =
-      val dropped = dropCellFetches(drop)
-      dropped.foreach { case (peerId, fetch) =>
-        retryFromOtherProviders(fetch.txs.map(_.stx.tx.hash.value), peerId, why)
+      val peers = txs.flatMap(_._2.keys).toSet
+      if peers.nonEmpty then fetchFrom(peers, why)
+      txs.foreach { (hash, _) =>
+        if pendingAnnouncements.requestedFrom(hash).isDefined then awaitingParts -= hash
+        else awaitingParts = awaitingParts.updated(hash, 0L)
       }
-      dropped.size
+
+    /** Send the GetCells due now, and try the txs whose cells could not be had from their body's sender (they timed
+      * out, never came, or it left) from their other providers. Nothing while tx gossip is off: it is caught up with at
+      * the next [[FetchTimeoutTick]] after.
+      */
+    def fetchCells(): Unit =
+      if txGossipGate.acceptTxs then
+        val step = cellFetches.next(clock())
+        cellFetches = step.planner
+        step.asks.foreach { ask =>
+          context.log.debug("Requesting cells of {} blob tx(s) from peer {}", ask.hashes.size, ask.peer)
+          networkPeerManager ! NetworkPeerManagerActor.SendMessageCmd(
+            ETHPackets.GetCells(ask.id, ask.hashes, BlobCells.maskOf(ask.cells)),
+            ask.peer
+          )
+        }
+        step.gaveUp.foreach { over =>
+          context.log.debug("No cells of blob tx {}: {} other provider(s)", over.hash.toHex, over.parts.size)
+          // forgotten there with the fetch: these are still providers of it
+          cellFetches = cellFetches.restored(over)
+        }
+        askProviders(step.gaveUp.map(_.hash), "no cells")
+        // complete without a reply: the last cell awaited was one asked again of a peer that did not answer
+        verifyParts(headTimestamp())
+
+    /** Whether the cells of `fetch` may be of others than the body's sender. */
+    def ofSeveral(fetch: BlobFetchPlanner.Fetch[BloblessTx]): Boolean = fetch.split || fetch.sample.isDefined
+
+    /** Have those verified whose cells are all here, of others than the bodies' senders: they are put together there,
+      * for the peers that sent the bodies.
+      */
+    def verifyParts(head: Timestamp): Unit =
+      val parts = cellFetches.completed.filter((_, f) => ofSeveral(f))
+      cellFetches = parts.foldLeft(cellFetches)((planner, done) => planner.stop(done._1))
+      parts.groupMap(_._2.source)(_._2).foreach { (source, fetches) =>
+        val txs = fetches.map(f => WholeBlobTx(f.body.stx, f.body.form, f.cells, f.sample.map(_.cells)))
+        putBack(verifySidecars(txs, source, head, fromCells = true))
+      }
+
+    /** `hashes` could not be had from `failed` (what it sent was bad): they are fetched from the other providers.
+      * `failed` is forgotten as a provider of them, so each provider is tried at most once. The tx is fetched afresh,
+      * with that peer's own sidecar proofs, so a bad copy from `failed` is not held against the next one.
+      */
+    def retryFromOtherProviders(hashes: Seq[ByteString], failed: PeerId, why: String): Unit =
+      cellFetches = hashes.foldLeft(cellFetches)(_.withdrawn(_, failed))
+      askProviders(hashes, why)
+
+    /** Announce `hashes` again as from their [[blobSources]], and ask, `first` before the others. Those that nobody can
+      * give now, but some have cells of, wait ([[askPartHolders]]); all of them while tx gossip is off.
+      */
+    def askProviders(hashes: Seq[ByteString], why: String, first: Set[PeerId] = Set.empty): Unit =
+      lazy val behind = peersBehind()
+      val (found, none) = hashes
+        .filterNot(blobTxSettled)
+        .map(hash => hash -> (if txGossipGate.acceptTxs then blobSources(hash, behind) else Map.empty))
+        .partition(_._2.nonEmpty)
+      none.foreach { (hash, _) =>
+        if cellFetches.holders.contains(hash) then awaitingParts = awaitingParts.updated(hash, 0L)
+      }
+      val (now, _) = found.map((hash, of) => (hash, of.filter((peer, _) => first(peer)))).partition(_._2.nonEmpty)
+      askSources(now, why)
+      askSources(found, why)
+
+    /** Ask for what is still wanted of txs held in part: a few at a time, and each again after a while. */
+    def askForMore(): Unit =
+      if blobFullFetchPercent < 100 && txGossipGate.acceptTxs then
+        val now = clock()
+        moreAsked = moreAsked.filter((hash, _) => wantsMore(hash))
+        val due = moreDue(
+          blobHoldings.keysIterator.filter(hash =>
+            wantsMore(hash) && !cellFetches.fetches.contains(hash) && !sidecarQueue.holds(hash) &&
+              pendingAnnouncements.requestedFrom(hash).isEmpty
+          ),
+          moreAsked,
+          now
+        )
+        moreAsked ++= due.map(_ -> now)
+        if due.nonEmpty then
+          lazy val behind = peersBehind()
+          due.filter(blobSources(_, behind).values.forall(_.unservedAt.isDefined)).foreach(guessHolders(_, behind))
+          askProviders(due, "more of it wanted")
+
+    /** Take a few eth/72 peers for holders of the pooled blob tx `hash`, held in part, whose holders are forgotten:
+      * those that know it first, and others each time. One that does not have it says so. They announced no cells, so
+      * they are not among those with every cell that a sample needs.
+      */
+    def guessHolders(hash: ByteString, behind: Set[PeerId]): Unit =
+      for case BlobHolding.Sampled(body, _, _, _) <- blobHoldings.get(hash) do
+        val tried = cellFetches.holders.get(hash).fold(Set.empty[PeerId])(_.byPeer.keySet)
+        val others = connectedPeers.keysIterator
+          .filter(peer =>
+            connectedPeerCapabilities.get(peer).contains(Capability.ETH72) && !tried(peer) && !behind(peer) &&
+              cellDisputes.allows(hash, peer)
+          )
+          .toVector
+        val (know, rest) = scala.util.Random.shuffle(others).partition(knownTransactions.isKnown(hash, _))
+        (know ++ rest).take(GuessedHolders).foreach { peer =>
+          cellFetches = cellFetches.announced(peer, hash, BigInt(body.length), BlobFetchPlanner.Data)
+        }
 
     /** Announce transaction hashes to connected peers via NewPooledTransactionHashes. */
     def notifyPeersOfTransactions(txs: Seq[SignedTransaction], peers: Seq[Peer]): Unit =
@@ -1284,8 +1831,23 @@ object PendingTransactionsManager:
               case ft: FrameTransaction => announceFrames && frameServable(ft, stx.hash.value)
               case _                    => true
           )
-        peers.foreach { peer =>
-          val txsToNotify = txSeq.filterNot(stx => isTxKnown(stx, peer.id))
+
+        /** The cells that an eth/72 peer is told of with `stx`. */
+        def maskOf(stx: SignedTransaction): Option[ByteString] =
+          blobHoldings.get(stx.hash.value) match
+            case Some(held: BlobHolding.Sampled) => Some(BlobCells.maskOf(held.announced))
+            case _                               => Option.when(isBlobTx(stx))(BlobCells.AllMask)
+        for
+          peer <- peers
+          eth72 = connectedPeerCapabilities.get(peer.id).contains(Capability.ETH72)
+          unknown = txSeq.filterNot(stx => isTxKnown(stx, peer.id) || (!eth72 && isSampled(stx.hash.value)))
+          // a message has one mask, for all of its blob txs: one message for each, the other txs with the first
+          masks = if eth72 then unknown.flatMap(maskOf).distinct else Nil
+          mask <- if masks.isEmpty then Seq(None) else masks.map(Some(_))
+        do
+          val txsToNotify =
+            if masks.sizeIs <= 1 then unknown
+            else unknown.filter(stx => maskOf(stx).orElse(masks.headOption) == mask)
           if txsToNotify.nonEmpty then
             val hashes = txsToNotify.map(_.hash.value)
             val types = txsToNotify.map { stx =>
@@ -1297,39 +1859,36 @@ object PendingTransactionsManager:
                 case _: SetCodeTransaction        => Transaction.Type04
                 case _: FrameTransaction          => FrameTransaction.Type
             }
-            val eth72 = connectedPeerCapabilities.get(peer.id).contains(Capability.ETH72)
             // A blob tx travels in its network form, 0x03 || rlp([tx, blobs, commitments, proofs]). That is
             // what GetPooledTransactions serves, so its length is the size a peer checks the reply against. An
             // eth/72 peer is served the form without its blobs (EIP-8070), so it is told that form's length:
             // go-ethereum drops a peer whose delivery differs from its announcement by more than 8 bytes.
             val sizes = txsToNotify.map { stx =>
-              blobTxNetworkBytes.get(stx.hash.value) match
-                case Some(networkForm) =>
+              blobHoldings.get(stx.hash.value) match
+                case Some(held: BlobHolding.Sampled) => BigInt(held.body.length)
+                case Some(BlobHolding.Full(networkForm)) =>
                   val served = if eth72 then BlobCells.stripBlobs(networkForm).getOrElse(networkForm) else networkForm
                   BigInt(served.length)
                 case None => BigInt(SignedTransaction.byteArraySerializable.toBytes(stx).length)
             }
             // ETH72 peers require the 4-field announcement (adds a cell mask, EIP-8070) — same wire code as the
             // 3-field ETH68+ form, but a strictly different RLP shape (see ETHPackets.NewPooledTransactionHashes72's
-            // doc comment). The mask covers every blob tx of the message: this node holds each one in full, so a
-            // message that has one carries the all-ones mask (a provider); one that has none carries no cells.
+            // doc comment). The mask covers every blob tx of the message: all ones for those this node holds in full
+            // (a provider), the cells it keeps for others; one that has no blob tx carries no cells.
             val announcement: MessageSerializable =
               if eth72 then
-                val mask =
-                  if types.contains(Transaction.Type03) then BlobCells.AllMask
-                  else ETHPackets.NewPooledTransactionHashes72.NoCustody
-                ETHPackets.NewPooledTransactionHashes72(types, sizes, hashes, mask): MessageSerializable
+                val cells = mask.getOrElse(ETHPackets.NewPooledTransactionHashes72.NoCustody)
+                ETHPackets.NewPooledTransactionHashes72(types, sizes, hashes, cells): MessageSerializable
               else ETHPackets.NewPooledTransactionHashes(types, sizes, hashes): MessageSerializable
             networkPeerManager ! NetworkPeerManagerActor.SendMessageCmd(announcement, peer.id)
             txsToNotify.foreach(stx => setTxKnown(stx, peer.id))
-        }
 
     /** Handle an inbound NewPooledTransactionHashes announcement (ETH67+ 3-field, or ETH72's 4-field form): record each
       * announcement's (type, size) for later validation against this peer's PooledTransactions reply, and request the
       * hashes we neither hold nor are already fetching from another peer (see [[PendingAnnouncements]]: one requester
-      * per hash, the other announcers are alternates). Shared by both wire shapes — ETH72's custody Mask is not
-      * consulted here (fukuii has no PeerDAS cell storage to fetch selectively against; see
-      * NewPooledTransactionHashes72's doc comment) — so fetching unknown hashes is identical either way.
+      * per hash, the other announcers are alternates). Shared by both wire shapes. ETH72's cell mask was applied by the
+      * caller: the blob txs of an announcer that does not hold every cell are left out before this is called, and what
+      * is fetched of the others is every data cell ([[requestCells]]).
       *
       * At most [[MaxTxAnnounces]] hashes are tracked for `peerId` at once: the excess of the hashes not in the pool is
       * dropped before it is recorded, as go-ethereum's tx fetcher drops it.
@@ -1340,7 +1899,6 @@ object PendingTransactionsManager:
         sizes: Seq[BigInt],
         peerId: PeerId
     ): Unit =
-      val pool = pendingTransactions.asMap()
       // read once, and only for an announcement that names a type-6 hash
       lazy val frameFetchActive = frameGossipActive()
       // A peer above its frame validation debt ceiling, or any peer while the node is (B-871), has its type-6 hashes
@@ -1359,7 +1917,10 @@ object PendingTransactionsManager:
         // cannot tell a blob-carrying frame tx from a blob-less one; the delivery is refused (TxAdmission, P8).
         .collect {
           case ((hash, txType), size)
-              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && !refusedTxs.contains(hash) &&
+              if !heldEnough(hash) && !cellFetches.fetches.contains(hash) && !refusedTxs.contains(hash) &&
+                !roomlessBlobs.contains(hash) &&
+                !sidecarQueue.holds(hash) &&
+                (txType != com.chipprbots.ethereum.domain.Transaction.Type03 || mayServe(hash, peerId)) &&
                 (txType != FrameTransaction.Type ||
                   (frameFetchActive && !refusedFrames.contains(hash) && !nodeFaultFrames.contains(hash) &&
                     !frameQueue.holds(hash) && !parkedFrames.contains(hash) && !heldVerdict(hash) &&
@@ -1367,6 +1928,13 @@ object PendingTransactionsManager:
             (hash, txType, size)
         }
         .toVector
+      hashes.iterator.zip(types).zip(sizes).foreach { case ((hash, txType), size) =>
+        // it may be asked if the copy being verified is no good
+        if sidecarQueue.holds(hash) then
+          sidecarQueue.addAlternate(hash, PendingAnnouncements.Announcement(txType, size, peerId))
+        // or if its cells cannot be had
+        else if cellFetches.fetches.contains(hash) then noteWhole(hash, size, peerId)
+      }
       val used = pendingAnnouncements.announcedBy(peerId)
       metrics.announcementsReceived(unknown.size)
       val tracked = unknown.take(math.max(0, MaxTxAnnounces - used))
@@ -1382,14 +1950,21 @@ object PendingTransactionsManager:
       tracked.foreach { case (hash, txType, size) => pendingAnnouncements.announce(hash, txType, size, peerId) }
       fetchFrom(Seq(peerId), "announced")
 
+    /** `peerId` serves the blob tx `hash` with its blobs, if it speaks no eth/72. */
+    def noteWhole(hash: ByteString, size: BigInt, peerId: PeerId): Unit =
+      if connectedPeers.contains(peerId) && !connectedPeerCapabilities.get(peerId).contains(Capability.ETH72) then
+        cellFetches = cellFetches.announced(peerId, hash, size, BlobFetchPlanner.Whole)
+
     /** Send each of `peers` its next GetPooledTransactions, if it has none in flight and something to fetch
       * ([[PendingAnnouncements.schedule]]: one request per peer, at most [[MaxTxRetrievals]] hashes and 128 KiB of
-      * announced txs, B-028).
+      * announced txs, B-028), of the blob txs only those there is room to verify ([[roomFor]]).
       */
-    def fetchFrom(peers: Iterable[PeerId], why: String): Unit =
-      peers.foreach { peerId =>
+    def fetchFrom(peers: Iterable[PeerId], why: String): Unit = fetchWithin(peers, why, new BlobRoom)
+
+    def fetchWithin(peers: Iterable[PeerId], why: String, room: BlobRoom): Unit =
+      peers.iterator.filterNot(droppedPeers).foreach { peerId =>
         val requestId = ETHPackets.nextRequestId
-        val hashes = pendingAnnouncements.schedule(peerId, requestId)
+        val hashes = pendingAnnouncements.schedule(peerId, requestId, roomFor(peerId, room))
         if hashes.nonEmpty then
           context.log.debug("Requesting {} announced tx(s) from peer {} ({})", hashes.size, peerId, why)
           metrics.fetchRequested(hashes.size)
@@ -2447,14 +3022,21 @@ object PendingTransactionsManager:
         else
           TxAdmission.poolRejection(
             stx.tx,
-            alreadyKnown = pendingTransactions.asMap().containsKey(hash),
+            // one held in part is not known until it is held whole
+            alreadyKnown =
+              pendingTransactions.asMap().containsKey(hash) && !(isSampled(hash) && blobRawBytesOpt.isDefined),
             account,
             poolView(sender, hash, poolSenderIndex()),
             head,
             txPoolConfig.priceBump,
             txPoolConfig.blobPriceBump
           )
-      val rejection = blobFrameRejection(stx, blobRawBytesOpt, head).orElse(poolRules)
+      // the sidecar budget is what bounds the pooled blob transactions: none without one (B-1281)
+      def sidecarless: Option[TxAdmission.Rejection] =
+        Option.when(TxAdmission.poolStateRulesApply && isBlobTx(stx) && blobRawBytesOpt.isEmpty)(
+          TxAdmission.Rejection.MissingSidecar
+        )
+      val rejection = blobFrameRejection(stx, blobRawBytesOpt, head).orElse(poolRules).orElse(sidecarless)
       // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
       val frameVictims: Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
         (rejection, stx.tx) match
@@ -2463,13 +3045,19 @@ object PendingTransactionsManager:
               framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signers)
             }
           case _ => Right(Nil)
-      rejection.orElse(frameVictims.left.toOption) match
+      noteBlobFunds(Seq(SignedTransactionWithSender(stx, sender)), Map(sender -> account))
+      val refused = rejection.orElse(frameVictims.left.toOption)
+      val room = (refused, blobRawBytesOpt) match
+        case (None, Some(form)) => roomForBlobs(SignedTransactionWithSender(stx, sender), form.length.toLong)
+        case _                  => Right(Nil)
+      refused.orElse(room.left.toOption) match
         case Some(r) =>
           context.log.debug("Refusing local tx {} from {}: {}", stx.hash.toHex, sender, r.message)
           metrics.rejected(r)
           replyTo ! Left(r)
         case None =>
           evictFrames(frameVictims.getOrElse(Nil), "for room")
+          evictBlobs(room.getOrElse(Nil))
           // the dependency set (slices P5, P7), kept as the transaction is pooled: the next head re-simulates the
           // prefix only if something it read changed, and `putPooled` counts its signers from it
           stx.tx match
@@ -3404,40 +3992,38 @@ object PendingTransactionsManager:
       * verified on its way in, so the same bytes need not be verified again.
       */
     def alreadyVerified(hash: ByteString, form: Option[ByteString]): Boolean =
-      pendingTransactions.asMap().containsKey(hash) && form.exists(blobTxNetworkBytes.get(hash).contains)
+      pendingTransactions.asMap().containsKey(hash) && form.exists(fullForm(hash).contains)
 
-    /** The checks a peer's blob txs from a PooledTransactions reply get before admission, in go-ethereum's order:
+    /** The checks a peer's blob txs from a PooledTransactions reply get on this thread, in go-ethereum's order:
       *   1. its handler's, on every blob tx ([[TxAdmission.peerDeliveryRejection]]): a sidecar present, commitments
       *      matching the versioned hashes, and the blob count, none from an ETH72 peer;
-      *   1. the pool's sidecar checks ([[TxAdmission.peerSidecarRejection]]): blob and proof counts and KZG proofs
-      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Skipped only
-      *      for a tx the pool holds with these very bytes as its sidecar ([[alreadyVerified]]), which were verified on
-      *      the way in. Holding the tx is not enough (B-910): [[admit]] first ages peer txs out ([[refresh]]), so a tx
-      *      held here and past its lifetime was admitted again, as new, with the sidecar this reply brought,
-      *      unverified; and the payload build serves a version-1 sidecar's cell proofs as they are stored.
+      *   1. the pool's sidecar checks but for the KZG proofs ([[TxAdmission.peerSidecarShapeRejection]]): version, blob
+      *      and proof counts. Its proofs are then verified beside the pool ([[verifySidecars]]). Skipped only for a tx
+      *      the pool holds with these very bytes as its sidecar ([[alreadyVerified]]), which were verified on the way
+      *      in. Holding the tx is not enough (B-910): [[admit]] first ages peer txs out ([[refresh]]), so a tx held
+      *      here and past its lifetime is admitted again, as new, with the sidecar this reply brought; and the payload
+      *      build serves a version-1 sidecar's cell proofs as they are stored.
       *
       * Both only from Cancun at the head: before it the type gate refuses every blob tx on a real chain.
       *
       * A blob tx from an ETH72 peer (`blobless`) passes the handler's checks without its blobs and, once the shape of
-      * its sidecar is checked ([[TxAdmission.bloblessSidecarRejection]]), is returned apart from the txs that can be
-      * admitted: its blobs are fetched as cells, as go-ethereum's blob fetcher does, and it goes through these checks
-      * again, whole, once they have arrived (`blobless` false).
+      * its sidecar is checked ([[TxAdmission.bloblessSidecarRejection]]), is returned apart: its blobs are fetched as
+      * cells, as go-ethereum's blob fetcher does, and it goes through these checks again, whole, once they have arrived
+      * (`blobless` false).
       *
-      * @return
-      *   the txs that pass, in order; the blob-less blob txs whose cells are to be fetched; and, if one failed a rule
-      *   that drops the peer ([[TxAdmission.dropsPeer]]), why. go-ethereum stops processing the reply there, so the txs
-      *   after it are left out unchecked.
+      * A tx that fails a rule that drops the peer ([[TxAdmission.dropsPeer]]) ends the processing of the reply, as in
+      * go-ethereum: the txs after it are left out unchecked ([[SidecarsChecked.violation]]).
       */
-    def withValidSidecars(
+    def checkSidecars(
         txs: Seq[SignedTransactionWithSender],
         networkForms: Map[ByteString, ByteString],
         head: Timestamp,
         blobless: Boolean
-    ): (Seq[SignedTransactionWithSender], Seq[BloblessTx], Option[String]) =
-      if !blockchainConfig.isCancunTimestamp(head) then (txs, Nil, None)
+    ): SidecarsChecked =
+      if !blockchainConfig.isCancunTimestamp(head) then SidecarsChecked(txs, Nil, Nil, None)
       else
-        val pool = pendingTransactions.asMap()
         val kept = Vector.newBuilder[SignedTransactionWithSender]
+        val toVerify = Vector.newBuilder[WholeBlobTx]
         val needCells = Vector.newBuilder[BloblessTx]
         var violation: Option[String] = None
         val remaining = txs.iterator
@@ -3446,11 +4032,8 @@ object PendingTransactionsManager:
           val hash = t.tx.hash.value
           t.tx.tx match
             case bt: com.chipprbots.ethereum.domain.BlobTransaction =>
-              val parsedForm = networkForms.get(hash).map { form =>
-                try BlobSidecar.fromNetworkForm(form.toArray)
-                catch
-                  case scala.util.control.NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
-              }
+              val verified = !blobless && alreadyVerified(hash, networkForms.get(hash))
+              val parsedForm = networkForms.get(hash).map(parseSidecar)
               val rejection = parsedForm match
                 case Some(Left(error)) => Some(TxAdmission.Rejection.SidecarFormat(error))
                 case parsed =>
@@ -3459,23 +4042,19 @@ object PendingTransactionsManager:
                     .peerDeliveryRejection(bt, sidecar, blobless)
                     .orElse(
                       if blobless then sidecar.flatMap(TxAdmission.bloblessSidecarRejection(bt, _))
-                      else if !alreadyVerified(hash, networkForms.get(hash)) then
-                        peerSidecarCheck.fold(TxAdmission.peerSidecarRejection(bt, sidecar, head))(_(bt, sidecar, head))
-                      else None
+                      else if verified then TxAdmission.verifiedSidecarRejection(bt, sidecar, head)
+                      else TxAdmission.peerSidecarShapeRejection(bt, sidecar, head)
                     )
               rejection match
                 case None =>
-                  if !blobless then kept += t
-                  else if !pool.containsKey(hash) then
-                    // Both are there: peerDeliveryRejection refuses a blob tx with no sidecar.
+                  // The form is there: peerDeliveryRejection refuses a blob tx with no sidecar.
+                  if verified then kept += t
+                  else if !blobless then networkForms.get(hash).foreach(form => toVerify += WholeBlobTx(t, form))
+                  else if !heldEnough(hash) then
                     for form <- networkForms.get(hash); sc <- parsedForm.flatMap(_.toOption) do
                       needCells += BloblessTx(t, form, sc)
                 case Some(r) =>
-                  r match
-                    // not the peer's fault, and the operator's to fix: said where it is seen
-                    case _: TxAdmission.Rejection.KzgUnavailable =>
-                      context.log.warn("Peer blob tx {} not admitted, KZG unavailable: {}", t.tx.hash.toHex, r.message)
-                    case _ => context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
+                  context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
                   // the peer is dropped for it below where `dropsPeer`: flood control adds nothing to that
                   noteFlood(
                     hash,
@@ -3483,11 +4062,397 @@ object PendingTransactionsManager:
                   )
                   if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${t.tx.hash.toHex}: ${r.message}")
             case _ => kept += t
-        (kept.result(), needCells.result(), violation)
+        SidecarsChecked(kept.result(), toVerify.result(), needCells.result(), violation)
+
+    // --- blob proofs, verified beside the pool ([[SidecarVerifier]]) ---------------------------------------------------
+
+    /** Everyone known to have announced the blob tx `hash`: on eth/71 and below ([[pendingAnnouncements]], read before
+      * the delivery is settled there), and as an eth/72 provider.
+      */
+    def blobAnnouncers(hash: ByteString): Vector[PendingAnnouncements.Announcement] =
+      val providers = blobSources(hash, peersBehind()).iterator.map { case (peer, h) =>
+        PendingAnnouncements.Announcement(com.chipprbots.ethereum.domain.Transaction.Type03, h.size, peer)
+      }
+      (pendingAnnouncements.announcersOf(hash).iterator ++ providers).distinctBy(_.peerId).toVector
+
+    /** [[blobAnnouncers]], `peerId` among them, which has delivered `hash` in `size` bytes. */
+    def blobAnnouncersWith(hash: ByteString, peerId: PeerId, size: => Int): Vector[PendingAnnouncements.Announcement] =
+      val known = blobAnnouncers(hash)
+      if known.exists(_.peerId == peerId) then known
+      else known :+ PendingAnnouncements.Announcement(com.chipprbots.ethereum.domain.Transaction.Type03, size, peerId)
+
+    /** Have the proofs of the blob txs `candidates` verified, whose sidecars passed [[checkSidecars]] at `head`. First
+      * the rest of what is cheap: whether the pool holds them, the fees, and the sender's nonce and balance at the head
+      * ([[validateAgainstState]]). What fails there is reported to flood control here, for a delivery judged by
+      * [[judgingDelivery]].
+      *
+      * Returns those there is no room for, with who announced them: for [[putBack]], once the delivery is settled in
+      * [[pendingAnnouncements]]. Rare, since only what there is room for is asked for ([[roomFor]]).
+      */
+    def verifySidecars(
+        candidates: Seq[WholeBlobTx],
+        peerId: PeerId,
+        head: Timestamp,
+        fromCells: Boolean
+    ): Seq[(ByteString, Vector[PendingAnnouncements.Announcement])] =
+      if candidates.isEmpty then Nil
+      else
+        // a pooled tx past its lifetime goes first, to be admitted again with the bytes of this delivery (B-910)
+        refresh()
+        val pool = pendingTransactions.asMap()
+        val fresh = candidates.filterNot(c => pool.containsKey(c.stx.tx.hash.value))
+        // pooled already, and in the budget as if whole
+        val more = candidates.iterator.map(_.stx.tx.hash.value).filter(wantsMore).toSet
+        val checked = validateAgainstState(fresh.map(_.stx).toSet)
+        noteBlobFunds(checked.txs, checked.accounts)
+        // room is judged again when it is admitted, against what the pool holds then
+        val payable = fresh.iterator
+          .filter(c => checked.txs.contains(c.stx))
+          .filter(c => blobRoomFor(c.stx, c.bytes).isDefined)
+          .map(_.stx.tx.hash.value)
+          .toSet
+        val (wanted, refused) =
+          candidates.partition(c => payable.contains(c.stx.tx.hash.value) || more(c.stx.tx.hash.value))
+        if !fromCells then reportRefused(peerId, refused.map(_.stx.tx.hash.value))
+        val owner = debtorOf(peerId)
+        val noRoom = wanted.sortBy(_.stx.tx.tx.nonce).flatMap { c =>
+          val hash = c.stx.tx.hash.value
+          // as an eth/72 peer announced it: without its blobs
+          def size = if fromCells then BlobCells.stripBlobs(c.form).fold(_ => c.form.length, _.length)
+          else c.form.length
+          val announcers = blobAnnouncersWith(hash, peerId, size)
+          if sidecarQueue.holds(hash) then
+            announcers.foreach(sidecarQueue.addAlternate(hash, _))
+            None
+          else
+            val job = SidecarVerifier.Job(
+              c.stx,
+              c.form,
+              blobCount(c.stx),
+              peerId,
+              owner,
+              head,
+              fromCells,
+              announcers.filterNot(_.peerId == peerId).take(SidecarVerifier.MaxAlternates),
+              c.cells,
+              cellDisputes.evidence(hash),
+              c.sample
+            )
+            Option.unless(!droppedPeers.contains(peerId) && sidecarQueue.offer(job))(hash -> announcers)
+        }
+        startSidecars()
+        noRoom
+
+    /** Announce again the blob txs [[verifySidecars]] or [[requestCells]] had no room for, as from their announcers:
+      * [[fetchFrom]] asks for them once there is.
+      */
+    def putBack(noRoom: Seq[(ByteString, Vector[PendingAnnouncements.Announcement])]): Unit =
+      metrics.sidecarsDeferred(noRoom.size)
+      noRoom.foreach { case (hash, announcers) =>
+        context.log.debug("Blob tx {}: no room to verify it now", hash.toHex)
+        announcers.filter(a => connectedPeers.contains(a.peerId)).foreach { a =>
+          pendingAnnouncements.announce(hash, a.txType, a.size, a.peerId)
+          awaitingRoom += a.peerId
+        }
+      }
+
+    /** Whether to ask `peerId` now for what it announced, asked for each hash in turn as its next request is made up
+      * ([[PendingAnnouncements.schedule]]): anything but a blob tx whose blobs do not fit in `room`, or whose cells it
+      * is too far behind to be asked for. That tx and the peer's later blob txs stay announced, in their order, and the
+      * peer [[awaitingRoom]].
+      */
+    def roomFor(peerId: PeerId, room: BlobRoom): PendingAnnouncements.Announcement => Boolean =
+      lazy val owner = debtorOf(peerId)
+      lazy val asCells = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
+      var held = false
+      a =>
+        a.txType != com.chipprbots.ethereum.domain.Transaction.Type03 || {
+          if !held && ((asCells && cellFetches.behind(peerId, announcedBlobs(a), clock())) ||
+              !room.take(owner, announcedBlobs(a), asCells))
+          then
+            held = true
+            awaitingRoom += peerId
+          !held
+        }
+
+    /** The room there is in [[sidecarQueue]] for blobs asked for in one pass, beside those in the queue and those asked
+      * for before and not here yet. The latter count in full against their peer's own share, and against the room of
+      * all up to [[SidecarVerifier.MaxBlobsReserved]], so that every peer finds room as the queue is worked off. Cells
+      * have a limit of their own besides, [[SidecarVerifier.MaxCellBlobsOnTheWay]].
+      */
+    final class BlobRoom:
+      private lazy val onTheWay = blobsOnTheWay()
+      private lazy val reserved = math.min(onTheWay.valuesIterator.sum, SidecarVerifier.MaxBlobsReserved)
+      private var taken = Map.empty[String, Int]
+      private var takenInAll = 0
+      private lazy val cellsOnTheWay = cellFetches.fetches.valuesIterator.map(_.blobs).sum
+      private var cellsTaken = 0
+      private var full = false
+
+      /** Whether a blob tx was refused for want of room for anyone, rather than of its own peer's share. */
+      def isFull: Boolean = full
+
+      def takenSoFar: Int = takenInAll
+
+      /** Whether `blobs` more of `owner` fit, to be asked for as cells or whole; they are taken then. */
+      def take(owner: String, blobs: Int, asCells: Boolean): Boolean =
+        val forOwner = onTheWay.getOrElse(owner, 0) + taken.getOrElse(owner, 0)
+        val fits = sidecarQueue.hasRoom(owner, blobs, reserved + takenInAll, forOwner) &&
+          (!asCells || cellsOnTheWay + cellsTaken + blobs <= SidecarVerifier.MaxCellBlobsOnTheWay)
+        if fits then
+          if asCells then cellsTaken += blobs
+          taken = taken.updated(owner, taken.getOrElse(owner, 0) + blobs)
+          takenInAll += blobs
+        else if sidecarQueue.blobs + reserved + takenInAll + blobs > SidecarVerifier.MaxBlobs then full = true
+        fits
+
+    /** The blobs asked for and not here yet, by owner: of the blob txs under request, and of those whose cells are
+      * fetched.
+      */
+    def blobsOnTheWay(): Map[String, Int] =
+      val requested = pendingAnnouncements.underRequest
+        .filter(_.txType == com.chipprbots.ethereum.domain.Transaction.Type03)
+        .map(a => a.peerId -> announcedBlobs(a))
+      val cells = cellFetches.fetches.valuesIterator.map(f => f.source -> f.blobs)
+      (requested ++ cells).foldLeft(Map.empty[String, Int]) { case (byOwner, (peer, blobs)) =>
+        val owner = debtorOf(peer)
+        byOwner.updated(owner, byOwner.getOrElse(owner, 0) + blobs)
+      }
+
+    /** Ask `peerId` for the data cells of the blob-less blob txs `txs` it delivered (EIP-8070, provider role: this node
+      * fetches every blob tx in full, so it asks for the first half of the extended blob, as go-ethereum's blob fetcher
+      * does for a full fetch). What cannot be held now (past [[cellFetchLimits]]) is left out: a later announcement of
+      * it starts over. What there is no room to verify now is put back ([[putBack]]).
+      */
+    def requestCells(txs: Seq[BloblessTx], peerId: PeerId): Unit =
+      val room = math.max(0, cellFetches.limits.fetches - cellFetches.fetches.size)
+      val owner = debtorOf(peerId)
+      val blobRoom = new BlobRoom
+      val (accepted, noRoom) = txs
+        .filterNot(t => cellFetches.fetches.contains(t.stx.tx.hash.value) || sidecarQueue.holds(t.stx.tx.hash.value))
+        .take(room)
+        .partition(t => blobRoom.take(owner, blobCount(t.stx), asCells = true))
+      putBack(
+        noRoom.map(t => t.stx.tx.hash.value -> blobAnnouncersWith(t.stx.tx.hash.value, peerId, t.form.length))
+      )
+      if accepted.size < txs.size then
+        context.log.debug(
+          "Not fetching cells of {} of {} blob tx(s) from {}",
+          txs.size - accepted.size,
+          txs.size,
+          peerId
+        )
+      accepted.foreach { t =>
+        val hash = t.stx.tx.hash.value
+        // it has the tx, whether or not it is remembered to have announced it: with the data cells, for all that is known
+        val holder = cellFetches.holders.get(hash).flatMap(_.byPeer.get(peerId))
+        val known =
+          if holder.isDefined then cellFetches
+          else cellFetches.announced(peerId, hash, t.form.length, BlobFetchPlanner.Data)
+        // One that announced every cell has checked every proof, and gives all the data cells or is at fault. Another, or
+        // one not remembered, is not to blame for the proofs of cells it may not have, and others give what it lacks.
+        val hasAll = holder.exists(h => h.cells == BlobFetchPlanner.All && h.full)
+        if holder.exists(!_.full) && t.sidecar.version != BlobSidecar.Version1 then
+          // without cell proofs nobody's cells can be told apart: of no use from one that has not all the data
+          cellFetches = cellFetches.withdrawn(hash, peerId)
+          askProviders(Seq(hash), "no cell proofs")
+        else
+          val split = !hasAll && t.sidecar.version == BlobSidecar.Version1
+          val sample = Option.when(t.sidecar.version == BlobSidecar.Version1 && samples(t.stx))(
+            BlobFetchPlanner.Sample(custody, randomBytes(), clock() + PartsDelay)
+          )
+          known.start(hash, peerId, t, t.form.length, blobCount(t.stx), split, clock(), sample) match
+            case Right(started) => cellFetches = started
+            case Left(why)      => context.log.debug("Not fetching cells of blob tx {}: {}", hash.toHex, why)
+      }
+      fetchCells()
+
+    /** How many blobs an announced blob tx has, by its size: from an eth/72 peer, which announces it without its blobs,
+      * by its cell proofs.
+      */
+    def announcedBlobs(a: PendingAnnouncements.Announcement): Int =
+      val each =
+        if connectedPeerCapabilities.get(a.peerId).contains(Capability.ETH72) then AnnouncedBytesPerBlobless
+        else AnnouncedBytesPerBlob
+      (a.size / each).max(1).min(TxAdmission.MaxBlobsPerTx).toInt
+
+    def startSidecars(): Unit =
+      var next = sidecarQueue.next()
+      while next.isDefined do
+        next.foreach(job => context.pipeToSelf(sidecarVerifier.verify(job))(SidecarVerified(job, _)))
+        next = sidecarQueue.next()
+
+    /** Ask for the blob txs left announced for want of room, as far as there is room now: the peers that wait take
+      * turns, one request each. One whose next blob tx is larger than the room left keeps its turn, so that none of
+      * those behind it takes the room first.
+      */
+    def resumeSidecars(): Unit =
+      if awaitingRoom.nonEmpty && sidecarQueue.blobs < SidecarVerifier.MaxBlobs && txGossipGate.acceptTxs then
+        val room = new BlobRoom
+        val turns = scala.collection.mutable.Queue.from(awaitingRoom)
+        awaitingRoom.clear()
+        var turnKept = Option.empty[PeerId]
+        while turns.nonEmpty && !room.isFull do
+          val peerId = turns.dequeue()
+          val before = room.takenSoFar
+          fetchWithin(Seq(peerId), "room to verify blobs", room)
+          if room.isFull && room.takenSoFar == before then turnKept = Some(peerId)
+        // those served and still waiting come after those that had no turn
+        val served = awaitingRoom.toVector.filterNot(turnKept.contains)
+        awaitingRoom.clear()
+        awaitingRoom ++= turnKept.iterator ++ turns ++ served
+
+    /** The proofs of `sent`'s sidecar were verified, or could not be. */
+    def onSidecarVerified(sent: SidecarVerifier.Job, result: Try[SidecarVerifier.Verdict]): Unit =
+      import SidecarVerifier.Verdict
+      sidecarQueue.finish(sent) match
+        case None => context.log.debug("Ignoring a verdict on blob tx {}: not under way here", sent.hash.toHex)
+        case Some(job) =>
+          result match
+            case Success(Verdict.Good(form, liars)) =>
+              cellDisputes = cellDisputes.settled(job.hash)
+              admitVerified(job.copy(form = form))
+              liars.filter(connectedPeers.contains).foreach { peer =>
+                dropPeerOverCells(peer, s"tx ${job.hash.toHex}: the cells it gave are not its blobs'")
+              }
+            case Success(Verdict.InPart(held)) => admitInPart(job, held)
+            case Success(Verdict.Refused(r: TxAdmission.Rejection.KzgUnavailable)) =>
+              sidecarUnverifiable(job, r.message)
+            case Success(Verdict.Refused(r))      => refuseSidecar(job, r)
+            case Success(Verdict.Disputed(wrong)) => cellsDisputed(job, wrong)
+            case Failure(e)                       => sidecarUnverifiable(job, e.toString)
+          startSidecars()
+          resumeSidecars()
+
+    /** The cells of `job`, of several peers, do not fit the proofs of the peer that sent its body, and it is not told
+      * whose fault it is: nobody is dropped, and the tx is fetched again with another's body. Those in `wrong` are
+      * asked for theirs first: their cells are then held to their own proofs.
+      */
+    def cellsDisputed(job: SidecarVerifier.Job, wrong: Map[PeerId, CellDisputes.Evidence]): Unit =
+      context.log.debug("Blob tx {}: cells of {} peer(s) do not fit the body's proofs", job.hash.toHex, wrong.size)
+      job.alternates.foreach(a => noteWhole(job.hash, a.size, a.peerId))
+      cellDisputes.recorded(job.hash, job.peer, wrong, clock()) match
+        case Some(recorded) =>
+          cellDisputes = recorded
+          cellFetches = wrong.keysIterator.foldLeft(cellFetches)(_.doubt(job.hash, _))
+        // no room to remember it: the sender alone is asked no more
+        case None => cellFetches = cellFetches.withdrawn(job.hash, job.peer)
+      askProviders(Seq(job.hash), "cells disputed", first = wrong.keySet)
+
+    /** Admit a blob tx whose proofs hold, judged at the head as it is now: the fork's sidecar rules again if the head
+      * has moved, and everything [[admit]] checks. The peer may have left meanwhile; the blobs are good all the same.
+      */
+    def admitVerified(job: SidecarVerifier.Job): Unit =
+      if acceptPeerTxs() then
+        val head = headTimestamp()
+        val stale =
+          if head == job.head then None
+          else TxAdmission.verifiedSidecarRejection(job.stx.tx.tx, parseSidecar(job.form).toOption, head)
+        stale match
+          case Some(r) => context.log.debug("Blob tx {} not admitted at the new head: {}", job.hash.toHex, r.message)
+          case None if isSampled(job.hash) =>
+            holdMore(job, BlobHolding.Full(job.form))
+            if fullForm(job.hash).isDefined then blobMetrics.completed()
+            cellFetches = cellFetches.forget(Seq(job.hash))
+          case None =>
+            judgingDelivery {
+              // pooled meanwhile, from elsewhere, or the head has moved (it may be mined): not held against the peer
+              val moved = head != job.head || pendingTransactions.asMap().containsKey(job.hash)
+              val admitted = admit(Set(job.stx), Map(job.hash -> job.form))
+              if admitted.isEmpty && !moved && !job.fromCells then reportRefused(job.peer, Seq(job.hash))
+            }
+            setPooledTxsKnown(Seq(job.stx), job.peer)
+            if pendingTransactions.asMap().containsKey(job.hash) then cellFetches = cellFetches.forget(Seq(job.hash))
+
+    /** The pooled tx of `job`, held in part, is held as `held` from now on, and every peer is told again: those of
+      * before eth/72 were told nothing, and the others of fewer cells.
+      */
+    def holdMore(job: SidecarVerifier.Job, held: BlobHolding): Unit =
+      storeSidecar(job.hash, held)
+      pendingAnnouncements.remove(job.hash)
+      knownTransactions.remove(job.hash)
+      setPooledTxsKnown(Seq(job.stx), job.peer)
+      val peers = connectedPeers.values.toSeq
+      if peers.nonEmpty then context.self ! NotifyPeers(Seq(job.stx), peers)
+
+    /** [[admitVerified]] for one held in part. Who has the rest of it stays known. */
+    def admitInPart(job: SidecarVerifier.Job, held: BlobHolding.Sampled): Unit =
+      if acceptPeerTxs() && chainConfig.isOsakaTimestamp(headTimestamp()) then
+        if wantsMore(job.hash) then
+          // what was fetched may be short of what is wanted by now: that is asked for in its turn
+          if !buildsBlocks then holdMore(job, held)
+        else
+          val _ = judgingDelivery(admit(Set(job.stx), Map.empty, sampled = Map(job.hash -> held)))
+        setPooledTxsKnown(Seq(job.stx), job.peer)
+        // one that is whole, or submitted here, has come to its place meanwhile: only the whole of it may replace that
+        if !pendingTransactions.asMap().containsKey(job.hash) && replacesWhole(job.stx) then
+          askProviders(Seq(job.hash), "wanted whole")
+
+    /** The node could not verify a sidecar: the tx is not pooled, no peer is blamed or asked again. */
+    def sidecarUnverifiable(job: SidecarVerifier.Job, why: String): Unit =
+      if kzgUnavailableSaid then context.log.debug("Blob tx {} not verified: {}", job.hash.toHex, why)
+      else
+        kzgUnavailableSaid = true
+        context.log.warn("Peer blob tx {} not admitted, its proofs could not be verified: {}", job.hash.toHex, why)
+
+    /** The proofs of `job`'s sidecar do not hold, or its version is not the fork's. As in go-ethereum, a rule that
+      * drops the peer also ends the processing of what else it delivered; those txs are asked of their other
+      * announcers.
+      */
+    def refuseSidecar(job: SidecarVerifier.Job, r: TxAdmission.Rejection): Unit =
+      context.log.debug("Peer blob tx {} not admitted: {}", job.hash.toHex, r.message)
+      if TxAdmission.dropsPeer(r) then
+        val reason = s"tx ${job.hash.toHex}: ${r.message}"
+        if job.fromCells then dropPeerOverCells(job.peer, reason) else dropPeerOverSidecar(job.peer, reason)
+        (job +: sidecarQueue.dropWaiting(job.peer)).foreach(askOtherAnnouncers(_, "sidecar refused"))
+      else
+        judgingDelivery {
+          noteRefused(job.hash, r)
+          if !job.fromCells then reportRefused(job.peer, Seq(job.hash))
+        }
+
+    def askOtherAnnouncers(job: SidecarVerifier.Job, why: String): Unit =
+      if txGossipGate.acceptTxs && !heldEnough(job.hash) then
+        retryFromOtherProviders(Seq(job.hash), job.peer, why)
+        val others = job.alternates.filter(a => a.peerId != job.peer && connectedPeers.contains(a.peerId))
+        others.foreach(a => pendingAnnouncements.announce(job.hash, a.txType, a.size, a.peerId))
+        fetchFrom(others.map(_.peerId), why)
+
+    /** Disconnect `peerId`, and ask it for nothing meanwhile ([[droppedPeers]]): what it was asked for or announced,
+      * its other announcers are asked for now rather than when its PeerDisconnected arrives (only after the
+      * disconnect-poison-pill-timeout).
+      *
+      * @param over
+      *   the blob data it is over, if any: counted once a connection
+      */
+    def dropPeer(peerId: PeerId, over: Option[BlobMetrics.Over]): Unit =
+      if connectedPeers.contains(peerId) && !droppedPeers.contains(peerId) then
+        over.foreach(blobMetrics.peerDropped(_, peerClients.getOrElse(peerId, "")))
+      peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
+      if connectedPeers.contains(peerId) then droppedPeers += peerId
+      cellFetches = cellFetches.gone(peerId)
+      val next = pendingAnnouncements.removePeer(peerId)
+      noteUndelivered()
+      fetchFrom(next, "requester dropped")
+      fetchCells()
+
+    /** What `peerId` says it runs, to be logged. */
+    def clientOf(peerId: PeerId): String =
+      peerClients.get(peerId).map(BlobMetrics.printable).filter(_.nonEmpty).getOrElse("unknown client")
+
+    /** Disconnect `peerId`, whose PooledTransactions reply carried an invalid blob tx. */
+    def dropPeerOverSidecar(peerId: PeerId, reason: String): Unit =
+      context.log.info(
+        "PooledTransactions from peer {} ({}) carries an invalid blob transaction — disconnecting: {}",
+        peerId,
+        clientOf(peerId),
+        reason
+      )
+      dropPeer(peerId, over = Some(BlobMetrics.Over.Sidecar))
 
     /** Admit `signedTransactions` to the pool: those not already pending that pass [[validateAgainstState]]. Blob txs
-      * get their sidecar from `blobSidecars` (network form, by tx hash) once admitted, never before. A tx whose hash
-      * `local` holds is pooled as locally submitted (a reinjected local tx). Returns the txs admitted.
+      * get their sidecar from `blobSidecars` (network form, by tx hash), or `sampled`, once admitted, never before. A
+      * tx whose hash `local` holds is pooled as locally submitted (a reinjected local tx). Returns the txs admitted.
       */
     def admit(
         signedTransactions: Set[SignedTransactionWithSender],
@@ -3495,8 +4460,12 @@ object PendingTransactionsManager:
         local: ByteString => Boolean = _ => false,
         fromPeer: Boolean = true,
         replaces: Map[ByteString, SignedTransaction] = Map.empty,
-        claimsVerified: Set[ByteString] = Set.empty
+        claimsVerified: Set[ByteString] = Set.empty,
+        onChecked: StateChecked => Unit = _ => (),
+        sampled: Map[ByteString, BlobHolding.Sampled] = Map.empty
     ): Set[SignedTransactionWithSender] =
+      val holdings: Map[ByteString, BlobHolding] =
+        blobSidecars.transform((_, form) => BlobHolding.Full(form)) ++ sampled
       // first: it ages peers' txs out and sets their senders' pending-nonce gates again ([[settlePendingNonces]]),
       // which [[validateAgainstState]] reads below
       refresh()
@@ -3513,7 +4482,9 @@ object PendingTransactionsManager:
       val index = PoolSenderIndex.Deferred(() => poolSenderIndex())
       // Validate against chain state (nonce, balance) before adding to pool
       val checked = validateAgainstState(newTxs, fromPeer, claimsVerified, index)
+      onChecked(checked)
       val transactionsToAdd = checked.txs
+      noteBlobFunds(transactionsToAdd, checked.accounts)
       if transactionsToAdd.isEmpty then
         forgetUnpooled(newTxs)
         Set.empty
@@ -3546,13 +4517,24 @@ object PendingTransactionsManager:
                   .flatMap(_ => index.get.pooledAt(t.senderAddress, t.tx.tx.nonce, hash))
               )
               .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
-          if poolAdmits(t, checked, senderIndex) && replacementAdmits(t, displaced, checked, index) &&
-            sidecarStorable(t, displaced, blobSidecars)
+          if !(sampled.contains(hash) && displaced.exists(notForPart)) && poolAdmits(
+              t,
+              checked,
+              senderIndex
+            ) && replacementAdmits(t, displaced, checked, index) &&
+            // last: what it pushes out leaves here
+            holdings
+              .get(hash)
+              .forall(held =>
+                blobRoomFor(t, held.chargedBytes, returning = !fromPeer || fromStore(hash))
+                  .map(evictBlobs)
+                  .isDefined
+              )
           then
             val isLocal = local(hash)
             // The tx it replaces leaves first, and its reservation with it (the removal listener): put first, the new tx
-            // would push a bystander out of a full pool (B-875 review W1). Nothing after this can refuse the new tx: its
-            // sidecar fits the budget (`sidecarStorable`), and the put is into the slot just freed.
+            // would push a bystander out of a full pool (B-875 review W1). Nothing after this can refuse the new tx:
+            // there is room for its sidecar, and the put is into the slot just freed.
             displaced.foreach { old =>
               if fromPeer && old.receivedFromLocalSource then
                 context.log.info(
@@ -3570,13 +4552,16 @@ object PendingTransactionsManager:
             if pool.containsKey(hash) then
               putSenders += t.senderAddress
               if displaced.isDefined then metrics.replaced(1)
-            if !isLocal then
-              nextRemoteExpiry = nextRemoteExpiry.min(timestamp + txPoolConfig.transactionTimeout.toMillis.max(1L))
+            if !isLocal then nextRemoteExpiry = nextRemoteExpiry.min(timestamp + lifetimeMillis(t.tx))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
             if pool.containsKey(hash) then pendingAnnouncements.remove(hash)
             // Not built yet: the build will read this tx from the pool.
             if pool.containsKey(hash) then index.built.foreach(_.add(t.senderAddress, hash, t.tx.tx))
-            blobSidecars.get(hash).foreach(storeSidecar(hash, _))
+            holdings.get(hash).foreach { held =>
+              storeSidecar(hash, held)
+              if fromPeer && !isLocal && !fromStore(hash) && isBlobTx(t.tx) && blobHoldings.contains(hash) then
+                blobMetrics.taken(held)
+            }
         }
         val admitted = transactionsToAdd.filter(t => pool.containsKey(t.tx.hash.value))
         forgetUnpooled(newTxs)
@@ -3585,6 +4570,106 @@ object PendingTransactionsManager:
         val peers = connectedPeers.values.toSeq
         if peers.nonEmpty && admitted.nonEmpty then context.self ! NotifyPeers(admitted.toSeq, peers)
         admitted
+
+    // ---- the blob transactions of the last run (B-1281) ---------------------------------------------------------
+
+    /** Whether the stored transactions can be judged: the node follows the chain, and holds the head's state. */
+    def canRestore(): Boolean =
+      txGossipGate.acceptTxs && blockchainReader != null && readsState &&
+        (try
+          // the best block with its body, as [[validateAgainstState]] reads it
+          ReadScope.run(blockchainReader.getBestBlock.map(_.header).exists { best =>
+            blockchainReader.accountIn(blockchainReader.stateAt(best), best, Address(0)): Unit
+            true
+          })
+        catch case scala.util.control.NonFatal(_) => false)
+
+    def restoreNext(): Unit =
+      blobStore.foreach { store =>
+        restoreQueue.map(_.headOption) match
+          case None =>
+            store.startLoad()
+            val (stored, head, now) = (restoreFrom, headTimestamp(), clock())
+            restoreFrom = Vector.empty
+            context.pipeToSelf(Future(toRestore(stored, head, now))(using context.executionContext))(BlobsSorted(_))
+          case Some(Some(batch)) =>
+            context.pipeToSelf(store.read(batch.map(_.stx.tx.hash.value)))(BlobsRead(batch, _))
+          case Some(None) =>
+            restoring = false
+            restoreQueue = None
+            if restored > 0 then context.log.info("{} blob transactions of the last run are pooled again", restored)
+      }
+
+    def restoreFailed(e: Throwable): Unit =
+      restoring = false
+      context.log.warn("The blob transactions of the last run were not read: {}", e.toString)
+
+    /** Those of `stored` worth reading, each sender's in nonce order, in batches of [[RestoreBatchBytes]], and the
+      * hashes of the others, past their lifetime or refused by the head's stateless rules. Off this actor.
+      */
+    def toRestore(
+        stored: Vector[BlobPoolStore.Stored],
+        head: Timestamp,
+        now: Long
+    ): (Vector[Vector[StoredBlobTx]], Vector[ByteString]) =
+      val decoded = stored.flatMap { s =>
+        Try(SignedTransaction.byteArraySerializable.fromBytes(s.tx.toArray)).toOption
+          .filter(tx => tx.hash.value == s.hash && isBlobTx(tx))
+          .filter(tx => s.local || now < s.arrival + lifetimeMillis(tx))
+          .map(_ -> s)
+      }
+      val byHash = decoded.map((tx, s) => tx.hash.value -> s).toMap
+      val kept = SignedTransactionWithSender.getSignedTransactions(decoded.map(_._1), head).map { t =>
+        val s = byHash(t.tx.hash.value)
+        StoredBlobTx(t, s.local, s.arrival, s.formBytes)
+      }
+      val keptHashes = kept.iterator.map(_.stx.tx.hash.value).toSet
+      val batches = Vector.newBuilder[Vector[StoredBlobTx]]
+      var batch = Vector.empty[StoredBlobTx]
+      var bytes = 0L
+      kept.sortBy(b => (b.stx.senderAddress.toUnprefixedString, b.stx.tx.tx.nonce)).foreach { b =>
+        if batch.nonEmpty && bytes + b.bytes > RestoreBatchBytes then
+          batches += batch
+          batch = Vector.empty
+          bytes = 0L
+        batch :+= b
+        bytes += b.bytes
+      }
+      if batch.nonEmpty then batches += batch
+      (batches.result(), stored.map(_.hash).filterNot(keptHashes))
+
+    /** Admit what was read of `batch` as a peer's delivery is, with its own origin and arrival; what is refused leaves
+      * the store. Its proofs were verified before it was written, and the store checked that it reads what it wrote.
+      * False if the head's state could not be read for it: then nothing has left the store.
+      */
+    def restore(batch: Vector[StoredBlobTx], read: Map[ByteString, BlobPoolStore.Entry]): Boolean =
+      val pool = pendingTransactions.asMap()
+      val candidates = batch.filter { b =>
+        val hash = b.stx.tx.hash.value
+        read.contains(hash) && !pool.containsKey(hash)
+      }
+      val fitting = candidates.filter { b =>
+        parseSidecar(read(b.stx.tx.hash.value).networkForm).toOption
+          .exists(s => TxAdmission.verifiedSidecarRejection(b.stx.tx.tx, Some(s), headTimestamp()).isEmpty)
+      }
+      val byHash = fitting.map(b => b.stx.tx.hash.value -> b).toMap
+      var judged = false
+      fromStore = byHash.keySet
+      val admitted = admit(
+        fitting.map(_.stx).toSet,
+        fitting.map(b => b.stx.tx.hash.value -> read(b.stx.tx.hash.value).networkForm).toMap,
+        onChecked = checked => judged = checked.head.isDefined
+      )
+      fromStore = Set.empty
+      restored += admitted.size
+      if judged then
+        storedOrigins = storedOrigins -- batch.map(_.stx.tx.hash.value)
+        candidates.iterator.map(_.stx.tx.hash.value).filterNot(pool.containsKey).foreach { hash =>
+          if byHash.get(hash).exists(_.local) then
+            context.log.warn("Local blob transaction {} of the last run is not pooled again: refused", hash.toHex)
+          blobStore.foreach(_.delete(hash))
+        }
+      judged
 
     /** The pool-state rules ([[TxAdmission.poolRejection]]) for a peer's tx, as go-ethereum applies them to remote txs
       * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a
@@ -3660,28 +4745,24 @@ object PendingTransactionsManager:
         rejection.isEmpty
       }
 
-    /** Whether `t`'s sidecar, if `blobSidecars` holds one, fits the pool's whole sidecar budget, checked before a
-      * replacement removes `displaced` (B-875 review N4): one that does not fit would have [[storeSidecar]] drop the
-      * new tx after the old one had left, and the sender would hold neither. Refused here, the old tx stays where it
-      * was. A tx that replaces nothing is left to [[storeSidecar]], as before.
-      */
-    def sidecarStorable(
+    /** `t` was refused by [[roomForBlobs]]: this node's own bound, not held against the peer. */
+    def refuseForRoom(t: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
+      context.log.debug("No room for blob tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, why.message)
+      metrics.rejected(why)
+      noteRefused(t.tx.hash.value, why)
+      roomlessBlobs.add(t.tx.hash.value)
+
+    /** [[roomForBlobs]], a refusal said ([[refuseForRoom]]). */
+    def blobRoomFor(
         t: SignedTransactionWithSender,
-        displaced: Option[PendingTransaction],
-        blobSidecars: Map[ByteString, ByteString]
-    ): Boolean =
-      displaced.isEmpty || blobSidecars.get(t.tx.hash.value).forall { networkForm =>
-        val fits = networkForm.length.toLong <= txPoolConfig.blobSidecarBudgetBytes
-        if !fits then
-          context.log.warn(
-            "Not replacing with blob tx {}: its {}-byte sidecar exceeds the whole sidecar budget of {} bytes",
-            t.tx.hash.toHex,
-            networkForm.length,
-            txPoolConfig.blobSidecarBudgetBytes
-          )
-          metrics.rejected(TxPoolMetrics.SidecarOverBudget)
-        fits
-      }
+        bytes: Long,
+        returning: Boolean = false
+    ): Option[Seq[BlobEviction.Entry]] =
+      roomForBlobs(t, bytes, returning) match
+        case Left(why) =>
+          refuseForRoom(t, why)
+          None
+        case Right(out) => Some(out)
 
     /** What [[poolAdmits]] decides, without doing it: the refusal, or the pooled frame transactions to evict for `t`.
       * Reads the pool and changes nothing, so a peer's frame transaction can meet the pool's rules before its claims
@@ -3799,6 +4880,67 @@ object PendingTransactionsManager:
       knownTransactions.removeAll(signedTransactions.map(_.hash.value))
       signedTransactions.foreach(stx => dropSidecar(stx.hash.value))
 
+    /** Local transactions in a block, or whose nonce one used: back off the chain, they are local again. */
+    def rememberMinedLocal(pooled: Seq[PendingTransaction]): Unit =
+      pooled.iterator.filter(_.receivedFromLocalSource).foreach { p =>
+        minedLocal = minedLocal.updated(p.stx.tx.hash.value, ())
+      }
+      if minedLocal.size > MinedLocalMemory then minedLocal = minedLocal.drop(minedLocal.size - MinedLocalMemory)
+
+    /** At a new head, read the accounts of the pooled blob transactions' senders again, and drop the blob transactions
+      * whose nonce the chain has used, and a sender's from the first that its balance no longer covers together with
+      * the ones before it, as go-ethereum's blobpool does (B-1281). A state that cannot be read changes nothing: the
+      * next reset reads it.
+      */
+    def settleBlobSenders(): Unit =
+      val held = blobHoldings.keysIterator
+        .flatMap(hash => Option(pendingTransactions.getIfPresent(hash)))
+        .filter(p => isBlobTx(p.stx.tx))
+        .toVector
+      val senders = held.iterator.map(_.stx.senderAddress).toSet
+      blobFunds = blobFunds.view.filterKeys(senders).toMap
+      if held.nonEmpty && blockchainReader != null && readsState then
+        try
+          ReadScope.run(blockchainReader.getBestBlockHeader.foreach { best =>
+            val state = blockchainReader.stateAt(best)
+            blobFunds = senders.iterator.map { sender =>
+              val account =
+                blockchainReader
+                  .accountIn(state, best, sender)
+                  .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+              sender -> BlobEviction.Funds(account.nonce.toBigInt, account.balance.toBigInt)
+            }.toMap
+          })
+          val spent = held.filter(p => blobFunds.get(p.stx.senderAddress).exists(p.stx.tx.tx.nonce < _.nonce))
+          // The head read can be past the one this reset is about, and a block between them hold these: kept as included
+          // ones are, for that block's own reset no longer finds them in the pool
+          keepIncludedBlobs(spent.map(_.stx.tx))
+          rememberMinedLocal(spent)
+          val unpaid = held
+            .diff(spent)
+            .groupBy(_.stx.senderAddress)
+            .flatMap { (sender, own) =>
+              blobFunds.get(sender).fold(Nil) { funds =>
+                val inOrder = own.sortBy(_.stx.tx.tx.nonce)
+                val costs = inOrder.scanLeft(BigInt(0))((sum, p) => sum + TxAdmission.upfrontCost(p.stx.tx.tx)).tail
+                inOrder.drop(costs.takeWhile(_ <= funds.balance).size)
+              }
+            }
+            .toVector
+          Seq(spent -> "its nonce is used", unpaid -> "its sender's balance no longer covers it").foreach {
+            (gone, why) =>
+              gone.filter(_.receivedFromLocalSource).foreach { p =>
+                context.log.warn("Local blob transaction {} leaves the pool: {}", p.stx.tx.hash.toHex, why)
+              }
+          }
+          val gone = spent ++ unpaid
+          if gone.nonEmpty then
+            remove(gone.map(_.stx.tx))
+            gatesToSettle ++= gone.map(_.stx.senderAddress)
+        catch
+          case scala.util.control.NonFatal(e) =>
+            context.log.warn("Blob transactions' senders not read at the head: {}", e.getMessage)
+
     /** Put a local tx in the pool, first dropping any pooled tx from the same sender with the same nonce. */
     def addOrOverride(newStx: SignedTransaction, newStxSender: Address, blobRawBytesOpt: Option[ByteString]): Unit =
       refresh()
@@ -3814,97 +4956,124 @@ object PendingTransactionsManager:
       pendingTransactions.invalidateAll(obsoleteTxs.keys.asJava)
       metrics.replaced(obsoleteTxs.size)
 
+      // held in part until now: it was told of when it came
+      val upgraded = isSampled(newStx.hash.value)
       val timestamp = clock()
       val newPendingTx = SignedTransactionWithSender(newStx, newStxSender)
       putPooled(PendingTransaction(newPendingTx, timestamp, receivedFromLocalSource = true))
       pendingAnnouncements.remove(newStx.hash.value)
-      blobRawBytesOpt.foreach(raw => storeSidecar(newStx.hash.value, raw))
+      blobRawBytesOpt.foreach(raw => storeSidecar(newStx.hash.value, BlobHolding.Full(raw)))
+      // every peer is told that all of it is here
+      if upgraded then knownTransactions.remove(newStx.hash.value)
       updatePendingNonces(Seq(newPendingTx))
-      pendingTxTopic ! Topic.Publish(NewPendingTransaction(newPendingTx))
+      if !upgraded then pendingTxTopic ! Topic.Publish(NewPendingTransaction(newPendingTx))
       val peers = connectedPeers.values.toSeq
       if peers.nonEmpty then context.self ! NotifyPeers(Seq(newPendingTx), peers)
 
     /** Disconnect `peerId`, which sent a tx's cells that are not what its announcement and delivery promised. */
     def dropPeerOverCells(peerId: PeerId, reason: String): Unit =
-      context.log.info("Cells from peer {} are invalid — disconnecting: {}", peerId, reason)
-      peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
-      fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
+      context.log.info("Cells from peer {} ({}) are invalid — disconnecting: {}", peerId, clientOf(peerId), reason)
+      dropPeer(peerId, over = Some(BlobMetrics.Over.Cells))
+
+    /** Count what of `msg` is blob transactions, before anything is judged: a peer sent it all the same. */
+    def noteBlobsReceived(msg: ETHPackets.PooledTransactions, peerId: PeerId): Unit =
+      val bytes = msg.txs.iterator
+        .zip(msg.originalSizes.iterator)
+        .collect { case (stx, size) if isBlobTx(stx) => size.toLong }
+        .sum
+      val blobless = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
+      if bytes > 0 then blobMetrics.received(if blobless then BlobMetrics.Form.Body else BlobMetrics.Form.Whole, bytes)
+
+    /** The same of cells, asked for or not. */
+    def noteCellsReceived(msg: ETHPackets.Cells, peerId: PeerId): Unit =
+      val samples = cellFetches.request(peerId, msg.requestId).fold(Set.empty[ByteString])(_.samples)
+      def size(cells: Seq[ByteString]): Long = cells.iterator.map(_.length.toLong).sum
+      val sampled =
+        msg.hashes.iterator.zip(msg.cells.iterator).collect { case (h, cells) if samples(h) => size(cells) }.sum
+      blobMetrics.received(BlobMetrics.Form.Sample, sampled)
+      blobMetrics.received(BlobMetrics.Form.Cells, msg.cells.iterator.map(size).sum - sampled)
 
     /** A peer's answer to a GetCells of ours (EIP-8070). Checked as go-ethereum's handler checks it: the hashes are
-      * ones asked about, each at most once, with exactly the cells asked for (a responder may leave a tx out, never cut
-      * one short). The blobs rebuilt from the cells make the full network form, which then goes through the checks of a
-      * tx delivered whole before it is admitted: there the KZG proofs are verified against the commitments (the cell
-      * proofs of a version-1 sidecar, the blob proof of a version-0 one), which a wrong cell fails, so the peer that
-      * sent it is dropped. A failure drops the peer and ends the processing of its reply; what was not delivered is
-      * asked of another provider.
+      * ones asked about, each at most once, with exactly the cells of the reply's own mask. That mask may leave out
+      * cells that were asked for (devp2p `Cells`: a responder clears the bits of what it does not have) but never add
+      * one. A reply without every data cell cannot be rebuilt: it is no fault of the peer's, which stays connected, and
+      * the txs it answered for are asked of another provider. The blobs rebuilt from the cells make the full network
+      * form, which then goes through the checks of a tx delivered whole before it is admitted: there the KZG proofs are
+      * verified against the commitments (the cell proofs of a version-1 sidecar, the blob proof of a version-0 one),
+      * which a wrong cell fails, so the peer that sent it is dropped. A failure drops the peer and ends the processing
+      * of its reply; what was not delivered is asked of another provider.
       */
     def onCells(msg: ETHPackets.Cells, peerId: PeerId): Unit =
-      cellFetches.get((peerId, msg.requestId)) match
+      cellFetches.request(peerId, msg.requestId) match
         case None =>
-          // Late (the request timed out), or never sent: nothing waits for it.
+          // Never sent, or too long ago: nothing waits for it.
           context.log.debug("Ignoring Cells {} from peer {}: no such request", msg.requestId, peerId)
-        case Some(fetch) =>
-          cellFetches -= ((peerId, msg.requestId))
-          cellsInFlight --= fetch.txs.map(_.stx.tx.hash.value)
-          val asked = fetch.txs.map(t => t.stx.tx.hash.value -> t).toMap
-          val cellsPerBlob = BlobCells.indices(fetch.mask).size
-          def expectedCells(t: BloblessTx): Int = t.sidecar.commitments.size * cellsPerBlob
+        case Some(request) =>
+          // lazy: the mask is the peer's, of any length, and is read only once `subset` has found it well-formed
+          lazy val indices = BlobCells.indices(msg.mask)
+          def expectedCells(hash: ByteString): Int = request.blobs(hash) * indices.size
           val framing: Option[String] =
-            if msg.mask != fetch.mask then Some("the cell mask is not the one asked for")
+            if !BlobCells.subset(msg.mask, of = BlobCells.maskOf(request.cells)) then
+              Some("the cell mask has cells not asked for")
             else if msg.hashes.size != msg.cells.size then Some("hashes and cells differ in number")
             else if msg.hashes.distinct.size != msg.hashes.size then Some("a hash is repeated")
             else
               msg.hashes.iterator
                 .zip(msg.cells.iterator)
                 .collectFirst {
-                  case (h, _) if !asked.contains(h) => s"cells of ${h.toHex}, which was not asked for"
-                  case (h, cells) if cells.size != expectedCells(asked(h)) =>
-                    s"${cells.size} cells of ${h.toHex}, want ${expectedCells(asked(h))}"
+                  case (h, _) if !request.blobs.contains(h) => s"cells of ${h.toHex}, which was not asked for"
+                  case (h, cells) if cells.size != expectedCells(h) =>
+                    s"${cells.size} cells of ${h.toHex}, want ${expectedCells(h)}"
                   case (h, cells) if cells.exists(_.length != BlobCells.CellSize) =>
                     s"a cell of ${h.toHex} is not ${BlobCells.CellSize} bytes"
                 }
-          val allHashes = fetch.txs.map(_.stx.tx.hash.value)
           framing match
-            case Some(reason) =>
-              dropPeerOverCells(peerId, reason)
-              retryFromOtherProviders(allHashes, peerId, "cells refused")
+            // what it was asked for is asked of the other providers
+            case Some(reason) => dropPeerOverCells(peerId, reason)
             case None =>
+              val received = msg.hashes.iterator
+                .zip(msg.cells.iterator)
+                .map((h, cells) => h -> BlobCells.byIndex(cells, indices, request.blobs(h)))
+                .toMap
+              val replied = cellFetches.replied(peerId, msg.requestId, received)
+              val completed = replied.completed.filterNot((_, f) => ofSeveral(f))
+              // from here on it is held by the queue of those to verify, or not at all
+              cellFetches = completed.foldLeft(replied)((planner, done) => planner.stop(done._1))
               val forms = Map.newBuilder[ByteString, ByteString]
               val delivered = Vector.newBuilder[SignedTransactionWithSender]
               var violation: Option[String] = None
-              val remaining = msg.hashes.iterator.zip(msg.cells.iterator)
+              val remaining = completed.iterator
               while remaining.hasNext && violation.isEmpty do
-                val (hash, cells) = remaining.next()
-                val t = asked(hash)
-                val blobs = BlobCells.blobsFromDataCells(cells, t.sidecar.commitments.size)
-                BlobCells.withBlobs(t.form, blobs) match
-                  case Right(full) =>
-                    forms += (hash -> full)
-                    delivered += t.stx
+                val (hash, fetch) = remaining.next()
+                val full = BlobCells
+                  .blobsFromAnyCells(fetch.cells.transform((_, cell) => cell.ofBlobs), fetch.blobs)
+                  .left
+                  .map(_.toString)
+                  .flatMap(BlobCells.withBlobs(fetch.body.form, _))
+                full match
+                  case Right(form) =>
+                    forms += (hash -> form)
+                    delivered += fetch.body.stx
                   case Left(error) => violation = Some(s"tx ${hash.toHex}: $error")
               val fullForms = forms.result()
-              val (validTxs, _, fullViolation) =
-                if violation.isEmpty then withValidSidecars(delivered.result(), fullForms, headTimestamp(), false)
-                else (Nil, Nil, violation)
-              if validTxs.nonEmpty then
-                admit(validTxs.toSet, fullForms)
-                setPooledTxsKnown(validTxs, peerId)
-                validTxs.foreach(t => blobProviders -= t.tx.hash.value)
-              fullViolation match
+              val head = headTimestamp()
+              val checked =
+                if violation.isEmpty then checkSidecars(delivered.result(), fullForms, head, false)
+                else SidecarsChecked(Nil, Nil, Nil, violation)
+              // pooled meanwhile with these very bytes
+              if checked.kept.nonEmpty then
+                admit(checked.kept.toSet, fullForms)
+                setPooledTxsKnown(checked.kept, peerId)
+                cellFetches = cellFetches.forget(checked.kept.map(_.tx.hash.value))
+              putBack(verifySidecars(checked.toVerify, peerId, head, fromCells = true))
+              verifyParts(head)
+              checked.violation match
                 case Some(reason) =>
                   dropPeerOverCells(peerId, reason)
-                  retryFromOtherProviders(
-                    allHashes.filterNot(h => validTxs.exists(_.tx.hash.value == h)),
-                    peerId,
-                    "cells refused"
-                  )
-                case None =>
-                  val unanswered = fetch.txs.filterNot(t => msg.hashes.contains(t.stx.tx.hash.value))
-                  // A reply cut short is asked for the rest from the same peer; one that answered none of it has none:
-                  // another provider is asked.
-                  if unanswered.nonEmpty then
-                    if msg.hashes.nonEmpty then requestCells(unanswered, peerId)
-                    else retryFromOtherProviders(unanswered.map(_.stx.tx.hash.value), peerId, "no cells")
+                  val taken = (checked.kept ++ checked.toVerify.map(_.stx)).map(_.tx.hash.value).toSet
+                  retryFromOtherProviders(completed.map(_._1).filterNot(taken), peerId, "cells refused")
+                // a reply cut short is asked for the rest from the same peer
+                case None => fetchCells()
 
     // scalastyle:off method.length
     val receive: Behavior[Command] = Behaviors
@@ -3913,8 +5082,10 @@ object PendingTransactionsManager:
           connectedPeers += (peer.id -> peer)
           refreshExemptPeers()
           handshakeResult match
-            case pi: PeerInfo => connectedPeerCapabilities += (peer.id -> pi.remoteStatus.capability)
-            case _            => // non-ETH handshake result — leave unset, falls back to the ETH68 wire shape
+            case pi: PeerInfo =>
+              connectedPeerCapabilities += (peer.id -> pi.remoteStatus.capability)
+              peerClients += (peer.id -> pi.remoteStatus.remoteClientId)
+            case _ => // non-ETH handshake result — leave unset, falls back to the ETH68 wire shape
           refresh()
           val stxs = pendingTransactions.asMap().values().asScala.toSeq.map(_.stx)
           context.self ! NotifyPeers(stxs, Seq(peer))
@@ -3935,10 +5106,16 @@ object PendingTransactionsManager:
           refreshExemptPeers()
           flood.control.remove(peerId)
           connectedPeerCapabilities -= peerId
+          peerClients -= peerId
+          droppedPeers -= peerId
+          awaitingRoom -= peerId
           fetchWhenGossipResumes -= peerId
-          abandonCellFetches("cell requester disconnected")((key, _) => key._1 == peerId)
+          cellFetches = cellFetches.gone(peerId)
+          fetchCells()
           // Its outstanding requests will never be answered: ask the peers that also announced those txs.
-          fetchFrom(pendingAnnouncements.removePeer(peerId), "requester disconnected")
+          val next = pendingAnnouncements.removePeer(peerId)
+          noteUndelivered()
+          fetchFrom(next, "requester disconnected")
           // Its frame transactions waiting for verification go (B-871); those under verification are decided as usual.
           // Its debt stays: it is the node's (by node id), not the connection's.
           val purged = frameQueue.removePeer(peerId)
@@ -3950,21 +5127,106 @@ object PendingTransactionsManager:
             )
           Behaviors.same
 
+        case BlobCustody(columns) =>
+          val now = scala.collection.immutable.BitSet.fromSpecific(BlobCells.indices(columns))
+          if now != custody then
+            context.log.info("The consensus client keeps {} of {} blob cells", now.size, BlobCells.CellsPerBlob)
+            custody = now
+            askForMore()
+          Behaviors.same
+
+        case BuildsBlocks =>
+          if !buildsBlocks then
+            buildsBlocks = true
+            if blobFullFetchPercent < 100 then
+              context.log.info("This node builds blocks: every blob transaction is fetched whole from now on")
+            cellFetches = cellFetches.withoutSamples
+            askForMore()
+          Behaviors.same
+
         case FetchTimeoutTick =>
           // Counted from the tracker's own tally, not from the requests it hands back: a hash with nobody left to ask
           // timed out too, and is in no request.
           val unansweredBefore = pendingAnnouncements.unansweredRequests
           val timedOut = pendingAnnouncements.timedOut()
           metrics.fetchTimedOut((pendingAnnouncements.unansweredRequests - unansweredBefore).toInt)
+          noteUndelivered()
           fetchFrom(timedOut, "request timed out")
           expireHeldFrames()
           giveUpOverdueFrameJobs()
-          val cellDeadline = clock() - txPoolConfig.announcementFetchTimeout.toMillis
-          val cellTimeouts = abandonCellFetches("cells timed out")((_, fetch) => fetch.sentAt <= cellDeadline)
-          if cellTimeouts > 0 then context.log.debug("{} GetCells request(s) timed out", cellTimeouts)
+          fetchCells()
+          cellDisputes = cellDisputes.expired(clock())
+          askForMore()
+          askPartHolders()
+          resumeSidecars()
           if fetchWhenGossipResumes.nonEmpty && txGossipGate.acceptTxs then
             fetchFrom(fetchWhenGossipResumes, "tx gossip resumed")
             fetchWhenGossipResumes = Set.empty
+          if restoreDue && canRestore() then
+            restoreDue = false
+            restoreNext()
+          Behaviors.same
+
+        case BlobsStored(result) =>
+          result match
+            // cleared meanwhile, or asked for by this pool before it was restarted
+            case _ if !restoring || blobStore.exists(_.loadStarted) => ()
+            case scala.util.Success(stored) if stored.isEmpty       => restoring = false
+            case scala.util.Success(stored) =>
+              context.log.info(
+                "{} blob transactions of the last run are on disk: pooled once this node follows the chain",
+                stored.size
+              )
+              storedOrigins = stored.iterator.map(s => s.hash -> (s.local, s.arrival)).toMap
+              // those submitted before this answer came
+              stored.iterator.flatMap(s => Option(pendingTransactions.getIfPresent(s.hash))).toVector.foreach { p =>
+                putPooled(p)
+                val hash = p.stx.tx.hash.value
+                for
+                  now <- Option(pendingTransactions.getIfPresent(hash))
+                  form <- fullForm(hash)
+                do persist(now, form)
+              }
+              restoreFrom = stored
+              restoreDue = true
+            case scala.util.Failure(e) => restoreFailed(e)
+          Behaviors.same
+
+        case BlobsSorted(result) =>
+          result match
+            case _ if !restoring => ()
+            case scala.util.Success((batches, refused)) =>
+              val pool = pendingTransactions.asMap()
+              refused.filterNot(pool.containsKey).foreach(hash => blobStore.foreach(_.delete(hash)))
+              storedOrigins = storedOrigins -- refused
+              restoreQueue = Some(batches)
+              restoreNext()
+            case scala.util.Failure(e) => restoreFailed(e)
+          Behaviors.same
+
+        case BlobsRead(batch, result) =>
+          if restoring then
+            // whether the same batch is due again, or why it is given up
+            val (again, givenUp) = result match
+              case scala.util.Failure(e)                                  => (false, Some(e.toString))
+              case scala.util.Success(_) if !canRestore()                 => (true, None)
+              case scala.util.Success(read) if restore(batch, read.toMap) => (false, None)
+              case _ if restoreTries < MaxRestoreTries =>
+                restoreTries += 1
+                (true, None)
+              case _ => (false, Some("the head's state could not be read for them"))
+            givenUp.foreach { why =>
+              context.log.warn(
+                "{} blob transactions of the last run stay on disk until the next start: {}",
+                batch.size,
+                why
+              )
+            }
+            if again then restoreDue = true
+            else
+              restoreTries = 0
+              restoreQueue = restoreQueue.map(_.drop(1))
+              restoreNext()
           Behaviors.same
 
         case AnnounceTransactions(signedTransactions, peerId) =>
@@ -3974,6 +5236,10 @@ object PendingTransactionsManager:
 
         case AddTransactions(signedTransactions) =>
           admit(signedTransactions, Map.empty)
+          Behaviors.same
+
+        case AddSampledTransaction(stx, held) =>
+          val _ = admit(Set(stx), Map.empty, sampled = Map(stx.tx.hash.value -> held))
           Behaviors.same
 
         case AddOrOverrideTransaction(newStx, blobRawBytesOpt) =>
@@ -4060,26 +5326,30 @@ object PendingTransactionsManager:
           if !BlobCells.wellFormed(msg.mask) then
             // go-ethereum decodes the mask into a [16]byte: any other width fails the decode and drops the peer.
             context.log.info(
-              "NewPooledTransactionHashes from peer {} has a {}-byte cell mask, want {} — disconnecting",
+              "NewPooledTransactionHashes from peer {} ({}) has a {}-byte cell mask, want {} — disconnecting",
               peerId,
+              clientOf(peerId),
               msg.mask.length,
               BlobCells.MaskBytes
             )
-            peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
+            dropPeer(peerId, over = Some(BlobMetrics.Over.Cells))
           else if acceptPeerTxs() && flood.allowed(peerId, "announcements") then
-            // This node fetches every blob tx in full (a provider, EIP-8070), and only an announcer that holds every
-            // cell can serve one: go-ethereum's blob fetcher likewise ignores a partial announcement of a tx it fetches
-            // in full. The rest of the message is unaffected.
-            val provider = msg.mask == BlobCells.AllMask
-            if provider then
-              msg.hashes.iterator.zip(msg.types).zip(msg.sizes).map { case ((h, t), sz) => (h, t, sz) }.foreach {
-                case (h, t, size) =>
-                  if t == com.chipprbots.ethereum.domain.Transaction.Type03 then noteBlobProvider(h, peerId, size)
-              }
+            // This node fetches every blob tx in full (a provider, EIP-8070). One that has all the data cells is asked for
+            // it now; one that has some of its cells is one of several to ask, later. The rest of the message is
+            // unaffected.
+            val cells = scala.collection.immutable.BitSet.fromSpecific(BlobCells.indices(msg.mask))
+            val provider = BlobFetchPlanner.Data.subsetOf(cells)
             val (hashes, types, sizes) = (msg.hashes.toIndexedSeq, msg.types.toIndexedSeq, msg.sizes.toIndexedSeq)
-            val keep =
-              hashes.indices.filter(i => provider || types(i) != com.chipprbots.ethereum.domain.Transaction.Type03)
+            val (blobTxs, others) =
+              hashes.indices.partition(i => types(i) == com.chipprbots.ethereum.domain.Transaction.Type03)
+            if provider then
+              blobTxs.foreach(i => cellFetches = cellFetches.announced(peerId, hashes(i), sizes(i), cells))
+            else onPartAnnounced(blobTxs.map(i => hashes(i) -> sizes(i)), cells, peerId)
+            val keep = if provider then hashes.indices else others
             requestUnknownAnnouncedHashes(keep.map(hashes), keep.map(types), keep.map(sizes), peerId)
+            // one more that has every cell may be what a sample waits for
+            if provider && blobTxs.exists(i => cellFetches.fetches.get(hashes(i)).exists(_.sample.isDefined)) then
+              fetchCells()
           Behaviors.same
 
         // ETH66+ PooledTransactions response — add received txs to pool
@@ -4087,12 +5357,14 @@ object PendingTransactionsManager:
               com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
                 .MessageFromPeer(msg: ETHPackets.PooledTransactions, peerId)
             ) if acceptPeerTxs() =>
+          noteBlobsReceived(msg, peerId)
           // Validate received txs against their announcements (type/size mismatch = blob violation)
           import com.chipprbots.ethereum.domain.*
           // Read by each tx's position below. `originalSizes` is a decoded list of a length the peer chooses, and indexing
           // a linear Seq is O(i) per read, so index one indexed copy (no copy when it already is one) (#1675).
           val deliveredSizes: IndexedSeq[Int] = msg.originalSizes.toIndexedSeq
-          val announcementViolation: Option[String] = msg.txs.zipWithIndex.iterator
+          // and whether the tx is a blob tx
+          val announcementViolation: Option[(String, Boolean)] = msg.txs.zipWithIndex.iterator
             .flatMap { case (stx, idx) =>
               pendingAnnouncements.get(stx.hash.value, peerId).flatMap {
                 case PendingAnnouncements.Announcement(announcedType, announcedSize, _) =>
@@ -4113,52 +5385,54 @@ object PendingTransactionsManager:
                   val sizeMismatch = deliveredSize.exists(size => (size - announcedSize).abs > AnnouncedSizeSlackBytes)
                   Option.when(typeMismatch || sizeMismatch)(
                     s"tx ${stx.hash.toHex} announced as type $announcedType, $announcedSize bytes; " +
-                      s"delivered as type $actualType, ${deliveredSize.getOrElse("?")} bytes"
+                      s"delivered as type $actualType, ${deliveredSize.getOrElse("?")} bytes" -> isBlobTx(stx)
                   )
               }
             }
             .nextOption()
           announcementViolation match
-            case Some(violation) =>
+            case Some((violation, ofBlobTx)) =>
               context.log.info(
-                "PooledTransactions from peer {} contradicts its announcement — disconnecting: {}",
+                "PooledTransactions from peer {} ({}) contradicts its announcement — disconnecting: {}",
                 peerId,
+                clientOf(peerId),
                 violation
               )
-              peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
-              // Nothing it sent is taken, so the txs are still wanted: ask the other announcers now rather than when its
-              // PeerDisconnected arrives (only after the disconnect-poison-pill-timeout).
-              fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
+              // Nothing it sent is taken, so the txs are still wanted: its other announcers are asked.
+              dropPeer(peerId, over = Option.when(ofBlobTx)(BlobMetrics.Over.Sidecar))
             case None =>
-              // Sidecars travel with the txs and are kept only for those admitted (see `blobTxNetworkBytes`).
+              // Sidecars travel with the txs and are kept only for those admitted (see `blobHoldings`).
               val head = headTimestamp()
               val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
               countStatelessFrameRefusals(msg.txs, statelessValid, head)
               floodStatelessDrops(msg.txs, statelessValid, peerId, head)
               // An eth/72 peer delivers a blob tx without its blobs (EIP-8070): its cells are fetched next.
               val blobless = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
-              val (validTxs, needCells, violation) = judgingDelivery {
-                val checked = withValidSidecars(statelessValid, msg.blobTxRawBytes, head, blobless)
-                // the sidecar refusals: neither kept nor waiting for cells (a blob tx whose peer is disconnected for it
-                // is noted not counted, as is one the KZG library could not judge)
-                val settled =
-                  checked._1.iterator.map(_.tx.hash.value).toSet ++ checked._2.iterator.map(_.stx.tx.hash.value)
+              val (SidecarsChecked(validTxs, _, needCells, violation), noRoom) = judgingDelivery {
+                val checked = checkSidecars(statelessValid, msg.blobTxRawBytes, head, blobless)
+                // the sidecar refusals: not kept, nor waiting for cells or for its proofs (a blob tx whose peer is
+                // disconnected for it is noted not counted)
+                val settled = (checked.kept.iterator ++ checked.toVerify.iterator.map(_.stx) ++
+                  checked.needCells.iterator.map(_.stx)).map(_.tx.hash.value).toSet
                 reportRefused(peerId, statelessValid.iterator.map(_.tx.hash.value).filterNot(settled))
-                checked
+                // before the reply is settled below, which forgets who else announced its txs
+                checked.needCells.foreach { t =>
+                  val hash = t.stx.tx.hash.value
+                  pendingAnnouncements.announcersOf(hash).foreach(a => noteWhole(hash, a.size, a.peerId))
+                }
+                (checked, verifySidecars(checked.toVerify, peerId, head, fromCells = false))
               }
               // Frame transactions have their claims verified off this actor (B-871); those withheld for debt, or not
               // queued, count as not delivered.
               val (frames, others) = validTxs.partition(_.tx.tx.isInstanceOf[FrameTransaction])
               val undelivered = judgingDelivery(takeFramesFromPeer(frames, peerId))
               // Its one request is answered: what it left out it does not have, and it may be asked for more (B-028).
-              fetchFrom(
-                pendingAnnouncements.delivered(
-                  peerId,
-                  msg.requestId,
-                  msg.txs.iterator.map(_.hash.value).filterNot(undelivered.contains).toSeq
-                ),
-                "request answered"
+              val next = pendingAnnouncements.delivered(
+                peerId,
+                msg.requestId,
+                msg.txs.iterator.map(_.hash.value).filterNot(undelivered.contains).toSeq
               )
+              putBack(noRoom)
               if others.nonEmpty then
                 judgingDelivery {
                   val admitted = admit(others.toSet, msg.blobTxRawBytes)
@@ -4167,17 +5441,25 @@ object PendingTransactionsManager:
                 setPooledTxsKnown(others, peerId)
               if violation.isEmpty && needCells.nonEmpty then
                 // Only a tx the node would take on its own account and nonce is worth its cells.
-                val wanted = validateAgainstState(needCells.map(_.stx).toSet).txs.map(_.tx.hash.value)
-                requestCells(needCells.filter(t => wanted.contains(t.stx.tx.hash.value)), peerId)
-              violation.foreach { reason =>
-                context.log.info(
-                  "PooledTransactions from peer {} carries an invalid blob transaction — disconnecting: {}",
-                  peerId,
-                  reason
+                val (more, fresh) = needCells.partition(t => wantsMore(t.stx.tx.hash.value))
+                val checked = validateAgainstState(fresh.map(_.stx).toSet)
+                noteBlobFunds(checked.txs, checked.accounts)
+                requestCells(
+                  more ++ fresh.iterator
+                    .filter(t => checked.txs.contains(t.stx))
+                    .take(
+                      math.max(0, cellFetches.limits.fetches - cellFetches.fetches.size)
+                    ) // each is weighed against the whole pool
+                    .filter(t =>
+                      blobRoomFor(t.stx, t.form.length + blobCount(t.stx) * BlobGasUtils.GAS_PER_BLOB.toLong).isDefined
+                    )
+                    .toSeq,
+                  peerId
                 )
-                peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
-                fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
-              }
+              violation.foreach(dropPeerOverSidecar(peerId, _))
+              noteUndelivered()
+              // last: the cells just asked for have the first claim on the room there is
+              fetchFrom(next, "request answered")
           Behaviors.same
 
         // A reply while the node is not taking peer txs: nothing in it is taken, but it answers the peer's one request in
@@ -4187,7 +5469,10 @@ object PendingTransactionsManager:
               com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
                 .MessageFromPeer(msg: ETHPackets.PooledTransactions, peerId)
             ) =>
+          noteBlobsReceived(msg, peerId)
           fetchWhenGossipResumes ++= pendingAnnouncements.delivered(peerId, msg.requestId, Nil)
+          // not for want of an answer
+          val _ = pendingAnnouncements.takeUndelivered()
           Behaviors.same
 
         // ETH72 Cells (EIP-8070): the answer to a GetCells of ours.
@@ -4195,11 +5480,15 @@ object PendingTransactionsManager:
               com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
                 .MessageFromPeer(msg: ETHPackets.Cells, peerId)
             ) =>
+          noteCellsReceived(msg, peerId)
           if acceptPeerTxs() then onCells(msg, peerId)
           else
             // The reply to a request sent before the node stopped taking peer txs: what it asked for is given up.
-            cellFetches.get((peerId, msg.requestId)).foreach { _ =>
-              dropCellFetches((key, _) => key == ((peerId, msg.requestId))).size
+            cellFetches.request(peerId, msg.requestId).foreach { request =>
+              cellFetches = request.blobs.keysIterator
+                .filter(hash => cellFetches.fetches.get(hash).exists(_.awaits((peerId, msg.requestId))))
+                .foldLeft(cellFetches)(_.stop(_))
+                .replied(peerId, msg.requestId, Map.empty)
             }
           Behaviors.same
 
@@ -4221,10 +5510,13 @@ object PendingTransactionsManager:
           // A blob tx is served in its network form, sidecar and all; to an eth/72 peer without the blobs. One whose
           // form cannot be stripped is left out rather than served in a shape the peer would drop us for.
           val served = pooled.flatMap { case (hash, stx) =>
-            blobTxNetworkBytes.get(hash) match
-              case Some(form) if eth72 => BlobCells.stripBlobs(form).toOption.map(f => (stx, Some(hash -> f)))
-              case Some(form)          => Some((stx, Some(hash -> form)))
-              case None                => Some((stx, None))
+            blobHoldings.get(hash) match
+              case Some(BlobHolding.Full(form)) if eth72 =>
+                BlobCells.stripBlobs(form).toOption.map(f => (stx, Some(hash -> f)))
+              case Some(BlobHolding.Full(form)) => Some((stx, Some(hash -> form)))
+              // without its blobs it is nothing to a peer that asks for no cells
+              case Some(held: BlobHolding.Sampled) => Option.when(eth72)((stx, Some(hash -> held.body)))
+              case None                            => Some((stx, None))
           }
           networkPeerManager ! NetworkPeerManagerActor.SendMessageCmd(
             ETHPackets.PooledTransactions(requestId, served.map(_._1), blobTxRawBytes = served.flatMap(_._2).toMap),
@@ -4235,8 +5527,10 @@ object PendingTransactionsManager:
         case GetBlobSidecarsReq(hashes, replyTo) =>
           // what answers a peer's GetCells: a blob transaction's sidecar only, never a frame transaction's
           // ([[frameServable]], B-901)
+          val held = hashes.iterator.flatMap(h => blobHoldings.get(h).map(h -> _)).toMap
           replyTo ! BlobSidecarsResponse(
-            hashes.iterator.flatMap(h => blobTxNetworkBytes.get(h).filterNot(isFrameForm).map(h -> _)).toMap
+            held.collect { case (h, BlobHolding.Full(form)) if !isFrameForm(form) => h -> form },
+            held.collect { case (h, sampled: BlobHolding.Sampled) => h -> sampled }
           )
           Behaviors.same
 
@@ -4245,7 +5539,12 @@ object PendingTransactionsManager:
           // Cache maintenance only, no scan for aged peer txs: a peer tx past its age counts until the next message
           // that reads the pool's contents ages it out.
           pendingTransactions.cleanUp()
-          replyTo ! PoolSize(pendingTransactions.size().toInt, blobTxNetworkBytes.size, txPoolConfig.txPoolSize)
+          val pool = pendingTransactions.asMap()
+          replyTo ! PoolSize(
+            pool.size,
+            blobHoldings.keysIterator.count(hash => Option(pool.get(hash)).exists(p => isBlobTx(p.stx.tx))),
+            txPoolConfig.txPoolSize
+          )
           Behaviors.same
 
         case GetFrameBookkeepingReq(replyTo) =>
@@ -4266,7 +5565,8 @@ object PendingTransactionsManager:
           refresh()
           replyTo ! PendingTransactionsResponse(
             pendingTransactions.asMap().asScala.values.toSeq,
-            blobTxNetworkBytes
+            blobHoldings.collect { case (hash, BlobHolding.Full(form)) => hash -> form },
+            blobHoldings.iterator.collect { case (hash, _: BlobHolding.Sampled) => hash }.toSet
           )
           Behaviors.same
 
@@ -4283,19 +5583,36 @@ object PendingTransactionsManager:
         case HeadReset(included, reinject) =>
           val removed = included.flatten
           if reinject.nonEmpty then refusedTxs.clear() // a reorganisation can undo a used nonce
+          if reinject.nonEmpty then roomlessBlobs.clear()
+          // A blob transaction comes back only with its sidecar; the admission below refuses a frame transaction that
+          // carries blobs. Read before the sidecars of this reset's blocks are kept, which can push it out for room, and
+          // before those of a block now final go: the same reset can finalize the height its block was at
+          val sidecars = keptSidecars(reinject)
+          // before [[refresh]], which can age out a transaction these blocks hold
+          keepIncludedBlobs(removed)
           refresh()
           val pool = pendingTransactions.asMap()
           // read before the removal, which empties what they are read from
           val removedSenders: Set[Address] =
             removed.iterator.flatMap(tx => Option(pool.get(tx.hash.value))).map(_.stx.senderAddress).toSet
           // local txs mined: remembered, so that a reorganisation that moves their block off takes them back as local
-          removed.iterator.filter(tx => Option(pool.get(tx.hash.value)).exists(_.receivedFromLocalSource)).foreach {
-            tx =>
-              minedLocal = minedLocal.updated(tx.hash.value, ())
-          }
-          if minedLocal.size > MinedLocalMemory then minedLocal = minedLocal.drop(minedLocal.size - MinedLocalMemory)
+          rememberMinedLocal(removed.flatMap(tx => Option(pool.get(tx.hash.value))))
           remove(removed)
-          val reinjected = SignedTransactionWithSender.getSignedTransactions(reinject, headTimestamp())
+          settleBlobSenders()
+          reinject
+            .filter(tx => isBlobTx(tx) && !sidecars.contains(tx.hash.value) && minedLocal.contains(tx.hash.value))
+            .foreach { tx =>
+              context.log.warn(
+                "Local blob transaction {} was moved off the chain and does not return to the pool: {}",
+                tx.hash.toHex,
+                if includedBlobs.get(tx.hash.value).isEmpty then "its sidecar is no longer held"
+                else "the new head does not take its sidecar's version"
+              )
+            }
+          val reinjected = SignedTransactionWithSender.getSignedTransactions(
+            reinject.filter(tx => !isBlobTx(tx) || sidecars.contains(tx.hash.value)),
+            headTimestamp()
+          )
           val senders = removedSenders ++ reinjected.map(_.senderAddress)
           // The gate is the high-water mark of every nonce the pool ever took, which a tx moved back off the chain is
           // below: lifted for these senders, so that the state check alone (nonce not below the account's at the new
@@ -4307,7 +5624,16 @@ object PendingTransactionsManager:
           // the tallies. One refused with `FrameRetry` (its prefix not simulated for want of state) is not retried: it
           // came back from a block, and is not remembered, so a peer or the sender can deliver it again.
           val admitted =
-            admit(replaced.toAdmit, Map.empty, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
+            admit(replaced.toAdmit, sidecars, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
+          admitted.foreach(tx => includedBlobs.drop(tx.tx.hash.value)) // the pool holds it now
+          reinjected
+            .filter(t => isBlobTx(t.tx) && minedLocal.contains(t.tx.hash.value) && !admitted.contains(t))
+            .foreach { t =>
+              context.log.warn(
+                "Local blob transaction {} was moved off the chain and does not return to the pool: refused at the new head",
+                t.tx.hash.toHex
+              )
+            }
           minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
           // EIP-7851: the pending txs of a sender the new head has made ECDSA-disabled leave the pool
           evictEcdsaDisabledSenders()
@@ -4381,6 +5707,10 @@ object PendingTransactionsManager:
             )
           Behaviors.same
 
+        case SidecarVerified(job, result) =>
+          onSidecarVerified(job, result)
+          Behaviors.same
+
         case ClearPendingTransactions =>
           context.log.debug("Dropping all cached transactions")
           pendingTransactions.invalidateAll()
@@ -4392,14 +5722,27 @@ object PendingTransactionsManager:
           knownTransactions.clear()
           refusedFrames.clear()
           refusedTxs.clear()
+          roomlessBlobs.clear()
+          blobFunds = Map.empty
           pendingAnnouncements.clear()
-          cellFetches = Map.empty
-          cellsInFlight = Set.empty
-          blobTxNetworkBytes = VectorMap.empty
+          cellFetches = cellFetches.clear
+          cellDisputes = CellDisputes.empty
+          awaitingParts = Map.empty
+          blobHoldings = VectorMap.empty
+          includedBlobs.clear()
+          blobIndex.clear()
+          blobStore.foreach(_.clear())
+          restoring = false
+          restoreDue = false
+          restoreQueue = None
+          restoreFrom = Vector.empty
+          storedOrigins = Map.empty
           blobSidecarBytes = 0L
+          noteBlobsHeld()
           // frame transactions waiting for verification go; those running come back and are decided as usual. A peer's
           // validation debt is about the peer, not the pool, and stays.
           frameQueue.clearWaiting()
+          sidecarQueue.clear()
           // and those parked for a revalidation (review K2), and the node-fault memory (review K4)
           parkedFrames.clear()
           parkedBy.clear()
@@ -4428,6 +5771,10 @@ object PendingTransactionsManager:
         ownFrameExecutor.foreach(_.shutdownNow())
         // and the revalidation's (B-858 S5); a batch still running is not waited for, and its result goes nowhere
         ownRevalidationExecutor.foreach(_.shutdownNow())
+        ownSidecarExecutor.foreach(_.shutdownNow())
+        // the next incarnation of the pool starts empty, and so does what the Engine API reads of it
+        blobIndex.clear()
+        BlobMetrics.Held.values.foreach(blobMetrics.holds(_, 0, 0L))
         Behaviors.same
       }
     // scalastyle:on method.length

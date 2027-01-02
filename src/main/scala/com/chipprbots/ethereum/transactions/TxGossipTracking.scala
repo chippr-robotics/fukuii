@@ -149,6 +149,13 @@ final class PendingAnnouncements(
   /** Every live announcer of `hash`, in announcement order. */
   def announcersOf(hash: ByteString): Seq[Announcement] = liveEntry(hash).fold(Seq.empty)(_.announcers.values.toSeq)
 
+  /** What is being requested now, each as the peer it is requested from announced it. */
+  def underRequest: Iterator[Announcement] =
+    import scala.jdk.CollectionConverters.*
+    inFlight.keySet.iterator.asScala.flatMap { hash =>
+      Option(entries.get(hash)).flatMap(e => e.requestedFrom.flatMap(e.announcers.get))
+    }
+
   /** The peer `hash` is currently being requested from, if any. */
   def requestedFrom(hash: ByteString): Option[PeerId] = liveEntry(hash).flatMap(_.requestedFrom)
 
@@ -179,8 +186,12 @@ final class PendingAnnouncements(
     * announcement order, at most `maxRetrievals` of them and `maxRetrievalBytes` of its announced sizes (the hash that
     * reaches the byte cap is included). They are recorded as requested from `peerId` now; the caller must send them.
     * Empty when the peer is busy or has nothing to fetch.
+    *
+    * @param wants
+    *   asked once for each hash about to be picked, with `peerId`'s announcement of it: whether to ask for it now. One
+    *   not wanted stays announced.
     */
-  def schedule(peerId: PeerId, requestId: BigInt): Seq[ByteString] =
+  def schedule(peerId: PeerId, requestId: BigInt, wants: Announcement => Boolean = _ => true): Seq[ByteString] =
     if requests.contains(peerId) then Seq.empty
     else
       val now = clock()
@@ -192,7 +203,7 @@ final class PendingAnnouncements(
         while it.hasNext && picked.size < maxRetrievals && bytes < maxRetrievalBytes do
           val hash = it.next()
           val entry = entries.get(hash)
-          if entry != null && entry.requestedFrom.isEmpty then
+          if entry != null && entry.requestedFrom.isEmpty && entry.announcers.get(peerId).forall(wants) then
             picked += hash
             entry.announcers.get(peerId).foreach(a => bytes += a.size.max(0))
       }
@@ -240,6 +251,7 @@ final class PendingAnnouncements(
         if entry != null then
           entry.announcers -= peerId
           if entry.requestedFrom.contains(peerId) then
+            undelivered += hash -> peerId
             inFlight.remove(hash)
             entry.requestedFrom = None
           if entry.announcers.isEmpty then remove(hash)
@@ -254,6 +266,8 @@ final class PendingAnnouncements(
     * reads it.
     */
   def unansweredRequests: Long = unanswered
+
+  private val undelivered = mutable.ArrayBuffer.empty[(ByteString, PeerId)]
 
   /** Hashes requested longer ago than the fetch timeout: each requester stops announcing the hash (it is not asked for
     * it again), and the hash goes to its other announcers, or is forgotten when there are none. The requester's request
@@ -279,7 +293,21 @@ final class PendingAnnouncements(
           }
     next.toSeq
 
+  /** The hashes requested and not delivered, in time, by the answer or before the peer left, and by whom, since this
+    * was last read.
+    */
+  def takeUndelivered(): Seq[(ByteString, PeerId)] =
+    val taken = undelivered.toSeq
+    undelivered.clear()
+    taken
+
+  /** The peers whose request is still in flight though nothing is awaited of it any more: they are asked for nothing
+    * until they answer.
+    */
+  def stalled: Set[PeerId] = requests.iterator.collect { case (peer, r) if r.hashes.isEmpty => peer }.toSet
+
   def clear(): Unit =
+    undelivered.clear()
     entries.clear()
     byPeer.clear()
     requests.clear()
@@ -293,6 +321,7 @@ final class PendingAnnouncements(
     * is forgotten when there are none).
     */
   private def giveUp(hash: ByteString, entry: Entry, from: PeerId, next: mutable.LinkedHashSet[PeerId]): Unit =
+    undelivered += hash -> from
     entry.requestedFrom = None
     entry.announcers -= from
     unindex(hash, from)

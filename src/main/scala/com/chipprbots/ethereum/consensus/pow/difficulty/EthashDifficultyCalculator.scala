@@ -12,6 +12,9 @@ object EthashDifficultyCalculator extends DifficultyCalculator:
   private val ByzantiumRelaxDifficulty: BigInt = 3_000_000
   private val ConstantinopleRelaxDifficulty: BigInt = 5_000_000
   private val MuirGlacierRelaxDifficulty: BigInt = 9_000_000
+  private val LondonRelaxDifficulty: BigInt = 9_700_000
+  private val ArrowGlacierRelaxDifficulty: BigInt = 10_700_000
+  private val GrayGlacierRelaxDifficulty: BigInt = 11_400_000
 
   def calculateDifficulty(blockNumber: BigInt, blockTimestamp: Timestamp, parentHeader: BlockHeader)(implicit
       blockchainConfig: BlockchainConfig
@@ -31,10 +34,17 @@ object EthashDifficultyCalculator extends DifficultyCalculator:
 
     val extraDifficulty: BigInt =
       if blockNumber < difficultyBombRemovalBlockNumber then
-        // calculate a fake block number for the ice-age delay
+        // calculate a fake block number for the ice-age delay; the latest active fork decides (go-ethereum ethash
+        // CalcDifficulty), and each delay is the total, not an addition to the one before it
         val fakeBlockNumber: BigInt =
+          // https://eips.ethereum.org/EIPS/eip-5133
+          if blockNumber >= grayGlacierBlockNumber then (blockNumber - GrayGlacierRelaxDifficulty).max(0)
+          // https://eips.ethereum.org/EIPS/eip-4345
+          else if blockNumber >= arrowGlacierBlockNumber then (blockNumber - ArrowGlacierRelaxDifficulty).max(0)
+          // https://eips.ethereum.org/EIPS/eip-3554
+          else if blockNumber >= londonBlockNumber then (blockNumber - LondonRelaxDifficulty).max(0)
           // https://eips.ethereum.org/EIPS/eip-2384
-          if blockNumber >= muirGlacierBlockNumber then (blockNumber - MuirGlacierRelaxDifficulty).max(0)
+          else if blockNumber >= muirGlacierBlockNumber then (blockNumber - MuirGlacierRelaxDifficulty).max(0)
           // https://github.com/ethereum/EIPs/blob/master/EIPS/eip-1234.md
           else if blockNumber >= constantinopleBlockNumber then (blockNumber - ConstantinopleRelaxDifficulty).max(0)
           // https://github.com/ethereum/EIPs/blob/master/EIPS/eip-649.md

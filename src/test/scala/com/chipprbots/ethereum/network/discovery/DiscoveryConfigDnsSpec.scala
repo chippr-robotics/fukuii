@@ -41,6 +41,19 @@ class DiscoveryConfigDnsSpec extends AnyFlatSpec with Matchers:
     config.bootstrapNodes shouldBe empty
   }
 
+  it should "refuse a pause between lookups that is not longer than 0" taggedAs (UnitTest, NetworkTest) in {
+    def withPause(pause: String) = DiscoveryConfig(
+      ConfigFactory.parseString(s"network.discovery.discv5.lookup-interval = $pause").withFallback(Config.config),
+      bootstrapNodes = Set.empty,
+      useBootstrapNodes = false
+    )
+    withPause("1ms").discv5LookupInterval shouldBe 1.milli
+    List("0s", "-1s").foreach { pause =>
+      (the[IllegalArgumentException] thrownBy withPause(pause) should have)
+        .message("requirement failed: network.discovery.discv5.lookup-interval must be longer than 0")
+    }
+  }
+
   it should "give each shipped domain the key it is published with" taggedAs (UnitTest, NetworkTest) in {
     val shipped = Seq(
       "all.classic.etcdisco.net",

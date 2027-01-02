@@ -287,7 +287,7 @@ object HeaderChainCheck:
     *     `beacon.VerifyHeader`, `ErrInvalidTerminalBlock`);
     *   - a proof-of-work header (difficulty above 0) needs a parent below the terminal total difficulty (EIP-3675: the
     *     terminal block is the first at or above it, and its children are proof of stake). Its number must follow the
-    *     parent's; nothing else is checked, because this client has no difficulty schedule for these chains' history;
+    *     parent's; nothing else is checked, its difficulty included: the link to the pivot's hash authenticates it;
     *   - a proof-of-stake header needs a parent at or above the terminal total difficulty, the field layout of its fork
     *     ([[BlockHeader.validateFieldCount]]) and the post-merge header rules against its parent
     *     ([[PoSBlockHeaderValidator]], the import validator's proof-of-stake rules).

@@ -13,8 +13,10 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingStorageNodeException
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
@@ -135,6 +137,47 @@ class WorldStorageResetSpec extends AnyFlatSpec with Matchers:
 
     InMemoryWorldStateProxy.persistState(before.saveAccount(bob, Account(1, 201)))
     f.resets shouldBe empty
+  }
+
+  // B-1270: the tries are hashed at the end of the block, so an account's storage root does not yet say what an earlier
+  // transaction of the block wrote.
+  "A contract created over storage written earlier in the block" should
+    "start empty, as it does over stored storage" taggedAs UnitTest in {
+      val f = new Fixture
+      val written = InMemoryWorldStateProxy.settleCode(f.stored(f.world(f.root), bob, 5 -> 55))
+      written.getAccount(bob).map(_.storageRoot) shouldBe Some(Account.EmptyStorageRootHash)
+      val created = written.initialiseAccount(bob)
+      created.getStorage(bob).load(BigInt(5)) shouldBe BigInt(0)
+      val persisted = InMemoryWorldStateProxy.persistState(created)
+      persisted.getAccount(bob).map(_.storageRoot) shouldBe Some(Account.EmptyStorageRootHash)
+    }
+
+  "A storage node that is missing" should "be named as its account's when the end of the block is what meets it" taggedAs
+    UnitTest in {
+      val f = new Fixture
+      val lost = TrieRoot(kec256(ByteString("no such node")))
+      val hollow = f.world(f.root).saveAccount(bob, Account(0, 1).copy(storageRoot = lost))
+      // the write alone reads nothing, and neither does the end of the transaction
+      val written = InMemoryWorldStateProxy.settleCode(f.stored(hollow, bob, 1 -> 11))
+      val missing = intercept[MissingStorageNodeException](InMemoryWorldStateProxy.persistState(written))
+      missing.hash shouldBe lost.value
+      missing.accountAddress shouldBe bob.bytes
+    }
+
+  "The state root of a world" should "not be given while the world holds any change not persisted" taggedAs UnitTest in {
+    val f = new Fixture
+    val world = f.world(f.root)
+    world.stateRootHash shouldBe f.root
+    val changed = Seq(
+      world.saveAccount(bob, Account(1, 201)),
+      f.stored(world, alice, 1 -> 12),
+      world.saveCode(bob, ByteString(1)),
+      world.deleteAccount(alice)
+    )
+    changed.foreach { w =>
+      an[IllegalStateException] should be thrownBy w.stateRootHash
+      InMemoryWorldStateProxy.persistState(w).stateRootHash should not be f.root
+    }
   }
 
   // The create rules let a CREATE land on an account that has storage and neither code nor nonce (EIP-684 checks code

@@ -203,6 +203,20 @@ raise `block-cache-size` cautiously.
 | `app_network_peers_pending_gauge` | gauge | Connections in progress (not yet handshaked), from the peer manager's periodic stats. | Node Health: Peers |
 | `app_network_tried_peers_gauge` | gauge | Distinct discovered nodes this process has attempted to connect to. | — |
 | `app_network_discovery_foundPeers_gauge` | gauge | Nodes currently known to discovery (DHT + DNS). | Node Health: Peers |
+| `app_network_discovery_bootnodes` | gauge | Bootstrap and known nodes that discovery enrols with (label `protocol`, as on every row below). | — |
+| `app_network_discovery_bootnodes_answered` | gauge | Those of them that answered. 0 a minute after the start means that discovery has nobody to ask. | — |
+| `app_network_discovery_nodes` | gauge | Nodes with a valid record. | — |
+| `app_network_discovery_nodes_live` | gauge | Those of them that answered recently. | — |
+| `app_network_discovery_nodes_eth` | gauge | Those of them whose record names a compatible chain. | — |
+| `app_network_discovery_nodes_discovery_only` | gauge | Those of them without a TCP port: used for lookups, never dialled. | — |
+| `app_network_discovery_remembered` | gauge | What discovery remembers, by `store`, as of its last lookup. v4: `nodes` (with a record), `bonds` (when each node answered), `bonding` and `record-requests` (under way), `elsewhere` (nodes that answered at another address than the one in their record), `callers` (nodes that contacted this one first). v5: `table` (with replacements), `ours` and `waiting` (nodes of the own chain), `offers` and `offered` (nodes to ask, and asked in the last hour), `unreported`, `connected`, `callers`. | — |
+| `app_network_discovery_oldest_bond_seconds` | gauge | v4 only: how long ago the bonded node answered that answered longest ago, without the nodes that discovery enrols with; 0 if there is none. A bond lasts 12 hours and leaves within one `scan-interval`, so this stays below 12 hours and a few minutes. It goes on growing if discovery stops looking for expired bonds. | — |
+| `app_network_discovery_lookups_total` | counter | Lookups finished. | — |
+| `app_network_discovery_found_total` | counter | Nodes that lookups turned up and that answered; a node can count again in a later lookup. | — |
+| `app_network_discovery_rejected_total` | counter | Node records not used, or not in full, by `reason`: `no-tcp` (kept for lookups only), `no-eth`, `fork-id`, `signature`, `address`, `limit` (too many nodes of its network in the routing table); v4 also `record-limit`, `bond-limit` and `caller-limit` (too many already, of the address or network that the node's packets come from or in all), `bonding-limit` (too many at the same time). A node that comes back counts again. | — |
+| `app_network_discovery_challenges_sent_total` | counter | discv5 challenges sent, repeats included. | — |
+| `app_network_discovery_handshakes_finished_total` | counter | discv5 handshakes that ended in a session. | — |
+| `app_network_discovery_dropped_total` | counter | discv5 packets dropped, by `reason`: over a limit (`challenge-limit`, `handshake-limit`, `request-limit`), `no-challenge`, `record`, `signature`, `undecryptable`, `unexpected-challenge`, `unexpected-answer`, `malformed`. | — |
 | `app_network_peers_blacklisted_gauge` | gauge | Current blacklist size (live entries in the blacklist cache). | Node Health: Peers; SNAP Sync: Peer Pool Health |
 | `app_network_peers_blacklisted_fastSyncGroup_counter_total` | counter | Blacklist events for bad chain-download responses (headers, bodies, receipts), from the SNAP chain downloader and the branch resolver. The name is left over from fast sync, which was removed. | — |
 | `app_network_peers_blacklisted_regularSyncGroup_counter_total` | counter | Blacklist events attributed to regular-sync reasons. | Node Health: Errors |
@@ -212,6 +226,26 @@ raise `block-cache-size` cautiously.
 | `app_network_peer_info` | gauge (const 1) | One labelled series per handshaked peer — labels `peer`, `remote_address`, `client`, `client_name`, `capability` (e.g. `eth/68`), `network_id`, `direction`, `snap`. Series is removed on disconnect, so cardinality is bounded by live peer count; aggregate with `count by (client_name)(...)`. | Network Nodes dashboard (`ops/grafana/Network/fukuii-network-nodes.json`) |
 | `app_network_peer_best_block` | gauge | Peer's advertised head block at handshake (labels: `peer`); refreshed by the periodic best-block re-probe. | — |
 | `app_network_lagging_peer_evicted_total` | counter | (Listed under SNAP peers above — emitted by the network peer manager.) | SNAP Sync: Peer Pool Health |
+
+## Blob transactions (`app_blobpool_*`, `app_engine_getblobs_*`)
+
+`app_blobpool_*` is exported on chains with blob transactions only, from the start of the node. ETC and Mordor have none.
+
+| Metric | Type | Meaning | Surfaced in |
+|--------|------|---------|-------------|
+| `app_blobpool_bytes` | gauge | Bytes of blob transactions, by `held`: `pooled`, against `txPool.blob-sidecar-budget`, and `included` (in a block that is not final yet), against `txPool.included-blobs-budget`. A transaction held in part counts as a whole one, as it does against the budget. | — |
+| `app_blobpool_transactions` | gauge | How many blob transactions those are, by `held`. | — |
+| `app_blobpool_evicted_total` | counter | Blob transactions pushed out of the pool to make room for others. | — |
+| `app_blobpool_evicted_bytes_total` | counter | Their bytes. | — |
+| `app_blobpool_received_bytes_total` | counter | Bytes of blob data in the `PooledTransactions` and `Cells` messages of peers, of use or not, by `form`: `whole` (transactions with their blobs), `body` (transactions without them, from eth/72 peers), `cells` (for transactions to be held whole) and `sample` (for transactions to be held in part). | — |
+| `app_blobpool_taken_total` | counter | Blob transactions from peers that were pooled, by `holding`: `full` or `sampled` (in part). One that leaves the pool and comes again counts again. One brought back after a restart or a reorganisation does not. | — |
+| `app_blobpool_completed_total` | counter | Blob transactions held in part that were made whole with what peers sent. | — |
+| `app_blobpool_peers_dropped_total` | counter | Peers the pool had disconnected over blob data, by `over` (`cells`, `sidecar`) and `client`: `geth`, `nethermind`, `besu`, `erigon`, `reth`, `ethrex`, `core-geth`, `fukuii` or `other`. The log line at INFO has the client's version. Not counted: a message that could not be decoded, a blob transaction sent unasked in `Transactions`, and the flood control's disconnections. | — |
+| `app_engine_getblobs_total` | counter | `engine_getBlobs` calls, by `version` and `outcome` (`complete`, `partial`, `missing`, `syncing`). Appears with the first call. | — |
+| `app_engine_getblobs_duration_seconds` | histogram | How long an `engine_getBlobs` answer that is a list took, by `version` and `outcome` (`complete`, `partial`, `missing`, as above): from the request being read to the answer being rendered. The time to send it is not in it, nor are `null` answers, errors, empty requests, notifications and batched calls. Appears with the first such answer. | — |
+
+Blob bytes received per blob transaction taken:
+`sum(increase(app_blobpool_received_bytes_total[1d])) / sum(increase(app_blobpool_taken_total[1d]))`.
 
 ## JSON-RPC (`app_json_rpc_*`)
 

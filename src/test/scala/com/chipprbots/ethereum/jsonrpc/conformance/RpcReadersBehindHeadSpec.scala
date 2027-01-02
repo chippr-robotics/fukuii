@@ -23,6 +23,9 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TraceService.TraceBlockRequest
 import com.chipprbots.ethereum.jsonrpc.TraceService.TraceFilterRequest
+import com.chipprbots.ethereum.jsonrpc.TraceService.TraceOptions
+import com.chipprbots.ethereum.jsonrpc.TraceService.TraceReplayBlockTransactionsRequest
+import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 018 Track C, C4a part 4: the readers behind RPC answer about a block '''behind the head''' from the unified
@@ -174,7 +177,7 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
             // everything that reads through the state is done inside the scope
             StateRead.scoped {
               val world = onPositions.stxLedger.advanceWorldToTx(block.header, stxs, upTo, parent)
-              world.stateRootHash shouldBe onHashesWorld.stateRootHash
+              world.rootOnceSaved shouldBe onHashesWorld.rootOnceSaved
               stxs.map(_.senderAddress).distinct.foreach { sender =>
                 world.getAccount(sender) shouldBe onHashesWorld.getAccount(sender)
               }
@@ -200,8 +203,8 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         // as debug_traceChain and trace_filter read: the block's state is held for that block alone
         StateRead.scoped {
           val world = onPositions.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent)
-          world.stateRootHash shouldBe
-            onHashes.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).stateRootHash
+          world.rootOnceSaved shouldBe
+            onHashes.stxLedger.advanceWorldToTx(block.header, stxs, stxs.size, parent).rootOnceSaved
           state.readsBehindInFlight should be <= 1
           replayed += 1
         }
@@ -227,6 +230,15 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
           val flat = traces(onPositions).traceBlock(TraceBlockRequest(at)).unsafeRunSync()
           flat shouldBe traces(onHashes).traceBlock(TraceBlockRequest(at)).unsafeRunSync()
           flat.map(_.traces.nonEmpty) shouldBe Right(true)
+          // these read the state a transaction ran on once more, after it ran
+          val before = TraceBlockByNumberRequest(at, TraceConfig(Some("prestateTracer")))
+          val states = debug(onPositions).traceBlockByNumber(before).unsafeRunSync()
+          states shouldBe debug(onHashes).traceBlockByNumber(before).unsafeRunSync()
+          states.isRight shouldBe true
+          val twice = TraceReplayBlockTransactionsRequest(at, TraceOptions(trace = true, vmTrace = true))
+          val replayed = traces(onPositions).replayBlockTransactions(twice).unsafeRunSync()
+          replayed shouldBe traces(onHashes).replayBlockTransactions(twice).unsafeRunSync()
+          replayed.map(_.results.size) shouldBe Right(block.body.transactionList.size)
         }
       }
       transactionsTraced should be > 0

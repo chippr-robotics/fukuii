@@ -24,6 +24,9 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.serialization.HexQuantityGuard
+import com.chipprbots.ethereum.transactions.BlobCells
+import com.chipprbots.ethereum.transactions.BlobIndex
+import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.FenceState
@@ -101,9 +104,13 @@ class EngineApiController(
       case "engine_getClientVersionV1" =>
         handleGetClientVersion(request)
       case "engine_getBlobsV1" =>
-        handleGetBlobs(request)
+        handleGetBlobs(request, version = 1)
       case "engine_getBlobsV2" =>
-        handleGetBlobsV2(request)
+        handleGetBlobs(request, version = 2)
+      case "engine_getBlobsV3" =>
+        handleGetBlobs(request, version = 3)
+      case "engine_getBlobsV4" =>
+        handleGetBlobsV4(request)
       case "engine_getPayloadBodiesByHashV1" =>
         handleGetPayloadBodiesByHash(request, version = 1)
       case "engine_getPayloadBodiesByHashV2" =>
@@ -269,7 +276,7 @@ class EngineApiController(
               JsonRpcError.InvalidParams(s"invalid forkchoice state: $msg")
             )
             // engine_forkchoiceUpdatedV4's third parameter, validated like the forkchoice state (-32602, nothing
-            // applied) and otherwise ignored: see EngineApiController.custodyColumnsError. Earlier versions have none.
+            // applied): see EngineApiController.custodyColumnsError. Earlier versions have none.
             _ <- Option
               .when(version >= 4)(EngineApiController.custodyColumnsError(params.lift(2)))
               .flatten
@@ -279,6 +286,9 @@ class EngineApiController(
         state match
           case Left(error) => IO.pure(JsonRpcResponse("2.0", None, Some(error), reqId(request)))
           case Right(fcs)  =>
+            // told to the pool alone, whatever becomes of the fork choice
+            if version >= 4 then
+              params.lift(2).collect { case JString(hex) => hexToByteString(hex) }.foreach(engineApiService.noteCustody)
             // The attributes, or why they are refused. Absent and null are no attributes. Anything that is not the
             // PayloadAttributes structure (not an object, a field missing, null or not of its type) is -38003
             // (B-1206); attributes that decode are judged for the method's version and fork.
@@ -305,6 +315,7 @@ class EngineApiController(
 
             attributes match
               case Right(payloadAttrs) =>
+                if payloadAttrs.isDefined then engineApiService.noteBuildsBlocks()
                 engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
               // The attributes are judged AFTER the forkchoice state is applied, and only on a VALID head
               // (paris.md engine_forkchoiceUpdatedV1 points 7 and 8, which shanghai.md, cancun.md and amsterdam.md
@@ -542,8 +553,8 @@ class EngineApiController(
     )
     IO.pure(JsonRpcResponse("2.0", Some(clientVersion), None, reqId(request)))
 
-  /** go-ethereum's request bound for engine_getBlobsV1 and V2 (eth/catalyst/api.go: `len(hashes) > 128` answers -38004
-    * "Too large request"); cancun.md and osaka.md require at least 128 and -38004 above what is served (B-477).
+  /** go-ethereum's request bound for engine_getBlobs (eth/catalyst/api.go: `len(hashes) > 128` answers -38004 "Too
+    * large request"); cancun.md and osaka.md require at least 128 and -38004 above what is served (B-477).
     */
   private val MaxBlobHashes = 128
   private val TooLargeRequest = -38004
@@ -551,39 +562,119 @@ class EngineApiController(
   /** go-ethereum's request bound for engine_getPayloadBodiesByRangeV1 and V2 (eth/catalyst/api.go). */
   private val MaxPayloadBodies = 1024
 
-  /** The versioned hashes a getBlobs request asks for: its one param, a list of 0x-hex strings. Anything else is -32602
-    * (it was taken as an empty list and answered `[]`), more than 128 is -38004 (B-477).
+  /** The versioned hashes a getBlobs request asks for: its first param, a list of 32-byte values. Anything else is
+    * -32602, more than 128 is -38004 (B-477).
     */
-  private def blobHashes(request: JsonRpcRequest): Either[JsonRpcError, List[JValue]] =
+  private def blobHashes(request: JsonRpcRequest): Either[JsonRpcError, List[ByteString]] =
     request.params.map(_.arr).getOrElse(Nil) match
-      case JArray(items) :: Nil if items.forall(_.isInstanceOf[JString]) =>
+      case (list @ JArray(items)) :: _ if EngineApiController.isDataList(list, Some(32)) =>
         if items.size > MaxBlobHashes then
           Left(JsonRpcError(TooLargeRequest, s"Too large request: ${items.size} hashes, at most $MaxBlobHashes", None))
-        else Right(items)
-      case _ => Left(JsonRpcError(-32602, "invalid argument 0: expected a list of versioned hashes", None))
+        else Right(items.collect { case JString(hex) => hexToByteString(hex) })
+      case _ => Left(JsonRpcError(-32602, "invalid argument 0: expected a list of 32-byte versioned hashes", None))
 
-  private def handleGetBlobs(request: JsonRpcRequest): IO[JsonRpcResponse] =
-    // engine_getBlobsV1: return null for each requested versioned hash (we don't store blobs)
-    // Lighthouse will fall back to fetching blobs from CL peers
-    IO.pure(blobHashes(request) match
-      case Left(error)   => JsonRpcResponse("2.0", None, Some(error), reqId(request))
-      case Right(hashes) => JsonRpcResponse("2.0", Some(JArray(hashes.map(_ => JNull))), None, reqId(request))
+  /** engine_getBlobsV1, V2 and V3, answered from the blobs of the pool (`BlobIndex`, B-1281).
+    *
+    *   - V1 (execution-apis cancun.md): one BlobAndProofV1 or `null` a hash. Once Osaka is active, -38005 (osaka.md).
+    *   - V2 (osaka.md): all or nothing. The client "MUST return `null` in case of any missing or older version blobs",
+    *     so a missing blob makes the whole result `null`, never a `null` element: a consensus client rejects that
+    *     (Lighthouse: "invalid type: null, expected struct BlobAndProofV2", B-198). An empty request has nothing
+    *     missing and is answered `[]`, as go-ethereum does.
+    *   - V3 (osaka.md): as V2, with `null` in the place of each missing blob.
+    *
+    * V2 and V3 answer `null` while the node is syncing, and before Osaka, as go-ethereum does. A blob whose sidecar has
+    * one proof a blob (version 0) is an older version blob to V2 and V3, and one with cell proofs has none to give V1.
+    *
+    * The answer for a full block is several megabytes: it is made on the IO's thread, not the caller's.
+    */
+  private def handleGetBlobs(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] = IO {
+    def answer(result: JValue): JsonRpcResponse = JsonRpcResponse("2.0", Some(result), None, reqId(request))
+    blobHashes(request) match
+      case Left(error) => JsonRpcResponse("2.0", None, Some(error), reqId(request))
+      case Right(_) if version == 1 && engineApiService.osakaAtHead =>
+        val error = JsonRpcError(EngineApiController.UnsupportedForkCode, "Unsupported fork", None)
+        JsonRpcResponse("2.0", None, Some(error), reqId(request))
+      case Right(_) if version > 1 && !engineApiService.poolInUse =>
+        EngineApiMetrics.recordGetBlobsWhileSyncing(version)
+        answer(JNull)
+      case Right(_) if version > 1 && !engineApiService.osakaAtHead => answer(JNull)
+      case Right(Nil)                                               => answer(JArray(Nil))
+      case Right(hashes) =>
+        val sidecarVersion = if version == 1 then BlobSidecar.Version0 else BlobSidecar.Version1
+        val blobs = engineApiService.getBlobs(hashes, sidecarVersion)
+        EngineApiMetrics.recordGetBlobs(version, hashes.size, blobs.count(_.isDefined))
+        if version == 2 && blobs.exists(_.isEmpty) then answer(JNull)
+        else answer(JArray(blobs.map(_.fold[JValue](JNull)(encodeBlobAndProof(_, version))).toList))
+  }
+
+  /** engine_getBlobsV4 (EIP-8070): the cells the second parameter selects of each blob, with their proofs: a
+    * BlobCellsAndProofsV1 a hash, `null` for a missing blob, in request order. `null` for the whole result while the
+    * node is syncing and before Osaka, as V3.
+    *
+    * The selection is an eth/72 cell mask: bit `i % 8` of byte `i / 8` is cell `i`. go-ethereum decodes it so
+    * (core/types/custody_bitmap.go) and Lighthouse encodes it so (`CustodyColumnsBitArray`). The execution-apis give no
+    * order, and their example (`0x00..03` for cells 0 and 1) has the bytes the other way round. Cells of the blob
+    * itself are slices of it; the others are computed here, about 3 ms a blob, rather than kept. Of a blob the pool
+    * holds in part, a cell it does not hold is `null`, with its proof; the blob is `null` if none of those asked for is
+    * held.
+    */
+  private def handleGetBlobsV4(request: JsonRpcRequest): IO[JsonRpcResponse] = IO {
+    def answer(result: JValue): JsonRpcResponse = JsonRpcResponse("2.0", Some(result), None, reqId(request))
+    def refuse(error: JsonRpcError): JsonRpcResponse = JsonRpcResponse("2.0", None, Some(error), reqId(request))
+    val mask = request.params.flatMap(_.arr.lift(1)).collect {
+      case JString(hex) if EngineApiController.isData(hex, Some(BlobCells.MaskBytes)) => hexToByteString(hex)
+    }
+    (blobHashes(request), mask) match
+      case (Left(error), _) => refuse(error)
+      case (_, None) =>
+        refuse(JsonRpcError(-32602, "invalid argument 1: expected a 16-byte cell indices bitarray", None))
+      case (Right(_), Some(_)) if !engineApiService.poolInUse =>
+        EngineApiMetrics.recordGetBlobsWhileSyncing(version = 4)
+        answer(JNull)
+      case (Right(_), Some(_)) if !engineApiService.osakaAtHead => answer(JNull)
+      case (Right(Nil), Some(_))                                => answer(JArray(Nil))
+      case (Right(hashes), Some(cells)) =>
+        val blobs = engineApiService.getBlobs(hashes, BlobSidecar.Version1)
+        // a hash asked for twice is computed once
+        val byHash = hashes
+          .zip(blobs)
+          .distinctBy(_._1)
+          .map { case (hash, blob) =>
+            def whole(blob: Option[BlobIndex.Blob]) = blob.map(encodeBlobCellsAndProofs(_, cells) -> true)
+            hash -> whole(blob)
+              .orElse(engineApiService.blobCellsHeld(hash).flatMap(encodeCellsHeld(_, cells)))
+              // it may have been made whole since the first look
+              .orElse(whole(engineApiService.getBlobs(Seq(hash), BlobSidecar.Version1).flatten.headOption))
+          }
+          .toMap
+        // found: with every cell asked for
+        EngineApiMetrics.recordGetBlobs(version = 4, hashes.size, hashes.count(byHash(_).exists(_._2)))
+        answer(JArray(hashes.map(byHash(_).fold[JValue](JNull)(_._1))))
+  }
+
+  /** BlobCellsAndProofsV1, of the cells `mask` (an eth/72 cell mask) selects. */
+  private def encodeBlobCellsAndProofs(blob: BlobIndex.Blob, mask: ByteString): JValue =
+    JObject(
+      "blob_cells" -> JArray(BlobCells.cellsOf(Seq(blob.blob), mask).map(c => JString(byteStringToHex(c))).toList),
+      "proofs" -> JArray(BlobCells.indices(mask).map(i => JString(byteStringToHex(blob.proofs(i)))).toList)
     )
 
-  /** engine_getBlobsV2 (execution-apis osaka.md, EIP-7594 / PeerDAS) answers `Array of BlobAndProofV2` or `null`: all
-    * or nothing. The client "MUST return `null` in case of any missing or older version blobs", so a missing blob makes
-    * the whole result `null`, never a `null` element; per-element nulls are V1's shape. A consensus client rejects a
-    * `null` inside the array (Lighthouse: "invalid type: null, expected struct BlobAndProofV2", B-198).
-    *
-    * Fukuii does not index pool blobs by versioned hash, so any non-empty request has a missing blob and is answered
-    * `null`; the CL falls back to fetching the cells from its peers. An empty request has nothing missing and is
-    * answered `[]`, as go-ethereum does (GetBlobsV2: `available != len(hashes)` is false for zero hashes).
+  /** BlobCellsAndProofsV1 of a blob held in part, if one of the cells `mask` selects is, and whether all of them are.
     */
-  private def handleGetBlobsV2(request: JsonRpcRequest): IO[JsonRpcResponse] =
-    IO.pure(blobHashes(request) match
-      case Left(error) => JsonRpcResponse("2.0", None, Some(error), reqId(request))
-      case Right(hashes) =>
-        JsonRpcResponse("2.0", Some(if hashes.isEmpty then JArray(Nil) else JNull), None, reqId(request))
+  private def encodeCellsHeld(held: Map[Int, BlobIndex.CellAndProof], mask: ByteString): Option[(JValue, Boolean)] =
+    val asked = BlobCells.indices(mask).map(held.get)
+    def data(of: BlobIndex.CellAndProof => ByteString): JValue =
+      JArray(asked.map(_.fold[JValue](JNull)(c => JString(byteStringToHex(of(c))))).toList)
+    Option.when(asked.exists(_.isDefined))(
+      JObject("blob_cells" -> data(_.cell), "proofs" -> data(_.proof)) -> asked.forall(_.isDefined)
+    )
+
+  /** BlobAndProofV1, or BlobAndProofV2 for V2 and V3. */
+  private def encodeBlobAndProof(blob: BlobIndex.Blob, version: Int): JValue =
+    val proofs = blob.proofs.map(p => JString(byteStringToHex(p))).toList
+    JObject(
+      "blob" -> JString(byteStringToHex(blob.blob)),
+      if version == 1 then "proof" -> proofs.head else "proofs" -> JArray(proofs)
     )
 
   /** engine_getPayloadBodiesByHashV1 (execution-apis shanghai.md) and engine_getPayloadBodiesByHashV2 (amsterdam.md),
@@ -737,7 +828,8 @@ class EngineApiController(
     if clean.isEmpty then ByteString.empty
     else ByteString(org.bouncycastle.util.encoders.Hex.decode(clean))
 
-  private def byteStringToHex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString
+  private def byteStringToHex(bs: ByteString): String =
+    "0x" + org.bouncycastle.util.encoders.Hex.toHexString(bs.toArray[Byte])
 
   /** The execution payload object of engine_newPayloadV1..V5, read strictly (B-1198, B-1189): every required field
     * present, hashes of 32 bytes and the fee recipient of 20, canonical QUANTITYs within their type, every array
@@ -878,6 +970,8 @@ object EngineApiController:
     "engine_getClientVersionV1" -> 1,
     "engine_getBlobsV1" -> 1,
     "engine_getBlobsV2" -> 1,
+    "engine_getBlobsV3" -> 1,
+    "engine_getBlobsV4" -> 2,
     "engine_getPayloadBodiesByHashV1" -> 1,
     "engine_getPayloadBodiesByHashV2" -> 1,
     "engine_getPayloadBodiesByRangeV1" -> 2,
@@ -1321,13 +1415,12 @@ object EngineApiController:
     code == InvalidPayloadAttributesCode || (code == UnsupportedForkCode && version >= 2)
 
   /** Why `custodyColumns`, engine_forkchoiceUpdatedV4's third parameter, is unacceptable, or None when it is fine:
-    * absent or null (the CL provides no custody), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit
-    * bitarray (amsterdam.md engine_forkchoiceUpdatedV4 point 3.1: "MUST be a 16-byte DATA value", else -32602;
-    * go-ethereum `types.CustodyBitmap`). Lighthouse omits it or sends null when it has no custody set.
+    * absent or null (nothing new: EIP-8070), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit bitarray
+    * (amsterdam.md engine_forkchoiceUpdatedV4 point 3.1: "MUST be a 16-byte DATA value", else -32602; go-ethereum
+    * `types.CustodyBitmap`). Lighthouse omits it or sends null when it has no custody set.
     *
-    * A valid value is otherwise ignored. Adopting the set is required "when acting as a sampler for type 3
-    * transactions" (point 3.2), and fukuii's blob pool does not sample (no EIP-8070 cell custody), so there is nothing
-    * to adopt; and the custody update must not affect the fork choice (point 3.4), which ignoring guarantees.
+    * A valid value goes to the transaction pool, for the blob transactions it holds in part ("when acting as a sampler
+    * for type 3 transactions", point 3.2). It must not affect the fork choice (point 3.4), which never sees it.
     */
   def custodyColumnsError(param: Option[JValue]): Option[String] =
     param match
@@ -1403,7 +1496,8 @@ object EngineApiController:
         Some("its block access list does not hash to the header's blockAccessListHash")
       case _ => None
 
-  def byteStringToHex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString
+  def byteStringToHex(bs: ByteString): String =
+    "0x" + org.bouncycastle.util.encoders.Hex.toHexString(bs.toArray[Byte])
 
   /** blockValue = Σ gasUsedByTx_i × (effectiveGasPrice_i − baseFeePerGas). Miner's priority-fee revenue for the block.
     * Per EIP-3675 V2 envelope, this is what the CL reads to pick the highest-value payload across builders.

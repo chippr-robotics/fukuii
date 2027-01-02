@@ -895,7 +895,7 @@ object TuiStatusProbe:
     * (`blobTxNetworkBytes`, research §6).
     */
   private[console] def txpoolSample(response: PendingTransactionsManager.PendingTransactionsResponse): TxpoolSample =
-    TxpoolSample(response.pendingTransactions.size, response.blobTxNetworkBytes.size)
+    TxpoolSample(response.pendingTransactions.size, response.blobTxNetworkBytes.size + response.sampled.size)
 
   /** An ask as a future that never fails: its outcome is the value. */
   private def settled[A](ask: Future[A]): Future[Try[A]] = ask.transform(Success(_))(using ExecutionContext.parasitic)

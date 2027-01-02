@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
+import com.chipprbots.ethereum.consensus.validators.std.MptListValidator
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
@@ -26,6 +27,7 @@ import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
+import com.chipprbots.ethereum.vm.EvmConfig
 
 /** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and on
   * the unified state layout, to the same state.
@@ -163,6 +165,10 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
         BigInt(1, bytes.toArray)
       }
 
+  // SSTORE(0, SLOAD(0) + CALLDATASIZE - 1); STOP: called with n bytes, its slot moves by n - 1 (none: down by one)
+  private val counterRuntime = "6001" + "36" + "60005401" + "03" + "60005500"
+  // SSTORE(0, 1); CODECOPY(0, 0x11, 12); RETURN(0, 12)
+  private val counterInit = ByteString(Hex.decode("6001600055" + "600c6011600039" + "600c6000f3" + counterRuntime))
   // CALLDATASIZE PUSH1 05 JUMPI STOP | JUMPDEST CALLER SELFDESTRUCT: called with data, it destroys itself
   private val victimRuntime = "3660055700" + "5b33ff"
   // SSTORE(0, 0x11) SSTORE(1, NUMBER); CODECOPY(0, 0x15, 8); RETURN(0, 8)
@@ -221,6 +227,36 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     def call(to: Address, data: ByteString = ByteString.empty, value: Int = 0): SignedTransaction =
       signed(LegacyTransaction(nonce, price, GasAmount(300000), to, value, data))
 
+    /** The state root of `block`, whether its receipts are the ones it names, and its gas, when the state is saved in
+      * full after every transaction, as it was on every fork until B-1270: what a block that saves it once has to come
+      * to.
+      */
+    private def savedAfterEachTransaction(block: Block): (ByteString, Boolean, BigInt) =
+      import onHashes.blockchainConfig
+      val header = block.header
+      val preparator = onHashes.mining.blockPreparator
+      val parent = InMemoryWorldStateProxy(
+        evmCodeStorage = onHashes.storagesInstance.storages.evmCodeStorage,
+        mptStorage = onHashes.blockchain.getReadOnlyMptStorage(),
+        getBlockHashByNumber = AncestorBlockHashes.forBlock(header, onHashes.blockchainReader),
+        accountStartNonce = UInt256.Zero,
+        stateRootHash = onHashes.head.header.stateRoot.value,
+        noEmptyAccounts =
+          EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig).noEmptyAccounts,
+        ethCompatibleStorage = true
+      )
+      val start = BlockExecution.applyBlockPreamble(block, header.number.value, parent, accessList = None)
+      val (world, receipts, gas) =
+        block.body.transactionList.foldLeft((start, Vector.empty[Receipt], BigInt(0))) {
+          case ((world, receipts, gas), stx) =>
+            val result = preparator.executeTransactions(Seq(stx), world, header, gas, receipts, gas).toOption.get
+            (InMemoryWorldStateProxy.persistState(result.worldState), result.receipts.toVector, result.gasUsed)
+        }
+      val paid = InMemoryWorldStateProxy.persistState(preparator.payBlockReward(block, world))
+      val sameReceipts =
+        MptListValidator.isValid(header.receiptsRoot.value.toArray, receipts, Receipt.byteArraySerializable)
+      (paid.stateRootHash, sameReceipts, gas)
+
     /** One block of `transactions`, prepared and imported on both nodes, every check on the unified layout's disk. */
     def block(transactions: SignedTransaction*): Block =
       val reference = onHashes.prepare(transactions)
@@ -228,6 +264,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       withClue(s"${fork.name}, block ${prepared.header.number}: ") {
         prepared.header.hash shouldBe reference.header.hash
         prepared.body.transactionList should have size transactions.size
+        savedAfterEachTransaction(reference) shouldBe
+          ((reference.header.stateRoot.value, true, reference.header.gasUsed.value))
         onHashes.importOne(reference) shouldBe None
         onPositions.importOne(prepared) shouldBe None
         pathState.anchor shouldBe
@@ -368,6 +406,32 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
           pair.block(pair.call(factory))
           pair.slot(made, 1) shouldBe (if fork.bastion then BigInt(2) else BigInt(5))
           pair.account(made).map(_.codeHash.value) shouldBe Some(kec256(ByteString(Hex.decode(victimRuntime))))
+          pair.undoAll()
+          info(pair.summary)
+        }
+      }
+    }
+
+  "One slot written by transaction after transaction" should "cost and hold on every ETC fork what it does when the state is saved after each" taggedAs
+    (UnitTest, ConsensusTest, VMTest) in {
+      forks.foreach { fork =>
+        val pair = new Pair(fork)
+        withClue(s"${fork.name}: ") {
+          val (deploy, counter) = pair.create(counterInit)
+          // created, cleared, set, raised, and set back, all in the block that creates it: every original value the gas
+          // rules read is one an earlier transaction of the block left
+          pair.block(deploy, pair.call(counter), pair.call(counter, ByteString(1, 1)))
+          pair.slot(counter, 0) shouldBe BigInt(1)
+          // cleared for good, then set by a later transaction, then no change at all, then cleared
+          pair.block(
+            pair.call(counter),
+            pair.call(counter, ByteString(1, 1, 1)),
+            pair.call(counter, ByteString(1)),
+            pair.call(counter),
+            pair.call(counter)
+          )
+          pair.slot(counter, 0) shouldBe BigInt(0)
+          pair.storageRowsOf(counter) shouldBe 0
           pair.undoAll()
           info(pair.summary)
         }

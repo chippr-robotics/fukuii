@@ -263,7 +263,29 @@ lazy val crypto = {
       libraryDependencies ++=
         Dependencies.pekkoUtil ++
           Dependencies.crypto ++
-          Dependencies.testing
+          Dependencies.testing,
+      // B-1069, B-872: the native library in the jar, at fukuii-native/<os>-<arch>/ (NativeCrypto.platform). This host's
+      // build comes from `cargo build --release` in native/crypto; the other platforms' from native/crypto/dist, where a
+      // release puts them. Without either the jar has none, and the JVM code runs.
+      Compile / resourceGenerators += Def.task {
+        val native = (LocalRootProject / baseDirectory).value / "native" / "crypto"
+        val target = (Compile / resourceManaged).value / "fukuii-native"
+        val os = sys.props("os.name").toLowerCase match {
+          case n if n.startsWith("linux") => "linux"
+          case n if n.startsWith("mac")   => "macos"
+          case _                          => "windows"
+        }
+        val arch = if (sys.props("os.arch") == "amd64") "x86_64" else sys.props("os.arch")
+        val file = System.mapLibraryName("fukuii_crypto")
+        val host = Seq((native / "target" / "release" / file) -> s"$os-$arch/$file")
+        val dist = ((native / "dist") ** "*fukuii_crypto.*").get
+          .map(f => s"${f.getParentFile.getName}/${f.getName}" -> f)
+        // by path in the jar: this host's own build wins over one in dist
+        (dist ++ host.map(_.swap)).filter(_._2.isFile).toMap.toSeq.map { case (to, from) =>
+          IO.copyFile(from, target / to)
+          target / to
+        }
+      }.taskValue
     )
 
   crypto
@@ -480,6 +502,9 @@ lazy val node = {
       // Remove once no supported JDK predates the fix.
       bashScriptExtraDefines += """addJava "-XX:+UnlockDiagnosticVMOptions"""",
       bashScriptExtraDefines += """addJava "-XX:DisableIntrinsic=_base64_decodeBlock"""",
+      // B-1291: glibc keeps the memory that native code (RocksDB, the crypto libraries) has freed; the JVM gives it back
+      // every 5 minutes. Only Linux has it: elsewhere the JVM warns that it cannot.
+      bashScriptExtraDefines += """if [ "$(uname -s)" = Linux ]; then addJava "-XX:TrimNativeHeapInterval=300000"; fi""",
       // B-125: Scala 3 lazy vals (LazyVals) use sun.misc.Unsafe, and JDK 24+ prints a four-line warning on stderr
       // the first time, over the TUI's first frame. --sun-misc-unsafe-memory-access=allow silences it, but JDK 22 and
       // older refuse to start with it, so add it only when this java accepts it. process_my_args is the template's
@@ -492,10 +517,44 @@ lazy val node = {
   esac
   residual_args+=("$@")
 }""",
+      // B-1293: JAVA_OPTS wins over the launcher's own defaults (the -J lines of conf/application.ini), and an argument
+      // (-J...) wins over both: the JVM takes the last of two equal options. The template puts the defaults after
+      // JAVA_OPTS, so JAVA_OPTS=-Xmx8g was ignored. The other lines of application.ini go the template's way.
+      // With an -Xmx in JAVA_OPTS the default -Xms is left out: the JVM refuses to start with an -Xms above the -Xmx.
+      bashScriptExtraDefines += """if [[ -f "$script_conf_file" ]]; then
+  launcher_defaults="-XX:+UnlockDiagnosticVMOptions $(tr -d '\r' < "$script_conf_file" | sed -n -E '/^-J/{s/(^|[[:space:]])-J/\1/g;p;}')"
+  case " ${JAVA_OPTS:-} " in
+    *" -Xmx"*) launcher_defaults="$(printf '%s\n' $launcher_defaults | grep -v '^-Xms')" ;;
+  esac
+  JAVA_OPTS="$launcher_defaults ${JAVA_OPTS:-}"
+fi
+loadConfigFile() {
+  tr -d '\r' < "$1" | sed '/^#/d;/^-J/d'
+}""",
       batScriptExtraDefines += """call :add_java "-Dconfig.file=%APP_HOME%\conf\app.conf"""",
       batScriptExtraDefines += """call :add_java "-Dlogback.configurationFile=%APP_HOME%\conf\logback.xml"""",
       batScriptExtraDefines += """call :add_java "-XX:+UnlockDiagnosticVMOptions"""",
       batScriptExtraDefines += """call :add_java "-XX:DisableIntrinsic=_base64_decodeBlock"""",
+      // B-1293: as in the bash launcher. SCRIPT_CONF_FILE is emptied so that the template does not read the file again.
+      batScriptExtraDefines += """set _DEFAULT_OPTS=
+set _OTHER_ARGS=
+set _USER_XMX=
+set "_USER_OPTS= !_JAVA_OPTS!"
+if not "!_USER_OPTS: -Xmx=!"=="!_USER_OPTS!" set _USER_XMX=1
+if exist "%SCRIPT_CONF_FILE%" (
+  for /F "tokens=* eol=# usebackq delims=" %%i in ("%SCRIPT_CONF_FILE%") do (
+    set "_CONF_LINE=%%i"
+    if "!_CONF_LINE:~0,2!"=="-J" (
+      if "!_CONF_LINE:~0,6!"=="-J-Xms" if defined _USER_XMX set _CONF_LINE=
+      if defined _CONF_LINE set "_DEFAULT_OPTS=!_DEFAULT_OPTS! !_CONF_LINE:-J-=-!"
+    ) else (
+      set "_OTHER_ARGS=!_OTHER_ARGS! !_CONF_LINE!"
+    )
+  )
+)
+set "_JAVA_OPTS=-XX:+UnlockDiagnosticVMOptions !_DEFAULT_OPTS! !_JAVA_OPTS!"
+if defined _OTHER_ARGS call :process_args %_OTHER_ARGS%
+set SCRIPT_CONF_FILE=""",
       // Keep sbt-native-packager Docker builds on the same supported runtime as the hand-written Dockerfiles.
       // Without this, the plugin default generated `FROM openjdk:8`, which Docker Hub no longer serves.
       dockerBaseImage := "eclipse-temurin:25.0.5.1_2-jre-noble", // CVE-2026-114938 fix

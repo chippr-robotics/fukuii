@@ -268,11 +268,39 @@ trait TxPoolConfig:
   val getTransactionFromPoolTimeout: FiniteDuration
 
   /** Upper bound on the bytes of EIP-4844 network-form sidecars (blobs, commitments, proofs) the pool keeps for the
-    * blob transactions it holds. Admitting a sidecar past it evicts the oldest blob transactions, sidecar and
-    * transaction together. go-ethereum's blobpool works to a byte budget the same way (`--blobpool.datacap`). Concrete
-    * here so pool configs that predate it keep the default.
+    * blob transactions it holds. A sidecar past it goes in only in the place of blob transactions that rank lower,
+    * which leave, sidecar and transaction together (`BlobEviction`). go-ethereum's blobpool works to a byte budget the
+    * same way (`--blobpool.datacap`). Concrete here so pool configs that predate it keep the default.
     */
   val blobSidecarBudgetBytes: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
+
+  /** How long a blob transaction from a peer stays in the pool unmined (`blob-transaction-timeout`, B-1281); every
+    * other type, [[transactionTimeout]].
+    */
+  val blobTransactionTimeout: FiniteDuration = TxPoolConfig.DefaultBlobTransactionTimeout
+
+  /** Whether the pooled blob transactions are written to `<datadir>/blobpool`, to be pooled again after a restart
+    * (`persist-blobs`, B-1281).
+    */
+  val persistBlobs: Boolean = true
+
+  /** The most blob transactions the pool holds of one sender (`max-blob-txs-per-sender`, B-1281). At least 1. */
+  val maxBlobTxsPerSender: Int = TxPoolConfig.DefaultMaxBlobTxsPerSender
+
+  /** Upper bound on the bytes of the sidecars kept for blob transactions included in a block that is not final yet
+    * (`included-blobs-budget`, B-1281), on top of [[blobSidecarBudgetBytes]]. The oldest go past it.
+    */
+  val includedBlobsBudgetBytes: Long = TxPoolConfig.DefaultIncludedBlobsBudgetBytes
+
+  /** Of how many blob transactions in a hundred from eth/72 peers all the blobs are fetched, and not only the cells the
+    * consensus client keeps (`blob-full-fetch-percent`, EIP-8070's provider role, B-1281).
+    */
+  val blobFullFetchPercent: Int = TxPoolConfig.DefaultBlobFullFetchPercent
+
+  /** How many blob transactions from peers have their KZG proofs verified at once, each on a thread of its own beside
+    * the pool (`blob-verify-threads`, B-1281). At least 1.
+    */
+  val blobVerifyThreads: Int = TxPoolConfig.DefaultBlobVerifyThreads
 
   /** Whether the pool takes an EIP-8141 frame transaction that carries blobs (type 0x06 with blob versioned hashes)
     * submitted to this node in its EIP-7594 network form (`local-blob-frame-transactions`, B-901). It is checked as a
@@ -343,6 +371,22 @@ object TxPoolConfig:
   /** 256 MiB: ~2,000 single-blob or ~330 six-blob transactions in network form. */
   val DefaultBlobSidecarBudgetBytes: Long = 256L * 1024 * 1024
 
+  /** FUKUII POLICY (B-1281). */
+  val DefaultBlobTransactionTimeout: FiniteDuration = 3.hours
+
+  /** FUKUII POLICY (B-1281). */
+  val DefaultMaxBlobTxsPerSender: Int = 16
+
+  val DefaultIncludedBlobsBudgetBytes: Long = 128L * 1024 * 1024
+
+  /** Every blob transaction whole. The least is what EIP-8070 has every node fetch whole: with fewer, the network may
+    * be without the blobs.
+    */
+  val DefaultBlobFullFetchPercent: Int = 100
+  val LeastBlobFullFetchPercent: Int = 15
+
+  val DefaultBlobVerifyThreads: Int = 2
+
   val DefaultKnownTxMaxEntries: Int = 131072
   val DefaultKnownTxTtl: FiniteDuration = 10.minutes
   val DefaultAnnouncementMaxEntries: Int = 32768
@@ -394,6 +438,28 @@ object TxPoolConfig:
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes
+      override val blobTransactionTimeout: FiniteDuration =
+        if txPoolConfig.hasPath("blob-transaction-timeout") then
+          txPoolConfig.getDuration("blob-transaction-timeout").toMillis.millis
+        else TxPoolConfig.DefaultBlobTransactionTimeout
+      override val persistBlobs: Boolean =
+        !txPoolConfig.hasPath("persist-blobs") || txPoolConfig.getBoolean("persist-blobs")
+      override val maxBlobTxsPerSender: Int =
+        if txPoolConfig.hasPath("max-blob-txs-per-sender") then txPoolConfig.getInt("max-blob-txs-per-sender").max(1)
+        else TxPoolConfig.DefaultMaxBlobTxsPerSender
+      override val includedBlobsBudgetBytes: Long =
+        if txPoolConfig.hasPath("included-blobs-budget") then txPoolConfig.getBytes("included-blobs-budget").longValue
+        else TxPoolConfig.DefaultIncludedBlobsBudgetBytes
+      override val blobFullFetchPercent: Int =
+        if txPoolConfig.hasPath("blob-full-fetch-percent") then
+          txPoolConfig
+            .getInt("blob-full-fetch-percent")
+            .max(TxPoolConfig.LeastBlobFullFetchPercent)
+            .min(TxPoolConfig.DefaultBlobFullFetchPercent)
+        else TxPoolConfig.DefaultBlobFullFetchPercent
+      override val blobVerifyThreads: Int =
+        if txPoolConfig.hasPath("blob-verify-threads") then txPoolConfig.getInt("blob-verify-threads").max(1)
+        else TxPoolConfig.DefaultBlobVerifyThreads
       override val localBlobFrames: Boolean =
         txPoolConfig.hasPath("local-blob-frame-transactions") &&
           txPoolConfig.getBoolean("local-blob-frame-transactions")

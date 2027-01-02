@@ -1,5 +1,14 @@
 # syntax=docker/dockerfile:1.4
 # Multi-stage Dockerfile for Fukuii Ethereum Client
+# Stage 0: fukuii's native library (native/crypto), for the platform the image is built on. bookworm's glibc is older than
+# the runtime image's, so the library loads there. The version is the one in native/crypto/rust-toolchain.toml.
+FROM rust:1.93.0-bookworm AS native-crypto
+WORKDIR /native
+COPY native/crypto/ ./
+RUN cargo build --release --locked && \
+    mkdir -p "/out/linux-$(uname -m)" && \
+    cp target/release/libfukuii_crypto.so "/out/linux-$(uname -m)/"
+
 # Stage 1: Build stage using full JDK
 FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
 
@@ -75,6 +84,8 @@ RUN --mount=type=cache,target=/root/.ivy2 \
 
 # Copy source code
 COPY . /build
+# sbt puts what is in dist into the jar (build.sbt)
+COPY --from=native-crypto /out/ ./native/crypto/dist/
 
 # Build distribution AND fat assembly JAR in a single sbt invocation so they
 # share the compile cache and JVM startup. The dist gives us the launcher
@@ -87,6 +98,13 @@ RUN --mount=type=cache,target=/root/.ivy2 \
     --mount=type=cache,target=/root/.cache \
     --mount=type=bind,source=scripts/ci/sbt-retry.sh,target=/usr/local/bin/sbt-retry \
     sbt-retry "assembly; dist"
+
+# The version comes from git (scripts/version/version.sh), so the context needs .git with full history. A workflow that
+# publishes passes the version it announces, and an image that turned out as another one is not built.
+ARG EXPECTED_VERSION=
+RUN if [ -n "$EXPECTED_VERSION" ] && [ ! -f "target/universal/fukuii-$EXPECTED_VERSION.zip" ]; then \
+        echo "ERROR: this build is not fukuii $EXPECTED_VERSION:" >&2; ls target/universal >&2; exit 1; \
+    fi
 
 # Extract the distribution zip and drop the assembly JAR alongside the dist
 # libs so the runtime stage has both layouts available under /fukuii-dist.
@@ -165,7 +183,9 @@ ENV FUKUII_CONF_DIR=/app/conf
 # B-125: --sun-misc-unsafe-memory-access=allow stops JDK 24+ printing its
 # sun.misc.Unsafe warning (Scala 3 lazy vals) over the TUI's first frame. This
 # image's JDK is 25; JDK 22 and older would refuse the flag.
-ENV JDK_JAVA_OPTIONS="-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
+# TrimNativeHeapInterval: every 5 minutes the JVM gives memory that native code (RocksDB, the crypto libraries) has
+# freed back to the system. glibc keeps it otherwise, and a node outgrew its container limit by it (B-1291).
+ENV JDK_JAVA_OPTIONS="-XX:TrimNativeHeapInterval=300000 -XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges -XX:DisableIntrinsic=_base64_decodeBlock --sun-misc-unsafe-memory-access=allow"
 
 # Expose default ports (conf/base/network.conf)
 # 8546: JSON-RPC HTTP (also /health, /readiness, /buildinfo)

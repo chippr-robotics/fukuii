@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.crypto.zksnark.BN128.BN128G1
 import com.chipprbots.ethereum.crypto.zksnark.BN128.BN128G2
 import com.chipprbots.ethereum.crypto.zksnark.BN128Fp
 import com.chipprbots.ethereum.crypto.zksnark.BN128Fp2
+import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
 import com.chipprbots.ethereum.crypto.zksnark.Fp
 import com.chipprbots.ethereum.crypto.zksnark.PairingCheck
 import com.chipprbots.ethereum.crypto.zksnark.PairingCheck.G1G2Pair
@@ -140,10 +141,10 @@ object PrecompiledContracts:
   /** The result a precompile frame hands back to its caller.
     *
     * EIP-8037: a precompile charges execution gas only and never touches state gas. Like any other frame it is handed
-    * the caller's reservoir in full, and the caller then ADOPTS the child's counters (`mergeSuccessfulChildStateGas` /
-    * `absorbFailedChildStateGas`), so the frame must hand them back. A result left at the defaults (0) wipes the
-    * caller's unspent reservoir and the transaction's state gas already charged — which moves the header's `gasUsed` by
-    * more than 2^24 on any Amsterdam transaction above TX_MAX_GAS_LIMIT that calls a precompile (#1437).
+    * the caller's reservoir in full, and the caller then ADOPTS the child's counters (`afterSuccessfulChild` /
+    * `afterFailedChild`), so the frame must hand them back. A result left at the defaults (0) wipes the caller's
+    * unspent reservoir and the transaction's state gas already charged — which moves the header's `gasUsed` by more
+    * than 2^24 on any Amsterdam transaction above TX_MAX_GAS_LIMIT that calls a precompile (#1437).
     *
     * The shape is what `ProgramState(vm, context, env).toResult` gives a frame that ran no opcode: the context's
     * counters on success and, on failure, the restore-to-baseline every failed frame applies (execution-specs
@@ -155,14 +156,14 @@ object PrecompiledContracts:
     * fork before Amsterdam and on every ETC fork.
     *
     * EIP-1153 transient storage is handed back for the same reason: a successful CALL-family frame ADOPTS the child's
-    * transient storage (`CallOp.exec`: `copy(transientStorage = result.transientStorage)`), and a precompile neither
-    * reads nor writes it. Left at the default (empty), a successful precompile call wiped every TSTORE the transaction
-    * had made so far — TSTORE(k, 42); CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access
-    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact. The one exception is EIP-8151's
-    * ECRECOVER (Bogotá), which warms the address it recovers: it hands back the accessed set it started with plus that
-    * address. A CALL-family caller merges it into a set that already holds the rest, and so does the EIP-8141 frame
-    * loop for a frame that targets a precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's
-    * empty sets do not cool, or drop the deletions of, anything earlier in the transaction.
+    * transient storage (`ProgramState.afterSuccessfulChild`), and a precompile neither reads nor writes it. Left at the
+    * default (empty), a successful precompile call wiped every TSTORE the transaction had made so far — TSTORE(k, 42);
+    * CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access sets, logs and deletions stay empty:
+    * the caller MERGES those, so empty is exact. The one exception is EIP-8151's ECRECOVER (Bogotá), which warms the
+    * address it recovers: it hands back the accessed set it started with plus that address. A CALL-family caller merges
+    * it into a set that already holds the rest, and so does the EIP-8141 frame loop for a frame that targets a
+    * precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's empty sets do not cool, or drop
+    * the deletions of, anything earlier in the transaction.
     */
   private def frameResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       context: ProgramContext[W, S],
@@ -606,7 +607,7 @@ object PrecompiledContracts:
     * gnark-crypto `fp.Element.SetBytesCanonical`'s. All zeros is the point at infinity, before any other check.
     * core-geth words these differently; #1727 takes go-ethereum's text on both chains.
     *
-    * Pure: the on-curve and subgroup checks are fukuii's own BN128 code, the code `exec` runs.
+    * Pure: the on-curve and subgroup checks are fukuii's own BN128 code, whichever backend `exec` runs on.
     */
   private object Bn254Reasons:
     private val NotCanonical = "invalid fp.Element encoding"
@@ -638,7 +639,18 @@ object PrecompiledContracts:
   object Bn128Add extends PrecompiledContract:
     val expectedBytes: Int = 4 * 32
 
-    def exec(inputData: ByteString): Option[ByteString] =
+    def exec(inputData: ByteString): Option[ByteString] = exec(inputData, Bn254Backend.guarded)
+
+    /** The library's verdict, or the JVM code's when the library is not active or failed. `padToByteString` never cuts,
+      * so what is past the operands is dropped first (EIP-196: ignored).
+      */
+    private[vm] def exec(inputData: ByteString, native: Bn254Backend.Guarded): Option[ByteString] =
+      native.ecAdd(inputData.take(expectedBytes).padToByteString(expectedBytes, 0.toByte).toArray) match
+        case Some(verdict) => verdict.map(ByteString.fromArrayUnsafe)
+        case None          => execJvm(inputData)
+
+    /** The same on fukuii's JVM code. */
+    private[vm] def execJvm(inputData: ByteString): Option[ByteString] =
       val paddedInput = inputData.padToByteString(expectedBytes, 0.toByte)
       val (x1, y1, x2, y2) = getCurvePointsBytes(paddedInput)
 
@@ -672,7 +684,18 @@ object PrecompiledContracts:
     val expectedBytes: Int = 3 * 32
     val maxScalar: BigInt = BigInt(2).pow(256) - 1
 
-    def exec(inputData: ByteString): Option[ByteString] =
+    def exec(inputData: ByteString): Option[ByteString] = exec(inputData, Bn254Backend.guarded)
+
+    /** The library's verdict, or the JVM code's when the library is not active or failed. `padToByteString` never cuts,
+      * so what is past the operands is dropped first (EIP-196: ignored).
+      */
+    private[vm] def exec(inputData: ByteString, native: Bn254Backend.Guarded): Option[ByteString] =
+      native.ecMul(inputData.take(expectedBytes).padToByteString(expectedBytes, 0.toByte).toArray) match
+        case Some(verdict) => verdict.map(ByteString.fromArrayUnsafe)
+        case None          => execJvm(inputData)
+
+    /** The same on fukuii's JVM code. */
+    private[vm] def execJvm(inputData: ByteString): Option[ByteString] =
       val paddedInput = inputData.padToByteString(expectedBytes, 0.toByte)
       val (x1, y1, scalarBytes) = getCurvePointsBytes(paddedInput)
 
@@ -711,7 +734,16 @@ object PrecompiledContracts:
     val positiveResult: ByteString = ByteUtils.padLeft(ByteString(1), wordLength)
     val negativeResult: ByteString = ByteString(Seq.fill(wordLength)(0.toByte).toArray)
 
-    def exec(inputData: ByteString): Option[ByteString] =
+    def exec(inputData: ByteString): Option[ByteString] = exec(inputData, Bn254Backend.guarded)
+
+    /** The library's verdict, or the JVM code's when the library is not active or failed. */
+    private[vm] def exec(inputData: ByteString, native: Bn254Backend.Guarded): Option[ByteString] =
+      native.ecPairing(inputData.toArray) match
+        case Some(verdict) => verdict.map(if _ then positiveResult else negativeResult)
+        case None          => execJvm(inputData)
+
+    /** The same on fukuii's JVM code. */
+    private[vm] def execJvm(inputData: ByteString): Option[ByteString] =
       if inputData.length % inputLength != 0 then None
       else
         getPairs(inputData.grouped(inputLength)).map { pairs =>

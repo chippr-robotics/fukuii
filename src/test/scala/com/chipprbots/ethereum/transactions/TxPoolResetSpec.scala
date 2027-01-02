@@ -148,7 +148,7 @@ class TxPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wit
     between(at67.last).included shouldBe txs(at67)
     between(longer.last).reinject shouldBe empty
 
-  it should "never take back a blob transaction, whose sidecar no block holds" taggedAs UnitTest in new Fork:
+  it should "tell back a blob transaction, which the pool takes with the sidecar it kept" taggedAs UnitTest in new Fork:
     val blob: SignedTransaction = SignedTransaction.sign(
       BlobTransaction(
         chainId = 1,
@@ -168,13 +168,13 @@ class TxPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wit
     )
     val withBlob: List[Block] =
       old.updated(2, BlockHelpers.withTransactions(old(2), blob :: old(2).body.transactionList.toList))
-    (TxPoolReset.ofBranches(added, withBlob).reinject should contain).theSameElementsInOrderAs(lost)
+    (TxPoolReset.ofBranches(added, withBlob).reinject should contain).theSameElementsAs(blob +: lost)
     val chain: Map[BlockHash, Block] = (genesis :: withBlob ++ added).map(b => b.hash -> b).toMap
     (TxPoolReset
       .between(Some(withBlob.last.header), added.last.header, chain.get(_).map(_.header), chain.get(_).map(_.body))
-      .reinject should contain).theSameElementsInOrderAs(lost)
+      .reinject should contain).theSameElementsAs(blob +: lost)
 
-  // B-901: a frame transaction that carries blobs travels with a sidecar no block holds, as a blob transaction does
+  // B-901: a frame transaction that carries blobs travels with a sidecar no block holds, and the pool keeps none to take it back with
   it should "never take back a blob-carrying frame transaction, and take back one without blobs" taggedAs UnitTest in new Fork:
     def frame(blobs: List[BlobVersionedHash]): SignedTransaction = SignedTransaction(
       FrameTestTxs.signed(BlockHelpers.keyPair, 1, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), blobs = blobs)

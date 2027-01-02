@@ -43,6 +43,45 @@ class SanitizeSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
     Sanitize.line("👩\u200d💻") shouldBe "👩💻"
   }
 
+  it should "remove every character that Unicode says is not drawn, assigned or not, and no neighbour of one" taggedAs (
+    UnitTest
+  ) in {
+    // Default_Ignorable_Code_Point of Unicode 18.0.0
+    val ranges = Seq(
+      0x00ad to 0x00ad,
+      0x034f to 0x034f,
+      0x061c to 0x061c,
+      0x115f to 0x1160,
+      0x17b4 to 0x17b5,
+      0x180b to 0x180f,
+      0x200b to 0x200f,
+      0x202a to 0x202e,
+      0x2060 to 0x206f,
+      0x3164 to 0x3164,
+      0xfe00 to 0xfe0f,
+      0xfeff to 0xfeff,
+      0xffa0 to 0xffa0,
+      0xfff0 to 0xfff8,
+      0x1bca0 to 0x1bca3,
+      0x1d173 to 0x1d17a,
+      0xe0000 to 0xe0fff
+    )
+    for range <- ranges; cp <- range do
+      withClue(f"U+$cp%04X")(Sanitize.line(s"a${Character.toString(cp)}b") shouldBe "ab")
+    // letters and marks beside them: Hangul jamo, Khmer, Mongolian, and the compatibility jamo
+    for cp <- Seq(0x034e, 0x0350, 0x115e, 0x1161, 0x17b3, 0x17b6, 0x1810, 0x3163, 0x3165, 0xffa1) do
+      withClue(f"U+$cp%04X")((Sanitize.line(s"a${Character.toString(cp)}b") should have).length(3))
+  }
+
+  it should "keep every line where asked to, as one, and mark a cut" taggedAs (UnitTest) in {
+    val tag = Character.toString(0xe0041)
+    Sanitize.joined(s"a\u202eb\u200bc${tag}d\u2028e\r\nf${Esc}[2Jg") shouldBe "abcd e fg"
+    Sanitize.joined("plain") shouldBe "plain"
+    Sanitize.joined("abcdef", 3) shouldBe "abc…"
+    Sanitize.joined("a\nbcdef", 3, "...") shouldBe "a b..."
+    Sanitize.joined("\u200b" * 100, 3, "...") shouldBe "..."
+  }
+
   it should "keep a multi-line message's first line, and mark the rest with the ellipsis" taggedAs (UnitTest) in {
     Sanitize.line("first\nsecond") shouldBe "first…"
     Sanitize.line("first\r\nsecond\nthird") shouldBe "first…"

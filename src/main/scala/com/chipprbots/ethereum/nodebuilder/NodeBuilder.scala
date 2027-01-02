@@ -58,8 +58,10 @@ import com.chipprbots.ethereum.network.*
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.PeerManagerActor.PeerConfiguration
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
+import com.chipprbots.ethereum.network.discovery.DiscoveryMetrics
 import com.chipprbots.ethereum.network.discovery.DiscoveryRuntime
 import com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder
+import com.chipprbots.ethereum.network.discovery.DiscoveryStatus
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.network.handshaker.Handshaker
 import com.chipprbots.ethereum.network.handshaker.NetworkHandshaker
@@ -300,6 +302,12 @@ trait PeerDiscoveryManagerBuilder:
       )
       if !released then log.warn(s"Discovery did not release within $timeout; shut its runtime down anyway")
 
+  // Outlives a restart of the manager and of the service, so the counters in it only go up.
+  private lazy val discoveryStatus: DiscoveryStatus =
+    val status = DiscoveryStatus()
+    DiscoveryMetrics.observe(status)
+    status
+
   // Typed ref — for in-scope callers and direct Typed wiring.
   lazy val peerDiscoveryManagerTyped: org.apache.pekko.actor.typed.ActorRef[PeerDiscoveryManager.Command] =
     classicSystem.spawn(
@@ -328,10 +336,13 @@ trait PeerDiscoveryManagerBuilder:
                       .map(_.unixTimestamp.toLong)
                       .getOrElse(blockchainReader.genesisHeader.unixTimestamp.toLong)
                 )
-              )
+              ),
+              status = discoveryStatus,
+              advertisedAddress = instanceConfig.Network.Server.advertisedAddress
             )(using discoveryIoRuntime),
             randomNodeBufferSize = instanceConfig.Network.peer.maxOutgoingPeers,
-            dnsForkIdFilter = Some(dnsEnrForkIdFilter)
+            dnsForkIdFilter = Some(dnsEnrForkIdFilter),
+            status = discoveryStatus
           )(using discoveryIoRuntime)
         )
         .onFailure[Throwable](SupervisorStrategy.restart),
@@ -542,6 +553,7 @@ trait ConsensusBuilder:
     */
   lazy val escalationWatch: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] =
     storagesInstance.storages.pathStateStorage.map { _ =>
+      import com.chipprbots.ethereum.blockchain.sync.CatchUpProgress
       import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
       import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
       import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -549,7 +561,7 @@ trait ConsensusBuilder:
         com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery.escalationRefusals
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * EscalationWatch.SlotMillis),
-        () => System.currentTimeMillis(),
+        () => escalationNow(),
         StateMetrics.escalationTriggered,
         (kind, why) =>
           escalationLog.error(
@@ -563,9 +575,25 @@ trait ConsensusBuilder:
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
         request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
-        end => archiveHolds.forall(_.over(end))
+        end => archiveHolds.forall(_.over(end)),
+        // B-1299: a node that regular sync brings up to the consensus client's head is behind, and follows the chain
+        Some(
+          new CatchUpProgress(
+            new CatchUpProgress.Chain:
+              def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+              def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+                blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+          )
+        ),
+        () => hasPeers()
       )
     }
+
+  /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
+  protected def escalationNow(): Long = System.currentTimeMillis()
+
+  /** Whether a peer is connected that blocks can be asked of; a test says so itself. */
+  protected def hasPeers(): Boolean = com.chipprbots.ethereum.network.NetworkMetrics.handshakedPeers > 0
 
   /** `state.recovery.escalation-cooldown`: the shortest time between two escalations. */
   lazy val escalationCooldownMillis: Long =
@@ -842,6 +870,19 @@ trait PendingTransactionsManagerBuilder:
     */
   lazy val txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead =
     new com.chipprbots.ethereum.transactions.TxPoolHead
+
+  /** The pooled blobs by versioned hash: written by the pool, read by `engine_getBlobs` (B-1281). */
+  lazy val blobIndex: com.chipprbots.ethereum.transactions.BlobIndex =
+    new com.chipprbots.ethereum.transactions.BlobIndex
+
+  /** Where the pooled blob transactions are written for the next start (B-1281); none by default, see [[Node]]. */
+  def blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] = None
+
+  /** The number of the last block the consensus client named final; none on a chain without one. Overridden in
+    * [[Node]], which has the fork choice.
+    */
+  protected def finalizedBlockNumber: () => Option[BigInt] = () => None
+
   // Alias kept for callers that reference the Typed ref by the old name.
   def pendingTransactionsManagerTyped: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
     pendingTransactionsManager
@@ -871,7 +912,11 @@ object PendingTransactionsManagerBuilder:
                   blockchainReader,
                   storagesInstance.storages.evmCodeStorage
                 )
-              )
+              ),
+              blobIndex = blobIndex,
+              finalizedNumber = finalizedBlockNumber,
+              blobStore = blobPoolStore,
+              blobFullFetchPercent = txPoolConfig.blobFullFetchPercent
             )
           )
           .onFailure[Throwable](
@@ -1711,11 +1756,242 @@ trait FukuiiServiceBuilder:
 
   lazy val fukuiiService = new FukuiiService(transactionHistoryService, jsonRpcConfig)
 
+/** What the MCP tools show of this process beside its chain (B-1279): reads of state other parts of the node hold, none
+  * of which changes it. Nothing it hands over is a key, a path or a configured secret.
+  */
+trait McpNodeFactsBuilder:
+  self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & StorageBuilder & MiningBuilder &
+    InstanceConfigProvider & JSONRpcConfigBuilder & EthMiningServiceBuilder & EngineApiBuilder & EventTopicsBuilder &
+    PeerManagerActorBuilder & SyncConfigBuilder & EthBlocksServiceBuilder & ConsensusBuilder =>
+
+  import com.chipprbots.ethereum.jsonrpc.RpcCallStats
+  import com.chipprbots.ethereum.jsonrpc.mcp.*
+  import com.chipprbots.ethereum.tls.BindPolicy
+  import com.chipprbots.ethereum.tls.ListenerId
+
+  /** Where the node serves `mcp`: what only its tools read is recorded on such a node, and on no other. */
+  private lazy val mcpServing: McpServing = McpServing.of(instanceConfig.config)
+
+  lazy val chainActivity: Option[ChainActivity] = Option.when(mcpServing.any)(new ChainActivity)
+
+  /** Starts the record of reorganisations and of the head's advance, where `mcp` is served; before the sync imports, as
+    * the fork crossing observer is.
+    */
+  def startChainActivityObserver(): Unit = chainActivity.foreach { activity =>
+    import com.chipprbots.ethereum.jsonrpc.NewBlockImported
+    val observer = classicSystem.spawn(
+      ChainActivityObserver(
+        activity,
+        () => blockchainReader.getBestBlockNumber,
+        // the bound of block import; the fork choice of the Engine API tells of more (AdoptedChainWeights.MaxWalk)
+        toldAtMost = syncConfig.maxQueuedBlockNumberBehind
+          .min(com.chipprbots.ethereum.consensus.ConsensusImpl.OldBranchToldAtMost)
+      ),
+      "chain-activity-observer"
+    )
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(observer.narrow[NewBlockImported])
+  }
+
+  lazy val mcpNodeFacts: McpNodeFacts =
+    val limits = peerConfiguration
+    val datadir = java.nio.file.Path.of(instanceConfig.config.getString("datadir"))
+    McpNodeFacts(
+      mining = () => mcpMiningFacts,
+      transports = () => mcpTransports,
+      crypto = () => mcpCrypto,
+      disk = McpNodeFacts.diskOf(datadir),
+      databaseBytes = McpNodeFacts.bounded("the database") {
+        com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
+          .rocksDb(storagesInstance.dataSource)
+          .flatMap(_.properties())
+          .flatMap(_.sstBytes)
+      },
+      dagFiles = mcpDagFiles(datadir),
+      network = Some(instanceConfig.chainKey),
+      p2pBind = Some(instanceConfig.Network.Server.listenAddress),
+      peerLimits = Some(
+        PeerLimits(limits.minOutgoingPeers, limits.maxOutgoingPeers, limits.maxIncomingPeers, limits.maxPendingPeers)
+      ),
+      peerTrouble = () =>
+        import com.chipprbots.ethereum.network.rlpx.RLPxConnectionHandler as Dials
+        Some(
+          PeerTrouble(
+            com.chipprbots.ethereum.network.PeerChurnStats.global.recent,
+            tcpFailed = Dials.tcpFailedCount.get,
+            authFailed = Dials.authFailedCount.get,
+            authTimedOut = Dials.authTimeoutCount.get
+          )
+        )
+      ,
+      discovery = () =>
+        import com.chipprbots.ethereum.network.NetworkMetrics
+        Some(DiscoveryFacts(NetworkMetrics.DiscoveredPeersSize.get, NetworkMetrics.BlacklistedPeersSize.get))
+      ,
+      // EngineApiMetrics is started by a node that serves the Engine API, and by no other
+      lastForkchoice = () =>
+        Option
+          .when(engineApiConfig.enabled)(
+            com.chipprbots.ethereum.consensus.engine.EngineApiMetrics.lastForkchoiceUpdated
+          )
+          .flatten,
+      activity = chainActivity,
+      logs = Option.when(mcpServing.any)(RecentLogs.Node),
+      checkpoints = () =>
+        // as eth_getBlockByNumber resolves the tags: a safe block of another branch is its ancestor on this chain
+        import com.chipprbots.ethereum.jsonrpc.BlockParam
+        def named(tag: BlockParam) = ethBlocksService.resolveHeader(tag).toOption.map(_.header)
+        Checkpoints(safe = named(BlockParam.Safe), finalized = named(BlockParam.Finalized))
+      ,
+      archive = () => archiveHolds.map(holds => ArchiveFacts(holds.reason))
+    )
+
+  /** The DAG files of the built-in miner and of the stratum service, on a node whose mining is Ethash. */
+  private def mcpDagFiles(datadir: java.nio.file.Path): cats.effect.IO[Option[DagFiles]] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    mining.ifEthash[cats.effect.IO[Option[DagFiles]]] { pow =>
+      val own = pow.config.specific.ethashDir
+      McpNodeFacts.dagFilesOf(
+        java.nio.file.Path.of(own) +:
+          com.chipprbots.ethereum.stratum.StratumConfig
+            .from(instanceConfig.config)
+            .toOption
+            .flatMap(_.verification.dagDirectory(datadir.toString, own).toOption)
+            .toSeq
+      )
+    }(cats.effect.IO.none)
+
+  /** The miner's state. It reads what `eth_mining` and `eth_hashrate` read, but not through them: they forget the
+    * miners that have gone quiet as they answer, and a read-only tool must not.
+    */
+  private def mcpMiningFacts: Option[MiningFacts] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
+    mining.ifEthash[Option[MiningFacts]] { pow =>
+      val activeFor = jsonRpcConfig.minerActiveTimeout
+      val since = System.currentTimeMillis() - activeFor.toMillis
+      // the epoch first and the loaded flag last, as they are written (PoWMiningMetrics.recordDagStarted)
+      val epoch = PoWMiningMetrics.dagEpoch.value.toLong
+      val phase = PoWMiningMetrics.dagPhase.value.toInt match
+        case 1 => "loading it from its file"
+        case 2 => "generating it"
+        case _ => "making its cache"
+      val percent = PoWMiningMetrics.dagProgress.value.toInt
+      val loaded = PoWMiningMetrics.dagLoaded.value > 0
+      val foundAt = PoWMiningMetrics.lastBlockMinedAt.value.toLong
+      Some(
+        MiningFacts(
+          enabled = pow.config.miningEnabled,
+          builtIn = pow.hasInternalMiner,
+          builtInRunning = pow.isMinerRunning,
+          coinbase = coinbaseProvider.workEtherbase,
+          externalAt = ethMiningService.externalLastActive.get.map(_.toInstant),
+          activeFor = activeFor,
+          hashRates = ethMiningService.hashRate.values.collect {
+            case (rate, at) if at.getTime >= since => rate
+          }.toList,
+          blocksFound = PoWMiningMetrics.blocksMinedTotal.value.toLong,
+          lastFoundAt = Option.when(foundAt > 0)(java.time.Instant.ofEpochSecond(foundAt)),
+          staleSolutions = PoWMiningMetrics.staleSharesTotal.value.toLong,
+          dag = Option.when(epoch >= 0)(DagFacts(epoch, loaded, phase, percent))
+        )
+      )
+    }(None)
+
+  // resolved once: the interface may be a name
+  private lazy val rpcOnLoopback: String => Boolean =
+    import com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck
+    val known = Seq(
+      jsonRpcConfig.httpServerConfig.interface,
+      jsonRpcConfig.wsServerConfig.interface,
+      engineApiConfig.interface
+    ).distinct.map(i => i -> RpcExposureCheck.isLoopback(i)).toMap
+    known.getOrElse(_, false)
+
+  private def mcpTransports: Seq[TransportFacts] =
+    val http = jsonRpcConfig.httpServerConfig
+    val ws = jsonRpcConfig.wsServerConfig
+    val tls = BindPolicy.listeners(instanceConfig.config).filter(_.tls).map(_.id).toSet
+    val calls = RpcCallStats.Node.snapshot
+    def state(transport: String): String =
+      if calls.stopped.contains(transport) then "stopped by the operator"
+      else
+        calls.listening.get(transport) match
+          case Some(true)  => "listening"
+          case Some(false) => "not listening (it could not bind, or closed)"
+          case None        => "not started"
+    val engine = Option.when(blockchainConfig.networkType == NetworkType.ETH || engineApiConfig.enabled)(
+      TransportFacts(
+        "Engine API",
+        engineApiConfig.enabled,
+        Some(s"${engineApiConfig.interface}:${engineApiConfig.port}"),
+        tls.contains(ListenerId.EngineApi),
+        Seq("engine", "eth", "net", "web3"),
+        state(RpcCallStats.Engine),
+        loopback = rpcOnLoopback(engineApiConfig.interface),
+        servesMcp = false,
+        auth = Some("JWT required")
+      )
+    )
+    Seq(
+      TransportFacts(
+        "HTTP RPC",
+        http.enabled,
+        Some(s"${http.interface}:${http.port}"),
+        tls.contains(ListenerId.RpcHttp),
+        jsonRpcConfig.httpApis,
+        state(RpcCallStats.Http),
+        loopback = rpcOnLoopback(http.interface),
+        servesMcp = mcpServing.http
+      ),
+      TransportFacts(
+        "WebSocket RPC",
+        ws.enabled,
+        Some(s"${ws.interface}:${ws.port}"),
+        tls.contains(ListenerId.RpcWs),
+        jsonRpcConfig.wsApis,
+        state(RpcCallStats.Ws),
+        loopback = rpcOnLoopback(ws.interface),
+        servesMcp = mcpServing.ws
+      ),
+      TransportFacts(
+        "IPC RPC",
+        jsonRpcConfig.ipcServerConfig.enabled,
+        None,
+        tls = false,
+        jsonRpcConfig.ipcApis,
+        state(RpcCallStats.Ipc),
+        loopback = true,
+        servesMcp = mcpServing.ipc
+      )
+    ) ++ engine
+
+  /** The libraries the start-up check chose, and a native one that failed since. */
+  private def mcpCrypto: Seq[String] =
+    import com.chipprbots.ethereum.crypto.Secp256k1Backend
+    import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
+    import com.chipprbots.ethereum.vm.NativeBackends
+    val required = NativeBackends.required(blockchainConfig)
+    val unused = List(
+      NativeBackends.Backend.Bls12381 -> "BLS12-381",
+      NativeBackends.Backend.Kzg -> "KZG"
+    ).collect { case (backend, name) if !required.contains(backend) => name }
+    val failed = Secp256k1Backend.nativeFailure.fold("")(_ => " (the native library failed since: see mcp_recent_logs)")
+    Seq(
+      s"secp256k1 recovery on ${Secp256k1Backend.description}$failed",
+      s"BN254 on ${Bn254Backend.description}"
+    ) ++
+      Option.when(required.contains(NativeBackends.Backend.Bls12381))(
+        s"BLS12-381 on ${NativeBackends.blsBackendName}"
+      ) ++
+      Option.when(required.contains(NativeBackends.Backend.Kzg))("KZG on c-kzg-4844 (native)") ++
+      Option.when(unused.nonEmpty)(s"${unused.mkString(" and ")} not used: no fork of this chain has them")
+
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & NetworkPeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder &
     BlockchainBuilder & BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder &
     MiningBuilder & InstanceConfigProvider & PendingTransactionsManagerBuilder & EthInfoServiceBuilder &
-    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder =>
+    EthTxServiceBuilder & EthBlocksServiceBuilder & EthFilterServiceBuilder & McpNodeFactsBuilder &
+    DebugTracingServiceBuilder & StxLedgerBuilder =>
 
   /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
     * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
@@ -1750,8 +2026,11 @@ trait McpServiceBuilder:
       ethInfoService,
       ethTxService,
       ethBlocksService,
-      ethFilterService
-    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds))
+      ethFilterService,
+      debugTracingService,
+      stxLedger
+    )(using classicSystem.toTyped.scheduler, org.apache.pekko.util.Timeout(10.seconds)),
+    mcpNodeFacts
   )(using classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:
@@ -2082,7 +2361,8 @@ trait EngineApiBuilder extends Logger:
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
       builderExtraData = mining.config.generic.headerExtraData,
       // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
-      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait,
+      blobIndex = blobIndex
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
@@ -2961,6 +3241,7 @@ trait Node
     with DebugServiceBuilder
     with QaServiceBuilder
     with FukuiiServiceBuilder
+    with McpNodeFactsBuilder
     with McpServiceBuilder
     with AdminServiceBuilder
     with TxPoolServiceBuilder
@@ -3029,6 +3310,17 @@ trait Node
   // Wire ForkChoiceManager to RPC services for "safe"/"finalized" block tag resolution
   override def forkChoiceManagerForRpc: Option[com.chipprbots.ethereum.consensus.engine.ForkChoiceManager] =
     Some(forkChoiceManager)
+
+  // Read at each call, on the pool's actor: how long the blobs of included transactions are kept (B-1281)
+  override protected def finalizedBlockNumber: () => Option[BigInt] = () => forkChoiceManager.finalizedBlockNumber
+
+  // Only on a chain with blob transactions: none of it on an ETC datadir. The directory is made with its first file.
+  override lazy val blobPoolStore: Option[com.chipprbots.ethereum.transactions.BlobPoolStore] =
+    com.chipprbots.ethereum.transactions.BlobPoolStore.forNode(
+      java.nio.file.Paths.get(instanceConfig.config.getString("datadir")),
+      txPoolConfig,
+      blockchainConfig
+    )
 
   // Wire ForkChoiceManager to the sync layer so SNAP can pivot off CL-driven heads on
   // post-merge chains. Closes #1207.

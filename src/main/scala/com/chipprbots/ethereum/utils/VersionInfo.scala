@@ -20,12 +20,7 @@ object VersionInfo:
       val name = BuildInfo.name
       val id = maybeIdentity.map("/" + _).getOrElse("")
       s"$name$id"
-    val version =
-      val version = BuildInfo.version
-      val commit =
-        if BuildInfo.gitHeadCommit != "unknown" && BuildInfo.gitHeadCommit.nonEmpty then s"-${BuildInfo.gitHeadCommit}"
-        else ""
-      s"v$version$commit"
+    val version = versionPart(BuildInfo.version, BuildInfo.gitHeadCommit)
     val os =
       val name = norm(prop("os.name"))
       val arch = norm(prop("os.arch"))
@@ -36,6 +31,13 @@ object VersionInfo:
       val version = prop("java.version")
       s"$vendor-$vmName-java-$version"
     s"$app/$version/$os/$vm"
+
+  /** What `fukuii --version` prints: `fukuii 1.0.12-489f79dc`. */
+  def program: String = s"${BuildInfo.name} ${versionPart(BuildInfo.version, BuildInfo.gitHeadCommit).drop(1)}"
+
+  /** `v1.0.12-489f79dc`: the version, then the commit unless the version of an unmerged build already names it. */
+  private[utils] def versionPart(version: String, commit: String): String =
+    if commit.isEmpty || commit == "unknown" || version.contains(commit) then s"v$version" else s"v$version-$commit"
 
   private def prop(name: String) =
     System.getProperty(name)

@@ -38,6 +38,9 @@ import com.chipprbots.ethereum.utils.Logger
 enum DetectionMode:
   case None, Upnp, Full
 
+  /** The value of `external-ip-detection` that asks for it. */
+  def key: String = toString.toLowerCase(java.util.Locale.ROOT)
+
 object DetectionMode:
   def fromString(s: String): DetectionMode = s.trim.toLowerCase match
     case "none" => DetectionMode.None

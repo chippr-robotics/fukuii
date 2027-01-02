@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.testing.Tags.UnitTest
+import com.chipprbots.ethereum.transactions.TxAdmission.KzgFailure
 
 /** EIP-8070 (eth/72 sparse blobpool): the custody bitmap, the blob-less form, the cells that stand in for the blobs,
   * and the cell messages' wire bytes.
@@ -53,6 +54,13 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     BlobCells.wellFormed(ByteString(new Array[Byte](15))) shouldBe false
   }
 
+  it should "be made from the cells it sets" taggedAs UnitTest in {
+    Seq(BlobCells.AllMask, BlobCells.DataMask, BlobCells.NoMask).foreach { mask =>
+      BlobCells.maskOf(BlobCells.indices(mask)) shouldBe mask
+    }
+    BlobCells.indices(BlobCells.maskOf(Seq(127, 0, 2, 64))) shouldBe Vector(0, 2, 64, 127)
+  }
+
   // ---- cells ----------------------------------------------------------------------------------------------------
 
   "a data cell" should "be the matching slice of the blob, as the c-kzg cell is" taggedAs UnitTest in {
@@ -74,6 +82,105 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val sparse =
       BlobCells.cellsOf(Seq(ByteString(blob)), ByteString(Array.tabulate[Byte](16)(i => if i == 8 then 0x01 else 0)))
     sparse shouldBe Seq(ByteString(allCells(64)))
+  }
+
+  // ---- blobs from part of their cells ---------------------------------------------------------------------------
+
+  /** Another blob, whose cells at every index differ from those of `blob`. */
+  private lazy val second: Array[Byte] =
+    val b = blob.clone()
+    (0 until 64).foreach(i => b(i * BlobCells.CellSize + 1) = (b(i * BlobCells.CellSize + 1) + 1 + i).toByte)
+    b
+  private lazy val (secondCells, secondProofs) = KzgCellProofs.computeCellsAndKzgProofs(second)
+  private lazy val twoBlobs = Seq(ByteString(blob), ByteString(second))
+  private lazy val twoCommitments = Seq(ByteString(commitment), ByteString(CKZG4844JNI.blobToKzgCommitment(second)))
+  private lazy val twoBlobsProofs = (allProofs ++ secondProofs).map(ByteString(_)).toSeq
+
+  /** Those cells of both blobs. */
+  private def cellsAt(indices: Int*): Map[Int, Seq[ByteString]] =
+    indices.map(i => i -> Seq(ByteString(allCells(i)), ByteString(secondCells(i)))).toMap
+
+  /** `cells` with one byte of the second blob's cell `index` changed; still a field element. */
+  private def spoiled(cells: Map[Int, Seq[ByteString]], index: Int): Map[Int, Seq[ByteString]] =
+    val bytes = cells(index)(1).toArray[Byte]
+    bytes(31) = (bytes(31) ^ 1).toByte
+    cells.updated(index, cells(index).updated(1, ByteString(bytes)))
+
+  "byIndex" should "give a Cells entry of several blobs by cell" taggedAs UnitTest in {
+    val mask = ByteString(Array.tabulate[Byte](16)(i => if i == 0 then 0x05 else if i == 15 then 0x80.toByte else 0))
+    BlobCells.byIndex(BlobCells.cellsOf(twoBlobs, mask), BlobCells.indices(mask), 2) shouldBe cellsAt(0, 2, 127)
+    BlobCells.byIndex(Nil, Nil, 2) shouldBe empty
+    an[IllegalArgumentException] should be thrownBy BlobCells.byIndex(Seq(ByteString(1)), Seq(0), 2)
+  }
+
+  "blobsFromAnyCells" should "rebuild the blobs from any 64 cells, or more" taggedAs UnitTest in {
+    Seq[(String, Seq[Int])](
+      "data only" -> (0 until 64),
+      "parity only" -> (64 until 128),
+      "every other one" -> (0 until 128 by 2),
+      "all but one data cell, and one parity cell" -> ((0 until 63) :+ 127),
+      "all" -> (0 until 128),
+      "65, past the data cells" -> (30 until 95)
+    ).foreach((name, indices) =>
+      withClue(name)(BlobCells.blobsFromAnyCells(cellsAt(indices*), 2) shouldBe Right(twoBlobs))
+    )
+  }
+
+  it should "refuse fewer than 64 distinct cells, or cells that are not of every blob or not of their size" taggedAs UnitTest in {
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 63)*), 2) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+    // an index that is no cell's does not count as one
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 63)*) + (128 -> cellsAt(0)(0)), 2) should matchPattern {
+      case Left(_: KzgFailure.Invalid) =>
+    }
+    BlobCells.blobsFromAnyCells(cellsAt((0 until 64)*), 1) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+    val mixed = cellsAt((1 until 65)*)
+    BlobCells.blobsFromAnyCells(mixed.updated(64, mixed(64).map(_.drop(1))), 2) should matchPattern {
+      case Left(_: KzgFailure.Invalid) =>
+    }
+  }
+
+  it should "give other blobs when one of the lowest 64 cells is wrong, and read no other" taggedAs UnitTest in {
+    def rebuilt(cells: Map[Int, Seq[ByteString]]): Seq[ByteString] =
+      BlobCells.blobsFromAnyCells(cells, 2).toOption.get
+    Seq(spoiled(cellsAt((64 until 128)*), 70), spoiled(cellsAt((0 until 64)*), 3)).foreach { cells =>
+      rebuilt(cells).head shouldBe twoBlobs.head
+      rebuilt(cells)(1) should not be twoBlobs(1)
+    }
+    rebuilt(spoiled(cellsAt((30 until 95)*), 94)) shouldBe twoBlobs
+  }
+
+  it should "call cells that are not field elements invalid, not this node unable" taggedAs UnitTest in {
+    val cells = cellsAt((64 until 128)*)
+    val tooLarge = cells.updated(70, cells(70).updated(0, ByteString(Array.fill[Byte](BlobCells.CellSize)(-1))))
+    BlobCells.blobsFromAnyCells(tooLarge, 2) should matchPattern { case Left(_: KzgFailure.Invalid) => }
+  }
+
+  "cellsVerified" should "accept the cells of the blobs, whichever they are, and no cells" taggedAs UnitTest in {
+    Seq(Seq(0), Seq(127), Seq(3, 64, 90), 0 until 128, Seq.empty).foreach { indices =>
+      BlobCells.cellsVerified(cellsAt(indices*), twoCommitments, twoBlobsProofs) shouldBe Right(true)
+    }
+  }
+
+  it should "refuse a wrong cell, a cell at another's index, and a wrong proof of one asked about, only" taggedAs UnitTest in {
+    val cells = cellsAt(3, 64, 90)
+    BlobCells.cellsVerified(spoiled(cells, 64), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(Map(3 -> cells(64)), twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    BlobCells.cellsVerified(cells.view.mapValues(_.reverse).toMap, twoCommitments, twoBlobsProofs) shouldBe Right(false)
+    // the second blob's proof 64 is that of its cell 65
+    val wrongAt64 = twoBlobsProofs.updated(128 + 64, twoBlobsProofs(128 + 65))
+    BlobCells.cellsVerified(cells, twoCommitments, wrongAt64) shouldBe Right(false)
+    BlobCells.cellsVerified(cellsAt(3, 90), twoCommitments, wrongAt64) shouldBe Right(true)
+  }
+
+  it should "fail on a proof that is no curve point, and on counts that do not fit" taggedAs UnitTest in {
+    val cells = cellsAt(3)
+    val noPoint = twoBlobsProofs.updated(3, ByteString(Array.fill[Byte](48)(1)))
+    Seq(
+      BlobCells.cellsVerified(cells, twoCommitments, noPoint),
+      BlobCells.cellsVerified(cells, twoCommitments, twoBlobsProofs.drop(1)),
+      BlobCells.cellsVerified(Map(3 -> cells(3).take(1)), twoCommitments, twoBlobsProofs),
+      BlobCells.cellsVerified(Map(128 -> cells(3)), twoCommitments, twoBlobsProofs)
+    ).foreach(_ should matchPattern { case Left(_: KzgFailure.Invalid) => })
   }
 
   // ---- the blob-less form ---------------------------------------------------------------------------------------
@@ -167,12 +274,19 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       blobVersionedHashes = List.fill(n)(hashes.head)
     )
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1)) shouldBe None
-    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(hash(2)))) shouldBe None
-    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1, Seq(hash(2)))).isDefined shouldBe true
+    val proof = ByteString(allProofs(0))
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(proof))) shouldBe None
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(1, Seq(proof))).isDefined shouldBe true
+    // the right count, one proof not of its size
+    TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0, Seq(proof.drop(1)))).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0)).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(1), sidecar(2)).isDefined shouldBe true
     TxAdmission.bloblessSidecarRejection(tx(7), sidecar(1)).isDefined shouldBe true
     TxAdmission.dropsPeer(TxAdmission.bloblessSidecarRejection(tx(1), sidecar(0)).get) shouldBe true
+    // it can never be included: no fault of the peer's, but its cells are not fetched
+    val free = TxAdmission.bloblessSidecarRejection(tx(1).copy(maxFeePerBlobGas = 0), sidecar(1))
+    free shouldBe Some(TxAdmission.Rejection.BlobFeeCapBelowMinimum(0))
+    TxAdmission.dropsPeer(free.get) shouldBe false
   }
 
   // ---- wire bytes, written out from the spec's schemas ----------------------------------------------------------------

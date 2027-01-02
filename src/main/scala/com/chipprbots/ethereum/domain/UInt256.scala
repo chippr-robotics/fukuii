@@ -1,5 +1,9 @@
 package com.chipprbots.ethereum.domain
 
+import java.lang.invoke.MethodHandles
+import java.lang.invoke.VarHandle
+import java.nio.ByteOrder
+
 import org.apache.pekko.util.ByteString
 
 import scala.annotation.compileTimeOnly
@@ -35,24 +39,23 @@ object UInt256:
   def apply(bytes: ByteString): UInt256 =
     val len = bytes.length
     if len > Size then tooLong(len)
-    var w0 = 0L
-    var w1 = 0L
-    var w2 = 0L
-    var w3 = 0L
-    var i = 0
-    while i < len do
-      val j = len - 1 - i // the byte's significance, 0 = least significant
-      val b = (bytes(i) & 0xff).toLong << ((j & 7) << 3)
-      (j >>> 3) match
-        case 0 => w0 |= b
-        case 1 => w1 |= b
-        case 2 => w2 |= b
-        case _ => w3 |= b
-      i += 1
-    new UInt256(w0, w1, w2, w3)
+    apply(bytes.toArrayUnsafe())
 
-  /** As `apply(ByteString)`, read from the array without copying it. */
+  private val BigEndianLong: VarHandle =
+    MethodHandles.byteArrayViewVarHandle(classOf[Array[Long]], ByteOrder.BIG_ENDIAN).withInvokeExactBehavior()
+
+  /** As `apply(ByteString)`, read from the array without copying it: a whole word eight bytes at a time. */
   def apply(array: Array[Byte]): UInt256 =
+    val len = array.length
+    if len == Size then
+      val w3: Long = BigEndianLong.get(array, 0)
+      val w2: Long = BigEndianLong.get(array, 8)
+      val w1: Long = BigEndianLong.get(array, 16)
+      val w0: Long = BigEndianLong.get(array, 24)
+      new UInt256(w0, w1, w2, w3)
+    else fromShort(array)
+
+  private def fromShort(array: Array[Byte]): UInt256 =
     val len = array.length
     if len > Size then tooLong(len)
     var w0 = 0L
@@ -61,7 +64,7 @@ object UInt256:
     var w3 = 0L
     var i = 0
     while i < len do
-      val j = len - 1 - i
+      val j = len - 1 - i // the byte's significance, 0 = least significant
       val b = (array(i) & 0xff).toLong << ((j & 7) << 3)
       (j >>> 3) match
         case 0 => w0 |= b

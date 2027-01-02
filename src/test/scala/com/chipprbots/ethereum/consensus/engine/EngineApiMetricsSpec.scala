@@ -3,10 +3,12 @@ package com.chipprbots.ethereum.consensus.engine
 import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Meter
+import org.json4s.JsonAST.*
 import org.scalatest.OptionValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** What `EngineApiMetrics` records for the TUI's consensus-layer panel (spec 027 slice 5, E1 and E3) while it keeps
@@ -50,6 +52,43 @@ class EngineApiMetricsSpec extends AnyFlatSpec with Matchers with OptionValues:
     val before = gauges.map(read)
     body
     gauges.map(read).zip(before).map((after, was) => after - was)
+
+  // ---- B-1319: how long the blobs take -------------------------------------------------------------------------------
+
+  "recordGetBlobsTime" should "time the answers that are lists, by version and outcome, and nothing else" taggedAs UnitTest in {
+    def times: Map[(String, String), Long] =
+      (for
+        version <- 1 to 4
+        outcome <- Seq("complete", "partial", "missing")
+      yield
+        val timer = metrics.metrics.registry
+          .find("engine.getblobs.duration")
+          .tag("version", version.toString)
+          .tag("outcome", outcome)
+          .timer()
+        (version.toString, outcome) -> Option(timer).fold(0L)(_.count())
+      ).toMap
+    def answer(result: Option[JValue]) = JsonRpcResponse("2.0", result, None, JInt(1))
+    def list(entries: JValue*) = answer(Some(JArray(entries.toList)))
+    val blob = JObject("blob" -> JString("0x01"), "proofs" -> JArray(List(JString("0x02"))))
+    val someCells = JObject("blob_cells" -> JArray(List(JString("0x01"), JNull)), "proofs" -> JArray(Nil))
+    val before = times
+    def time(method: String, answer: JsonRpcResponse): Unit = metrics.recordGetBlobsTime(method, answer, 5_000_000L)
+    time("engine_getBlobsV3", list(blob, blob))
+    time("engine_getBlobsV3", list(blob, JNull))
+    time("engine_getBlobsV1", list(JNull, JNull))
+    time("engine_getBlobsV4", list(blob, someCells))
+    time("engine_getBlobsV4", list(someCells))
+
+    time("engine_getBlobsV3", list())
+    time("engine_getBlobsV3", answer(Some(JNull)))
+    time("engine_getBlobsV2", answer(None))
+    time("engine_getBlobsV9", list(blob))
+    time("engine_newPayloadV4", list(blob))
+    val timed =
+      Seq("3" -> "complete", "3" -> "partial", "1" -> "missing", "4" -> "partial", "4" -> "missing")
+    times shouldBe timed.foldLeft(before)((all, key) => all.updated(key, all(key) + 1))
+  }
 
   // ---- E1: the last call of each method -----------------------------------------------------------------------------
 

@@ -201,10 +201,10 @@ object TuiActions:
               "the node's coinbase is not chosen (fukuii.mining.coinbase is the shipped default): give the user, " +
                 s"miner $name point-here <url> <0x address>.<worker>"
             ),
-        write = (name, write, expected) => managed.command(name, write, expected),
-        pointHere = (name, url, user, before) => managed.pointHere(name, url, user, before),
-        restore = name => managed.restore(name),
-        forget = managed.forget
+        write = (name, write, expected) => managed.command(name, write, expected).left.map(_.message),
+        pointHere = (name, url, user, before) => managed.pointHere(name, url, user, before).left.map(_.message),
+        restore = name => managed.restore(name).left.map(_.message),
+        forget = name => managed.forget(name).left.map(_.message)
       )
     }
 

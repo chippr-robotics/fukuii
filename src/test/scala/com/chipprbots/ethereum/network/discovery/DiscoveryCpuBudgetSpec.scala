@@ -71,6 +71,8 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
     override def newKeyPair: (PublicKey, PrivateKey) = realSigAlg.newKeyPair
     override def sign(privateKey: PrivateKey, data: BitVector): Signature =
       record(); realSigAlg.sign(privateKey, data)
+    override def signHash(privateKey: PrivateKey, messageHash: BitVector): Signature =
+      record(); realSigAlg.signHash(privateKey, messageHash)
     override def removeRecoveryId(signature: Signature): Signature = realSigAlg.removeRecoveryId(signature)
     override def verify(publicKey: PublicKey, signature: Signature, data: BitVector): Boolean =
       record(); realSigAlg.verify(publicKey, signature, data)
@@ -137,7 +139,13 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
         for
           group <- StaticUDPPeerGroup[Packet](StaticUDPPeerGroup.Config(address(port)))
           net <- Resource.eval(
-            DiscoveryNetwork[InetMultiAddress](group, key, nodeAddress(port), toNodeAddress, v4.DiscoveryConfig.default)
+            DiscoveryNetwork[InetMultiAddress](
+              group,
+              key,
+              () => nodeAddress(port),
+              toNodeAddress,
+              v4.DiscoveryConfig.default
+            )
           )
         yield net
 
@@ -213,7 +221,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
         network <- DiscoveryNetwork[InetMultiAddress](
           peerGroup,
           localKey,
-          local,
+          () => local,
           toNodeAddress,
           v4.DiscoveryConfig.default,
           inboundRequestLimits = limits
@@ -318,12 +326,10 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
   private class StubService(lookup: IO[Set[ENode]]) extends v4.DiscoveryService:
     override def getNode(nodeId: ENode.Id): IO[Option[ENode]] = IO.pure(None)
     override def getNodes: IO[Set[ENode]] = IO.pure(Set.empty)
+    override def getRecord(nodeId: ENode.Id): IO[Option[EthereumNodeRecord]] = IO.none
     override def addNode(node: ENode): IO[Unit] = IO.unit
     override def removeNode(nodeId: ENode.Id): IO[Unit] = IO.unit
-    override def updateExternalAddress(ip: InetAddress): IO[Unit] = IO.unit
-    override def updateLocalAttrs(attrs: (scodec.bits.ByteVector, scodec.bits.ByteVector)*): IO[Boolean] =
-      IO.pure(false)
-    override def getLocalNode: IO[ENode] = IO.raiseError(new UnsupportedOperationException)
+    override def announce: IO[Unit] = IO.unit
     override def getClosestNodes(target: ENode.Id): IO[Seq[ENode]] = IO.pure(Nil)
     override def getRandomNodes: IO[Set[ENode]] = lookup
 
@@ -350,7 +356,7 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
             localNodeId = ByteString.fromString("local"),
             discoveryConfig = config,
             knownNodesStorage = null.asInstanceOf[KnownNodesStorage], // unused: reuseKnownNodes = false
-            discoveryServiceResource = Resource.pure[IO, v4.DiscoveryService](new StubService(lookup)),
+            discoveryServiceResource = Resource.pure[IO, NodeSource](NodeSource.discv4(new StubService(lookup))),
             randomNodeBufferSize = 4
           )(using runtime)
         )

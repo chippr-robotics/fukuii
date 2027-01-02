@@ -1,7 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import java.net.InetAddress
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -15,11 +15,14 @@ import scala.collection.immutable.SortedSet
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
-import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.SigAlg
+import com.chipprbots.scalanet.discovery.ethereum.AddressLimits
+import com.chipprbots.scalanet.discovery.ethereum.AddressTally
+import com.chipprbots.scalanet.discovery.ethereum.DiscoveryStats
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
 import com.chipprbots.scalanet.discovery.ethereum.KeyValueTag
 import com.chipprbots.scalanet.discovery.ethereum.Node
+import com.chipprbots.scalanet.discovery.ethereum.RejectReason
 import com.chipprbots.scalanet.discovery.hash.Hash
 import com.chipprbots.scalanet.kademlia.XorOrdering
 import com.chipprbots.scalanet.peergroup.Addressable
@@ -39,8 +42,11 @@ trait DiscoveryService:
     */
   def getNode(nodeId: Node.Id): IO[Option[Node]]
 
-  /** Return all currently bonded nodes. */
+  /** Return all known nodes that can be dialled. Nodes without a TCP port serve lookups only. */
   def getNodes: IO[Set[Node]]
+
+  /** The signed record of a known node. */
+  def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]]
 
   /** Try to get the ENR record of the given node to add it to the cache. */
   def addNode(node: Node): IO[Unit]
@@ -48,36 +54,102 @@ trait DiscoveryService:
   /** Remove a node from the local cache. */
   def removeNode(nodeId: Node.Id): IO[Unit]
 
-  /** Update the local node with an updated external address, incrementing the local ENR sequence.
-    */
-  def updateExternalAddress(ip: InetAddress): IO[Unit]
+  /** Our own record has changed: tell the nodes we are bonded with, so that they fetch it. Does not wait for them. */
+  def announce: IO[Unit]
 
-  /** Set custom (non-predefined) attributes on the local ENR, e.g. the EIP-2124 `eth` fork id entry. As with
-    * go-ethereum's `LocalNode.Set`, an attribute whose value is already present is a no-op: the sequence is only
-    * incremented, the record re-signed and the peers pinged when at least one value actually changes. Keys the ENR spec
-    * predefines (`id`, `ip`, `udp`, ...) are ignored; the other attributes of the record are kept.
-    *
-    * @return
-    *   `true` if the ENR changed (new sequence), `false` if it was left as it was.
-    */
-  def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean]
-
-  /** The local node representation. */
-  def getLocalNode: IO[Node]
-
-  /** Lookup the nodes closest to a given target. */
+  /** Lookup the nodes closest to a given target, and return those that can be dialled. */
   def getClosestNodes(target: Node.Id): IO[Seq[Node]]
 
-  /** Lookup a random target, to discover new nodes along the way. */
+  /** Lookup a random target, to discover new nodes along the way. Returns only nodes that can be dialled. */
   def getRandomNodes: IO[Set[Node]]
 
-object DiscoveryService:
+object DiscoveryService extends LazyLogging:
   import DiscoveryRPC.ENRSeq
   import DiscoveryNetwork.Peer
   import KBucketsWithSubnetLimits.SubnetLimits
   import com.chipprbots.scalanet.discovery.crypto.PublicKey
   type Timestamp = Long
   type StateRef[A] = Ref[IO, State[A]]
+
+  /** The peers, of those we still know, that contacted us before we asked them anything: at most [[MaxCallers]], and of
+    * one address or network at most its [[Shares]]. The service keeps it, and others may read it at any time.
+    */
+  final class Callers[A]:
+    // Each with its IP address. Changed only under the lock, together with the tally.
+    private val peers = new ConcurrentHashMap[Peer[A], InetAddress]
+    private var tally = Shares.empty
+
+    def contains(peer: Peer[A]): Boolean = peers.containsKey(peer)
+    def size: Int = peers.size
+    def contains(id: Node.Id): Boolean = peers.keySet.stream.anyMatch(_.id == id)
+
+    /** Whether it is in there now: false if there is no room for it. */
+    def add(peer: Peer[A])(using addressable: Addressable[A]): Boolean = synchronized {
+      val ip = addressable.getAddress(peer.address).getAddress
+      if !peers.containsKey(peer) && peers.size < MaxCallers && tally.hasRoom(ip) then
+        tally = tally.add(ip)
+        peers.put(peer, ip)
+      peers.containsKey(peer)
+    }
+
+    private[DiscoveryService] def remove(isGone: Peer[A] => Boolean): Unit = removeWhere((peer, _) => isGone(peer))
+
+    private[DiscoveryService] def remove(peer: Peer[A]): Unit = synchronized {
+      Option(peers.remove(peer)).foreach(ip => tally = tally.remove(ip))
+    }
+
+    /** Where there is no room for more, forget the peers that are not known otherwise. */
+    private[DiscoveryService] def makeRoom(isKnown: Peer[A] => Boolean): Unit = synchronized {
+      val isFull = peers.size >= MaxCallers
+      val before = tally
+      removeWhere((peer, ip) => (isFull || !before.hasRoom(ip)) && !isKnown(peer))
+    }
+
+    private def removeWhere(isGone: (Peer[A], InetAddress) => Boolean): Unit = synchronized {
+      val _ = peers.entrySet.removeIf { entry =>
+        val gone = isGone(entry.getKey, entry.getValue)
+        if gone then tally = tally.remove(entry.getValue)
+        gone
+      }
+    }
+
+  /** The most nodes to have a record of. Mainnet had about 5,000 within a day. */
+  val MaxNodes: Int = 16384
+
+  /** The places of [[MaxNodes]] that only nodes in the k-buckets, and bootstrap nodes, can have: 256 buckets of 16. */
+  val ReservedNodes: Int = 256 * 16
+
+  /** The most peers whose last PONG we remember. More than [[MaxNodes]], so that there is room for peers without a
+    * record too.
+    */
+  val MaxBonds: Int = 2 * MaxNodes
+
+  /** The places of [[MaxBonds]] that are for the same nodes as [[ReservedNodes]]. Each can have two: at the address in
+    * its record, and where it has answered.
+    */
+  val ReservedBonds: Int = 2 * ReservedNodes
+
+  /** How many nodes, bonds and callers there can be of one address and of one network, each counted for itself. For a
+    * network as many as the k-buckets take of one ([[DiscoveryConfig.subnetLimitForTable]]), for an address half of it.
+    * The address that counts is always the one that the peer's packets come from. It answered from there if we have a
+    * bond or a record of it. An address that is only named in its record does not count. Nodes in the k-buckets and
+    * bootstrap nodes can be more. There is no limit for the local network.
+    */
+  val Shares: AddressLimits = AddressLimits(perAddress = 5, perNetwork = 10, perProvider = 40)
+
+  /** The most peers to bond with at the same time. */
+  val MaxBonding: Int = 1024
+
+  /** There is no bonding with a peer that contacts us if there are this many already, so that there is always room for
+    * those that we want to ask.
+    */
+  val MaxBondingForCaller: Int = MaxBonding / 2
+
+  /** The most records to fetch at the same time. */
+  val MaxEnrFetches: Int = 1024
+
+  /** The most peers to remember as callers. As many as bonds, as those that matter have one. */
+  val MaxCallers: Int = MaxBonds
 
   /** Implement the Discovery v4 protocol:
     *
@@ -89,16 +161,20 @@ object DiscoveryService:
     *   - respond to incoming requests
     *   - periodically try to discover new nodes
     *   - periodically ping nodes
+    *
+    * @param localEnr
+    *   our own record as it is now; [[DiscoveryService.announce]] is to be called after it has changed
     */
   def apply[A](
-      privateKey: PrivateKey,
-      node: Node,
+      localId: Node.Id,
+      localEnr: () => EthereumNodeRecord,
       config: DiscoveryConfig,
       network: DiscoveryNetwork[A],
       toAddress: Node.Address => A,
       enrollInBackground: Boolean = false,
       tags: List[KeyValueTag] = Nil,
-      localEnrSeqRef: Option[AtomicReference[Option[Long]]] = None
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: DiscoveryService.Callers[A] = new DiscoveryService.Callers[A]
   )(implicit
       sigalg: SigAlg,
       enrCodec: Codec[EthereumNodeRecord.Content],
@@ -108,29 +184,20 @@ object DiscoveryService:
     Resource
       .make {
         for
-          _ <- checkKeySize("private key", privateKey.value, sigalg.PrivateKeyBytesSize)
-          _ <- checkKeySize("node ID", node.id.value, sigalg.PublicKeyBytesSize)
-
-          // Use the wall-clock time to set the ENR sequence to something fresh (B-708).
-          now <- initialEnrSeq
-          enr <- IO {
-            EthereumNodeRecord.fromNode(node, privateKey, seq = now, tags.flatMap(_.toAttr)*).require
-          }
-
-          stateRef <- Ref[IO].of(State[A](node, enr, SubnetLimits.fromConfig(config)))
-
-          // Keep the synchronous Ping fast-path's Pong in step with the ENR (initially and on every rotation).
-          publishSeq = (e: EthereumNodeRecord) => IO(localEnrSeqRef.foreach(_.set(Some(e.content.seq)))): IO[Unit]
-          _ <- publishSeq(enr)
+          // A service before this one may have reported to the same object.
+          _ <- IO(stats.publish(DiscoveryStats.Table.Empty))
+          _ <- checkKeySize("node ID", localId.value, sigalg.PublicKeyBytesSize)
+          stateRef <- Ref[IO].of(State[A](localId, SubnetLimits.fromConfig(config)))
 
           service = new ServiceImpl[A](
-            privateKey,
+            localEnr,
             config,
             network,
             stateRef,
             toAddress,
             KeyValueTag.toFilter(tags),
-            publishSeq
+            stats,
+            callers
           )
 
           // Start handling requests, we need them during enrolling so the peers can ping and bond with us.
@@ -139,34 +206,36 @@ object DiscoveryService:
           // Setting the enrolled status here because we could potentially repeat enrollment until it succeeds.
           enroll = service.enroll.guarantee(stateRef.update(_.setEnrolled))
           // Periodically discover new nodes.
-          discover = Stream.fixedDelay[IO](config.discoveryPeriod).evalMap(_ => service.lookupRandom).compile.drain
+          discover = Stream
+            .fixedDelay[IO](config.discoveryPeriod)
+            .evalMap(_ =>
+              service.lookupRandom.void
+                .handleErrorWith(ex => IO(logger.error("discv4 lookup failed; going on", ex)))
+            )
+            // Beside the lookups, so that it does not wait for a long one.
+            .concurrently(
+              Stream
+                .fixedDelay[IO](config.discoveryPeriod)
+                .evalMap(_ =>
+                  service.forgetExpired
+                    .handleErrorWith(ex => IO(logger.error("discv4 could not forget what has expired; going on", ex)))
+                )
+            )
+            .compile
+            .drain
           // Enrollment can be run in the background if it takes very long.
           discoveryFiber <-
-            if enrollInBackground then (enroll >> discover).start
+            if enrollInBackground then
+              enroll.void
+                .handleErrorWith(ex => IO(logger.error("discv4 enrolment failed; going on", ex)))
+                .>>(discover)
+                .start
             else enroll >> discover.start
         yield (service, cancelToken, discoveryFiber)
       } { case (_, cancelToken, discoveryFiber) =>
         cancelToken.complete(()).void >> discoveryFiber.cancel
       }
       .map(_._1)
-
-  /** Raise the published seq to `seq`, never lower it: two racing rotations publish after their state update, in either
-    * order.
-    */
-  protected[v4] def publishEnrSeq(ref: AtomicReference[Option[Long]], seq: Long): Unit =
-    val _ = ref.accumulateAndGet(Some(seq), (a, b) => if a.exists(_ >= b.get) then a else b)
-
-  /** The ENR sequence a freshly started node begins at: the wall-clock time in milliseconds since the epoch.
-    *
-    * Peers keep the highest sequence they have seen for a node id and ignore a record at or below it, so a restart must
-    * begin above every sequence the previous run reached. go-ethereum persists the sequence in its node database and
-    * falls back to `time.Now().UnixMilli()` for a new one (`p2p/enode/nodedb.go` `localSeq`, `localnode.go`
-    * `NewLocalNode`). Fukuii keeps no such store, so the wall clock stands in: a restart is later than the last run's
-    * start and a run bumps the sequence only on an ENR change, far slower than once a millisecond. The monotonic clock
-    * does not do: it counts from boot and starts again at a small value after a reboot.
-    */
-  def initialEnrSeq(implicit temporal: Temporal[IO]): IO[Long] =
-    temporal.realTime.map(_.toMillis)
 
   protected[v4] def checkKeySize(name: String, key: BitVector, expectedBytesSize: Int): IO[Unit] =
     IO
@@ -195,28 +264,147 @@ object DiscoveryService:
 
   protected[v4] type FetchEnrResult = Deferred[IO, Option[EthereumNodeRecord]]
 
-  protected[v4] case class State[A](
-      node: Node,
-      enr: EthereumNodeRecord,
-      // Kademlia buckets with hashes of the nodes' IDs in them.
+  protected[v4] case class State[A: Addressable](
+      localId: Node.Id,
+      // All of the maps have a limit: `nodeMap` MaxNodes, and with it `kademliaIdToNodeId`, `enrMap`, `storedFrom` and `elsewhere`, which
+      // have nodes of `nodeMap` only; the others MaxBonds, MaxBonding and MaxEnrFetches. A new entry is refused at the
+      // limit. What `expired` lists leaves at a fixed interval, which makes room.
+      // Kademlia buckets with hashes of the nodes' IDs in them, our own included. The maps below are of other nodes only.
       kBuckets: KBucketsWithSubnetLimits[A],
       kademliaIdToNodeId: Map[Hash, Node.Id],
       nodeMap: Map[Node.Id, Node],
       enrMap: Map[Node.Id, EthereumNodeRecord],
-      // Last time a peer responded with a Pong to our Ping.
+      // Last time a peer responded with a Pong to our Ping. Changed only with its tally, and so is `nodeMap`.
       lastPongTimestampMap: Map[Peer[A], Timestamp],
       // Deferred results so we can ensure there's only one concurrent Ping to a given peer.
       bondingResultsMap: Map[Peer[A], BondingResults],
       // Deferred ENR fetches so we only do one at a time to a given peer.
       fetchEnrMap: Map[Peer[A], FetchEnrResult],
       // Indicate whether enrollment hash finished.
-      hasEnrolled: Boolean
+      hasEnrolled: Boolean,
+      // Where nodes answered us last, if that is another public IP address than the one in their record.
+      elsewhere: Map[Node.Id, InetAddress] = Map.empty,
+      // The address from which each node of `nodeMap` sent its record, under which it counts in `nodeTally`.
+      storedFrom: Map[Node.Id, InetAddress] = Map.empty,
+      // How many bonds and nodes there are of each address and network.
+      bondTally: AddressTally = Shares.empty,
+      nodeTally: AddressTally = Shares.empty
   ):
+    private def ipOf(peer: Peer[A]): InetAddress = Addressable[A].getAddress(peer.address).getAddress
+
     def isSelf(peer: Peer[A]): Boolean =
-      peer.id == node.id
+      peer.id == localId
 
     def withLastPongTimestamp(peer: Peer[A], timestamp: Timestamp): State[A] =
-      copy(lastPongTimestampMap = lastPongTimestampMap.updated(peer, timestamp))
+      copy(
+        lastPongTimestampMap = lastPongTimestampMap.updated(peer, timestamp),
+        bondTally = if lastPongTimestampMap.contains(peer) then bondTally else bondTally.add(ipOf(peer))
+      )
+
+    private def withoutBonds(peers: Set[Peer[A]]): State[A] =
+      copy(
+        lastPongTimestampMap = lastPongTimestampMap -- peers,
+        bondTally = peers.filter(lastPongTimestampMap.contains).foldLeft(bondTally)((t, peer) => t.remove(ipOf(peer)))
+      )
+
+    private def withoutNodes(ids: Set[Node.Id]): State[A] =
+      copy(
+        nodeMap = nodeMap -- ids,
+        enrMap = enrMap -- ids,
+        elsewhere = elsewhere -- ids,
+        kademliaIdToNodeId = kademliaIdToNodeId -- ids.map(Node.kademliaId),
+        storedFrom = storedFrom -- ids,
+        nodeTally = ids.toList.flatMap(storedFrom.get).foldLeft(nodeTally)(_ `remove` _)
+      )
+
+    /** The peers that a node of which we have a record can be: at the address in it, and where it has answered. */
+    private def peersOf(node: Node, toAddress: Node.Address => A): List[Peer[A]] =
+      (node.address :: elsewhere.get(node.id).map(ip => node.address.copy(ip = ip)).toList)
+        .map(address => Peer(node.id, toAddress(address)))
+
+    def hasRecordOf(peer: Peer[A], toAddress: Node.Address => A): Boolean =
+      nodeMap.get(peer.id).exists(peersOf(_, toAddress).contains(peer))
+
+    /** Whether the peer is a node in the k-buckets, at an address that we know. */
+    private def isPlaced(peer: Peer[A], toAddress: Node.Address => A): Boolean =
+      kBuckets.contains(peer) && hasRecordOf(peer, toAddress)
+
+    private def isLive(peer: Peer[A], bondedSince: Timestamp): Boolean =
+      lastPongTimestampMap.get(peer).exists(_ > bondedSince)
+
+    /** What to forget because it has expired, and to make room where there is none:
+      *
+      *   - An expired bond leaves, and with it that a node has answered elsewhere. Of a bootstrap node without another
+      *     bond the last one stays: it says that the node has answered.
+      *   - If the bonds still are at their limit, the oldest eighth of them leaves.
+      *   - Where there is no room for more nodes, of one network or in all, those without a bond leave.
+      *
+      * Nodes in the k-buckets and bootstrap nodes stay, and so do their bonds until these expire.
+      *
+      * @return
+      *   a change for each entry, to be made in this order. The state may be another by then: an entry that was renewed
+      *   stays.
+      */
+    def expired(
+        bondedSince: Timestamp,
+        bootstrap: Set[Peer[A]],
+        toAddress: Node.Address => A
+    ): Vector[State[A] => State[A]] =
+      val bootstrapIds = bootstrap.map(_.id)
+      val (live, old) = lastPongTimestampMap.toVector.partition((_, timestamp) => timestamp > bondedSince)
+      val unbonded = bootstrapIds -- live.map(_._1.id)
+      val answered =
+        old.filter((peer, _) => unbonded(peer.id)).groupBy(_._1.id).values.map(_.maxBy(_._2)).toSet
+      val surplus =
+        if live.size + answered.size < MaxBonds - ReservedBonds then Vector.empty
+        else
+          live
+            .filterNot((peer, _) => bootstrap(peer) || isPlaced(peer, toAddress))
+            .sortBy(_._2)
+            .take(MaxBonds / 8)
+      val bonds = (old.filterNot(answered) ++ surplus).map { (peer, timestamp) => (state: State[A]) =>
+        if state.lastPongTimestampMap.get(peer).contains(timestamp) then state.withoutBonds(Set(peer)) else state
+      }
+      def isInUse(state: State[A], node: Node): Boolean =
+        state.kBuckets.contains(Peer(node.id, toAddress(node.address))) ||
+          state.peersOf(node, toAddress).exists(state.isLive(_, bondedSince))
+      val hasMostNodes = nodeMap.size >= MaxNodes - ReservedNodes
+      val nodes = nodeMap.valuesIterator
+        .filter(node => hasMostNodes || !storedFrom.get(node.id).forall(nodeTally.hasRoom))
+        .filterNot(node => bootstrapIds(node.id) || isInUse(this, node))
+        .map(node =>
+          (state: State[A]) =>
+            if state.nodeMap.get(node.id).exists(isInUse(state, _)) then state else state.withoutNodes(Set(node.id))
+        )
+      val bondedAt = (live ++ answered).map((peer, _) => (peer.id, ipOf(peer))).toSet
+      val places = elsewhere.iterator.filterNot(bondedAt).map { (id, ip) => (state: State[A]) =>
+        val isRenewed = state.nodeMap.get(id).exists(state.peersOf(_, toAddress).exists(state.isLive(_, bondedSince)))
+        if isRenewed || !state.elsewhere.get(id).contains(ip) then state
+        else state.copy(elsewhere = state.elsewhere - id)
+      }
+      // The nodes first: those whose bonds only make room are not without one.
+      nodes.toVector ++ bonds ++ places
+
+    /** Whether the peer has a bond, expired or not, or there is room for it. */
+    def hasRoomForBond(peer: Peer[A], bootstrap: Set[Peer[A]], toAddress: Node.Address => A): Boolean =
+      val count = lastPongTimestampMap.size
+      lastPongTimestampMap.contains(peer) || count < MaxBonds && (
+        count < MaxBonds - ReservedBonds && bondTally.hasRoom(ipOf(peer)) ||
+          bootstrap(peer) || isPlaced(peer, toAddress)
+      )
+
+    /** Whether there is room for a record that this peer sent: always if it replaces one sent from the same address.
+      *
+      * @param hasPlace
+      *   the node is in the k-buckets, or would get in
+      */
+    def hasRoomForNode(peer: Peer[A], hasPlace: Boolean, bootstrap: Set[Peer[A]]): Boolean =
+      val count = if nodeMap.contains(peer.id) then nodeMap.size - 1 else nodeMap.size
+      storedFrom.get(peer.id).contains(ipOf(peer)) || count < MaxNodes && (
+        count < MaxNodes - ReservedNodes && nodeTally.hasRoom(ipOf(peer)) || hasPlace || bootstrap.exists(
+          _.id == peer.id
+        )
+      )
 
     def withBondingResults(peer: Peer[A], results: BondingResults): State[A] =
       copy(bondingResultsMap = bondingResultsMap.updated(peer, results))
@@ -230,13 +418,30 @@ object DiscoveryService:
       copy(
         enrMap = enrMap.updated(peer.id, enr),
         nodeMap = nodeMap.updated(peer.id, Node(peer.id, address)),
+        storedFrom = storedFrom.updated(peer.id, ipOf(peer)),
+        nodeTally = storedFrom.get(peer.id).fold(nodeTally)(nodeTally.remove).add(ipOf(peer)),
         kBuckets =
-          if isSelf(peer) then kBuckets
-          else if kBuckets.contains(peer) then kBuckets.touch(peer)
+          if kBuckets.contains(peer) then kBuckets.touch(peer)
           else if addToBucket then kBuckets.add(peer)
           else kBuckets,
         kademliaIdToNodeId = kademliaIdToNodeId.updated(peer.kademliaId, peer.id)
       )
+
+    /** The node answered from this address. The address in its record comes first as long as the node is bonded there;
+      * otherwise the newest one counts.
+      *
+      * @param bondedSince
+      *   a node is bonded where it sent a Pong after this time
+      */
+    def withAnswerFrom(peer: Peer[A], toAddress: Node.Address => A, bondedSince: Timestamp): State[A] =
+      nodeMap.get(peer.id).fold(this) { node =>
+        val ip = ipOf(peer)
+        val isBondedAtRecord =
+          lastPongTimestampMap.get(Peer(node.id, toAddress(node.address))).exists(_ > bondedSince)
+        // A local address can be that of a gateway or proxy through which all nodes seem to answer.
+        val isElsewhere = ip != node.address.ip && !AddressLimits.isExempt(ip) && !isBondedAtRecord
+        copy(elsewhere = if isElsewhere then elsewhere.updated(peer.id, ip) else elsewhere - peer.id)
+      }
 
     /** Update the timestamp of the peer in the K-table, if it's still part of it. */
     def withTouch(peer: Peer[A]): State[A] =
@@ -249,7 +454,7 @@ object DiscoveryService:
       copy(bondingResultsMap = bondingResultsMap - peer)
 
     def clearLastPongTimestamp(peer: Peer[A]): State[A] =
-      copy(lastPongTimestampMap = lastPongTimestampMap - peer)
+      withoutBonds(Set(peer))
 
     def withEnrFetch(peer: Peer[A], result: FetchEnrResult): State[A] =
       copy(fetchEnrMap = fetchEnrMap.updated(peer, result))
@@ -263,18 +468,14 @@ object DiscoveryService:
       // of an honest node and an ureachable address. We shouldn't remote the honest node.
       (nodeMap.get(peer.id) match
         case Some(node) if toAddress(node.address) == peer.address =>
-          copy(
-            nodeMap = nodeMap - peer.id,
-            enrMap = enrMap - peer.id,
-            kBuckets = kBuckets.remove(peer),
-            kademliaIdToNodeId = kademliaIdToNodeId - peer.kademliaId
-          )
+          withoutNodes(Set(peer.id)).copy(kBuckets = kBuckets.remove(peer))
+        case _ if elsewhere.get(peer.id).contains(ipOf(peer)) =>
+          copy(elsewhere = elsewhere - peer.id)
         case _ => this
-      ).copy(
-        // We can always remove these entries as they are keyed by ID+Address.
-        lastPongTimestampMap = lastPongTimestampMap - peer,
-        bondingResultsMap = bondingResultsMap - peer
       )
+        // We can always remove these entries as they are keyed by ID+Address.
+      .withoutBonds(Set(peer))
+        .clearBondingResults(peer)
 
     def removePeer(peerId: Node.Id, toAddress: Node.Address => A): State[A] =
       // Find any Peer records that correspond to this ID.
@@ -284,46 +485,53 @@ object DiscoveryService:
           bondingResultsMap.keys.filter(_.id == peerId).toSeq
       ).toSet
 
-      copy(
-        nodeMap = nodeMap - peerId,
-        enrMap = enrMap - peerId,
-        lastPongTimestampMap = lastPongTimestampMap -- peers,
-        bondingResultsMap = bondingResultsMap -- peers,
-        kBuckets = peers.foldLeft(kBuckets)(_ `remove` _),
-        kademliaIdToNodeId = kademliaIdToNodeId - Node.kademliaId(peerId)
-      )
+      withoutNodes(Set(peerId))
+        .withoutBonds(peers)
+        .copy(
+          bondingResultsMap = bondingResultsMap -- peers,
+          kBuckets = peers.foldLeft(kBuckets)(_ `remove` _)
+        )
+
+    /** The nodes closest to a target that are in the K-table, without ourselves. */
+    def closestNodes(target: Hash, count: Int): List[Node] =
+      kBuckets.closestNodes(target, count + 1).map(Hash(_)).flatMap(kademliaIdToNodeId.get).map(nodeMap).take(count)
 
     def setEnrolled: State[A] =
       copy(hasEnrolled = true)
   protected[v4] object State:
     def apply[A: Addressable](
-        node: Node,
-        enr: EthereumNodeRecord,
+        localId: Node.Id,
         subnetLimits: SubnetLimits
     ): State[A] = State[A](
-      node = node,
-      enr = enr,
-      kBuckets = KBucketsWithSubnetLimits[A](node, subnetLimits),
-      kademliaIdToNodeId = Map(node.kademliaId -> node.id),
-      nodeMap = Map(node.id -> node),
-      enrMap = Map(node.id -> enr),
+      localId = localId,
+      kBuckets = KBucketsWithSubnetLimits[A](localId, subnetLimits),
+      kademliaIdToNodeId = Map.empty,
+      nodeMap = Map.empty,
+      enrMap = Map.empty,
       lastPongTimestampMap = Map.empty[Peer[A], Timestamp],
       bondingResultsMap = Map.empty[Peer[A], BondingResults],
       fetchEnrMap = Map.empty[Peer[A], FetchEnrResult],
       hasEnrolled = false
     )
 
-  /** Peers pinged at once after an ENR rotation. */
-  private val RotationPingParallelism = 8
+  /** The entry with which an execution client names its chain and fork (EIP-2124). */
+  private val EthKey: ByteVector = EthereumNodeRecord.Keys.key("eth")
+
+  /** The entries that leave the state in one change. */
+  private val ForgottenAtOnce = 100
+
+  /** Peers pinged at once after a change of our record. */
+  private val AnnounceParallelism = 8
 
   protected[v4] class ServiceImpl[A](
-      privateKey: PrivateKey,
+      localEnr: () => EthereumNodeRecord,
       config: DiscoveryConfig,
       rpc: DiscoveryRPC[Peer[A]],
       stateRef: StateRef[A],
       toAddress: Node.Address => A,
       enrFilter: KeyValueTag.EnrFilter,
-      onLocalEnrChanged: EthereumNodeRecord => IO[Unit] = _ => IO.unit
+      stats: DiscoveryStats = new DiscoveryStats,
+      callers: Callers[A] = new Callers[A]
   )(implicit
       temporal: Temporal[IO],
       sigalg: SigAlg,
@@ -333,14 +541,20 @@ object DiscoveryService:
       with DiscoveryRPC[Peer[A]]
       with LazyLogging:
 
-    override def getLocalNode: IO[Node] =
-      stateRef.get.map(_.node)
-
     override def addNode(node: Node): IO[Unit] =
       maybeFetchEnr(toPeer(node), None)
 
+    override def getRecord(nodeId: Node.Id): IO[Option[EthereumNodeRecord]] =
+      stateRef.get.map(_.enrMap.get(nodeId))
+
     override def getNodes: IO[Set[Node]] =
-      stateRef.get.map(_.nodeMap.values.toSet)
+      stateRef.get.map(s => s.nodeMap.values.flatMap(toDial(s, _)).toSet)
+
+    /** The node at the address where it answered, if it can be dialled. */
+    private def toDial(state: State[A], node: Node): Option[Node] =
+      Option.when(node.address.tcpPort.isDefined) {
+        state.elsewhere.get(node.id).fold(node)(ip => node.copy(address = node.address.copy(ip = ip)))
+      }
 
     override def getNode(nodeId: Node.Id): IO[Option[Node]] =
       stateRef.get.flatMap { state =>
@@ -349,7 +563,7 @@ object DiscoveryService:
             IO.pure(cached)
           case None =>
             lookup(nodeId).flatMap {
-              case closest if closest.head.id == nodeId =>
+              case closest if closest.headOption.exists(_.id == nodeId) =>
                 maybeFetchEnr(toPeer(closest.head), None) >>
                   stateRef.get.map(_.nodeMap.get(nodeId))
               case _ =>
@@ -368,7 +582,7 @@ object DiscoveryService:
         _ <- closest.toList.parTraverse(n => maybeFetchEnr(toPeer(n), None))
         state <- stateRef.get
         // Get the resolved records from state.
-        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id))
+        resolved = closest.toList.flatMap(n => state.nodeMap.get(n.id)).flatMap(toDial(state, _))
       yield resolved
 
     override def getRandomNodes: IO[Set[Node]] =
@@ -376,63 +590,17 @@ object DiscoveryService:
 
     override def removeNode(nodeId: Node.Id): IO[Unit] =
       stateRef.update { state =>
-        if state.node.id == nodeId then state else state.removePeer(nodeId, toAddress)
+        state.removePeer(nodeId, toAddress)
+      } >> IO(callers.remove(_.id == nodeId))
+
+    override def announce: IO[Unit] =
+      stateRef.get.flatMap { state =>
+        // Our PING carries the sequence number of the record.
+        state.lastPongTimestampMap.keys.toList
+          .parTraverseN(AnnounceParallelism)(pingAndMaybeUpdateTimestamp(_))
+          .start
+          .void
       }
-
-    /** Update the node and ENR of the local peer with the new address and ping peers with the new ENR seq. The custom
-      * attributes of the current ENR (the `eth` fork id entry, ...) are carried over; only the predefined ones are
-      * rebuilt from the node.
-      */
-    override def updateExternalAddress(ip: InetAddress): IO[Unit] =
-      rotateEnr { state =>
-        val node = Node(
-          state.node.id,
-          Node.Address(ip, udpPort = state.node.address.udpPort, tcpPort = state.node.address.tcpPort)
-        )
-        if node == state.node then None else Some(node -> customAttrs(state.enr))
-      }.void
-
-    override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] =
-      val wanted = attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1))
-      rotateEnr { state =>
-        val current = customAttrs(state.enr)
-        if wanted.forall(kv => current.get(kv._1).contains(kv._2)) then None
-        else Some(state.node -> (current ++ wanted))
-      }
-
-    private def customAttrs(enr: EthereumNodeRecord): Map[ByteVector, ByteVector] =
-      enr.content.attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1)).toMap
-
-    /** Rebuild the local ENR with seq + 1 when `change` returns the new node and custom attributes, publish it and ping
-      * the bonded peers so they pull it. `change` returning `None` leaves the state and sequence untouched.
-      */
-    private def rotateEnr(
-        change: State[A] => Option[(Node, Map[ByteVector, ByteVector])]
-    ): IO[Boolean] =
-      stateRef
-        .modify { state =>
-          change(state) match
-            case None => state -> (None -> Nil)
-            case Some((node, custom)) =>
-              val enr = EthereumNodeRecord
-                .fromNode(node, privateKey, state.enr.content.seq + 1, custom.toSeq*)
-                .require
-              val notify = state.lastPongTimestampMap.keySet.toList
-              state.copy(
-                node = node,
-                enr = enr,
-                nodeMap = state.nodeMap.updated(node.id, node),
-                enrMap = state.enrMap.updated(node.id, enr)
-              ) -> (Some(enr) -> notify)
-        }
-        .flatMap {
-          case (None, _)          => IO.pure(false)
-          case (Some(enr), peers) =>
-            // Publish before notifying, so a Ping answered by the sync fast-path already carries the new seq.
-            onLocalEnrChanged(enr) >>
-              // Send our new ENR sequence to the peers so they can pull our latest data.
-              peers.parTraverseN(RotationPingParallelism)(pingAndMaybeUpdateTimestamp(_)).start.as(true)
-        }
 
     /** Handle incoming Ping request. */
     override def ping: Peer[A] => Option[ENRSeq] => IO[Option[Option[ENRSeq]]] =
@@ -452,7 +620,7 @@ object DiscoveryService:
                 // wait for our Pong response to get to the remote node and be processed first.
                 maybeFetchEnr(caller, maybeRemoteEnrSeq, delay = true),
                 // Try to bond back, if this is a new node.
-                bond(caller)
+                bondWithCaller(caller)
               )
               .start
               .void
@@ -461,28 +629,61 @@ object DiscoveryService:
             enrSeq <- localEnrSeq
           yield Some(Some(enrSeq))
 
+    /** Bond with a peer that contacts us, if there is room for that. It is noted as a caller if we have not asked it
+      * before, and not bonded with if it cannot be noted.
+      */
+    protected[v4] def bondWithCaller(peer: Peer[A]): IO[Unit] =
+      stateRef.get.flatMap { state =>
+        // A bond that has expired may be gone; the record of the node still says that we have asked it.
+        val isKnown = state.bondingResultsMap.contains(peer) || state.lastPongTimestampMap.contains(peer) ||
+          state.hasRecordOf(peer, toAddress)
+        IO(isKnown || callers.add(peer))
+          .ifM(bond(peer, MaxBondingForCaller).void, recordRejection(RejectReason.CallerLimit))
+      }
+
     /** Handle incoming FindNode request. */
     override def findNode: Peer[A] => PublicKey => IO[Option[Seq[Node]]] =
       caller =>
         target =>
           respondIfBonded(caller, "FindNode") {
-            for
-              state <- stateRef.get
-              targetId = Node.kademliaId(target)
-              closestNodeIds = state.kBuckets.closestNodes(targetId, config.kademliaBucketSize).map(Hash(_))
-              closestNodes = closestNodeIds
-                .map(state.kademliaIdToNodeId)
-                .map(state.nodeMap)
-            yield closestNodes
+            for state <- stateRef.get
+            yield state.closestNodes(Node.kademliaId(target), config.kademliaBucketSize)
           }
 
     /** Handle incoming ENRRequest. */
     override def enrRequest: Peer[A] => Unit => IO[Option[EthereumNodeRecord]] =
-      caller => _ => respondIfBonded(caller, "ENRRequest")(stateRef.get.map(_.enr))
+      caller => _ => respondIfBonded(caller, "ENRRequest")(IO(localEnr()))
 
     // The methods below are `protected[v4]` so that they can be called from tests individually.
     // Initially they were in the companion object as pure functions but there are just too many
     // parameters to pass around.
+
+    private val bootstrapPeers: Set[Peer[A]] = config.knownPeers.map(toPeer)
+
+    /** Forget what has expired ([[State.expired]]) and, where there is no room for more callers, those we know nothing
+      * else of. In small steps: a change of the state starts again if another one comes between, so none may take long.
+      */
+    protected[v4] def forgetExpired: IO[Unit] =
+      for
+        now <- currentTimeMillis
+        before <- stateRef.get
+        steps = before.expired(bondedSince(now), bootstrapPeers, toAddress).grouped(ForgottenAtOnce)
+        _ <- steps.toList.traverse_(step => stateRef.update(step.foldLeft(_)((state, change) => change(state))))
+        state <- stateRef.get
+        _ <- IO(callers.makeRoom { peer =>
+          state.lastPongTimestampMap.contains(peer) || state.bondingResultsMap.contains(peer) ||
+          state.hasRecordOf(peer, toAddress)
+        })
+        _ <- IO {
+          val bootstrapIds = bootstrapPeers.map(_.id)
+          stats.publishOldestBond(
+            state.lastPongTimestampMap.iterator.filterNot((peer, _) => bootstrapIds(peer.id)).map(_._2).minOption
+          )
+        }
+      yield ()
+
+    /** Without ourselves: we may be a bootstrap node of the network. */
+    private def bootstrapNodes(state: State[A]): Set[Node] = config.knownPeers.filterNot(_.id == state.localId)
 
     protected[v4] def toPeer(node: Node): Peer[A] =
       Peer(node.id, toAddress(node.address))
@@ -491,7 +692,7 @@ object DiscoveryService:
       temporal.realTime.map(_.toMillis)
 
     protected[v4] def localEnrSeq: IO[ENRSeq] =
-      stateRef.get.map(_.enr.content.seq)
+      IO(localEnr().content.seq)
 
     /** Check if the given peer has a valid bond at the moment. */
     protected[v4] def isBonded(
@@ -505,9 +706,11 @@ object DiscoveryService:
               case None =>
                 false
               case Some(timestamp) =>
-                timestamp > now - config.bondExpiration.toMillis
+                timestamp > bondedSince(now)
         }
       }
+
+    private def bondedSince(now: Timestamp): Timestamp = now - config.bondExpiration.toMillis
 
     /** Return Some response if the peer is bonded or log some hint about what was requested and return None. */
     protected[v4] def respondIfBonded[T](caller: Peer[A], request: String)(response: IO[T]): IO[Option[T]] =
@@ -522,9 +725,13 @@ object DiscoveryService:
       *
       * If the peer responds it waits for a potential ping to arrive from them, so we can have some reassurance that the
       * peer is also bonded with us and will not ignore our messages.
+      *
+      * @param maxBonding
+      *   if we are bonding with this many peers already, the peer is not asked and the result is `false`
       */
     protected[v4] def bond(
-        peer: Peer[A]
+        peer: Peer[A],
+        maxBonding: Int = MaxBonding
     ): IO[Boolean] =
       isBonded(peer).flatMap {
         case true =>
@@ -532,7 +739,7 @@ object DiscoveryService:
           maybeFetchEnr(peer, maybeRemoteEnrSeq = None, delay = false).start.void.as(true)
 
         case false =>
-          initBond(peer).flatMap {
+          initBond(peer, maxBonding).flatMap {
             case Some(result) =>
               result.pongReceived.get.timeoutTo(config.requestTimeout, IO.pure(false))
 
@@ -575,26 +782,41 @@ object DiscoveryService:
       yield maybeResponse
 
     /** Check and modify the bonding state of the peer: if we're already bonding return the Deferred result we can wait
-      * on, otherwise add a new Deferred and return None, in which case the caller has to perform the bonding.
+      * on, otherwise add a new Deferred and return None, in which case the caller has to perform the bonding. If we are
+      * bonding with `maxBonding` peers already, or there is no room for the bond, the result is that the peer does not
+      * answer.
       */
-    protected[v4] def initBond(peer: Peer[A]): IO[Option[BondingResults]] =
+    protected[v4] def initBond(peer: Peer[A], maxBonding: Int = MaxBonding): IO[Option[BondingResults]] =
       for
         results <- BondingResults()
-        maybeExistingResults <- stateRef.modify { state =>
+        refused <- BondingResults()
+        _ <- refused.pongReceived.complete(false)
+        (maybeExistingResults, limit) <- stateRef.modify { state =>
           state.bondingResultsMap.get(peer) match
             case Some(results) =>
-              state -> Some(results)
+              state -> (Some(results), None)
+
+            case None if state.bondingResultsMap.size >= maxBonding =>
+              state -> (Some(refused), Some(RejectReason.BondingLimit))
+
+            case None if !state.hasRoomForBond(peer, bootstrapPeers, toAddress) =>
+              state -> (Some(refused), Some(RejectReason.BondLimit))
 
             case None =>
-              state.withBondingResults(peer, results) -> None
+              state.withBondingResults(peer, results) -> (None, None)
         }
+        _ <- limit.traverse_(recordRejection)
       yield maybeExistingResults
 
     protected[v4] def updateLastPongTime(peer: Peer[A]): IO[Unit] =
       currentTimeMillis.flatMap { now =>
-        stateRef.update { state =>
-          state.withLastPongTimestamp(peer, now)
-        }
+        stateRef
+          .modify { state =>
+            if state.hasRoomForBond(peer, bootstrapPeers, toAddress) then
+              state.withLastPongTimestamp(peer, now).withAnswerFrom(peer, toAddress, bondedSince(now)) -> true
+            else state -> false
+          }
+          .flatMap(recordRejection(RejectReason.BondLimit).unlessA(_))
       }
 
     /** Update the bonding state of the peer with the result, notifying all potentially waiting bonding processes about
@@ -662,7 +884,8 @@ object DiscoveryService:
         _ <- fetchEnr(peer, delay).whenA(needsFetching)
       yield ()
 
-    /** Fetch a fresh ENR from the peer and store it.
+    /** Fetch a fresh ENR from the peer and store it. None if it is not to be had, or if we fetch [[MaxEnrFetches]]
+      * already.
       *
       * Use delay=true if there's a high chance that the other side is still bonding with us and hasn't received our
       * Pong yet, in which case they'd ignore the ENRRequest.
@@ -677,15 +900,16 @@ object DiscoveryService:
           decision <- stateRef.modify { state =>
             state.fetchEnrMap.get(peer) match
               case Some(d) =>
-                state -> Left(d)
+                state -> Left(d.get.timeoutTo(config.requestTimeout, IO.none))
+              case None if state.fetchEnrMap.size >= MaxEnrFetches =>
+                state -> Left(IO.none)
               case None =>
                 state.withEnrFetch(peer, d) -> Right(d)
           }
         yield decision
 
       waitOrFetch.flatMap {
-        case Left(wait) =>
-          wait.get.timeoutTo(config.requestTimeout, IO.pure(None))
+        case Left(result) => result
 
         case Right(fetch) =>
           val maybeEnr = bond(peer).flatMap {
@@ -715,32 +939,29 @@ object DiscoveryService:
             .guarantee(stateRef.update(_.clearEnrFetch(peer)))
       }
 
+    private def recordRejection(reason: RejectReason): IO[Unit] = IO(stats.recordRejection(reason))
+
     private def validateEnr(peer: Peer[A], enr: EthereumNodeRecord): IO[Option[EthereumNodeRecord]] =
       enrFilter(enr) match
         case Left(reject) =>
+          val reason =
+            if enr.content.attrs.contains(EthKey) then RejectReason.ForkId else RejectReason.NoEth
           IO(logger.debug(s"Ignoring ENR from $peer: $reject")) >>
+            recordRejection(reason) >>
             removePeer(peer).as(None)
 
         case Right(()) =>
           EthereumNodeRecord.validateSignature(enr, publicKey = peer.id) match
             case Attempt.Successful(true) =>
-              // Try to extract the node address from the ENR record and update the node database,
-              // otherwise if there's no address we can use remove the peer.
-              Node.Address.fromEnr(enr) match
-                case None =>
-                  IO(logger.debug(s"Could not extract node address from ENR $enr")) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) if !address.checkRelay(peer) =>
-                  IO(logger.debug(s"Ignoring ENR with $address from $peer because of invalid relay IP.")) >>
-                    removePeer(peer).as(None)
-
-                case Some(address) =>
-                  IO(logger.debug(s"Storing the ENR for $peer")) >>
-                    storePeer(peer, enr, address)
+              val address = Node.Address.ofAnswer(enr, addressable.getAddress(peer.address))
+              // Without a TCP port the node still serves lookups; `getNodes` and `getClosestNodes` leave it out.
+              IO(logger.debug(s"Storing the ENR for $peer")) >>
+                recordRejection(RejectReason.NoTcp).whenA(address.tcpPort.isEmpty) >>
+                storePeer(peer, enr, address)
 
             case Attempt.Successful(false) =>
               IO(logger.debug(s"Could not validate ENR signature from $peer!")) >>
+                recordRejection(RejectReason.Signature) >>
                 removePeer(peer).as(None)
 
             case Attempt.Failure(err) =>
@@ -754,38 +975,55 @@ object DiscoveryService:
       * NOTE: Half of the network falls in the first bucket, so we only track `k` of them. If we used this component for
       * routing messages it would be a waste to discard the ENR and use `lookup` every time we need to talk to someone
       * on the other half of the address space, so the ENR is stored regardless of whether we enter the record in the
-      * k-buckets.
+      * k-buckets, as long as there is room for it ([[State.hasRoomForNode]]).
       */
     protected[v4] def storePeer(
         peer: Peer[A],
         enr: EthereumNodeRecord,
         address: Node.Address
     ): IO[Option[EthereumNodeRecord]] =
-      stateRef
-        .modify { state =>
-          if state.isSelf(peer) then state -> None
-          else
-            val (_, bucket) = state.kBuckets.getBucket(peer)
-            val (addToBucket, maybeEvict) =
-              if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
-                // We can just update the records, the bucket either has room or won't need to grow.
-                true -> None
+      currentTimeMillis
+        .flatMap(now =>
+          stateRef.modify { state =>
+            if state.isSelf(peer) then state -> (None, None)
+            else
+              val (_, bucket) = state.kBuckets.getBucket(peer)
+              val (addToBucket, maybeEvict) =
+                if bucket.contains(peer.kademliaId.value) || bucket.size < config.kademliaBucketSize then
+                  // We can just update the records, the bucket either has room or won't need to grow.
+                  true -> None
+                else
+                  // We have to consider evicting somebody or dropping this node.
+                  val headNodeId = state.kademliaIdToNodeId
+                    .getOrElse(
+                      Hash(bucket.head),
+                      throw new IllegalStateException("Bucket head not found in kademliaIdToNodeId map")
+                    )
+                  false -> Some(state.nodeMap(headNodeId))
+              // Store the ENR record and maybe update the k-buckets.
+              val hasPlace =
+                state.kBuckets.contains(peer) || addToBucket && state.kBuckets.add(peer).contains(peer)
+              if !state.hasRoomForNode(peer, hasPlace, bootstrapPeers) then
+                state -> (maybeEvict, Some(RejectReason.RecordLimit))
               else
-                // We have to consider evicting somebody or dropping this node.
-                val headKademliaId = state.kademliaIdToNodeId.keys
-                  .find(_.value == bucket.head)
-                  .getOrElse(throw new IllegalStateException(s"Bucket head not found in kademliaIdToNodeId map"))
-                false -> Some(state.nodeMap(state.kademliaIdToNodeId(headKademliaId)))
-            // Store the ENR record and maybe update the k-buckets.
-            state.withEnrAndAddress(peer, enr, address, addToBucket) -> maybeEvict
-        }
+                val updated = state
+                  .withEnrAndAddress(peer, enr, address, addToBucket)
+                  .withAnswerFrom(peer, toAddress, bondedSince(now))
+                updated -> (maybeEvict, Option.when(addToBucket && !hasPlace)(RejectReason.Limit))
+          }
+        )
         .flatMap {
-          case None =>
+          case (None, Some(reason)) =>
+            IO(logger.debug(s"Not adding $peer to the k-buckets: ${reason.label}.")) >>
+              recordRejection(reason) >>
+              stateRef.get.map(_.enrMap.get(peer.id))
+
+          case (None, None) =>
             IO(logger.debug(s"Added $peer to the k-buckets.")).as(Some(enr))
 
-          case Some(evictionCandidate) =>
+          case (Some(evictionCandidate), refused) =>
             val evictionPeer = toPeer(evictionCandidate)
-            pingAndMaybeUpdateTimestamp(evictionPeer).map(_.isDefined).flatMap {
+            refused.traverse_(recordRejection) >> pingAndMaybeUpdateTimestamp(evictionPeer).map(_.isDefined).flatMap {
               case true =>
                 // Keep the existing record, discard the new.
                 // NOTE: We'll still consider them bonded because they reponded to a ping,
@@ -808,7 +1046,7 @@ object DiscoveryService:
 
     /** Forget everything about this peer. */
     protected[v4] def removePeer(peer: Peer[A]): IO[Unit] =
-      stateRef.update(_.removePeer(peer, toAddress))
+      stateRef.update(_.removePeer(peer, toAddress)) >> IO(callers.remove(peer))
 
     /** Locate the k closest nodes to a node ID.
       *
@@ -835,11 +1073,7 @@ object DiscoveryService:
 
         state <- stateRef.get
 
-        closestIds = state.kBuckets
-          .closestNodes(targetId, config.kademliaBucketSize)
-          .map(Hash(_))
-
-        closestNodes = closestIds.map(state.kademliaIdToNodeId).map(state.nodeMap)
+        closestNodes = state.closestNodes(targetId, config.kademliaBucketSize)
 
         // In case we haven't been able to bond with the bootstrap nodes at startup,
         // and we don't have enough nodes to contact now, try them again, maybe
@@ -847,9 +1081,9 @@ object DiscoveryService:
         // are online and store them in the ENR map until they really are available.
         closestOrBootstraps =
           if closestNodes.size < config.kademliaBucketSize then
-            (closestNodes ++ config.knownPeers).distinct.take(config.kademliaBucketSize)
+            (closestNodes ++ bootstrapNodes(state)).distinct.take(config.kademliaBucketSize)
           else closestNodes
-      yield (state.node, closestOrBootstraps)
+      yield (state.localId, closestOrBootstraps)
 
       def fetchNeighbors(from: Node): IO[List[Node]] =
         val peer = toPeer(from)
@@ -904,7 +1138,7 @@ object DiscoveryService:
         yield bonded
 
       def loop(
-          local: Node,
+          local: Node.Id,
           closest: SortedSet[Node],
           asked: Set[Node],
           neighbors: Set[Node]
@@ -912,7 +1146,6 @@ object DiscoveryService:
         // Contact the alpha closest nodes to the target that we haven't asked before.
         val contacts = closest
           .filterNot(asked)
-          .filterNot(_.id == local.id)
           .take(config.kademliaAlpha)
           .toList
 
@@ -926,20 +1159,57 @@ object DiscoveryService:
           ) >>
             contacts.toList
               .parTraverse(fetchNeighbors)
-              .map(_.flatten.distinct.filterNot(neighbors))
+              .map(_.flatten.distinct.filterNot(n => n.id == local || neighbors(n)))
               .flatMap(bondNeighbors)
               .flatMap { newNeighbors =>
                 val nextClosest = (closest ++ newNeighbors).take(config.kademliaBucketSize)
                 val nextAsked = asked ++ contacts
                 val nextNeighbors = neighbors ++ newNeighbors
                 val newClosest = nextClosest.diff(closest)
-                IO(logger.debug(s"Lookup for $target found ${newClosest.size} neighbors closer than before.")) >>
+                IO(stats.recordFound(newNeighbors.size)) >>
+                  IO(logger.debug(s"Lookup for $target found ${newClosest.size} neighbors closer than before.")) >>
                   loop(local, nextClosest, nextAsked, nextNeighbors)
               }
 
-      init.flatMap { case (localNode, closestNodes) =>
-        loop(localNode, closest = SortedSet(closestNodes*), asked = Set(localNode), neighbors = closestNodes.toSet)
-      }
+      init.flatMap { case (localId, closestNodes) =>
+        loop(localId, closest = SortedSet(closestNodes*), asked = Set.empty, neighbors = closestNodes.toSet)
+      } <* IO(stats.recordLookup()) <* publishTable
+
+    /** Refresh the numbers in [[stats]] from the state. */
+    private def publishTable: IO[Unit] =
+      for
+        now <- currentTimeMillis
+        state <- stateRef.get
+        answered = state.lastPongTimestampMap.keySet.map(_.id)
+        bootnodes = bootstrapNodes(state)
+        nodes = state.nodeMap.values.toList
+        _ <- IO {
+          stats.publish(
+            DiscoveryStats.Table(
+              bootnodes = bootnodes.size,
+              bootnodesAnswered = bootnodes.count(node => answered(node.id)),
+              nodes = nodes.size,
+              live = nodes.count(node =>
+                state.lastPongTimestampMap.get(toPeer(node)).exists(_ > now - config.bondExpiration.toMillis)
+              ),
+              withEth = nodes.count(node => state.enrMap.get(node.id).exists(_.content.attrs.contains(EthKey))),
+              withoutTcp = nodes.count(_.address.tcpPort.isEmpty),
+              remembered = DiscoveryStats.RememberedByV4
+                .zip(
+                  List(
+                    state.nodeMap.size,
+                    state.lastPongTimestampMap.size,
+                    state.bondingResultsMap.size,
+                    state.fetchEnrMap.size,
+                    state.elsewhere.size,
+                    callers.size
+                  )
+                )
+                .toMap
+            )
+          )
+        }
+      yield ()
 
     /** Look up a random node ID to discover new peers. */
     protected[v4] def lookupRandom: IO[Set[Node]] =
@@ -956,10 +1226,11 @@ object DiscoveryService:
       if config.knownPeers.isEmpty then IO.pure(false)
       else
         for
-          nodeId <- stateRef.get.map(_.node.id)
-          bootstrapPeers = config.knownPeers.toList.map(toPeer).filterNot(_.id == nodeId)
-          _ <- IO(logger.info(s"Enrolling with ${bootstrapPeers.size} bootstrap nodes."))
-          maybeBootstrapEnrs <- bootstrapPeers.parTraverse(fetchEnr(_, delay = true))
+          state <- stateRef.get
+          bootstrapIds = bootstrapNodes(state).toList.map(toPeer)
+          _ <- IO(logger.info(s"Enrolling with ${bootstrapIds.size} bootstrap nodes."))
+          maybeBootstrapEnrs <- bootstrapIds.parTraverse(fetchEnr(_, delay = true))
+          _ <- publishTable
           enrolled = maybeBootstrapEnrs.count(_.isDefined)
           succeeded = enrolled > 0
           _ <-
@@ -968,7 +1239,7 @@ object DiscoveryService:
                 _ <- IO(
                   logger.info(s"Successfully enrolled with $enrolled bootstrap nodes. Performing initial lookup...")
                 )
-                _ <- lookup(nodeId).attempt.flatMap {
+                _ <- lookup(state.localId).attempt.flatMap {
                   case Right(_) => IO.unit
                   case Left(ex) => IO(logger.error(s"Error during initial lookup", ex))
                 }

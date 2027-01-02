@@ -67,6 +67,7 @@ import com.chipprbots.ethereum.metrics.MetricsConfig
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.ServerActor
 import com.chipprbots.ethereum.network.StaticNodesLoader
+import com.chipprbots.ethereum.network.discovery.LocalEndpoints
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.nodebuilder.tooling.PeriodicConsistencyCheck
 import com.chipprbots.ethereum.nodebuilder.tooling.StorageConsistencyChecker
@@ -468,6 +469,10 @@ abstract class BaseNode extends Node:
           // The state layout's meters (B-425): made when the storages were built, before this registry was installed;
           // they are on it from here, so db.state.* is exported from the start.
           com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.register()
+
+          // What the pool holds and is sent of blobs (B-1319): only on a chain with blob transactions.
+          if blockchainConfig.forkTimestamps.cancunTimestamp.isDefined then
+            com.chipprbots.ethereum.transactions.BlobMetrics.Node.register(Metrics.get())
       case Failure(exception) => throw exception
 
   /** The metrics endpoint over TLS (spec 030 FR-016): bound through the node's TLS stack and awaited; a bind that fails
@@ -636,7 +641,7 @@ abstract class BaseNode extends Node:
     )
     server ! ServerActor.StartServer(
       networkConfig.Server.listenAddress,
-      networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
+      LocalEndpoints.resolve(networkConfig.Server.advertisedAddress.toList),
       networkConfig.Server.externalIpDetectionMode
     )
 
@@ -652,6 +657,7 @@ abstract class BaseNode extends Node:
   // the fork crossing observer (spec 036) first: it reads the head the node starts from, before the sync moves it
   private def startSyncController(): Unit =
     startForkCrossingObserver()
+    startChainActivityObserver()
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
   private def startMining(): Unit =
@@ -1312,6 +1318,16 @@ abstract class BaseNode extends Node:
                 .busyThreadStacks(system.name)
                 .fold("no busy thread of the actor system")(stacks => s"its busy threads:\n$stacks")
           )
+      ),
+      // B-1281: after the pool, which writes to it. What is not finished in time is only missing at the next start.
+      Step(
+        "blob pool store",
+        quick,
+        () =>
+          blobPoolStore.foreach { store =>
+            if !store.close(StdNode.QuickStepBudget / 2) then
+              log.warn("[SHUTDOWN] not all pooled blob transactions were written for the next start")
+          }
       ),
       // S7: after the stratum server, the miner and every actor (the sessions' session.closed events), before the
       // database: drains the outbox's pending events into its own store, then closes it

@@ -17,7 +17,10 @@ case class KBucketsWithSubnetLimits[A: Addressable](
     table: KBuckets[BitVector],
     limits: KBucketsWithSubnetLimits.SubnetLimits,
     tableLevelCounts: KBucketsWithSubnetLimits.TableLevelCounts,
-    bucketLevelCounts: KBucketsWithSubnetLimits.BucketLevelCounts
+    bucketLevelCounts: KBucketsWithSubnetLimits.BucketLevelCounts,
+    // The subnet under which each peer in the table was counted, by Kademlia ID. A peer can be removed under another
+    // address than the one it was added with, for example the one in its node record.
+    countedSubnets: Map[BitVector, InetAddress]
 ):
   import DiscoveryNetwork.Peer
   import KBucketsWithSubnetLimits.*
@@ -34,35 +37,42 @@ case class KBucketsWithSubnetLimits[A: Addressable](
   def add(peer: Peer[A]): KBucketsWithSubnetLimits[A] =
     if contains(peer) then this
     else
-      val ip = subnet(peer)
-      val idx = getBucket(peer)._1
+      subnet(peer) match
+        case None => copy(table = table.add(peer.kademliaId.value))
+        case Some(ip) =>
+          val idx = getBucket(peer)._1
 
-      // Upsert the counts of the index and/or IP in the maps, so that we can check the limits on them.
-      val tlc = incrementForTable(ip)
-      val blc = incrementForBucket(idx, ip)
+          // Upsert the counts of the index and/or IP in the maps, so that we can check the limits on them.
+          val tlc = incrementForTable(ip)
+          val blc = incrementForBucket(idx, ip)
 
-      val isOverAnyLimit =
-        limits.isOverLimitForTable(tlc(ip)) ||
-          limits.isOverLimitForBucket(blc(idx)(ip))
+          val isOverAnyLimit =
+            limits.isOverLimitForTable(tlc(ip)) ||
+              limits.isOverLimitForBucket(blc(idx)(ip))
 
-      if isOverAnyLimit then this
-      else
-        copy(
-          table = table.add(peer.kademliaId.value),
-          tableLevelCounts = tlc,
-          bucketLevelCounts = blc
-        )
+          if isOverAnyLimit then this
+          else
+            copy(
+              table = table.add(peer.kademliaId.value),
+              tableLevelCounts = tlc,
+              bucketLevelCounts = blc,
+              countedSubnets = countedSubnets.updated(peer.kademliaId.value, ip)
+            )
 
   def remove(peer: Peer[A]): KBucketsWithSubnetLimits[A] =
     if !contains(peer) then this
     else
-      val ip = subnet(peer)
-      val idx = getBucket(peer)._1
-
-      val tlc = decrementForTable(ip)
-      val blc = decrementForBucket(idx, ip)
-
-      copy(table = table.remove(peer.kademliaId.value), tableLevelCounts = tlc, bucketLevelCounts = blc)
+      val removed = table.remove(peer.kademliaId.value)
+      countedSubnets.get(peer.kademliaId.value) match
+        case None => copy(table = removed)
+        case Some(ip) =>
+          val idx = getBucket(peer)._1
+          copy(
+            table = removed,
+            tableLevelCounts = decrementForTable(ip),
+            bucketLevelCounts = decrementForBucket(idx, ip),
+            countedSubnets = countedSubnets - peer.kademliaId.value
+          )
 
   def closestNodes(targetKademliaId: Hash, n: Int): List[BitVector] =
     table.closestNodes(targetKademliaId.value, n)
@@ -70,8 +80,15 @@ case class KBucketsWithSubnetLimits[A: Addressable](
   def getBucket(peer: Peer[A]): (Int, TimeSet[BitVector]) =
     table.getBucket(peer.kademliaId.value)
 
-  private def subnet(peer: Peer[A]): InetAddress =
-    Addressable[A].getAddress(peer.address).getAddress.truncate(limits.prefixLength)
+  /** The subnet the peer counts towards. None on the local network, where all nodes can share one subnet and which
+    * nobody outside can fill: the limits do not apply there, as in go-ethereum.
+    *
+    * If a router or proxy in front of this node replaces the source address (SNAT, a UDP proxy such as Docker's), every
+    * peer appears to be on the local network, so the limits apply to none of them.
+    */
+  private def subnet(peer: Peer[A]): Option[InetAddress] =
+    val ip = Addressable[A].getAddress(peer.address).getAddress
+    Option.when(!ip.isLAN)(ip.truncate(limits.prefixLength))
 
   /** Increase the table level count for the IP of a subnet. */
   private def incrementForTable(ip: InetAddress): TableLevelCounts =
@@ -142,12 +159,13 @@ object KBucketsWithSubnetLimits:
       )
 
   def apply[A: Addressable](
-      node: Node,
+      localId: Node.Id,
       limits: SubnetLimits
   ): KBucketsWithSubnetLimits[A] =
     KBucketsWithSubnetLimits[A](
-      new KBuckets[BitVector](node.kademliaId.value, clock = java.time.Clock.systemUTC()),
+      new KBuckets[BitVector](Node.kademliaId(localId).value, clock = java.time.Clock.systemUTC()),
       limits,
       tableLevelCounts = Map.empty[InetAddress, Int],
-      bucketLevelCounts = Map.empty[Int, Map[InetAddress, Int]]
+      bucketLevelCounts = Map.empty[Int, Map[InetAddress, Int]],
+      countedSubnets = Map.empty[BitVector, InetAddress]
     )

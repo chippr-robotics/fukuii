@@ -244,7 +244,8 @@ class BlockPreparator(
     ctx
 
   /** Like [[runVM]] but uses a one-off VM instance with the given [[ExecutionTracer]] attached. Called by
-    * [[StxLedger.simulateTransactionWithTracer]] for debug_traceTransaction / trace_call etc.
+    * [[StxLedger.simulateTransactionWithTracer]], the bare run the message-call specs compare with; the RPC methods
+    * trace through [[executeTransaction]] (a mined transaction) and [[runCallFrame]] (a call).
     *
     * Besu reference: DebugTraceTransaction.java — creates DebugOperationTracer, passes to TransactionSimulator
     * core-geth reference: eth/tracers/api.go traceTx() — wraps evm.Config.Tracer
@@ -430,8 +431,9 @@ class BlockPreparator(
       world: InMemoryWorldStateProxy,
       // EIP-7928: the transaction's block-access recorder. Present only when executing an Amsterdam block.
       accessRecorder: Option[BlockAccessRecorder] = None,
-      // An RPC tracer watching the top-level frame, for a trace replay (StxLedger.replayTransaction). Block import and
-      // block building never pass one, and without one the frame runs on `vm` exactly as it always has.
+      // An RPC tracer watching the transaction, for a trace replay (StxLedger.replayTransaction): told its start, every
+      // step and call, and its end with the receipt's gas. Block import and block building never pass one, and without
+      // one the frame runs on `vm` exactly as it always has and nobody is told.
       tracer: Option[ExecutionTracer] = None
   )(implicit blockchainConfig: BlockchainConfig): TxResult =
     executeTransactionWithOverrides(
@@ -522,6 +524,9 @@ class BlockPreparator(
     }
     // A tracer rides on a VM of its own, as runVMWithTracer's does: the VM's tracer is the one that sees sub-call
     // entries and exits as well as steps. It is not also put on the context, which would report every step twice.
+    tracer.foreach(
+      _.onTxStart(senderAddress, stx.tx.receivingAddress, gasLimit.value, stx.tx.value, stx.tx.payload)
+    )
     val result = tracer.fold(vm.run(context))(t => new VMImpl(Some(t)).run(context))
 
     // A failed top-level frame reverts to the world as it stood when the frame was ENTERED, which is after the
@@ -682,13 +687,19 @@ class BlockPreparator(
       if amsterdamActive then clearSelfDestructedAccounts(resultWithErrorHandling.addressesToDelete)
       else deleteAccounts(resultWithErrorHandling.addressesToDelete)
     val deleteTouchedAccountsFn = deleteEmptyTouchedAccounts
-    val persistStateFn = InMemoryWorldStateProxy.persistState
+    val traced = DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex)
+    // The state root is needed after every transaction only where the receipt carries it, or the trace below prints it;
+    // otherwise once, at the end of the block (B-1270).
+    val persistStateFn =
+      if traced || BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+        InMemoryWorldStateProxy.persistState
+      else InMemoryWorldStateProxy.settleCode
 
     val world2 = deleteAccountsFn
       .andThen(deleteTouchedAccountsFn)
       .andThen(w => ImportProfile.txPersist(persistStateFn(w)))(worldAfterBlobGas)
 
-    if DebugTrace.enabledForTx(blockHeader.number.value, stx.hash.toHex) then
+    if traced then
       val tx = stx.tx
       val accessList = Transaction.accessList(tx)
       val authListSize = tx match
@@ -725,6 +736,16 @@ class BlockPreparator(
          | - Error: ${result.error}.
          | - Total Gas to Refund: $totalGasToRefund
          | - Execution gas paid to miner: $executionGasToPayToMiner""".stripMargin)
+
+    // The receipt's gas, as go-ethereum's `OnTxEnd(receipt)` and core-geth's `CaptureTxEnd(restGas)` give it. Told here
+    // because the code-deposit shortfall of a pre-Homestead creation, an error to a tracer alone, is not on TxResult.
+    tracer.foreach(
+      _.onTxEnd(
+        executionGasToPayToMiner.value,
+        result.returnData,
+        ProgramErrorText.frameErrorMessage(result.error, result.codeDepositShortfall)
+      )
+    )
 
     TxResult(
       world2,
@@ -1035,10 +1056,10 @@ class BlockPreparator(
 
                 // spec: https://github.com/ethereum/EIPs/blob/master/EIPS/eip-658.md
                 val transactionOutcome =
-                  if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.byzantiumBlockNumber ||
-                    blockHeader.number.value >= blockchainConfig.forkBlockNumbers.atlantisBlockNumber
-                  then if vmError.isDefined then FailureOutcome else SuccessOutcome
-                  else HashOutcome(newWorld.stateRootHash)
+                  if BlockPreparator.receiptCarriesStateRoot(blockHeader.number.value) then
+                    HashOutcome(newWorld.stateRootHash)
+                  else if vmError.isDefined then FailureOutcome
+                  else SuccessOutcome
 
                 val legacyReceipt = LegacyReceipt(
                   postTransactionStateHash = transactionOutcome,
@@ -1432,6 +1453,13 @@ private[ledger] enum AuthorizationCharge:
   case State(amount: BigInt)
 
 object BlockPreparator:
+
+  /** Whether a receipt of block `number` carries the state root its transaction left: before EIP-658, which is
+    * Byzantium on ETH and Atlantis on ETC. The one place that says so, for the receipt and for the hashing it needs.
+    */
+  private[ledger] def receiptCarriesStateRoot(number: BigInt)(implicit blockchainConfig: BlockchainConfig): Boolean =
+    number < blockchainConfig.forkBlockNumbers.byzantiumBlockNumber &&
+      number < blockchainConfig.forkBlockNumbers.atlantisBlockNumber
 
   /** The EIP-7702 existing-authority refund added to a frame's refund counter, before the EIP-3529 cap. The identity
     * when there is none.

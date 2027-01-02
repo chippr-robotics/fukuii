@@ -14,6 +14,7 @@ import scala.util.control.NonFatal
 import org.json4s.*
 import org.json4s.native.JsonMethods
 
+import com.chipprbots.ethereum.console.Sanitize
 import com.chipprbots.ethereum.stratum.StratumConnection
 
 /** Why a call to a miner's API gave no answer, or a refusal.
@@ -25,6 +26,10 @@ import com.chipprbots.ethereum.stratum.StratumConnection
 enum CgminerFailure(val message: String, val sent: Boolean):
   /** Refused here, before anything was sent: what was asked cannot be put in a cgminer command. */
   case NotSent(why: String) extends CgminerFailure(why, sent = false)
+
+  /** The deadline its round of calls shares had passed: nothing was sent. */
+  case NoTime(command: String)
+      extends CgminerFailure(s"no time is left for $command in this round of calls", sent = false)
 
   /** No connection: nothing was sent. */
   case Unreachable(why: String) extends CgminerFailure(s"unreachable: $why", sent = false)
@@ -240,7 +245,7 @@ final class CgminerClient(
           case _ =>
             Left(
               CgminerFailure.Malformed(
-                s"not cgminer's restart answer: ${StratumConnection.sanitize(reply.trim.take(MaxText))}"
+                s"not cgminer's restart answer: ${told(reply.trim)}"
               )
             )
       case Left(f) => Left(f)
@@ -269,7 +274,7 @@ final class CgminerClient(
   private def exchange(command: String, parameter: Option[String]): Either[CgminerFailure, String] =
     val deadline = until.foldLeft(System.nanoTime() + settings.callTimeout.toNanos)(_ min _)
     val left = (deadline - System.nanoTime()) / 1_000_000L
-    if left <= 0 then Left(CgminerFailure.NotSent(s"no time is left for $command in this round of calls"))
+    if left <= 0 then Left(CgminerFailure.NoTime(command))
     else
       val socket = new Socket()
       // cgminer reads one request a connection and answers; the request is not followed by a half-close, which some
@@ -408,14 +413,14 @@ object CgminerClient:
     statusEntry(o) match
       case Some(s) =>
         str(s, "STATUS") match
-          case Some("E" | "F") => Left(CgminerFailure.Refused(long(s, "Code").toInt, str(s, "Msg").getOrElse("")))
+          case Some("E" | "F") => Left(CgminerFailure.Refused(long(s, "Code").toInt, said(s).getOrElse("")))
           case _               => Right(())
       case None => Right(())
 
   private def statusEntry(o: JObject): Option[JObject] =
     o.obj.collectFirst { case ("STATUS", JArray(items)) => items.collectFirst { case j: JObject => j } }.flatten
 
-  private def statusMessage(o: JObject): Option[String] = statusEntry(o).flatMap(str(_, "Msg"))
+  private def statusMessage(o: JObject): Option[String] = statusEntry(o).flatMap(said)
 
   /** The shortest password searched for in a reply: a shorter one (point-here's `x`) is no secret, and replacing it
     * everywhere would garble the message.
@@ -433,10 +438,17 @@ object CgminerClient:
       case Left(CgminerFailure.Dropped(why))       => Left(CgminerFailure.Dropped(hide(why)))
       case Left(other)                             => Left(other)
 
-  // every text the miner (or its socket) supplies is truncated, then its control characters replaced: it reaches the
-  // logs and the TUI
-  private def reason(e: Throwable): String =
-    StratumConnection.sanitize(Option(e.getMessage).getOrElse(e.getClass.getSimpleName).take(MaxText))
+  // Every text the miner (or its socket) supplies is truncated and reaches the logs and the TUI. One that is only shown
+  // loses all that is not drawn, before [[masked]] looks for the password in it. A field (`str`) keeps its characters but
+  // for the control ones, since a pool's URL and user are compared with the config's and the caller's.
+  private def told(text: String): String = Sanitize.joined(text, MaxText)
+
+  private def reason(e: Throwable): String = told(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+
+  private def said(status: JObject): Option[String] = field(status, "Msg").collect {
+    case JString(s) => told(s)
+    case JInt(n)    => n.toString
+  }
 
   private def field(o: JObject, key: String): Option[JValue] = o.obj.collectFirst { case (`key`, v) => v }
 

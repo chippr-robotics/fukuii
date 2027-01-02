@@ -46,6 +46,11 @@ class EestPositionReplaySpec extends AnyWordSpec with Matchers:
     "selfdestruct-stored-storage.json" -> true
   )
 
+  private val createdInTheSameBlock = Seq(
+    "test_dynamic_create2_selfdestruct_collision_multi_tx",
+    "test_create_multiple_contracts_destroy_one_then_destroy_other_next_tx"
+  )
+
   private def fixtures(file: String): List[(String, JValue)] =
     val src = scala.io.Source.fromResource(s"eest-regression/$file")
     val json =
@@ -74,7 +79,11 @@ class EestPositionReplaySpec extends AnyWordSpec with Matchers:
             EestBlockchainReplay.replay(t, observer) shouldBe empty
             observer.findings shouldBe empty
             // Or the fixture no longer shows what it is here for, and a missing reset would pass.
-            if removesStoredContract then observer.mirror.resetsOfStoredTries should be > 0L
+            // Two create the contract in the block that removes it: that storage was never stored, because a block's
+            // tries are saved once, at its end (B-1270).
+            if removesStoredContract then
+              if createdInTheSameBlock.exists(name.contains) then observer.mirror.resetsOfStoredTries shouldBe 0L
+              else observer.mirror.resetsOfStoredTries should be > 0L
           }
           updates += observer.mirror.updates
           reads += observer.readsChecked

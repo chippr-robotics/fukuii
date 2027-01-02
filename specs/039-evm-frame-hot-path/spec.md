@@ -182,6 +182,8 @@ three fixtures.
 - **FR-004**: `pc` and `gas` MUST be updated in place only by instructions that change nothing but the stack, `pc`
   and gas, and only on a path that does not halt: `StackOnlyOp`, a taken JUMP, either non-error arm of JUMPI, and a
   successful DUPN, SWAPN or EXCHANGE. Every other instruction and every error path MUST keep copying.
+  *Amended by B-1268:* also by an `InPlaceStepOp`, on the state its effect returned, under contracts/live-pc-gas.md §5b.
+  The set is listed by name in `LivePcGasRatchetSpec`. Every error path still copies.
 - **FR-005**: In-place updates MUST go through new, separately named mutators visible only inside the `vm` package.
   `step`, `goto`, `spendGas` and `copy` MUST keep their copying behaviour. A static check in CI MUST fail on an
   assignment to `pc` or `gas` anywhere else.
@@ -192,6 +194,7 @@ three fixtures.
   The watched loop MUST read the pre-instruction `pc` and `gas` before executing, for its own log lines.
 - **FR-008**: An instruction that updates in place MUST have no state-gas charge (EIP-8037) in any fork, and a test
   MUST fail if one acquires it.
+  *Amended by B-1268:* SSTORE, an `InPlaceStepOp`, is the one exception; its effect MUST return a copy.
 - **FR-009**: Frames MUST NOT be pooled or reused across calls.
 - **FR-010**: Spec 021's `data-model.md` §7 and `contracts/word-stack.md` §4–§5, and
   `.claude/agent-protocols/evm-hot-path.md`, MUST be amended to state the live-`pc`-and-gas rule beside the

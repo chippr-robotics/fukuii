@@ -32,20 +32,21 @@ sealed abstract class McpResourceFamily(prefix: String, variable: String, val na
 
   def read(value: String, deps: McpDependencies): IO[JValue]
 
+/** The sync status, for the resources and the structured answers. */
 private object SyncJson:
   def apply(status: SyncProtocol.Status): JObject = status match
     case SyncProtocol.Status.Syncing(start, blocks, stateNodes) =>
       ("state" -> "syncing") ~
-        ("startingBlock" -> start) ~
-        ("currentBlock" -> blocks.current) ~
-        ("targetBlock" -> blocks.target) ~
-        ("remainingBlocks" -> (blocks.target - blocks.current).max(0)) ~
+        ("startingBlock" -> Exact.number(start)) ~
+        ("currentBlock" -> Exact.number(blocks.current)) ~
+        ("targetBlock" -> Exact.number(blocks.target)) ~
+        ("remainingBlocks" -> Exact.number((blocks.target - blocks.current).max(0))) ~
         ("stateNodes" -> stateNodes
           .filter(_.nonEmpty)
-          .map(s => ("current" -> s.current) ~ ("target" -> s.target)))
+          .map(s => ("current" -> Exact.number(s.current)) ~ ("target" -> Exact.number(s.target))))
     case SyncProtocol.Status.SyncDone        => JObject("state" -> JString("synced"))
     case SyncProtocol.Status.NotSyncing      => JObject("state" -> JString("not_syncing"))
-    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> reason)
+    case SyncProtocol.Status.Stopped(reason) => ("state" -> "stopped") ~ ("reason" -> McpStratumTools.clean(reason))
 
 private object HeadJson:
   def apply(deps: McpDependencies): JObject =
@@ -75,19 +76,19 @@ object NodeStatusResource
     extends McpFixedResource(
       "fukuii://node/status",
       "Node Status",
-      "The node at a glance: sync state, best block and its age, and peer counts"
+      "The node at a glance: sync state, best block and its age, and how many peers are connected and being dialled"
     ):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
     // a part that could not be read is null with its reason beside it, never a value that reads as a fact
     IO.both(McpNodeReads.syncStatus(deps).attempt, McpNodeReads.peers(deps).attempt).map { (sync, peers) =>
-      ("network" -> McpNodeReads.networkName(deps.blockchainConfig)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
         ("chainId" -> deps.blockchainConfig.chainId.value) ~
         ("networkId" -> deps.blockchainConfig.networkId) ~
         ("sync" -> sync.fold[JValue](_ => JNull, SyncJson(_))) ~
-        ("syncError" -> sync.left.toOption.map(_.getMessage)) ~
-        ("peerCount" -> peers.fold[JValue](_ => JNull, p => JInt(p.peers.size))) ~
-        ("handshakedPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.handshaked.size))) ~
-        ("peersError" -> peers.left.toOption.map(_.getMessage)) ~
+        ("syncError" -> sync.left.toOption.map(McpStratumTools.reason)) ~
+        ("connectedPeers" -> peers.fold[JValue](_ => JNull, p => JInt(p.handshaked.size))) ~
+        ("pendingPeers" -> peers.fold[JValue](_ => JNull, p => JInt(McpNodeReads.pendingCount(p)))) ~
+        ("peersError" -> peers.left.toOption.map(McpStratumTools.reason)) ~
         HeadJson(deps)
     }
 
@@ -95,22 +96,28 @@ object NodeConfigResource
     extends McpFixedResource(
       "fukuii://node/config",
       "Node Configuration",
-      "The node's version and its chain's configuration: network, consensus, chain id, and on ETC the monetary policy"
+      "The node's version and its chain's configuration: network, consensus, chain id, code size " +
+        "limits in force, and on ETC the monetary policy"
     ):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     val cfg = deps.blockchainConfig
+    val head = HeadView(deps)
+    val rules = McpNodeReads.rules(deps, head)
     val monetary = Option.when(cfg.networkType == NetworkType.ETC)(
       ("eraDuration" -> cfg.monetaryPolicyConfig.eraDuration) ~
         ("rewardReductionRate" -> cfg.monetaryPolicyConfig.rewardReductionRate) ~
         ("firstEraBlockReward" -> cfg.monetaryPolicyConfig.firstEraBlockReward.toString)
     )
     ("version" -> BuildInfo.version) ~
-      ("network" -> McpNodeReads.networkName(cfg)) ~
+      ("network" -> McpNodeReads.networkName(deps)) ~
       ("consensus" -> McpNodeReads.consensus(cfg)) ~
       ("chainId" -> cfg.chainId.value) ~
       ("networkId" -> cfg.networkId) ~
       ("accountStartNonce" -> cfg.accountStartNonce.toBigInt) ~
-      ("maxCodeSize" -> cfg.maxCodeSize) ~
+      // in force at the best block, where a fork may have changed what the chain began with
+      ("maxCodeSize" -> rules.maxCodeSize) ~
+      ("maxInitCodeSize" -> rules.maxInitCodeSize) ~
+      ("inForceAtBlock" -> Exact.number(head.number)) ~
       ("monetaryPolicy" -> monetary)
   }
 
@@ -127,11 +134,12 @@ object ConnectedPeersResource
     extends McpFixedResource(
       "fukuii://peers/connected",
       "Connected Peers",
-      "The connected peers: address, direction and status, and each handshaked peer's client, protocol and head"
+      "The connected peers with their client, protocol and head, those still being dialled, the configured limits, and " +
+        "where the node listens"
     ):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
     McpNodeReads.peerViews(deps).map { view =>
-      val peers = view.peers.map { p =>
+      def json(p: McpNodeReads.PeerView): JObject =
         ("id" -> p.id) ~
           ("address" -> p.address) ~
           ("direction" -> p.direction) ~
@@ -140,22 +148,38 @@ object ConnectedPeersResource
           ("capability" -> p.capability) ~
           ("snap" -> p.snap) ~
           ("head" -> p.head)
+      val network = PeerNetwork(deps)
+      val limits = deps.facts.peerLimits.map { l =>
+        ("minOutgoing" -> l.minOutgoing) ~
+          ("maxOutgoing" -> l.maxOutgoing) ~
+          ("maxIncoming" -> l.maxIncoming) ~
+          ("maxPending" -> l.maxPending)
       }
-      ("count" -> view.peers.size) ~ ("handshakedCount" -> view.handshaked) ~ ("peers" -> peers)
+      ("connectedCount" -> view.connected.size) ~
+        ("pendingCount" -> view.pending.size) ~
+        ("limits" -> limits) ~
+        ("listening" -> network.bound) ~
+        ("toldToPeers" -> network.listening.flatMap(PeerNetwork.where)) ~
+        ("discovery" -> network.discoveryBound) ~
+        ("connected" -> view.connected.map(json)) ~
+        ("pending" -> view.pending.map(json))
     }
 
 object ForkScheduleResource
     extends McpFixedResource(
       "fukuii://chain/forks",
       "Fork Schedule",
-      "The chain's hard forks by block number or time, and whether each is active at the best block"
+      "The chain's hard forks by block number or time, whether each is active at the best block, when it began, and " +
+        "what it changed"
     ):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     val forks = McpNodeReads.forks(deps)
     val scheduled = forks.scheduled.map { f =>
       ("name" -> f.name) ~
         ((if f.byTime then "timestamp" else "block") -> f.at) ~
-        ("active" -> f.active)
+        ("active" -> f.active) ~
+        ("activatedAt" -> f.activatedAt) ~
+        ("summary" -> f.summary)
     }
     ("chainId" -> deps.blockchainConfig.chainId.value) ~
       ("forks" -> scheduled) ~
@@ -166,22 +190,44 @@ object LatestBlockResource
     extends McpFixedResource("fukuii://blockchain/latest", "Latest Block", "The node's best block"):
   def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
     HeaderJson(
-      deps.blockchainReader.getBestBlockHeader.getOrElse(throw new McpToolError("the node has no block yet")),
+      deps.blockchainReader.getBestBlockHeader
+        .getOrElse(throw new McpToolError(McpErrorCode.NotSynced, "the node has no block yet")),
       deps
     )
   }
 
-object MiningRpcResource
+object MiningStatusResource
     extends McpFixedResource(
-      "fukuii://mining/rpc",
-      "Mining RPC Endpoints",
-      "The node's mining JSON-RPC methods and their parameters"
+      "fukuii://mining/status",
+      "Mining Status",
+      "This node's mining now: miners, hash rate, coinbase, its share of recent blocks, and the epochs with their DAGs"
     ):
-  def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] = IO {
-    val endpoints =
-      MiningRpc.methods.map(m => ("method" -> m.method) ~ ("description" -> m.description) ~ ("params" -> m.params))
-    ("endpoints" -> endpoints) ~ ("note" -> MiningRpc.note)
-  }
+  def read(deps: McpDependencies)(implicit timeout: Timeout): IO[JValue] =
+    IO.blocking(MiningJson(MiningStatusTool.view(deps)))
+
+/** A node's mining, for the resource and the structured answer. */
+private object MiningJson:
+  def apply(v: MiningView): JObject =
+    val f = v.facts
+    def epoch(number: Long, bytes: Long): JObject =
+      ("epoch" -> number) ~ ("dagBytes" -> bytes) ~ ("dag" -> v.dagState(number))
+    ("mining" -> v.by.nonEmpty) ~
+      ("by" -> v.by) ~
+      ("enabledInConfiguration" -> f.enabled) ~
+      ("builtInMinerRunning" -> f.builtInRunning) ~
+      ("reportedHashRate" -> Exact.number(f.hashRates.sum)) ~
+      ("stratumHashRateEstimate" -> v.stratumHashRate.map(Exact.number)) ~
+      ("coinbase" -> f.coinbase.map(_.toString)) ~
+      ("recentBlocks" -> v.share.map(s => ("toCoinbase" -> s.own) ~ ("of" -> s.counted))) ~
+      ("solutionsFoundSinceStart" -> f.blocksFound) ~
+      ("currentEpoch" -> epoch(v.epoch.epoch, v.epoch.dagBytes)) ~
+      ("nextEpoch" -> nextEpoch(v))
+
+  def nextEpoch(v: MiningView): JObject =
+    ("epoch" -> v.epoch.nextEpoch) ~
+      ("dagBytes" -> v.epoch.nextDagBytes) ~
+      ("dag" -> v.dagState(v.epoch.nextEpoch)) ~
+      ("startsAtBlock" -> v.epoch.nextStart)
 
 // --- Resource templates ---
 
@@ -196,7 +242,7 @@ object BlockResource
     McpNodeReads
       .header(deps, value)
       .map(HeaderJson(_, deps))
-      .getOrElse(throw new McpNotFound(s"Block not found: $value"))
+      .getOrElse(throw new McpNotFound(s"Block not found: ${McpStratumTools.clean(value, 80)}"))
   }
 
 object TransactionByHashResource
@@ -204,7 +250,7 @@ object TransactionByHashResource
       "fukuii://tx/",
       "hash",
       "Transaction by Hash",
-      "A mined transaction: its block, sender, recipient, value, gas and status"
+      "A mined transaction: its block, type, sender, recipient or created contract, value, gas, fee paid and status"
     ):
   def read(value: String, deps: McpDependencies): IO[JValue] = IO {
     val hash = McpNodeReads.txHash(value)
@@ -222,8 +268,14 @@ object TransactionByHashResource
       ("nonce" -> t.nonce) ~
       ("gasLimit" -> t.gasLimit) ~
       ("gasUsed" -> t.gasUsed) ~
+      ("type" -> t.payment.kind) ~
+      ("effectiveGasPrice" -> t.payment.price.toString) ~
+      ("maxFeePerGas" -> t.payment.maxFee.map(_.toString)) ~
+      ("maxPriorityFeePerGas" -> t.payment.maxTip.map(_.toString)) ~
+      ("feePaidWei" -> t.payment.fee.map(_.toString)) ~
+      ("createdContract" -> t.created.filter(_ => !t.succeeded.contains(false)).map(_.toString)) ~
       ("inputBytes" -> t.inputBytes) ~
-      ("logCount" -> t.logs)
+      ("logCount" -> t.logs.map(_.size))
   }
 
 object AccountByAddressResource
@@ -237,7 +289,7 @@ object AccountByAddressResource
     val view = McpNodeReads.account(deps, value)
     val account = view.account.getOrElse(Account.empty(deps.blockchainConfig.accountStartNonce))
     ("address" -> view.address.toString) ~
-      ("block" -> view.block) ~
+      ("block" -> view.head.number) ~
       ("exists" -> view.account.isDefined) ~
       ("nonce" -> account.nonce.toBigInt) ~
       ("balanceWei" -> account.balance.toBigInt.toString) ~
@@ -265,7 +317,7 @@ object McpResourceRegistry:
 
   /** The resources a node on this family of chains lists and answers. */
   def resourcesFor(networkType: NetworkType): List[McpFixedResource] = networkType match
-    case NetworkType.ETC => common :+ MiningRpcResource
+    case NetworkType.ETC => common :+ MiningStatusResource
     case NetworkType.ETH => common
 
   val templates: List[McpResourceFamily] = List(BlockResource, TransactionByHashResource, AccountByAddressResource)

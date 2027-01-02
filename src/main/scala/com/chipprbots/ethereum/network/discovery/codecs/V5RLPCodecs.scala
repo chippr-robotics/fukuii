@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.network.discovery.codecs
 import scala.util.Try
 
 import com.chipprbots.scalanet.discovery.ethereum.EthereumNodeRecord
+import com.chipprbots.scalanet.discovery.ethereum.v5.NodeId
 import com.chipprbots.scalanet.discovery.ethereum.v5.Payload
 import scodec.Attempt
 import scodec.Codec
@@ -20,7 +21,8 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 
 /** RLP codecs for discv5 [[Payload]] types per
-  * https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5-wire.md#protocol-messages.
+  * https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5-wire.md#protocol-messages (v5.1, read
+  * at 42ceb27d).
   *
   * The wire form is `messageType (1 byte) || RLP-encoded fields`. The `messageType` discriminator is one of: 0x01 PING,
   * 0x02 PONG, 0x03 FINDNODE, 0x04 NODES, 0x05 TALKREQ, 0x06 TALKRESP
@@ -66,7 +68,7 @@ trait V5PayloadCodecs:
     { case Payload.Ping(requestId, enrSeq) =>
       RLPList(
         RLPEncoder.encode(requestId),
-        RLPEncoder.encode(enrSeq)
+        RLPCodecs.encodeUnsignedLong(enrSeq)
       )
     },
     {
@@ -77,7 +79,7 @@ trait V5PayloadCodecs:
         // codec gives a cleaner error and lets the caller short-circuit.
         if requestId.size > Payload.MaxRequestIdSize.toLong then
           throw new RuntimeException(s"requestId too long: ${requestId.size} > ${Payload.MaxRequestIdSize}")
-        val enrSeq = items(1).decodeAs[Long]("enrSeq")
+        val enrSeq = RLPCodecs.decodeUnsignedLong(items(1), "enrSeq")
         Payload.Ping(requestId, enrSeq)
     }
   )
@@ -88,7 +90,7 @@ trait V5PayloadCodecs:
     { case Payload.Pong(requestId, enrSeq, recipientIp, recipientPort) =>
       RLPList(
         RLPEncoder.encode(requestId),
-        RLPEncoder.encode(enrSeq),
+        RLPCodecs.encodeUnsignedLong(enrSeq),
         RLPEncoder.encode(recipientIp),
         RLPEncoder.encode(recipientPort)
       )
@@ -98,7 +100,7 @@ trait V5PayloadCodecs:
         val requestId = items(0).decodeAs[ByteVector]("requestId")
         if requestId.size > Payload.MaxRequestIdSize.toLong then
           throw new RuntimeException(s"requestId too long: ${requestId.size} > ${Payload.MaxRequestIdSize}")
-        val enrSeq = items(1).decodeAs[Long]("enrSeq")
+        val enrSeq = RLPCodecs.decodeUnsignedLong(items(1), "enrSeq")
         val recipientIp = items(2).decodeAs[ByteVector]("recipientIp")
         val recipientPort = items(3).decodeAs[Int]("recipientPort")
         Payload.Pong(requestId, enrSeq, recipientIp, recipientPort)
@@ -119,7 +121,8 @@ trait V5PayloadCodecs:
         val requestId = items(0).decodeAs[ByteVector]("requestId")
         if requestId.size > Payload.MaxRequestIdSize.toLong then
           throw new RuntimeException(s"requestId too long: ${requestId.size} > ${Payload.MaxRequestIdSize}")
-        val distances = items(1).decodeAs[List[Int]]("distances")
+        // A distance above 256 names no node: leave it out, as go-ethereum does, and answer for the others.
+        val distances = items(1).decodeAs[List[BigInt]]("distances").filter(_ <= NodeId.Size * 8).map(_.toInt)
         Payload.FindNode(requestId, distances)
     }
   )

@@ -220,6 +220,7 @@ Chain files list the bootstrap nodes discovery starts from:
 {
   bootstrap-nodes = [
     "enode://<128 hex characters of node id>@<ip>:<port>",
+    "enr:<signed record>",                                  # used by discv5 only
     # ...
   ]
 }
@@ -286,6 +287,18 @@ fukuii {
       # Discovery port (UDP)
       port = 30303
 
+      # Look for nodes over discv4, over discv5, or over both. With both false there is no discovery and no UDP port
+      discv4-enabled = true
+      discv5-enabled = true
+
+      discv5 {
+        # How long to wait for the next packet of an answer
+        request-timeout = 700.milliseconds
+
+        # The shortest pause between two lookups while the node wants peers; longer than 0
+        lookup-interval = 1.second
+      }
+
       # Use the bootstrap nodes and the nodes remembered from earlier runs as peer candidates
       reuse-known-nodes = true
 
@@ -294,6 +307,10 @@ fukuii {
   }
 }
 ```
+
+With `discv5-enabled = false` the node still answers others over discv5, but does not look for nodes with it, and
+bootstrap nodes written as `enr:` are not used. With `discv4-enabled = false` it does not answer over discv4 either. See
+[Discovery Protocols](peering.md#discovery-protocols).
 
 **Static Nodes Configuration**:
 
@@ -499,6 +516,42 @@ configured path. Use an absolute path when the secret must be shared or must not
 - **The ETC chains (`etc`, `mordor`, `gorgoroth`) must opt in explicitly**
   (`fukuii.network.engine-api.enabled = true`): they never ran the Engine API by default and still do not.
 
+#### Blob transactions
+
+On ETH-family chains the transaction pool fetches the blobs of every blob transaction it takes. With eth/72 (EIP-8070)
+a node can instead fetch only the cells its consensus client keeps, and leave the rest to other nodes:
+
+```hocon
+fukuii {
+  network.protocols.eth72 = true
+  txPool.blob-full-fetch-percent = 15   # default 100: every blob transaction whole
+}
+```
+
+The value is the share of blob transactions still fetched whole, 15 to 100. The network needs every node to fetch
+about 15% whole, so a lower value reads as 15. For the others the node fetches those cells and one more, taken at
+random to check that the peer has what it says. It does so only where at least two peers have announced every cell of
+the transaction.
+
+**Who should lower it:** a node with little bandwidth whose consensus client neither proposes blocks nor keeps many
+columns. Leave it at 100 on a node with validators. The first time the consensus client asks for a payload, the node
+fetches everything whole until it is restarted. It then asks for the blobs it lacks, a few transactions a second, and
+gets those that a connected peer still has. A consensus client set to prepare a payload for every slot has the same
+effect, whether it proposes blocks or not: the log then says "This node builds blocks".
+
+**What changes for the consensus client:** `engine_getBlobsV2` and `V3` do not have the blobs of a transaction held in
+part; `V4` answers with the cells that are held.
+
+**What peers learn:** the node tells its eth/72 peers which cells it has of such a transaction, and these are the
+columns its consensus client keeps. Its requests for cells show the same. A peer can use them to link the execution
+node to its consensus client. At 100 the node tells them only that it has every cell.
+
+**What is not checked:** of a transaction held in part, only the proofs of the fetched cells are verified. Its other
+proofs are passed on to peers as they came.
+
+The setting has no effect without eth/72, before Osaka, or with a consensus client that sends no custody columns (they
+come with `engine_forkchoiceUpdatedV4`) or keeps 64 or more. ETC and Mordor have no blob transactions.
+
 #### Database Configuration
 
 ```hocon
@@ -635,7 +688,8 @@ Fukuii provides several command line options for launching the node with differe
 and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` (see
 [Enterprise Deployment](enterprise-deployment.md)).
 
-**Options**: `--tui` starts the terminal dashboard; `--help` lists commands.
+**Options**: `--tui` starts the terminal dashboard; `--help` lists commands; `--version` (or `-V`) prints
+the version and exits, without a datadir or a configuration.
 
 **Chain and role** (spec 023): one process serves one chain in one role. `--chain <network>` (or `--chain=<network>`)
 is the positional network as a flag: `./bin/fukuii mordor` and `./bin/fukuii --chain mordor` are the same launch, and
@@ -750,7 +804,7 @@ A property overrides the network preset too, so it works with or without a netwo
 ### JVM Options
 
 The launcher's defaults are in `conf/application.ini` (3 GiB heap, G1, a 512 MiB direct-memory cap, heap dump and
-exit on out-of-memory). Pass more with `-J` (or `JAVA_OPTS`); a later option wins:
+exit on out-of-memory). `JAVA_OPTS` wins over them, and a `-J` argument wins over both:
 
 ```bash
 # Set heap size
@@ -899,7 +953,8 @@ A few shipped defaults read an environment variable when it is set. A value in y
 | `FUKUII_DATADIR` | `fukuii.datadir` | The Docker images set `/app/data` |
 | `FUKUII_RPC_INTERFACE` | `fukuii.network.rpc.http.interface`, `ws.interface` | e.g. `0.0.0.0` in a container; still needs TLS or `allow-insecure-bind` |
 | `FUKUII_BLS12381_BACKEND` | `fukuii.vm.bls12-381-backend` | `auto`, `eth-pairings` or `blst` |
-| `FUKUII_SECP256K1_BACKEND` | JVM property `fukuii.secp256k1.backend` (not a config key) | `jvm` (BouncyCastle, the default) or `native` (libsecp256k1 where it loads, else BouncyCastle); the startup log names the one in use |
+| `FUKUII_SECP256K1_BACKEND` | JVM property `fukuii.secp256k1.backend` (not a config key) | `native` (libsecp256k1 where fukuii has a build for the platform, else BouncyCastle; the default) or `jvm` (BouncyCastle); the startup log names the one in use |
+| `FUKUII_BN254_BACKEND` | JVM property `fukuii.bn254.backend` (not a config key) | `native` (arkworks where fukuii has a build for the platform, else its JVM code; the default) or `jvm`; the startup log names the one in use |
 | `FUKUII_CONF_DIR` | where the launcher looks for `<network>.conf` | Used with a network argument |
 | `PEKKO_LOGLEVEL` | `pekko.loglevel` | Actor-system log level |
 | `FUKUII_TUI_GLYPHS`, `FUKUII_TUI_READ_ONLY`, `FUKUII_TUI_NO_SPLASH`, `NO_COLOR` | terminal UI | See `conf/base/tui.conf` |
@@ -1074,6 +1129,8 @@ validators and consensus (`conf/testmode.conf`).
 | Data Directory | `fukuii.datadir` | `~/.fukuii/<network>` | Base data directory |
 | P2P Port | `fukuii.network.server-address.port` | `30303` | Ethereum P2P port (TCP) |
 | Discovery Port | `fukuii.network.discovery.port` | `30303` | Peer discovery port (UDP) |
+| discv4 | `fukuii.network.discovery.discv4-enabled` | `true` | Look for nodes over discv4 |
+| discv5 | `fukuii.network.discovery.discv5-enabled` | `true` | Look for nodes over discv5 |
 | RPC Port | `fukuii.network.rpc.http.port` | `8546` | JSON-RPC HTTP port |
 | RPC Interface | `fukuii.network.rpc.http.interface` | `localhost` | RPC bind address |
 | WebSocket | `fukuii.network.rpc.ws.enabled` / `.port` | `false` / `8552` | JSON-RPC over WebSocket |

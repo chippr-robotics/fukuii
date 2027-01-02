@@ -4,7 +4,6 @@ import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.NonFatal
 
@@ -33,8 +32,7 @@ import scodec.bits.BitVector
   *     the 300 ms budget.
   *   - The responder MUST NOT throw. Any exception is caught and swallowed; the async path then handles the Ping
   *     normally.
-  *   - Reads no IO state. The local ENR seq comes from an `AtomicReference` supplier that the discovery service updates
-  *     whenever the ENR rotates.
+  *   - Reads no IO state. The function for the sequence number of our record must not block either.
   */
 object Discv4SyncResponder extends LazyLogging:
 
@@ -87,9 +85,8 @@ object Discv4SyncResponder extends LazyLogging:
     *   how far into the future to set the Pong's `expiration` field
     * @param maxClockDriftSeconds
     *   incoming Pings older than `now - drift` are ignored
-    * @param localEnrSeqRef
-    *   supplier of the local ENR seq number; pass an `AtomicReference[Option[Long]]` so the discovery service can
-    *   update it as the ENR rotates without re-allocating the responder
+    * @param localEnrSeq
+    *   the sequence number of our record as it is now
     * @param dedup
     *   shared dedup state — every Ping the sync path answers is marked here so DiscoveryNetwork's async pipeline can
     *   skip the duplicate Pong it would otherwise send. Must be the same instance passed to DiscoveryNetwork.
@@ -101,7 +98,7 @@ object Discv4SyncResponder extends LazyLogging:
       privateKey: PrivateKey,
       expirationSeconds: Long,
       maxClockDriftSeconds: Long,
-      localEnrSeqRef: AtomicReference[Option[Long]],
+      localEnrSeq: () => Long,
       dedup: PingDedup,
       rateLimiter: RateLimiter = new RateLimiter(DefaultTokensPerSecond, DefaultMaxBurst)
   )(implicit
@@ -118,7 +115,7 @@ object Discv4SyncResponder extends LazyLogging:
       StaticUDPPeerGroup.SyncResult.Pass
     else
       val maybeReply: Option[BitVector] =
-        try respond(sender, incomingBits, privateKey, expirationSeconds, maxClockDriftSeconds, localEnrSeqRef, dedup)
+        try respond(sender, incomingBits, privateKey, expirationSeconds, maxClockDriftSeconds, localEnrSeq, dedup)
         catch
           case NonFatal(ex) =>
             logger.debug(
@@ -202,7 +199,7 @@ object Discv4SyncResponder extends LazyLogging:
       privateKey: PrivateKey,
       expirationSeconds: Long,
       maxClockDriftSeconds: Long,
-      localEnrSeqRef: AtomicReference[Option[Long]],
+      localEnrSeq: () => Long,
       dedup: PingDedup
   )(implicit
       payloadCodec: Codec[Payload],
@@ -238,7 +235,7 @@ object Discv4SyncResponder extends LazyLogging:
             to = pongTo,
             pingHash = packet.hash,
             expiration = nowSeconds + expirationSeconds,
-            enrSeq = localEnrSeqRef.get()
+            enrSeq = Some(localEnrSeq())
           )
           Packet.pack(pong, privateKey).toOption.flatMap { pongPacket =>
             packetCodec.encode(pongPacket).toOption.map { pongBits =>

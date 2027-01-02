@@ -72,7 +72,7 @@ suites:
 excluded:
   - suite: testStandard (Tier 2)
     reason: A subset of Tier 3, which the night runs whole.
-  - suite: Hive PR subsets (rpc-compat, engine, graphql, devp2p, smoke, sync, consensus, consume-*), EEST Amsterdam and Hegotá
+  - suite: Hive PR subsets (rpc-compat, engine, graphql, devp2p, smoke, sync, consensus, consume-*), EEST Amsterdam, Osaka and Hegotá
     reason: Run on promotion PRs into main (and EEST on main pushes), where they are required; not on staging since B-1053 (CI load).
   - suite: hive-full.yml (Hive full pass)
     reason: Manual release check only since B-1053; ~150 runner-hours a pass, too heavy for a schedule.

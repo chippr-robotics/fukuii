@@ -9,7 +9,6 @@ import javax.naming.directory.InitialDirContext
 import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
-import cats.effect.SyncIO
 import cats.effect.std.Semaphore
 import cats.effect.unsafe.IORuntime
 import cats.syntax.parallel.*
@@ -22,9 +21,6 @@ import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.forkid.ForkId
-import com.chipprbots.ethereum.forkid.ForkIdValidationResult.Connect
-import com.chipprbots.ethereum.forkid.ForkIdValidator
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
@@ -194,7 +190,7 @@ object DnsDiscovery extends Logger:
     * @param forkIdFilter
     *   Optional EIP-2124 fork ID filter. When provided, ENR entries carrying an `eth` key with an incompatible fork ID
     *   are skipped (no outbound dial attempted). ENRs without an `eth` key are accepted optimistically — the
-    *   wire-protocol STATUS handshake makes the authoritative check. Mirrors the logic in [[ForkIdTag]] used by discv4
+    *   wire-protocol STATUS handshake makes the authoritative check. The same rule as [[ForkIdTag]] uses for discv4
     *   routing.
     */
   def walkTree(
@@ -508,21 +504,11 @@ object DnsDiscovery extends Logger:
             val attrs = parseKVPairs(kvPairs)
 
             // Fork-ID filter — reject incompatible ENRs before they ever become dial candidates.
-            // ENRs without an `eth` key are accepted optimistically (handshake STATUS will decide).
-            val rejectedForkId = forkIdFilter match
-              case Some(filter) =>
-                attrs
-                  .get("eth")
-                  .flatMap { ethBytes =>
-                    try Some(ForkIdTag.decodeEthEntry(ethBytes))
-                    catch case _: Exception => None
-                  }
-                  .filter(id => !filter.accepts(id))
-              case None => None
+            val forkCheck = forkIdFilter.fold[Either[String, Unit]](Right(()))(_.check(attrs.get("eth")))
 
-            rejectedForkId match
-              case Some(id) => Left(s"fork-id mismatch: $id")
-              case None =>
+            forkCheck match
+              case Left(reason) => Left(s"fork-id mismatch: $reason")
+              case Right(()) =>
                 val ipv4Opt = attrs.get("ip").flatMap(parseIp)
                 val tcpv4Opt = attrs.get("tcp").map(parsePort)
                 val udpv4Opt = attrs.get("udp").map(parsePort)
@@ -557,7 +543,9 @@ object DnsDiscovery extends Logger:
       case ex: Exception =>
         Left(s"ENR parse error: ${ex.getMessage}")
 
-  /** Parse RLP key-value pairs into a map. Keys are UTF-8 strings, values are raw byte arrays. */
+  /** Parse RLP key-value pairs into a map. Keys are UTF-8 strings, values are the bytes of a string, or the RLP
+    * encoding of a list: the `eth` entry is one.
+    */
   private def parseKVPairs(items: Seq[rlp.RLPEncodeable]): Map[String, Array[Byte]] =
     val pairs = mutable.Map.empty[String, Array[Byte]]
     var i = 0
@@ -566,7 +554,9 @@ object DnsDiscovery extends Logger:
         case (RLPValue(keyBytes), RLPValue(valBytes)) =>
           val key = new String(keyBytes, "UTF-8")
           pairs(key) = valBytes
-        case _ => // skip non-value pairs
+        case (RLPValue(keyBytes), value: RLPList) =>
+          pairs(new String(keyBytes, "UTF-8")) = rlp.encode(value)
+        case _ => // a key is always a string
       i += 2
     pairs.toMap
 
@@ -617,9 +607,9 @@ object DnsDiscovery extends Logger:
         java.util.Base64.getDecoder.decode(standard)
       catch case _: Exception => Array.empty
 
-  /** ENR fork-ID filter used during DNS discovery to skip nodes on incompatible chains. Mirrors the logic in
-    * [[ForkIdTag]] used by discv4 routing-table filtering, but applies at DNS-resolution time so the rejected ENRs
-    * never become dial candidates in the first place.
+  /** ENR fork-ID filter used during DNS discovery to skip nodes on incompatible chains. The same [[EthEntryRule]] as
+    * [[ForkIdTag]] uses for discv4's routing table, applied at DNS-resolution time so the rejected ENRs never become
+    * dial candidates in the first place.
     *
     * Without this, sepolia's `all.sepolia.ethdisco.net` (or equivalent) tree could include mis-tagged entries, and on
     * shared infrastructure we observed peers from BSC (networkId 56), ETH mainnet (1), Core Chain (1116), etc. burning
@@ -631,18 +621,13 @@ object DnsDiscovery extends Logger:
       blockchainConfig: BlockchainConfig,
       currentBestBlock: () => BigInt,
       currentBestBlockTimestamp: () => Long
-  ):
-    def accepts(remoteForkId: ForkId): Boolean =
-      import ForkIdValidator.syncIoLogger
-      ForkIdValidator
-        .validatePeer[SyncIO](genesisHash(), genesisTimestamp(), blockchainConfig)(
-          currentBestBlock(),
-          currentBestBlockTimestamp(),
-          remoteForkId
-        )
-        .unsafeRunSync() match
-        case Connect => true
-        case _       => false
+  ) extends EthEntryRule(
+        genesisHash,
+        genesisTimestamp,
+        blockchainConfig,
+        currentBestBlock,
+        currentBestBlockTimestamp
+      )
 
   /** Create a JNDI DNS context with reasonable timeouts. */
   private def createDnsContext(): InitialDirContext =

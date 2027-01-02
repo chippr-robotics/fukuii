@@ -714,14 +714,14 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
           .fold(e => fail(s"invalid: $e"), identity)
         def tracedRun = traced(t, new CallTracer(withLog = true))
         val (a, b) = (untraced, tracedRun)
-        b.result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        b.result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
         b.frames shouldBe a.frames
         b.result.gasUsed shouldBe a.result.gasUsed
         b.result.executionGasUsed shouldBe a.result.executionGasUsed
         b.result.stateGasUsed shouldBe a.result.stateGasUsed
         b.payer shouldBe a.payer
         // the opcode logger observes just as little
-        traced(t, new StructLogTracer()).result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
+        traced(t, new StructLogTracer()).result.worldState.rootOnceSaved shouldBe a.result.worldState.rootOnceSaved
       }
   }
 
@@ -765,6 +765,32 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
     legacyTrace.head \ "transactionPosition" shouldBe JInt(1)
     legacyTrace.head \ "action" \ "to" shouldBe addr(recipient)
     legacyTrace.head \ "error" shouldBe JNothing
+
+    // debug_traceChain gives the invalid one the error entry debug_traceBlockByNumber gives it, and traces the other
+    val debug = new DebugTracingService(
+      setup.blockchain,
+      setup.blockchainReader,
+      setup.mining,
+      ledger,
+      setup.storagesInstance.storages.transactionMappingStorage,
+      chainConfig = bogota
+    )
+    val callTracer = DebugTracingService.TraceConfig(Some("callTracer"))
+    val ofBlock = debug
+      .traceBlockByNumber(
+        DebugTracingService.TraceBlockByNumberRequest(BlockParam.WithNumber(50), callTracer)
+      )
+      .unsafeRunSync()
+      .fold(e => fail(s"traceBlock failed: $e"), DebugTracingJsonMethodsImplicits.debug_traceBlockByNumber.encodeJson)
+    val ofChain = debug
+      .traceChainBlockRange(BlockParam.WithNumber(49), BlockParam.WithNumber(50), callTracer)
+      .unsafeRunSync()
+      .fold(e => fail(s"traceChain failed: $e"), DebugTracingJsonMethodsImplicits.debug_traceChain.encodeJson)
+    val chained = (ofChain(0) \ "traces").children
+    chained.head \ "error" shouldBe a[JString]
+    chained.head shouldBe ofBlock(0)
+    chained(1) shouldBe ofBlock(1) \ "result"
+    chained(1) \ "gasUsed" shouldBe JString("0x5208")
 
     // the world before the legacy transaction is the world before the block: the invalid one changed nothing
     val txs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)(using

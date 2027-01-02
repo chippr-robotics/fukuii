@@ -146,7 +146,9 @@ class PendingTransactionsManagerPoolRulesSpec
 
     def submit(stx: SignedTransaction, account: Account): Either[Rejection, Unit] =
       val probe = createTestProbe[Either[Rejection, Unit]]()
-      ref ! SubmitLocalTransaction(stx, SignedTransaction.getSender(stx).get, account, head, None, probe.ref)
+      // a blob tx is submitted with its sidecar, which admission has checked: any bytes do here
+      val form = Option.when(stx.tx.isInstanceOf[com.chipprbots.ethereum.domain.BlobTransaction])(ByteString(3))
+      ref ! SubmitLocalTransaction(stx, SignedTransaction.getSender(stx).get, account, head, form, probe.ref)
       probe.receiveMessage(5.seconds)
 
     def pooled: Seq[SignedTransaction] =
@@ -1249,6 +1251,16 @@ class PendingTransactionsManagerPoolRulesSpec
     TxPoolConfig(
       ConfigFactory.parseString("txPool.blob-price-bump = 0").withFallback(shipped.getConfig("fukuii"))
     ).blobPriceBump shouldBe 100
+  }
+
+  "txPool.blob-full-fetch-percent" should "be 100 unless set, and 15 to 100 whatever it is set to" taggedAs UnitTest in {
+    val fukuii = shipped.getConfig("fukuii")
+    TxPoolConfig(fukuii).blobFullFetchPercent shouldBe 100
+    TxPoolConfig(fukuii.withoutPath("txPool.blob-full-fetch-percent")).blobFullFetchPercent shouldBe 100
+    for (set, read) <- Seq(100 -> 100, 40 -> 40, 15 -> 15, 14 -> 15, 0 -> 15, -3 -> 15, 101 -> 100) do
+      TxPoolConfig(
+        ConfigFactory.parseString(s"txPool.blob-full-fetch-percent = $set").withFallback(fukuii)
+      ).blobFullFetchPercent shouldBe read
   }
 
   // B-907: without the head's state, the rules that read only the pool still apply; the subpool reservation first.

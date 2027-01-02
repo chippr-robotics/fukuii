@@ -94,7 +94,9 @@ class DiscoveryNetworkSpec extends AsyncFlatSpec with Matchers:
         )
 
         maybeRemoteENRSeq <- pinging.joinWithNever
-      yield maybeRemoteENRSeq shouldBe Some(Some(remoteENRSeq))
+      yield
+        maybeRemoteENRSeq shouldBe Some(Some(remoteENRSeq))
+        observed.get shouldBe Some((Peer(remotePublicKey, remoteAddress), toNodeAddress(remoteAddress)))
   }
 
   it should "return None if the Pong hash doesn't match the Ping" in test {
@@ -209,6 +211,22 @@ class DiscoveryNetworkSpec extends AsyncFlatSpec with Matchers:
         _ <- channel.sendPayloadToSUT(response, remotePrivateKey)
         nodes <- finding.joinWithNever
       yield nodes shouldBe Some(response.nodes)
+  }
+
+  it should "keep a neighbor without a TCP port and drop one without a UDP port" in test {
+    new Fixture:
+      override lazy val config = defaultConfig.copy(kademliaTimeout = 3.seconds)
+
+      val discoveryOnly = Node(randomNode.id, randomNode.address.copy(tcpPort = None))
+      val unreachable = Node(randomNode.id, randomNode.address.copy(udpPort = 0))
+
+      override val test = for
+        finding <- network.findNode(remotePeer)(remotePublicKey).start
+        channel <- peerGroup.getOrCreateChannel(remoteAddress)
+        _ <- channel.nextMessageFromSUT()
+        _ <- channel.sendPayloadToSUT(Neighbors(List(discoveryOnly, unreachable), validExpiration), remotePrivateKey)
+        nodes <- finding.joinWithNever
+      yield nodes shouldBe Some(List(discoveryOnly))
   }
 
   it should "collect responses up to the timeout" in test {
@@ -782,10 +800,17 @@ object DiscoveryNetworkSpec extends Matchers:
       DiscoveryNetwork[InetSocketAddress](
         peerGroup = peerGroup,
         privateKey = privateKey,
-        localNodeAddress = toNodeAddress(localAddress),
+        localNodeAddress = () => ownAddress.get,
         toNodeAddress = toNodeAddress,
-        config = config
+        config = config,
+        onPong = (peer, us) => observed.set(Some((peer, us)))
       ).unsafeRunSync()
+
+    lazy val ownAddress = new java.util.concurrent.atomic.AtomicReference(toNodeAddress(localAddress))
+
+    // Who answered a Ping last, and where it sees us.
+    val observed =
+      new java.util.concurrent.atomic.AtomicReference[Option[(Peer[InetSocketAddress], Node.Address)]](None)
 
     // The wall clock when the fixture was created; the SUT stamps messages some time after this and before the
     // assertion runs, so the expiration must fall between the two. (A fixed +-3 s window around the assertion time

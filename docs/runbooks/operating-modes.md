@@ -393,6 +393,12 @@ lose its history by that, so it **stops and waits for its operator**. It happens
   long, and after 64 refused fork choices where the head could not be moved to it, or
 - the node's own state is at fault, and has refused its chain for some time (64 blocks, or 64 fork choices).
 
+A node that is only behind its consensus client is not such a node. While the blocks between its head and the client's
+are still to come, however many, a refused fork choice does not count as long as the node gets nearer: its head rises
+by import. The 64 fork choices, and 64 slots (about 13 minutes), are counted from its last progress. They are not
+counted while it has no peers either, and begin afresh when it has one. A head that goes back and forth is no progress,
+nor is one found to be on another chain than the client's. A fault of the node's own state always counts.
+
 While it waits:
 
 | | |
@@ -646,10 +652,9 @@ docker run -d \
 
 To use your boot node, others need your enode URL:
 
-1. **Find Node ID:**
+1. **Find Node ID:** the second line of `node.key` in the data directory; the first is the private key.
 ```bash
-# Node ID is derived from node.key
-# Location: ~/.fukuii/etc/node.key
+sed -n 2p ~/.fukuii/etc/node.key
 ```
 
 2. **Construct enode URL:**
@@ -661,7 +666,7 @@ enode://<node-id>@<public-ip>:30303
 Others can add your boot node to their configuration:
 
 ```hocon
-fukuii.network.discovery.bootstrap-nodes = [
+fukuii.blockchains.etc.bootstrap-nodes = [
   "enode://your-node-id@your-ip:30303",
   # ... other boot nodes
 ]

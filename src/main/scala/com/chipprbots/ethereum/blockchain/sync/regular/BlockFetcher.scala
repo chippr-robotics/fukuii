@@ -786,7 +786,7 @@ class BlockFetcher(
       .filter { state =>
         val backpressure = state.hasImporterBackpressure(syncConfig.maxReadyBlocksQueueSize)
         if backpressure then
-          log.warn(
+          log.debug(
             "[RegularSync] import backpressure: readyBlocks={} >= threshold={}, pausing header fetch",
             state.readyBlocks.size,
             syncConfig.maxReadyBlocksQueueSize

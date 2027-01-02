@@ -82,11 +82,13 @@ private[console] object MempoolPanels:
   private def poolRows(c: Ctx, p: PoolSample, w: Int): Seq[AttributedString] =
     def ago(at: java.time.Instant): Long = Duration.between(at, c.state.now).getSeconds.max(0L)
     // Rounded down: a pool with a slot free is not 100% full, and one with a transaction in it is not 0%.
-    val percent = if p.capacity <= 0 then 0L else p.size.toLong * 100L / p.capacity
+    // Blob transactions take no place of the capacity: the pool bounds them by their bytes.
+    val counted = (p.size - p.blobs).max(0)
+    val percent = if p.capacity <= 0 then 0L else counted.toLong * 100L / p.capacity
     val full =
       if p.capacity <= 0 then Nil
       else
-        Seq(s"${if p.size > 0 && percent == 0 then "<1" else percent.toString}% of ${formatNumber(p.capacity.toLong)}")
+        Seq(s"${if counted > 0 && percent == 0 then "<1" else percent.toString}% of ${formatNumber(p.capacity.toLong)}")
     // A reading the probe could not renew says how old it is.
     val stale = Option.when(ago(p.at) >= StaleSeconds)(s"read ${formatShort(ago(p.at))} ago")
     // Blob transactions are said where the chain has them: a PoW chain's pool has none to count.
