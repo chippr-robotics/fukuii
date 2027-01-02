@@ -131,6 +131,9 @@ object SyncController:
       *   [[StateEscalationPort.notClearedWhenRefused]]): nothing was cleared and nothing recorded, and the next verdict
       *   is decided as if this one had not been
       */
+    @throws[com.chipprbots.ethereum.db.storage.pathstate.StateClearWithdrawn](
+      "when what the verdict was for ended before the clear began: nothing was written, and no verdict is held up"
+    )
     def clear(
         record: com.chipprbots.ethereum.db.storage.pathstate.StateEscalation,
         givenUpFor: Option[com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch]
@@ -2157,6 +2160,18 @@ object SyncController:
                 "regular sync goes on, and no verdict is asked about for a while: the clear is asked for again after it."
             )
             port.clearRefused()
+            waiting.unstashAll(runningRegularSync(regularSync))
+          case StateClearEnded(
+                _,
+                _,
+                scala.util.Failure(kept: com.chipprbots.ethereum.db.storage.pathstate.StateClearWithdrawn)
+              ) =>
+            // B-1341: the node follows its chain again, or is at work on it. Not a clear that was refused, which is
+            // asked for again and holds the verdicts up meanwhile: the next one is decided at once, whatever it is for
+            log.info("[STATE-WAIT] The state is kept, and regular sync goes on: {}", kept.why)
+            com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.escalationWithdrawn()
+            // stopped as the clear was asked for, and no new regular sync begins that would start it again
+            startHistoryMaintenance()
             waiting.unstashAll(runningRegularSync(regularSync))
           case StateClearEnded(_, _, scala.util.Failure(failed)) =>
             // A clear that began and did not end leaves its mark: the node finishes it at its next start, before

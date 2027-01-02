@@ -159,6 +159,7 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "archive.drop-history",
       "recovery.max-blocks",
       "recovery.escalation-refusals",
+      "recovery.escalation-refusals-at-most",
       "recovery.escalation-cooldown",
       "recovery.forget-given-up-branches",
       "recovery.max-catch-up",

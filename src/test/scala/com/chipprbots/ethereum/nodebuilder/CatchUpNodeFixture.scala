@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EscalationHandler
 import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
@@ -23,12 +24,14 @@ import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.StagedBlockState
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -38,7 +41,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
 /** A node behind its consensus client, through the real node cake: the fork choices, the recovery each asks for, the
-  * watch, and the port the sync controller gives the state up with. The clock is moved by hand (B-1299, B-1341).
+  * watch, and the port the sync controller gives the state up with. Both clocks are moved by hand (B-1341). On
+  * Sepolia's configuration: a chain that a consensus client drives.
   */
 trait CatchUpNodeFixture extends Matchers:
 
@@ -51,14 +55,19 @@ trait CatchUpNodeFixture extends Matchers:
 
   /** @param opened
     *   the data directory of a node that stopped, for one started on it again
+    * @param network
+    *   whose configuration the node has
     */
-  final protected class Started(mode: StateConfig.Mode, opened: Option[EphemDataSource] = None)
-      extends StdNode(Config)
+  final protected class Started(
+      mode: StateConfig.Mode,
+      opened: Option[EphemDataSource] = None,
+      network: String = "sepolia"
+  ) extends StdNode(Config)
       with EphemBlockchainTestSetup:
     // lazy: the traits below build the storages before this body runs
     lazy val disk: EphemDataSource = opened.getOrElse(EphemDataSource())
     override lazy val ioRuntime: IORuntime = IORuntime.global
-    implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchains("mordor")
+    implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchains(network)
     override lazy val storagesInstance
         : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
       trait Own extends EphemDataSourceComponent:
@@ -71,6 +80,9 @@ trait CatchUpNodeFixture extends Matchers:
 
     @volatile private var millis = 0L
     override protected def escalationNow(): Long = millis
+    // the wall clock: ahead of the other by what the machine slept, and by what somebody set it
+    @volatile private var wallAhead = 1_800_000_000_000L
+    override protected def escalationWallClock(): Long = millis + wallAhead
     @volatile var peers = true
     override protected def hasPeers(): Boolean = peers
 
@@ -108,6 +120,9 @@ trait CatchUpNodeFixture extends Matchers:
 
     /** Time passes, and nothing is asked of the node: it does not run, or its consensus client does not. */
     def away(slots: Long): Unit = millis += slots * Slot
+
+    /** The machine sleeps, or its wall clock is set: the clock the refusals are counted by stands still meanwhile. */
+    def wallClockMoves(slots: Long): Unit = wallAhead += slots * Slot
 
     def now: Long = millis
 
@@ -160,6 +175,27 @@ trait CatchUpNodeFixture extends Matchers:
     /** The node finds its own state damaged, and neither writes to it nor reads it any more. */
     def damaged(): Unit = storagesInstance.storages.pathStateStorage.get.failClosed("a test damaged it")
 
+    /** Regular sync could not execute a block of the consensus client's chain, for a fault of this node's state. */
+    def importMetAFault(): Unit = consensusAdapter.tellOfAStateFault(
+      Block(
+        Fixtures.Blocks.ValidBlock.header.copy(difficulty = Difficulty(0)),
+        Fixtures.Blocks.ValidBlock.body
+      ),
+      "a test's fault"
+    )
+
+    def watch: EscalationWatch = escalationWatch.get
+    def pathState: PathStateStorage = storagesInstance.storages.pathStateStorage.get
+
+    /** The last verdict is decided, and the state cleared for it, as the sync controller does both. */
+    def clearAsDecided(beforeTheClear: => Unit = ()): Boolean =
+      val port = stateEscalationPort.get
+      port.decide(handed.last, now) match
+        case EscalationHandler.Outcome.Escalate(record, givenUpFor, _) =>
+          beforeTheClear
+          port.clear(record, givenUpFor)
+        case other => fail(s"not decided: $other")
+
     private val executing = new CountDownLatch(1)
     private val executed = new CountDownLatch(1)
 
@@ -170,7 +206,8 @@ trait CatchUpNodeFixture extends Matchers:
       blockchainWriter,
       storagesInstance.storages.evmCodeStorage,
       mining.blockPreparator,
-      blockValidation
+      blockValidation,
+      blocksAtWork
     ):
       override def executeAndValidateStaged(
           block: Block,

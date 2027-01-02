@@ -1712,6 +1712,9 @@ final class PathStateStorage(
     *   why, when this is an escalation: recorded for the cool-down between two of them
     * @param givenUpFor
     *   on proof of work, the branch the escalation is for ([[GivenUpBranches]]): recorded in the same batch
+    * @param withdrawn
+    *   why the state is to be kept after all (B-1341), asked under the locks, as the last thing before the first write:
+    *   what it reads of the state is then what the clear would delete. It takes no lock and reads no store
     */
   @throws[StateClearRefused](
     "when an attempt holds the records, or for an escalation of an archive its operator has not permitted: nothing was written"
@@ -1720,9 +1723,10 @@ final class PathStateStorage(
       genesisHash: ByteString,
       atMillis: Long,
       escalation: Option[StateEscalation],
-      givenUpFor: Option[GivenUpBranch] = None
+      givenUpFor: Option[GivenUpBranch] = None,
+      withdrawn: () => Option[String] = () => None
   ): Unit =
-    val _ = clearUnderTheLocks(genesisHash, atMillis, escalation, givenUpFor, again = false)
+    val _ = clearUnderTheLocks(genesisHash, atMillis, escalation, givenUpFor, again = false, withdrawn)
 
   /** Clears the state once more, for a sync whose headers were of another chain than the branch its pivot is to be on
     * ([[PivotOnBranch]], B-307): the rows that sync wrote, the entries it stored in the index of blocks by number above
@@ -1737,14 +1741,15 @@ final class PathStateStorage(
     */
   @throws[StateClearRefused]("when an attempt holds the records: nothing was written")
   def clearForBranchRetry(genesisHash: ByteString, atMillis: Long): Option[PivotOnBranch] =
-    clearUnderTheLocks(genesisHash, atMillis, escalation = None, givenUpFor = None, again = true)
+    clearUnderTheLocks(genesisHash, atMillis, escalation = None, givenUpFor = None, again = true, () => None)
 
   private def clearUnderTheLocks(
       genesisHash: ByteString,
       atMillis: Long,
       escalation: Option[StateEscalation],
       givenUpFor: Option[GivenUpBranch],
-      again: Boolean
+      again: Boolean,
+      withdrawn: () => Option[String]
   ): Option[PivotOnBranch] =
     moves.lock()
     try
@@ -1777,6 +1782,8 @@ final class PathStateStorage(
           )
           val begins: Seq[DataUpdate] =
             appState.stateClearBatch(genesisHash, atMillis, escalation, givenUpFor, trim, retry).updates
+          // no attempt can have begun since it was looked for above: one opens its hold under the state lock
+          withdrawn().foreach(why => throw new StateClearWithdrawn(why))
           archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(begins))
           directWritesFollowTheAnchor()

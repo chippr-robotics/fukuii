@@ -101,7 +101,9 @@ object StateConfig:
       escalationRefusals: Int,
       escalationCooldown: FiniteDuration,
       forgetGivenUpBranches: Boolean = false,
-      maxCatchUp: Int = 0
+      maxCatchUp: Int = 0,
+      // B-1341: never fewer than `escalationRefusals`, which an operator may have set above it
+      escalationRefusalsAtMost: Int = 256
   )
 
   /** The offline chain import (B-1145).
@@ -179,7 +181,11 @@ object StateConfig:
         escalationRefusals = state.getInt("recovery.escalation-refusals"),
         escalationCooldown = state.getDuration("recovery.escalation-cooldown").toScala,
         forgetGivenUpBranches = state.getBoolean("recovery.forget-given-up-branches"),
-        maxCatchUp = state.getInt("recovery.max-catch-up")
+        maxCatchUp = state.getInt("recovery.max-catch-up"),
+        // optional, as B-616's keys above
+        escalationRefusalsAtMost = (if state.hasPath("recovery.escalation-refusals-at-most") then
+                                      state.getInt("recovery.escalation-refusals-at-most")
+                                    else 256).max(state.getInt("recovery.escalation-refusals"))
       ),
       reorgMaxDepth = reorgDepth(state),
       chainImport = ChainImport(

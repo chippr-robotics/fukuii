@@ -1922,6 +1922,9 @@ final private class BlockImporterLogic(
                         )
                       RunningAfterFetcherRewind
                     else
+                      // it lasts: no longer a head that moved under the batch (B-1341). On proof of stake nothing else
+                      // tells the watch, which takes the block for one that is missing
+                      if !busy then consensus.tellOfAStateFault(failedBlock, fault.getMessage)
                       if streak == BlockImporter.StateFaultBackoffAfter then
                         if busy then
                           log.warning(

@@ -1,6 +1,7 @@
 # B-1341: a node that was away keeps its state (impact analysis and design)
 
-**Date**: 2027-01-02. **Backlog**: B-1341. **Status of this page**: a design for review; no production code yet.
+**Date**: 2027-01-02. **Backlog**: B-1341. **Status of this page**: design B is built, with the changes vault and forge
+asked for ("As built", section 11, which goes before the sections above it where they differ).
 **Owner of the code**: this spec, [data-model.md](data-model.md) section D ("Escalation, never stranding").
 **Chains**: every chain with a consensus client (ETH mainnet, Sepolia, Hoodi, Ephemery). Proof of work is not changed.
 **Tests**: `LongPauseEscalationSpec`, `CatchUpNodeFixture`. Code is cited as of `origin/staging` at the branch point.
@@ -194,7 +195,8 @@ the release note: **time away is no part of the slots**, and **four times the va
 `escalation-cooldown`, `max-catch-up` and `max-blocks` do not change. An operator who set
 `escalation-refusals = 1000000` as the 1.0.1 note advised keeps what it did; the multiplication must not overflow (Int).
 
-No new key. Two minutes, two slots and the factor of four are constants in the code, each with its reason.
+One new key, as built: `escalation-refusals-at-most` (256), the bound of every excuse, in place of the factor of four.
+Less than `escalation-refusals` is taken for it. Two minutes and two slots are constants in the code.
 
 ## 6. What the operator sees
 
@@ -210,14 +212,30 @@ these are counted, how many there are, or what happens at 64. Proposed, each onc
 | The state is given up | ERROR `[STATE-ESCALATION]`, as today | 503 |
 | A verdict that no longer holds | INFO `[STATE-WAIT] The state is kept: the node has followed the chain since.` | By the lag |
 
-**`/ready` is not right today in the first minutes.** It looks at the lag and at whether the head moved within 30
-minutes (`HealthReporter`, `no-update-duration-threshold`). A node that is at most 64 blocks behind is "ready" while it
-answers its consensus client `SYNCING`. I propose that it is not ready while a run of refusals is open for more than two
-slots, and that `/health` of the admin port gives the reason. That changes what `/ready` means, so the operator must be
-told, and it can be a change of its own.
+**What `/ready` should say in each phase (input for B-1336; not changed here).** The rule behind the table: ready means
+that the node answers its consensus client's fork choices `VALID`. It looks at the lag and at whether the head moved
+within 30 minutes today (`HealthReporter`, `no-update-duration-threshold`), so a node that is at most 64 blocks behind is
+"ready" while it answers `SYNCING`.
 
-Metrics: a gauge of the refusals in the run, a counter of excused ones by reason (`away`, `at_work`), and a counter of
-verdicts that were withdrawn. The last resort can then be judged by numbers.
+| Phase | `/ready` | Reason to give | How it is known |
+|---|---|---|---|
+| Follows | 200 | none | The last fork choice was followed (`headSet`, `headMoved`) |
+| The process is stopped | No answer | none | The probe's timeout is the operator's signal |
+| Just back, no fork choice yet | 503 | No fork choice for N minutes | The time since the last one, on the wall clock. Two minutes, as the watch |
+| Behind, importing | 503 | N blocks behind, catching up | The last fork choice was refused, the head rises |
+| Behind, no peers | 503 | No peers | `hasPeers` |
+| One block at work | 503 | A block has been executing for N minutes | The refusals are excused for it |
+| No progress | 503 | No progress for N of 64 fork choices | `EscalationTrigger.refused` |
+| A fault of the state was met | 503 | A fault of this node's state, and which | `faulted` in the watch |
+| Given up, syncing | 503 | Syncing the state again | The sync's status |
+| An archive that waits for its operator | 503 | As today | `syncStopped` |
+
+One refused fork choice should not turn it: a head a slot ahead of its payload is refused on a healthy node. Two slots
+without a followed one are enough. None of the 503 rows is a reason to restart the node: a restart loses the executed
+blocks and begins the count again. So `/health` stays 200 in all of them.
+
+Metric, as built: `app.db.state.recovery.escalations.withdrawn` counts the verdicts that no longer held when the clear
+was to begin.
 
 ## 7. Proof of work
 
@@ -231,20 +249,19 @@ verdicts that were withdrawn. The last resort can then be judged by numbers.
 - The clear: a request with a `branch` is not asked about again, and the once-only rule ("gives its state up for a
   branch once", `EscalationGuard`) is not changed.
 
-**It has a related weakness, for forge and an item of its own.** A branch refused for a fault at tip T, and after a
+**It has a related weakness, B-1385.** A branch refused for a fault at tip T, and after a
 pause of 15 minutes at T+64 or more, is given up for on the **second** refusal: the branch grew while the node was not
 there to refuse it. It needs a real refusal on both sides of the pause, so it is much rarer.
 
 Other questions found on the way, not part of this item:
 
-- Whether a branch of more than 64 stored blocks after an orphaned head can be refused "at once" (section 2).
-- `/ready`, if it is not done here (section 6).
+- Whether a branch of more than 64 stored blocks after an orphaned head can be refused "at once" (section 2): B-1386.
+- `/ready` (section 6): B-1336.
 
 ## 8. Tests
 
 `LongPauseEscalationSpec` runs the node's own wiring (fork choice, recovery, watch, port) with a clock moved by hand.
-Tests that fail today are in `pendingUntilFixed`: CI stays green, and turns red when one begins to pass with the wrapper
-still on. Results on the branch point, with the wrappers off, are in the table below.
+The table gives the results **before** the change, on the branch point. All of them hold with it.
 
 | Test | Today |
 |---|---|
@@ -267,16 +284,15 @@ still on. Results on the branch point, with the wrappers off, are in the table b
 
 All seven that fail do so at the assertion on the request to give the state up, not in the set-up.
 
-For the implementation, in addition: a clock that goes back; a block that fails and is tried again is no excuse; the
-bound with `escalation-refusals = 1000000`; an archive (`[STATE-HOLD]` follows the same watch, and it must not hold
-after a pause); `EscalationTriggerSpec`, `EscalationWatchSpec`, `CatchUpProgressSpec`, `PowEscalationFeedSpec` and
-`ArchiveHoldsSpec` unchanged and green.
+With the change: `EscalationExcusesSpec` (each excuse, and what ends it), `BlocksAtWorkSpec` (with an import of Mordor's
+blocks that writes the same, in the same order), `ClearWithdrawnSpec` (the head rises by import before the clear),
+`StakeStateFaultSpec`, and one test in `SyncControllerSpec`. The escalation specs that were there are not edited.
 
 **What the tests leave out.** A node stores only headers that were sent to it, so a pause alone cannot produce the
 `TooLong` outcome of more than 8,192 stored blocks; it is counted like `MissingHeader`, and `CatchUpProgressSpec` has it.
 The long block goes through `executeAndValidateBlockFull`, the Engine API's entry, and the refusals beside it come from
-a gap further up: that a long `engine_newPayload` itself leads to `MissingHeader` is read in the code. The
-implementation adds the same test for `executeAndCommit`.
+a gap further up: that a long `engine_newPayload` itself leads to `MissingHeader` is read in the code. That
+`executeAndCommit` is seen at work too, from both of its entries, is in `BlocksAtWorkSpec`.
 
 **What no test here proves**: that peers come back after a real pause, that RocksDB goes on after a frozen disk, and
 what a given consensus client sends after one.
@@ -322,13 +338,34 @@ Engine API still answers at that speed.
 
 ## 10. Order of work
 
-1. B without `/ready`, with the tests' wrappers taken off. beacon writes it, forge reviews the shared classes, vault the
-   request that is asked again before the clear.
+1. B without `/ready`: done. forge reviews the shared classes, vault the last look before the clear.
 2. The live test.
-3. The release note, in place of 1.0.1's "Known limit". Proposed wording, only once 1 is merged:
+3. The release note of 1.1.0, in place of 1.0.1's "Known limit":
    > Time in which the node did not run no longer counts as no progress, nor does the time it needs for one long block.
    > After a pause the node has about 13 minutes, from its return, to import its first block. A node that has peers and
-   > makes no progress in that time still syncs again; so does one that makes none for about 51 minutes because of long
-   > blocks or repeated pauses. A node whose state is damaged syncs again as before.
+   > makes no progress in that time still syncs again. So does one that makes none for about 51 minutes in which it was
+   > asked, because of long blocks or repeated pauses (`state.recovery.escalation-refusals-at-most`). A node that finds
+   > its state damaged syncs again as before, about 13 minutes later, and no pause puts that off.
 
-**To decide (the user)**: the bound of 51 minutes; whether `/ready` changes in the same release.
+**To decide (the user)**: the bound of 51 minutes, which is a setting now.
+
+## 11. As built
+
+- **The time**: each fork choice the watch is told of adds the time since the one before, two slots at most, by a clock
+  nobody sets (`System.nanoTime`). That clock stands still while a machine sleeps, so *away* is the larger of its gap and
+  the wall clock's: ten slots. The rules of `EscalationTrigger` are not changed: it is given this time instead of the wall clock.
+- **A block at work** (`BlocksAtWork`): a set, since an import, a payload and a recovery execute beside each other. It is
+  told in `BlockExecution`, at the three callers of an execution, **outside** `ChainInsertLock` and `BlockImportGate`.
+  Further out (`ConsensusImpl`, `StateRecovery.adoptBlock`) there is a loss: `ConsensusImpl` hands over a batch of up to
+  50 blocks, and a batch is no one block. On a chain without a consensus client it is `BlocksAtWork.NotAsked`, which
+  keeps nothing.
+- **A fault ends every excuse** until the head moves. New: one that only regular sync meets. `ConsensusAdapter` tells the
+  watch of a damaged state at once, and `BlockImporter` of any other fault of the state that lasts (three times in a row
+  on one block). A view that went stale, or a busy head, is none.
+- **A branch that was not adopted** (`NotAdopted`) counts, and is no fault: it does not stop a pause from counting.
+- **The last look** is in `clearUnderTheLocks`, directly before the first write. A fork choice followed since ends every
+  verdict of proof of stake. The head that moved, or a block in its first execution, ends only one about blocks to come;
+  the block does not end the last resort. No open adoption can have begun: one opens under the same lock, and is looked
+  for before. Requests about a branch are not looked at. It takes no lock: the run and the anchor are volatile.
+- **A clear that is not wanted any more** ends as `StateClearWithdrawn`, a third outcome: nothing is written, no verdict
+  is held up for 10 minutes, and the history prune starts again.

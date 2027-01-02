@@ -161,8 +161,14 @@ trait RegularSyncFixtures:
     // what the escalation's feed was told of a hole no fetch fills (B-291)
     val unrepairedHolesTold = new java.util.concurrent.ConcurrentLinkedQueue[(List[Block], MissingNodeException)]()
 
+    // what the watch over the fork choices was told of a fault of this node's state that lasts (B-1341)
+    val stateFaultsTold = new java.util.concurrent.ConcurrentLinkedQueue[(Block, String)]()
+
     override lazy val consensusAdapter: ConsensusAdapter =
       val adapter = stub[ConsensusAdapter]
+      (adapter.tellOfAStateFault(_: Block, _: String)).when(*, *).onCall { (block: Block, why: String) =>
+        stateFaultsTold.add((block, why)): Unit
+      }
       // Per-block path: mined/broadcast blocks via importBlock
       (adapter
         .evaluateBranchBlock(_: Block)(using _: IORuntime, _: BlockchainConfig))

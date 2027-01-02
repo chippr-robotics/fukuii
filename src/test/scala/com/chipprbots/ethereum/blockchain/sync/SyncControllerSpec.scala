@@ -1468,6 +1468,43 @@ class SyncControllerSpec
     regularSyncChild(testSetup) shouldBe running
   }
 
+  // B-1341: the node follows its chain again by the time the clear would begin
+  it should "go on with regular sync, and hold no verdict up, when the clear was no longer wanted" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+    import com.chipprbots.ethereum.db.storage.pathstate.StateClearWithdrawn
+    import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
+    val record = StateEscalation(1763236800000L, EscalationKind.LocalFault, ByteString(Array.fill[Byte](32)(5)), 7000)
+    val port = new EscalationPort(EscalationHandler.Outcome.Escalate(record, None, "blocks are to come"))
+    port.clearFails = Some(new StateClearWithdrawn("the head has moved since"))
+    stateEscalation = Some(port)
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val running = regularSyncChild(testSetup)
+    val errors = syncControllerErrorsDuring {
+      syncController ! SyncController.WrappedSyncProtocol(escalationRequest)
+      eventually {
+        someTimePasses()
+        port.clearThreads.size() shouldBe 1
+      }
+      // the next verdict is asked about: the controller is back at regular sync
+      eventually {
+        syncController ! SyncController.WrappedSyncProtocol(escalationRequest)
+        someTimePasses()
+        port.asked.get() should be >= 2
+      }
+    }
+    errors.exists(_.contains("was not cleared")) shouldBe false
+    errors.exists(_.contains("The clear of the state failed")) shouldBe false
+    port.refusals.get() shouldBe 0
+    port.counted.size() shouldBe 0
+    snapChildren(testSetup) shouldBe empty
+    regularSyncChild(testSetup) shouldBe running
+  }
+
   // B-307 (forge): the clear waits for a move of the head, deletes ranges and writes synced: off the controller's thread
   it should "clear off its own thread, answer meanwhile, and give up one state at a time (C5a part 7b)" taggedAs (
     UnitTest,
