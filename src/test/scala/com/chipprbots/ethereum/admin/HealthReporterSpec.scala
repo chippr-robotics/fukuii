@@ -38,6 +38,8 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     var peers: IO[Int] = IO.pure(3)
     var engine: Boolean = false
     var fcSeen: Boolean = false
+    // the client has called, and sent no fork choice yet
+    var called: Boolean = false
     var state: LifecycleState = LifecycleState.Running
     var lag: IO[Option[Long]] = IO.pure(None)
     var simFollower: Option[IO[Boolean]] = None
@@ -70,9 +72,10 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     def consensusClient: () => ConsensusClientView = () =>
       if fcSeen then
         ConsensusClientView(Some(clock.toEpochMilli), Some(clock.toEpochMilli), refusedSince = None, Some("VALID"))
-      else ConsensusClientView()
+      else ConsensusClientView(lastCallAt = Option.when(called)(clock.toEpochMilli))
     var namedHead: Option[Long] = None
-    def behindNamedHead: () => Option[Long] = () => namedHead
+    def behindNamedHead: BlockRef => Option[Long] = _ => namedHead
+    override def monotonic: () => Long = () => clock.toEpochMilli
 
   private def snap(s: Sources): HealthSnapshot = HealthReporter.snapshot(s, config).unsafeRunSync()
   private def keys(s: HealthSnapshot): List[String] = HealthReporter.toJson(s).obj.map(_._1)
@@ -88,6 +91,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     keys(snap(new Sources(Role.Ingest))) shouldBe common ++ exportKeys ++ List(
       "syncStopped",
       "headAge",
+      "waived",
       "version",
       "timestamp"
     )
@@ -118,7 +122,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
         s""""finalized":{"number":9123392,"hash":"0x$f"},""" +
         """"sourceLag":0,"ready":true,"notReady":[],"fenced":false,"lifecycle":"running",""" +
         """"exportLag":null,"exportQueueDepth":null,"exportBufferBytes":null,"exportLastError":null,"exportState":null,""" +
-        """"syncStopped":null,"headAge":0,"version":"fukuii/test","timestamp":1793490000000}"""
+        """"syncStopped":null,"headAge":0,"waived":[],"version":"fukuii/test","timestamp":1793490000000}"""
     }
 
   it should "match the golden string for a fixed replica snapshot (ETC family, 026's sources registered)" taggedAs
@@ -208,7 +212,9 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     s.peers = IO.pure(0)
     snap(s).ready shouldBe false
     s.engine = true
-    snap(s).ready shouldBe false // enabled but no forkchoiceUpdated yet
+    (snap(s).ready, snap(s).waived.map(_.code)) shouldBe (true, List(NotReady.ConsensusClientSilent)) // not called yet
+    s.called = true
+    snap(s).notReady.map(_.code) shouldBe List(NotReady.NoForkChoice)
     s.fcSeen = true
     snap(s).ready shouldBe true
     s.engine = false

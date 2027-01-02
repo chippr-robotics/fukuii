@@ -2258,7 +2258,7 @@ trait JSONRpcHealthcheckerBuilder:
       asyncConfig,
       classicSystem.toTyped.scheduler,
       // what `/ready` of the admin listener says, whether that listener is on or not (B-1336)
-      notReady = com.chipprbots.ethereum.admin.HealthReporter.snapshot(healthSources, adminConfig).map(_.notReady)
+      verdict = com.chipprbots.ethereum.admin.HealthReporter.snapshot(healthSources, adminConfig).map(_.verdict)
     )
 
 trait EngineApiBuilder extends Logger:
@@ -3198,12 +3198,11 @@ trait AdminServerBuilder:
     def consensusClient: () => ConsensusClientView = () =>
       val log = com.chipprbots.ethereum.consensus.engine.EngineCallLog.Node.snapshot
       ConsensusClientView.of(log.calls, log.authFailures.values.sum)
-    def behindNamedHead: () => Option[Long] = () =>
+    def behindNamedHead: BlockRef => Option[Long] = best =>
       if stopping then None
       else
         for
           named <- forkChoiceManager.getRequestedHeadBlockHash.map(BlockHash(_))
-          best <- lastHead.get()
           header <- blockchainReader.getBlockHeaderByHash(named)
           number = header.number.value
           // at or below the head, it is behind the head only where it is on the head's chain

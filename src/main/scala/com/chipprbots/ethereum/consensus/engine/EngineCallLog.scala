@@ -25,13 +25,17 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
   *   from the request being read to its answer being ready
   * @param blockNumber
   *   the payload's block number, for `newPayload` (from the request) and `getPayload` (from the answer)
+  * @param endedNanos
+  *   when its answer was ready, by `System.nanoTime`: what a time since the call is counted from, so that a correction
+  *   of the wall clock does not change it (B-1336)
   */
 final case class EngineCallRecord(
     atMs: Long,
     method: String,
     status: Option[String],
     nanos: Long,
-    blockNumber: Option[Long]
+    blockNumber: Option[Long],
+    endedNanos: Long
 )
 
 /** What the consensus client said it is: the argument of its own `engine_getClientVersionV1` call, and how many methods
@@ -81,7 +85,11 @@ final case class PayloadBuild(atMs: Long, blockNumber: Long, transactions: Int)
   * @param enabled
   *   false keeps nothing: what a test compares the Engine API's answers against
   */
-final class EngineCallLog(clock: () => Long = () => System.currentTimeMillis(), enabled: Boolean = true):
+final class EngineCallLog(
+    clock: () => Long = () => System.currentTimeMillis(),
+    enabled: Boolean = true,
+    nanoTime: () => Long = () => System.nanoTime()
+):
   import EngineCallLog.*
 
   private val ring = new AtomicReferenceArray[EngineCallRecord](Capacity)
@@ -121,14 +129,16 @@ final class EngineCallLog(clock: () => Long = () => System.currentTimeMillis(), 
               case JArray(JArray(names) :: _) if names.forall(_.isInstanceOf[JString]) =>
                 capabilities.set(names.size.toLong)
               case _ => ()
-        add(EngineCallRecord(clock(), name, status, System.nanoTime() - startedNanos, block))
+        val ended = nanoTime()
+        add(EngineCallRecord(clock(), name, status, ended - startedNanos, block, ended))
     catch case NonFatal(_) => ()
 
   /** A request that never became a call: a body that was not JSON, or not a request. */
   def observeUnreadable(startedNanos: Long): Unit =
     try
       if enabled then
-        add(EngineCallRecord(clock(), OtherMethod, Some("unreadable request"), System.nanoTime() - startedNanos, None))
+        val ended = nanoTime()
+        add(EngineCallRecord(clock(), OtherMethod, Some("unreadable request"), ended - startedNanos, None, ended))
     catch case NonFatal(_) => ()
 
   private def add(record: EngineCallRecord): Unit =

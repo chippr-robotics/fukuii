@@ -1271,8 +1271,9 @@ class TuiStatusProbeSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
   ) in {
     import com.chipprbots.ethereum.consensus.engine.*
     val raw = EngineCallLog.Snapshot(
-      calls =
-        Vector(EngineCallRecord(now.toEpochMilli, "engine_\u001b[2Jx\ny", Some("VA\u0007LID\u001b[0m"), 1_000L, None)),
+      calls = Vector(
+        EngineCallRecord(now.toEpochMilli, "engine_\u001b[2Jx\ny", Some("VA\u0007LID\u001b[0m"), 1_000L, None, 0L)
+      ),
       total = 1,
       identity = Some(ClIdentity("L\u001bH", "Light\nhouse" + "x" * 600, "v\u00077", "ab\rcd")),
       capabilities = None,

@@ -13,11 +13,12 @@ import scala.concurrent.duration.*
 
 import com.typesafe.config.Config as TypesafeConfig
 
-import com.chipprbots.ethereum.admin.NotReady
+import com.chipprbots.ethereum.admin.Verdict
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.*
 import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
+import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByNumberRequest
 import com.chipprbots.ethereum.jsonrpc.NetService.*
@@ -31,7 +32,7 @@ class NodeJsonRpcHealthChecker(
     config: JsonRpcHealthConfig,
     asyncConfig: AsyncConfig,
     scheduler: Scheduler,
-    notReady: IO[List[NotReady]]
+    verdict: IO[Verdict]
 ) extends JsonRpcHealthChecker:
 
   given askTimeout: Timeout = asyncConfig.askTimeout
@@ -106,13 +107,23 @@ class NodeJsonRpcHealthChecker(
 
   /** What the admin listener's `/ready` refuses for (B-1336), a drain and a fence included: one judge for both paths.
     */
-  private val headHC = JsonRpcHealthcheck
-    .fromTask("head", notReady)
-    .map(check =>
-      check.copy(healthCheck =
-        check.healthCheck.filterOrElse(_.isEmpty, check.healthCheck.fold(identity, _.map(_.message).mkString("; ")))
-      )
+  private def headHC(judged: JsonRpcHealthcheck[Verdict]): JsonRpcHealthcheck[Verdict] =
+    val waived = judged.healthCheck.toOption.map(_.waived).filter(_.nonEmpty)
+    judged.copy(
+      healthCheck = judged.healthCheck.filterOrElse(
+        _.notReady.isEmpty,
+        judged.healthCheck.fold(identity, _.notReady.map(_.message).mkString("; "))
+      ),
+      info = waived.map(_.map(_.message).mkString("waived until a consensus client calls: ", "; ", ""))
     )
+
+  /** The 30 minutes are the head's age by another measure, so they are waived with it while no consensus client has
+    * called. A sync that has stopped is in the verdict.
+    */
+  private def unlessWaived(judged: JsonRpcHealthcheck[Verdict])(check: HealthcheckResult): HealthcheckResult =
+    if check.name == "updateStatus" && !check.isOK && judged.healthCheck.exists(_.waived.nonEmpty) then
+      HealthcheckResult.ok(check.name, check.info.map(why => s"waived until a consensus client calls: $why"))
+    else check
 
   override def healthCheck: IO[HealthcheckResponse] =
     val responseTask = List(
@@ -130,14 +141,11 @@ class NodeJsonRpcHealthChecker(
 
   override def readinessCheck(): IO[HealthcheckResponse] =
     // Readiness checks: DB opened (storedBlock exists), peers > 0, tip advancing (updateStatus), the head fresh
-    val responseTask = List(
-      peerCountHC,
-      storedBlockHC,
-      updateStatusHC,
-      headHC
-    ).parSequence
-      .map(_.map(_.toResult))
-      .map(HealthcheckResponse.apply)
+    val responseTask =
+      (List(peerCountHC, storedBlockHC, updateStatusHC).parSequence, JsonRpcHealthcheck.fromTask("head", verdict))
+        .parMapN { (own, judged) =>
+          HealthcheckResponse(own.map(c => unlessWaived(judged)(c.toResult)) :+ headHC(judged).toResult)
+        }
 
     handleResponse(responseTask)
 

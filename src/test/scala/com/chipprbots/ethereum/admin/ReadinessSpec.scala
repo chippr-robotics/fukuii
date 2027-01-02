@@ -9,12 +9,18 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 import scala.util.Success
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.typesafe.config.ConfigFactory
 import org.json4s.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status
 import com.chipprbots.ethereum.consensus.engine.AuthFailure
@@ -46,7 +52,7 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     var state: LifecycleState = LifecycleState.Running
     var followed = false
     var named: Option[Long] = Some(0L)
-    val calls = new EngineCallLog(() => nowMs)
+    val calls = new EngineCallLog(() => now(), nanoTime = () => monotonic() * 1_000_000L)
 
     def chainKey: String = "chain"
     def chainId: BigInt = 1
@@ -65,8 +71,11 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     )
     def consensusClient: () => ConsensusClientView = () =>
       ConsensusClientView.of(calls.snapshot.calls, calls.snapshot.authFailures.values.sum)
-    def behindNamedHead: () => Option[Long] = () => named
-    override def now: () => Long = () => nowMs
+    def behindNamedHead: BlockRef => Option[Long] = _ => named
+    var wallOffsetMs = 0L
+    override def now: () => Long = () => nowMs + wallOffsetMs
+    // from another beginning than the wall clock, so that a mix of the two shows
+    override def monotonic: () => Long = () => nowMs - Start * 1000L + 777L
 
     def block(timestamp: Long = nowMs / 1000L): Unit =
       val n = headRef.number + 1
@@ -170,15 +179,86 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     node.run(50.seconds)() shouldBe List(50L -> false)
   }
 
-  it should "need its client after a start, whatever its peers" taggedAs UnitTest in {
+  // ---- and the client has not called yet: the two must not wait for each other ----
+
+  /** Just started, its head `old`, its sync without a target, which it has from its client alone. */
+  private def started(old: FiniteDuration): (Node, Client) =
     val node = new Node(ethFamily = true, 48.seconds)
-    node.codes shouldBe List(NotReady.ConsensusClientSilent)
+    node.headRef = node.headRef.copy(timestamp = Some(Start - old.toSeconds))
+    node.status = Status.Syncing(1000, Status.Progress(1000, 0), None)
+    node.named = None
+    (node, new Client(node))
+
+  it should "answer 200 from its first start until its client calls, and list what is wrong" taggedAs UnitTest in {
+    val (node, client) = started(4000.days)
+    node.ready shouldBe true
+    val said = node.ask()
+    said.notReady shouldBe Nil
+    said.waived.map(_.code) shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadOld, NotReady.LagUnknown)
+    said.waived.head.message should include("no consensus client has called since the node started")
+    // a caller with another secret is no client that has reached it
     node.calls.authFailed(AuthFailure.Signature)
-    node.ask().notReady.head.message should include("refused for their JWT: 1")
-    val client = new Client(node)
+    node.ask().waived.head.message should include("refused for their JWT: 1")
+    // for as long as it takes: past the 30 minutes of `no-update-duration-threshold` too
+    node.run(2.hours)() shouldBe Nil
+    node.ask().waived.map(_.code) should contain(NotReady.HeadNotAdvancing)
+    // strict from the first call, whatever it is
     client.capabilities()
-    node.codes shouldBe List(NotReady.NoForkChoice)
+    val after = node.ask()
+    after.waived shouldBe Nil
+    (after.notReady.map(_.code) should contain).allOf(NotReady.NoForkChoice, NotReady.HeadOld)
   }
+
+  it should "come back from a joint restart" taggedAs UnitTest in {
+    val (node, client) = started(10.minutes)
+    node.run(40.minutes)() shouldBe Nil
+    client.forkChoice("SYNCING")
+    node.ready shouldBe false
+    node.status = Status.SyncDone
+    node.named = Some(0L)
+    node.run(2.minutes)(s => slots(s)(client.newBlock())) shouldBe List(40L -> true)
+  }
+
+  it should "be refused for every other reason meanwhile" taggedAs UnitTest in {
+    val (node, _) = started(10.minutes)
+    node.status = Status.Syncing(1000, Status.Progress(1000, 1100), None)
+    node.codes shouldBe List(NotReady.Behind)
+    node.ask().waived.map(_.code) shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadOld)
+    node.status = Status.Stopped("the store failed")
+    node.codes shouldBe List(NotReady.SyncStopped)
+    node.state = LifecycleState.Draining
+    node.codes should contain(NotReady.Lifecycle)
+  }
+
+  it should "stay refused while a client that had called is away for an hour, and come back with it" taggedAs
+    UnitTest in {
+      val (node, client) = mainnet()
+      node.run(1.hour)() shouldBe List(50L -> false)
+      node.ask().waived shouldBe Nil
+      node.codes should contain(NotReady.ConsensusClientSilent)
+      node.run(2.minutes)(s => slots(s)(client.newBlock())) shouldBe List(40L -> true)
+    }
+
+  it should "not be waived when what the client did cannot be read" taggedAs UnitTest in {
+    val node = new Node(ethFamily = true, 48.seconds):
+      override def consensusClient: () => ConsensusClientView = () => throw new IllegalStateException("no log")
+    val said = node.ask()
+    (said.waived, said.notReady.map(_.code)) shouldBe (Nil, List(NotReady.ConsensusClientSilent))
+  }
+
+  it should "where the age is not judged, bear a client with nothing to send, and name it once 30 minutes refuse" taggedAs
+    UnitTest in {
+      val node = new Node(ethFamily = true, Duration.Zero)
+      val client = new Client(node)
+      client.newBlock()
+      node.run(29.minutes)() shouldBe Nil
+      node.run(2.minutes)() shouldBe List(60L -> false)
+      node.codes shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadNotAdvancing)
+      // two checks need no age: fork choices that are not followed, and none followed yet
+      val refusing = new Node(ethFamily = true, Duration.Zero)
+      new Client(refusing).capabilities()
+      refusing.codes shouldBe List(NotReady.NoForkChoice)
+    }
 
   it should "be ready with no peers while its client feeds it" taggedAs UnitTest in {
     val (node, client) = mainnet()
@@ -243,7 +323,7 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
 
   it should "find the last fork choice older than a full log that has none" taggedAs UnitTest in {
     val (node, client) = mainnet()
-    val at = node.nowMs
+    val at = node.monotonic()
     (1 to EngineCallLog.Capacity).foreach(_ => client.capabilities())
     val view = node.consensusClient()
     (view.lastForkChoiceAt, view.refusedSince) shouldBe (Some(at), None)
@@ -344,16 +424,79 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     node.ready shouldBe true
   }
 
-  // ---- the gate's clock ----
+  // ---- clocks ----
 
-  "the gate" should "begin its wait again when the clock goes back" taggedAs UnitTest in {
+  "a correction of the wall clock" should "change the age of the head and no duration" taggedAs UnitTest in {
+    val (node, client) = mainnet()
+    client.forkChoice("SYNCING")
+    // an hour ahead at once: the head looks an hour old, and the client has called a moment ago
+    node.wallOffsetMs += 1.hour.toMillis
+    node.codes shouldBe List(NotReady.HeadOld)
+    val why = node.ask().notReady.head.message
+    why should include("60 min old")
+    why should include(s"this machine's clock, which says ${Instant.ofEpochMilli(node.now())}")
+    // and back: what was wrong is over, and the 30 s are 30 s
+    node.wallOffsetMs = 0
+    client.forkChoice("VALID")
+    node.codes shouldBe List(NotReady.Settling)
+    node.wallOffsetMs = -(2.hours.toMillis)
+    node.run(1.minute)(s => slots(s)(client.newBlock())) shouldBe List(30L -> true)
+  }
+
+  "a timestamp no clock will reach, or of long ago," should "be an age, and no failure" taggedAs UnitTest in {
+    val (node, _) = mainnet()
+    List(-1L, Long.MaxValue, Long.MaxValue / 1000L).foreach { future =>
+      node.headRef = node.headRef.copy(timestamp = Some(future))
+      (node.ask().headAge, node.ready) shouldBe (Some(0L), true)
+    }
+    node.headRef = node.headRef.copy(timestamp = Some(0L))
+    node.ask().headAge shouldBe Some(Start)
+    node.codes shouldBe List(NotReady.HeadOld)
+  }
+
+  // ---- what the log says ----
+
+  private def logOf(body: => Unit): List[(Level, String)] =
+    val logger = LoggerFactory.getLogger(classOf[ReadinessGate]).asInstanceOf[Logger]
+    val kept = new ListAppender[ILoggingEvent]
+    val before = logger.getLevel
+    kept.start()
+    logger.addAppender(kept)
+    logger.setLevel(Level.INFO)
+    try body
+    finally
+      logger.detachAppender(kept)
+      logger.setLevel(before)
+    kept.list.asScala.toList.map(e => e.getLevel -> e.getFormattedMessage)
+
+  "the log" should "say the state once after the start, and each change, and nothing in between" taggedAs UnitTest in {
     val gate = new ReadinessGate(ReadinessLimits(None, 30.seconds))
-    val bad = List(NotReady(NotReady.HeadOld, "old"))
-    gate.judge(100_000, bad) shouldBe bad
-    gate.judge(110_000, Nil).map(_.code) shouldBe List(NotReady.Settling)
-    gate.judge(50_000, Nil).map(_.code) shouldBe List(NotReady.Settling)
-    gate.judge(79_000, Nil).map(_.code) shouldBe List(NotReady.Settling)
-    gate.judge(80_000, Nil) shouldBe Nil
+    val old = List(NotReady(NotReady.HeadOld, "the head is old"))
+    val behind = List(NotReady(NotReady.Behind, "70 blocks behind"))
+    val lines = logOf {
+      // a node that is never ready, asked for a minute, whose reason's numbers move
+      (0L to 60_000L by 5_000L).foreach(t => gate.judge(t, List(NotReady(NotReady.HeadOld, s"the head is old ($t)"))))
+      gate.judge(61_000, behind)
+      gate.judge(62_000, Nil)
+      gate.judge(92_000, Nil)
+      gate.judge(93_000, Nil)
+      gate.judge(94_000, old)
+    }
+    lines.map { case (level, text) => level -> text.takeWhile(c => c != ':' && c != '(') } shouldBe List(
+      Level.WARN -> "Not ready",
+      Level.INFO -> "Still not ready",
+      Level.INFO -> "Still not ready",
+      Level.INFO -> "Ready again",
+      Level.WARN -> "Not ready any more"
+    )
+    logOf(new ReadinessGate(ReadinessLimits(None, 30.seconds)).judge(0, Nil)) shouldBe List(Level.INFO -> "Ready")
+  }
+
+  it should "warn once that no consensus client has called" taggedAs UnitTest in {
+    val node = new Node(ethFamily = true, 48.seconds)
+    val lines = logOf(node.run(5.minutes)()).filter(_._1 == Level.WARN)
+    lines should have size 1
+    lines.head._2 should startWith("No consensus client has called since this node started")
   }
 
   // ---- settings ----

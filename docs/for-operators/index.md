@@ -157,9 +157,10 @@ readinessProbe:
 out of the load balancer. Do not use it, `/healthcheck` or `/ready` for `livenessProbe` or `startupProbe`: Kubernetes
 would restart a node that only syncs or waits.
 
-A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
-that are not ready, so **the Service that the consensus client calls (port 8551) needs
-`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P.
+In Kubernetes a Service leaves out pods that are not ready. **Give the Engine API port (8551) a Service of its own, with
+`publishNotReadyAddresses: true`**: a consensus client must reach a node that syncs or has lost its chain, or neither
+gets any further. Do not set it on the Service that serves JSON-RPC. See
+[Node and consensus client behind a Service](../api/admin-api.md#node-and-consensus-client-behind-a-service).
 
 The RPC server must listen on the pod's interface for the kubelet to reach it. The container images keep RPC on
 loopback, so set `FUKUII_RPC_INTERFACE=0.0.0.0` (or `fukuii.network.rpc.http.interface`) together with TLS or

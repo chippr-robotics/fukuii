@@ -88,9 +88,9 @@ trait HealthSources:
   def consensusClient: () => ConsensusClientView
 
   /** `ingest` only, ETH family: the blocks between the head and the head the consensus client named last; `None` when
-    * it named none, when its header is not stored, or when it is on another branch.
+    * it named none, when its header is not stored, or when it is on another branch. Given the head already read.
     */
-  def behindNamedHead: () => Option[Long]
+  def behindNamedHead: BlockRef => Option[Long]
 
   def exporter: Option[ExporterHealthSource] = None
   def retention: Option[RetentionWindowSource] = None
@@ -98,6 +98,9 @@ trait HealthSources:
 
   /** `sim`: whether the follower it reads answers `GET /health` with `ready: true`. */
   def followerHealth: Option[IO[Boolean]] = None
+
+  /** Milliseconds of a clock that only goes forward, from any beginning: for how long something has lasted. */
+  def monotonic: () => Long = () => System.nanoTime() / 1_000_000L
 
   /** Milliseconds since the epoch. */
   def now: () => Long = () => System.currentTimeMillis()
@@ -130,8 +133,11 @@ final case class HealthSnapshot(
     // why `ready` is false; empty when it is true (B-1336)
     notReady: List[NotReady] = Nil,
     // `ingest`: the seconds since the head block's timestamp
-    headAge: Option[Long] = None
-)
+    headAge: Option[Long] = None,
+    // what is wrong and does not count, while no consensus client has called since the start (B-1336)
+    waived: List[NotReady] = Nil
+):
+  def verdict: Verdict = Verdict(notReady, waived)
 
 object HealthReporter:
   import SyncProtocol.Status
@@ -161,7 +167,8 @@ object HealthReporter:
       // ETC: only genesis is final (research D-6); ETH: whatever the fork choice has finalized
       val finalized =
         if sources.ethFamily then known(sources.forkChoiceFinalized()).flatten else known(sources.genesis()).flatten
-      val behindNamed = if ingest && sources.ethFamily then known(sources.behindNamedHead()).flatten else None
+      val behindNamed =
+        if ingest && sources.ethFamily then head.flatMap(h => known(sources.behindNamedHead(h)).flatten) else None
       (state, head, finalized, behindNamed)
     }
     for
@@ -191,26 +198,35 @@ object HealthReporter:
       val lifecycle = Option
         .when(state != LifecycleState.Running)(NotReady(NotReady.Lifecycle, s"the node is ${state.key}"))
         .toList
-      val notReady = lifecycle ++ (role match
+      val judged = role match
         case Role.Ingest =>
           // a sync that stopped for good, or a controller that does not answer, is not ready
           val sync = status match
             case Some(Status.Stopped(why)) => List(NotReady(NotReady.SyncStopped, s"the sync stopped: $why"))
             case None                      => List(NotReady(NotReady.SyncSilent, "the sync controller does not answer"))
             case _                         => Nil
-          val fresh = head.toList.flatMap(h =>
-            IngestReadiness
-              .reasons(factsOf(sources, h, status, peers, lag, now), sources.readiness.limits, config.readyLagBlocks)
+          val monotonic = sources.monotonic()
+          val fresh = head.fold(Verdict(Nil))(h =>
+            IngestReadiness.verdict(
+              factsOf(sources, h, status, peers, lag, now, monotonic),
+              sources.readiness.limits,
+              config.readyLagBlocks
+            )
           )
-          val reasons = sync ++ noHead ++ fresh
+          val reasons = sync ++ noHead ++ fresh.notReady
           // a drained or fenced node is stopped on purpose: what that does to its sync is not judged as time unwell
-          if state == LifecycleState.Running then sources.readiness.judge(now, reasons) else reasons
-        case Role.Replica | Role.Archive => noHead ++ followerLagReasons
+          val standing =
+            if state == LifecycleState.Running then sources.readiness.judge(monotonic, reasons, fresh.waived)
+            else reasons
+          Verdict(standing, fresh.waived)
+        case Role.Replica | Role.Archive => Verdict(noHead ++ followerLagReasons)
         case Role.Sim =>
-          Option
-            .when(!simFollowerReady)(NotReady(NotReady.FollowerNotReady, "the follower it reads is not ready"))
-            .toList ++ followerLagReasons
-      )
+          Verdict(
+            Option
+              .when(!simFollowerReady)(NotReady(NotReady.FollowerNotReady, "the follower it reads is not ready"))
+              .toList ++ followerLagReasons
+          )
+      val notReady = lifecycle ++ judged.notReady
       val exporter = if ingest then sources.exporter else None
       val retention = if role.isFollower then sources.retention.flatMap(r => known(r.window).flatten) else None
       val fault = if role.isFollower then sources.followerFault else None
@@ -236,7 +252,8 @@ object HealthReporter:
         timestamp = now,
         syncStopped = status.collect { case Status.Stopped(why) => why },
         notReady = notReady,
-        headAge = if ingest then head.flatMap(_.timestamp).map(t => ((now - t * 1000L) / 1000L).max(0L)) else None
+        headAge = if ingest then head.flatMap(_.timestamp).map(IngestReadiness.ageOf(now, _).toSeconds) else None,
+        waived = judged.waived
       )
   }
 
@@ -262,11 +279,13 @@ object HealthReporter:
       status: Option[Status],
       peers: Option[Int],
       lag: Option[Long],
-      now: Long
+      now: Long,
+      monotonic: Long
   ): IngestReadiness.Facts =
     val behindClient = sources.ethFamily && sources.engineApiEnabled
     IngestReadiness.Facts(
       now = now,
+      monotonic = monotonic,
       head = head,
       advancing = sources.headAdvance.advanced(head.number),
       lag = lag,
@@ -279,7 +298,9 @@ object HealthReporter:
       behindConsensusClient = behindClient,
       forkChoiceSeen = scala.util.Try(sources.forkchoiceSeen()).getOrElse(false),
       consensusClient =
-        if behindClient then scala.util.Try(sources.consensusClient()).getOrElse(ConsensusClientView())
+        if behindClient then
+          // what cannot be read is no client that has yet to call, for which the node would be ready
+          scala.util.Try(sources.consensusClient()).getOrElse(ConsensusClientView(lastCallAt = Some(Long.MinValue / 2)))
         else ConsensusClientView()
     )
 
@@ -305,7 +326,7 @@ object HealthReporter:
       "finalized" -> block(s.finalized),
       "sourceLag" -> opt(s.sourceLag)(l => JLong(l)),
       "ready" -> JBool(s.ready),
-      "notReady" -> JArray(s.notReady.map(r => JObject("code" -> JString(r.code), "message" -> JString(r.message)))),
+      "notReady" -> reasonsJson(s.notReady),
       "fenced" -> JBool(s.fenced),
       "lifecycle" -> JString(s.lifecycle.key)
     )
@@ -318,7 +339,8 @@ object HealthReporter:
           "exportLastError" -> opt(s.exportLastError)(JString(_)),
           "exportState" -> opt(s.exportState)(i => JInt(i)),
           "syncStopped" -> opt(s.syncStopped)(JString(_)),
-          "headAge" -> opt(s.headAge)(JLong(_))
+          "headAge" -> opt(s.headAge)(JLong(_)),
+          "waived" -> reasonsJson(s.waived)
         )
       else Nil
     val follower: List[JField] =
@@ -332,5 +354,12 @@ object HealthReporter:
         )
       else Nil
     JObject(common ++ exporter ++ follower ++ List("version" -> JString(s.version), "timestamp" -> JLong(s.timestamp)))
+
+  private def reasonsJson(reasons: List[NotReady]): JArray =
+    JArray(reasons.map(r => JObject("code" -> JString(r.code), "message" -> JString(r.message))))
+
+  /** The body of a `GET /ready` that is answered 200: what was waived with it, where something was. */
+  def readyJson(s: HealthSnapshot): JObject =
+    JObject(("ready" -> JBool(true)) :: Option.when(s.waived.nonEmpty)("waived" -> reasonsJson(s.waived)).toList)
 
   def render(s: HealthSnapshot): String = JsonMethods.compact(JsonMethods.render(toJson(s)))

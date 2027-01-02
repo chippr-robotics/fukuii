@@ -222,7 +222,7 @@ class AdminHttpServer(
       health(s => json(StatusCodes.OK, HealthReporter.toJson(s)))
     } ~ (get & path("ready")) {
       health { s =>
-        if s.ready then json(StatusCodes.OK, JObject("ready" -> JBool(true)))
+        if s.ready then json(StatusCodes.OK, HealthReporter.readyJson(s))
         else json(StatusCodes.ServiceUnavailable, HealthReporter.toJson(s))
       }
     } ~ (post & path("lifecycle" / "drain")) {

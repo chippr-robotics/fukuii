@@ -34,7 +34,8 @@ N = not ready (503).
 | State held (an archive waits) | N `syncStopped` | N | sync stopped | N `sync_stopped` |
 | No peers, client feeds it | R | N | error after 30 s | `/ready` R; `/readiness` N (its own peer check) |
 | Catching up after a pause | **R** from 64 blocks (13 minutes) behind | **R** | progress | N until the head is young, then 30 s more |
-| Started, client not yet heard | **R** with one peer | **R** with one peer | warning after 60 s | N `no_fork_choice` |
+| Started, client not yet heard (first start, joint restart, standby) | **R** with one peer | **R** with one peer | warning after 60 s | R, with the reasons in `waived`; N for any other reason |
+| Started, client has called once, nothing followed yet | **R** with one peer | **R** with one peer | none | N `no_fork_choice` |
 | The chain itself stands still | **R** until 30 minutes | **R** until 30 minutes | none | N `head_old`, which says that it may be the chain |
 
 ### `ingest`, proof of work
@@ -108,9 +109,14 @@ flaps faster than that, and one late block is below the limits altogether.
 
 ## 4. Consequences for the fleet contract
 
-- **A standby `ingest` on Ethereum is not ready until a consensus client drives it.** One peer was enough before. Who
-  promotes a standby must not wait for `/ready` before it points the client there: wait for `/health` to answer, point
-  the client, then wait for `/ready`.
+- **Until the first engine call since the start, what only a client can mend is waived** (`waived` in the body):
+  `consensus_client_silent`, `head_old`, `head_not_advancing`, `lag_unknown`. The last two go with the first two: the 30
+  minutes are the head's age by another measure, and behind a client the lag is the distance to the head it named. With
+  either left to refuse, the node would still wait for its client and the client for it.
+- **A standby `ingest` without a client is therefore ready**, as in 1.0.x. Who promotes one reads `waived` and `headAge`.
+- **What stays**: a node that has been called and then is not ready cannot be reached again through a Service that leaves
+  such nodes out. That is the operator's to set (`docs/api/admin-api.md`), not the node's to guess.
+- **With `max-head-age = 0`** the client's silence is not judged, for a chain that stands still has the same signs.
 - **`/readiness` on the RPC port is 503 while the node drains or is fenced.** Spec 023 T075 kept its status codes; this
   amends it, for a draining node refuses the requests that a 200 there sends to it.
 

@@ -536,9 +536,10 @@ not fail while the node syncs or has lost its consensus client, and must not, fo
 on it. `/readiness` is the opposite: 503 while the node syncs or its head is old, and never a reason to restart. See
 [Probes](../api/admin-api.md#probes).
 
-A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
-that are not ready, so **the Service that the consensus client calls (port 8551) needs
-`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P.
+In Kubernetes a Service leaves out pods that are not ready. **Give the Engine API port (8551) a Service of its own, with
+`publishNotReadyAddresses: true`**: a consensus client must reach a node that syncs or has lost its chain, or neither
+gets any further. Do not set it on the Service that serves JSON-RPC. See
+[Node and consensus client behind a Service](../api/admin-api.md#node-and-consensus-client-behind-a-service).
 
 For distroless images, use HTTP-based probes:
 ```yaml

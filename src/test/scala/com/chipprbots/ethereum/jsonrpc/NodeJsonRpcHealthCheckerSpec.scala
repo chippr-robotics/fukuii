@@ -18,6 +18,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.admin.NotReady
+import com.chipprbots.ethereum.admin.Verdict
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.jsonrpc.NodeJsonRpcHealthChecker.JsonRpcHealthConfig
@@ -36,7 +37,8 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
   private def checker(
       status: SyncProtocol.Status,
       block: Option[BlockResponse] = None,
-      notReady: IO[List[NotReady]] = IO.pure(Nil)
+      verdict: IO[Verdict] = IO.pure(Verdict(Nil)),
+      noUpdate: Duration = Duration.ofSeconds(60)
   ): NodeJsonRpcHealthChecker =
     val controller = testKit.spawn(Behaviors.receiveMessage[SyncController.Command] {
       case SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)) =>
@@ -55,10 +57,10 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
       net,
       blocks,
       controller,
-      JsonRpcHealthConfig(noUpdateDurationThreshold = Duration.ofSeconds(60), syncingStatusThreshold = 10),
+      JsonRpcHealthConfig(noUpdateDurationThreshold = noUpdate, syncingStatusThreshold = 10),
       AsyncConfig(Timeout(10.seconds)),
       testKit.system.scheduler,
-      notReady
+      verdict
     )
 
   "The health checks" should "fail with the reason when the sync has stopped" taggedAs UnitTest in {
@@ -76,13 +78,15 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
 
   "The readiness check" should "refuse for what /ready refuses for, with its reasons (B-1336)" taggedAs UnitTest in {
     val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
-    def ready(why: IO[List[NotReady]]) =
+    def ready(why: IO[Verdict]) =
       checker(SyncProtocol.Status.SyncDone, block, why).readinessCheck().unsafeRunSync()
-    val good = ready(IO.pure(Nil))
+    val good = ready(IO.pure(Verdict(Nil)))
     good.checks.map(c => c.name -> c.isOK) shouldBe
       List("peerCount" -> true, "bestStoredBlock" -> true, "updateStatus" -> true, "head" -> true)
     val bad = ready(
-      IO.pure(List(NotReady(NotReady.HeadOld, "the head is old"), NotReady(NotReady.NoPeers, "no peer is connected")))
+      IO.pure(
+        Verdict(List(NotReady(NotReady.HeadOld, "the head is old"), NotReady(NotReady.NoPeers, "no peer is connected")))
+      )
     )
     bad.isOK shouldBe false
     bad.checks.filterNot(_.isOK).map(c => c.name -> c.info) shouldBe
@@ -91,9 +95,25 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
     ready(IO.raiseError(new RuntimeException("the store is closed"))).isOK shouldBe false
   }
 
+  it should "pass what /ready waives while no consensus client has called, the 30 minutes included" taggedAs UnitTest in {
+    val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
+    val silent = NotReady(NotReady.ConsensusClientSilent, "no consensus client has called")
+    def twice(verdict: Verdict) =
+      // a threshold of zero: the second look at the same block is too late
+      val node = checker(SyncProtocol.Status.SyncDone, block, IO.pure(verdict), noUpdate = Duration.ZERO)
+      node.readinessCheck().unsafeRunSync()
+      node.readinessCheck().unsafeRunSync()
+    val waiting = twice(Verdict(Nil, List(silent)))
+    waiting.isOK shouldBe true
+    waiting.checks.find(_.name == "head").flatMap(_.info).getOrElse("") should include(silent.message)
+    waiting.checks.find(_.name == "updateStatus").flatMap(_.info).getOrElse("") should include("waived")
+    twice(Verdict(Nil)).checks.filterNot(_.isOK).map(_.name) shouldBe List("updateStatus")
+    twice(Verdict(List(NotReady(NotReady.SyncStopped, "stopped")), List(silent))).isOK shouldBe false
+  }
+
   it should "leave /healthcheck as it was: a probe that restarts a node on it must not begin to" taggedAs UnitTest in {
     val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
-    val old = IO.pure(List(NotReady(NotReady.HeadOld, "the head is old")))
+    val old = IO.pure(Verdict(List(NotReady(NotReady.HeadOld, "the head is old"))))
     val checks = checker(SyncProtocol.Status.SyncDone, block, old).healthCheck.unsafeRunSync().checks
     checks.map(_.name) shouldBe
       List("peerCount", "bestStoredBlock", "bestKnownBlock", "bestFetchingBlock", "updateStatus", "syncStatus")

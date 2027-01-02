@@ -71,7 +71,7 @@ curl -s localhost:8560/health
   "finalized": { "number": 9123392, "hash": "0x2c..9a" },
   "sourceLag": 0, "ready": true, "notReady": [], "fenced": false, "lifecycle": "running",
   "exportLag": null, "exportQueueDepth": null, "exportBufferBytes": null, "exportLastError": null,
-  "exportState": null, "syncStopped": null, "headAge": 7,
+  "exportState": null, "syncStopped": null, "headAge": 7, "waived": [],
   "version": "fukuii/v0.12.0/linux-amd64/openjdk-25", "timestamp": 1793490000000
 }
 ```
@@ -93,6 +93,7 @@ curl -s localhost:8560/health
 | `exportState` | `0` running, `1` halted, `2` fenced, or `null` | `ingest` only | The exporter's state. |
 | `syncStopped` | string or `null` | `ingest` only | Why the sync has stopped; `null` while it has not. `ready` is false with it. One case is an archive that [waits for its operator](../runbooks/operating-modes.md#when-an-archive-stops-and-waits). |
 | `headAge` | integer or `null` | `ingest` only | Seconds since the head block's own timestamp. |
+| `waived` | list of `{ "code", "message" }` | `ingest` only | What is wrong and does not count, [until a consensus client has called](#node-and-consensus-client-behind-a-service). |
 | `retentionWindow` | `{ "fromBlock", "toBlock" }` or `null` | `replica`, `archive` only | The blocks a follower serves; `null` until the follower reports one. |
 | `fault` | string or `null` | `replica`, `archive` only | The fault that halted the follower; `null` when healthy. |
 | `seedBlock` | `{ "number", "hash" }` | `replica`, `archive` only | The block the follower was seeded from. |
@@ -105,7 +106,7 @@ are `0x`-prefixed lower-case hex.
 ## `GET /ready`
 
 The status-code form of readiness, for a probe that cannot read JSON: `200` with `{"ready":true}` when `ready` is
-true, `503` with the full health body when it is false.
+true (and the list `waived`, where it is not empty), `503` with the full health body when it is false.
 
 ## Readiness
 
@@ -113,7 +114,7 @@ true, `503` with the full health body when it is false.
 
 | Role | `ready` is true when |
 |------|----------------------|
-| `ingest` | A best block is stored, **and** it is [young enough](#how-old-the-head-may-be), **and** the sync has not stopped, **and** `sourceLag` is at most `fukuii.admin.ready-lag-blocks`, **and** the node is fed: where the Engine API is enabled, its consensus client calls, and its fork choices are followed; elsewhere there is at least one peer. |
+| `ingest` | A best block is stored, **and** it is [young enough](#how-old-the-head-may-be), **and** the sync has not stopped, **and** `sourceLag` is at most `fukuii.admin.ready-lag-blocks`, **and** the node is fed: where the Engine API is enabled, its consensus client calls, and its fork choices are followed ([waived until it has called once](#node-and-consensus-client-behind-a-service)); elsewhere there is at least one peer. |
 | `replica`, `archive` | A best block is stored **and** `sourceLag` is known and at most `ready-lag-blocks`. Never depends on peers: a follower has none. |
 | `sim` | The follower it reads is ready **and** `sourceLag` is known and at most `ready-lag-blocks`. Never depends on peers. |
 
@@ -132,10 +133,18 @@ pause. The limit is the chain's:
 
 `fukuii.network.rpc.health.max-head-age` sets another limit, and `0` switches it off, for a network that may stand
 still. **A chain that stands still makes its nodes not ready**: a node cannot tell it from a chain whose blocks it is
-not told of. The reason says so. `no-update-duration-threshold` (30 minutes) still applies beside it.
+not told of. The reason says so. `no-update-duration-threshold` (30 minutes) still applies beside it: raise that too
+where a chain may stand still for longer.
+
+The age is measured with the clock of the machine, and no other number here is. A clock that is wrong makes a young
+head look old, or an old one young: the message of `head_old` gives the time that the machine believes. Keep it
+synchronised.
 
 Behind a consensus client, the same limit is how long the client may be silent or send no fork choice, and its fork
-choices may be answered with anything but `VALID` for 24 seconds (two slots).
+choices may be answered with anything but `VALID` for 24 seconds (two slots). With `max-head-age = 0` the 24 seconds
+still count, and so does a client that has called and whose fork choices were never followed. Its silence does not: a
+client of a chain that stands still has nothing to send, and the two look the same. It is named as a reason once the
+head has stood still for 30 minutes, which refuses by itself.
 
 A node that was not ready is ready again when nothing has been wrong for `fukuii.network.rpc.health.ready-after` (30
 seconds), so that it does not go in and out of a load balancer with every block. A node on which nothing is wrong when
@@ -143,8 +152,9 @@ it starts is ready at once.
 
 ### Why a node is not ready
 
-`notReady` gives each reason as a `code`, which does not change between releases, and a `message` to read. Lines of
-WARN and INFO in the log say when an `ingest` node stops being ready, with its reasons, and when it is ready again.
+`notReady` gives each reason as a `code`, which does not change between releases, and a `message` to read. The
+log of an `ingest` node says its state once after the start, and each change of it or of the reasons: WARN when it is
+not ready, INFO when it is.
 
 | Code | Role | Meaning |
 |------|------|---------|
@@ -153,7 +163,7 @@ WARN and INFO in the log say when an `ingest` node stops being ready, with its r
 | `sync_stopped` | `ingest` | The sync has stopped; `syncStopped` says why |
 | `sync_silent` | `ingest` | The sync controller does not answer |
 | `no_peers` | `ingest`, no consensus client | No peer is connected |
-| `consensus_client_silent` | `ingest`, Engine API on | The consensus client has never called, or made no engine call for longer than the limit. A count of requests refused for their JWT is added |
+| `consensus_client_silent` | `ingest`, Engine API on | The consensus client has never called ([waived](#node-and-consensus-client-behind-a-service)), or made no engine call for longer than the limit. A count of requests refused for their JWT is added |
 | `no_fork_choice` | `ingest`, Engine API on | It calls, and sends no fork choice, or none was followed yet |
 | `fork_choice_refused` | `ingest`, Engine API on | The node has not followed its fork choices for two slots: blocks are missing, or the state is being repaired |
 | `head_old` | `ingest` | The head is older than the limit |
@@ -170,10 +180,43 @@ WARN and INFO in the log say when an `ingest` node stops being ready, with its r
 - **Readiness**: `GET /ready`, or `GET /readiness` of the JSON-RPC port, which refuses for the same reasons and also
   without a peer.
 
-A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
-that are not ready, so **the Service that the consensus client calls (port 8551) needs
-`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P,
-and for a standby node: point the consensus client at it first, and then wait for it to be ready.
+**A stall of the chain takes every node out at once.** All nodes of a chain see the same old head, so when the chain
+itself stands still, or the consensus clients share one fault, all nodes behind a load balancer stop being ready within
+seconds of each other, and the balancer has no target. If old answers are better than none there, set it to fall back
+to nodes that are not ready (many call it panic mode), or raise `max-head-age`.
+
+### Node and consensus client behind a Service
+
+A node behind a consensus client follows no chain without it. Where the client reaches the node only through something
+that leaves out nodes that are not ready (a Kubernetes Service, a proxy with a readiness check), a node that refused
+from its start would never be called. So **until the first engine call since its start a node is ready all the same**:
+both endpoints answer `200`, and the reasons that only a client can mend are in `waived` instead of `notReady`. These
+are `consensus_client_silent`, `head_old`, `head_not_advancing` and `lag_unknown`. Every other reason still refuses. The
+log has one WARN. A client whose JWT is refused has not called.
+
+From the first call on nothing is waived, until the next start. **One case stays**: the node has been called, and is
+then not ready, because it syncs, or the client was away for longer than the limit. A client that reaches it only
+through such a Service cannot come back to it, and the node cannot become ready without the client. A restart of the
+node ends it. To prevent it, give the Engine API port a Service of its own:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: fukuii-engine
+spec:
+  selector: { app: fukuii }
+  publishNotReadyAddresses: true
+  ports:
+    - { name: engine, port: 8551 }
+```
+
+Do not set `publishNotReadyAddresses` on a Service that also has the JSON-RPC port: it would send requests to nodes that
+are not ready. A Service for P2P may have it. With a proxy, turn the readiness check off for port 8551.
+
+**For an orchestrator**: a standby `ingest` that no consensus client has called is ready, as in 1.0.x, with the reasons
+in `waived`. `200` from `/ready` does not say that a standby is at the head. Before you promote one, read `waived` and
+`headAge` in `/health`; after you point the client at it, wait until `waived` is empty and `ready` is true.
 
 The same figures are exported as Prometheus gauges tagged with `role` and `chain`: see `app_fleet_*` in the
 [metrics reference](../operations/metrics-reference.md).
