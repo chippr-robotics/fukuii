@@ -1028,6 +1028,117 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.pooled.toSet shouldBe txs.tail.toSet + one
   }
 
+  // ---- B-1344: every transaction meets the head's gas rules and the size limit, whoever sent it --------------------
+
+  private val osakaHead: BlockHeader = pragueHead.copy(unixTimestamp = Timestamp(ts(_.osakaTimestamp)))
+
+  private def withGas(nonce: BigInt, gas: BigInt, data: Int = 0, creates: Boolean = false): LegacyTransaction =
+    LegacyTransaction(
+      nonce,
+      GasPrice(2 * Gwei),
+      GasAmount(gas),
+      Option.unless(creates)(Address(0x42)),
+      1,
+      ByteString(new Array[Byte](data))
+    )
+
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    "a peer's transaction" should s"be refused above the head's gas limit, and taken at it ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val (over, at) = (newKey(), newKey())
+      val pool = new Pool(cfg, head, state = Map(Address(over) -> funded(), Address(at) -> funded()))
+      val limit = head.gasLimit.value
+      val fits = signed(withGas(0, limit), at)
+      pool.fromPeer("a", signed(withGas(0, limit + 1), over), fits)
+      pool.pooled shouldBe Seq(fits)
+      pool.rejected shouldBe Map("ExceedsBlockGasLimit" -> 1L)
+    }
+
+    it should s"be refused above the size limit, from a peer and submitted here ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val roomy = head.copy(gasLimit = GasAmount(60_000_000))
+      val (over, under) = (newKey(), newKey())
+      val pool = new Pool(cfg, roomy, state = Map(Address(over) -> funded(), Address(under) -> funded()))
+      val limit = TxAdmission.MaxTxSize.toInt
+      val large = signed(withGas(0, 10_000_000, data = limit), over)
+      val fits = signed(withGas(0, 10_000_000, data = limit - 200), under)
+      pool.fromPeer("a", large, fits)
+      pool.pooled shouldBe Seq(fits)
+      pool.rejected shouldBe Map("OversizedData" -> 1L)
+      def local(stx: SignedTransaction) =
+        TxAdmission.validateLocal(stx, None, roomy, _ => Some(funded()), _ => None).left.map(_.productPrefix)
+      local(large) shouldBe Left("OversizedData")
+      local(fits).isRight shouldBe true
+    }
+
+    it should s"not return to the pool when the new head's gas limit is below its own ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val k = newKey()
+      val pool = new Pool(cfg, head, state = Map(Address(k) -> funded()))
+      pool.ref ! HeadReset(Nil, Seq(signed(withGas(0, head.gasLimit.value + 1), k)))
+      pool.pooled shouldBe empty
+    }
+
+  "a peer's transaction" should "be refused above EIP-7825's gas cap from Osaka on, and taken at it" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val (over, at) = (newKey(), newKey())
+    val pool = new Pool(sepolia, osakaHead, state = Map(Address(over) -> funded(), Address(at) -> funded()))
+    val cap = com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator.TxGasLimitCap
+    val fits = signed(withGas(0, cap), at)
+    pool.fromPeer("a", signed(withGas(0, cap + 1), over), fits)
+    pool.pooled shouldBe Seq(fits)
+    pool.rejected shouldBe Map("GasLimitTooHigh" -> 1L)
+  }
+
+  "a transaction back from a reorganised block" should "return past the size limit and the gas cap, which a block took" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val (large, gas) = (newKey(), newKey())
+    val pool = new Pool(sepolia, osakaHead, state = Map(Address(large) -> funded(), Address(gas) -> funded()))
+    val cap = com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator.TxGasLimitCap
+    val txs = Seq(
+      signed(withGas(0, 10_000_000, data = TxAdmission.MaxTxSize.toInt), large),
+      signed(withGas(0, cap + 1), gas)
+    )
+    pool.ref ! HeadReset(Nil, txs)
+    pool.pooled.toSet shouldBe txs.toSet
+  }
+
+  "the size limit of a blob transaction" should "count its blobs, and not its sidecar's proofs" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    def blobTx(blobs: Int, data: Int) = signed(
+      BlobTransaction(
+        sepolia.chainId.value,
+        0,
+        Gwei,
+        2 * Gwei,
+        GasAmount(16_000_000),
+        Some(Address(0x42)),
+        0,
+        ByteString(new Array[Byte](data)),
+        Nil,
+        Gwei,
+        List.fill(blobs)(BlobVersionedHash(ByteString(1.toByte +: new Array[Byte](31))))
+      ),
+      k
+    )
+    def refused(blobs: Int, data: Int) =
+      TxAdmission.headRejection(blobTx(blobs, data), osakaHead).map(_.productPrefix)
+    refused(1, 800_000) shouldBe None
+    refused(1, 920_000) shouldBe Some("OversizedData")
+    refused(6, 250_000) shouldBe None
+    refused(6, 263_000) shouldBe Some("OversizedData")
+  }
+
+  "a peer's transaction" should "be refused with init code past EIP-3860's limit" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    pool.fromPeer("a", signed(withGas(0, 10_000_000, data = 49_153, creates = true), k))
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("InitCodeTooLarge" -> 1L)
+  }
+
   // W2: a reinjected tx that would replace a pooled one, refused at the new head, leaves the pooled one where it was.
   for (cfg, name) <- Seq((sepolia, "ETH"), (mordor, "ETC")) do
     "a reset's reinjected replacement the new head refuses" should s"leave the pooled tx in place ($name)" taggedAs UnitTest in {

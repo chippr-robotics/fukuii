@@ -27,6 +27,7 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
   private val pinned: List[(Rejection, Outcome)] = List(
     // head-dependent: counted, so that an honest peer one block past a fork is not disconnected
     Rejection.TypeNotSupported(2, "x") -> Outcome.Counted,
+    Rejection.OversizedData(1, 1) -> Outcome.Counted,
     Rejection.InitCodeTooLarge(n, n) -> Outcome.Counted,
     Rejection.GasLimitTooHigh(n, n) -> Outcome.Counted,
     Rejection.ExceedsBlockGasLimit -> Outcome.Counted,
@@ -97,7 +98,14 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
     pinned.map(_._1.productPrefix).sorted shouldBe labelsOf[Rejection].sorted
   }
 
-  it should "be the pinned one for each case" taggedAs UnitTest in {
+  "a refusal a fork can undo" should "not be remembered, and one that stays true be" taggedAs UnitTest in {
+    TxFloodControl.remembered(Rejection.InitCodeTooLarge(n, n)) shouldBe false // EIP-7954 raises the limit
+    TxFloodControl.remembered(Rejection.GasLimitTooHigh(n, n)) shouldBe false
+    TxFloodControl.remembered(Rejection.ExceedsBlockGasLimit) shouldBe false
+    TxFloodControl.remembered(Rejection.OversizedData(1, 1)) shouldBe true
+  }
+
+  "the flood outcome of a rejection" should "be the pinned one for each case" taggedAs UnitTest in {
     pinned.foreach { case (rejection, expected) =>
       withClue(rejection.productPrefix + ": ")(TxFloodControl.outcome(rejection) shouldBe expected)
     }

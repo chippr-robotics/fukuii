@@ -115,6 +115,10 @@ object TxAdmission:
     case TypeNotSupported(txType: Int, fork: String)
         extends Rejection(s"transaction type not supported: type $txType rejected, pool not yet in $fork")
 
+    /** txpool ErrOversizedData. */
+    case OversizedData(size: Long, limit: Long)
+        extends Rejection(s"oversized data: transaction size $size, limit $limit")
+
     /** core ErrMaxInitCodeSizeExceeded (EIP-3860). */
     case InitCodeTooLarge(size: BigInt, limit: BigInt)
         extends Rejection(s"max initcode size exceeded: code size $size, limit $limit")
@@ -452,6 +456,59 @@ object TxAdmission:
   def typeRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
     TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _))
 
+  /** The largest transaction the pool takes, encoded: go-ethereum's and core-geth's legacypool `txMaxSize`, policy. */
+  val MaxTxSize: Long = 128L * 1024
+
+  /** The same for a blob transaction with its blobs: go-ethereum's blobpool `txMaxSize`. The commitments and proofs,
+    * which go-ethereum counts too, are left out, so that the limit is the same with the sidecar and without it.
+    */
+  val MaxBlobTxSize: Long = 1024L * 1024
+
+  private val BytesPerBlob: Long = 131_072L // EIP-4844: 4096 field elements of 32 bytes
+
+  /** A frame transaction is not limited here: its proofs can be larger, and the pool counts its slots apart
+    * (`PendingTransactionsManager.frameCapacityVictims`).
+    */
+  private def txSizeRejection(stx: SignedTransaction): Option[Rejection] =
+    def over(size: Long, max: Long): Option[Rejection] = Option.when(size > max)(Rejection.OversizedData(size, max))
+    stx.tx match
+      case _: FrameTransaction => None
+      case bt: BlobTransaction =>
+        over(encodedSize(stx) + bt.blobVersionedHashes.size * BytesPerBlob, MaxBlobTxSize)
+      case _ => over(encodedSize(stx), MaxTxSize)
+
+  /** go-ethereum's `tx.Size()` without a sidecar: the RLP list of a legacy transaction, `type || payload` of a typed
+    * one.
+    */
+  private def encodedSize(stx: SignedTransaction): Long =
+    import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.SignedTransactionEnc
+    com.chipprbots.ethereum.rlp.encode(SignedTransactionEnc(stx).toRLPEncodable).length.toLong
+
+  /** The first rules of `txpool.ValidateTransaction`, in go-ethereum's order, which read only the transaction and the
+    * head: its size, its type, its init code, its gas against EIP-7825's cap and the head's gas limit, and its tip
+    * against its fee cap. The pool applies them to every transaction submitted here or sent by a peer (B-1344); one
+    * back from a reorganised block meets [[returningRejection]].
+    */
+  def headRejection(stx: SignedTransaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
+    val tx = stx.tx
+    val at = ForkPoint.admission(head)
+    txSizeRejection(stx)
+      .orElse(typeRejection(tx, head))
+      .orElse(initCodeRejection(tx, EvmConfig.forBlock(at.number, at.timestamp, cfg)))
+      .orElse(gasCapRejection(tx, head))
+      .orElse(Option.when(exceedsBlockGasLimit(tx, head))(Rejection.ExceedsBlockGasLimit))
+      // A frame transaction has no per-gas fee cap to compare: `max_fee` is a total, and its per-gas view
+      // (`max_fee / max_gas`) can sit below the tip cap of a valid transaction. go-ethereum skips the check for it.
+      .orElse(Option.when(!tx.isInstanceOf[FrameTransaction] && feeCap(tx) < tipCap(tx))(Rejection.TipAboveFeeCap))
+
+  /** The rules of [[headRejection]] for a transaction back from a reorganised block, as go-ethereum's reset applies
+    * them: its type, and the head's gas limit. A block took it, so its size is no matter, and a fork's limit on its gas
+    * or init code may be one the next block is past again.
+    */
+  def returningRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
+    typeRejection(tx, head)
+      .orElse(Option.when(exceedsBlockGasLimit(tx, head))(Rejection.ExceedsBlockGasLimit))
+
   /** The checks against the sender's account at the head, in go-ethereum's order (`ValidateTransactionWithState`): the
     * nonce not below the account's, then the sender's code ([[senderCodeRejection]]), then the balance covering
     * [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
@@ -589,16 +646,9 @@ object TxAdmission:
     val tx = stx.tx
     val blobFrames = blobFramesTaken(localBlobFrames, head.unixTimestamp)
     val at = ForkPoint.admission(head)
-    val evmConfig = EvmConfig.forBlock(at.number, at.timestamp, cfg)
     def check(failure: Option[Rejection]): Either[Rejection, Unit] = failure.toLeft(())
     for
-      _ <- check(typeRejection(tx, head))
-      _ <- check(initCodeRejection(tx, evmConfig))
-      _ <- check(gasCapRejection(tx, head))
-      _ <- check(Option.when(exceedsBlockGasLimit(tx, head))(Rejection.ExceedsBlockGasLimit))
-      // A frame transaction has no per-gas fee cap to compare: `max_fee` is a total, and its per-gas view
-      // (`max_fee / max_gas`) can sit below the tip cap of a valid transaction. go-ethereum skips the check for it.
-      _ <- check(Option.when(!tx.isInstanceOf[FrameTransaction] && feeCap(tx) < tipCap(tx))(Rejection.TipAboveFeeCap))
+      _ <- check(headRejection(stx, head))
       sender <- senderOf(stx)
       _ <- check(statelessRejection(stx, head))
       _ <- check(tipRejection(tx, Some(head)))
@@ -643,9 +693,6 @@ object TxAdmission:
         case max if tx.payload.size > max => Rejection.InitCodeTooLarge(tx.payload.size, max)
       }
 
-  /** EIP-7825's per-transaction gas cap, as go-ethereum's pool applies it, at the pool's point for `head`
-    * ([[ForkPoint.admission]]).
-    */
   /** Whether `tx` cannot fit an empty block at `head`'s gas limit. A frame transaction is reserved in each EIP-8037
     * dimension apart (EIP-8141 "Block-level gas accounting", `StdSignedTransactionValidator.validateFrameTransaction`):
     * its execution reservation and its state limit each against the gas limit, not their sum.
@@ -657,6 +704,9 @@ object TxAdmission:
         FrameTransaction.executionReservation(ft) > limit || FrameTransaction.totalStateLimit(ft) > limit
       case _ => limit < tx.gasLimit.value
 
+  /** EIP-7825's per-transaction gas cap, as go-ethereum's pool applies it, at the pool's point for `head`
+    * ([[ForkPoint.admission]]).
+    */
   private def gasCapRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
     val cap = StdSignedTransactionValidator.TxGasLimitCap
     Option.when(txGasLimitCapped(ForkPoint.admission(head)) && tx.gasLimit.value > cap)(

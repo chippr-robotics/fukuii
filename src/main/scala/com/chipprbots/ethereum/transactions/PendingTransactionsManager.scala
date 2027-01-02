@@ -987,17 +987,19 @@ object PendingTransactionsManager:
     /** Peer tx messages dropped because the node is not synced (see [[TxGossipGate]]). Only for periodic logging. */
     var ignoredWhileUnsynced: Long = 0L
 
-    /** Pooled set-code transactions by hash, with the authorities their authorizations recover to: go-ethereum's
-      * `lookup.auths`, read by the delegation rule ([[TxAdmission.poolRejection]]). Dropped by the cache's removal
-      * listener, so declared ahead of it.
+    /** The pool by sender, with the authorities its set-code transactions name ([[PoolSenderIndex]]): written as a
+      * transaction is pooled ([[putPooled]]) and dropped by the cache's removal listener, so declared ahead of it.
       */
-    var authoritiesByTx: Map[ByteString, Seq[Address]] = Map.empty
+    val senderIndex: PoolSenderIndex = new PoolSenderIndex
+
+    /** When each pooled peer tx is due to age out, kept as [[senderIndex]] is. */
+    val expiries: PoolExpiries = new PoolExpiries
 
     /** What each pooled frame transaction holds against its payer (EIP-8141 "Paymasters", "Replacement and Eviction";
       * slice P6), by hash: the reservation is its `max_fee`. Written as it is pooled ([[putPooled]]) and dropped by the
       * cache's removal listener, the one place every way out of the pool passes (eviction, replacement, inclusion at a
       * [[HeadReset]], a reorganisation's removal), so a reservation is released exactly when its transaction leaves.
-      * Declared ahead of the cache, as [[authoritiesByTx]] is.
+      * Declared ahead of the cache, as [[senderIndex]] is.
       */
     var framePayerUses: Map[ByteString, FramePoolAdmission.PayerUse] = Map.empty
 
@@ -1125,6 +1127,12 @@ object PendingTransactionsManager:
       */
     var gatesToSettle: Set[Address] = Set.empty
 
+    /** How long `tx` from a peer stays pooled unmined: `blob-transaction-timeout`, or `transaction-timeout`. */
+    def lifetimeMillis(tx: SignedTransaction): Long =
+      (if isBlobTx(tx) then txPoolConfig.blobTransactionTimeout else txPoolConfig.transactionTimeout).toMillis.max(1L)
+
+    def expiryOf(ptx: PendingTransaction): Long = ptx.addTimestamp + lifetimeMillis(ptx.stx.tx)
+
     /** stores all pending transactions. Not aged by the cache (B-712): [[refresh]] ages out the transactions peers
       * sent, never the ones submitted here.
       */
@@ -1148,6 +1156,9 @@ object PendingTransactionsManager:
           // here, so this is the one place its per-tx state is dropped. REPLACED is a put over the same hash: the tx
           // stays, and so does its state.
           def onRemoval(notification: RemovalNotification[ByteString, PendingTransaction]): Unit =
+            // its entry is another's by now, or gone: [[putPooled]] adds the one that took its place
+            if !notification.getValue.receivedFromLocalSource then
+              expiries.remove(expiryOf(notification.getValue), notification.getKey)
             if notification.getCause != RemovalCause.REPLACED then
               if notification.wasEvicted() then
                 // A transaction this node's user submitted (and got a hash for) leaving unmined is said where an
@@ -1168,7 +1179,7 @@ object PendingTransactionsManager:
                 Option(notification.getValue).foreach(left => gatesToSettle += left.stx.senderAddress)
               knownTransactions.remove(notification.getKey)
               dropSidecar(notification.getKey)
-              authoritiesByTx -= notification.getKey
+              senderIndex.remove(notification.getValue.stx.senderAddress, notification.getKey)
               framePayerUses -= notification.getKey
               frameSignerUses -= notification.getKey
               frameDependencies -= notification.getKey
@@ -1176,11 +1187,6 @@ object PendingTransactionsManager:
               peerExpiries -= notification.getKey
       )
       .build()
-
-    /** The earliest time (on `clock`) a pooled peer tx can be due to age out: [[refresh]] scans the pool only from
-      * then. Lowered by every peer tx put, set by every scan; `Long.MaxValue` when the pool holds no peer tx.
-      */
-    var nextRemoteExpiry: Long = Long.MaxValue
 
     /** Hashes of local txs that left the pool in a block (a [[HeadReset]]'s `included`), newest last, at most
       * [[MinedLocalMemory]]: a reorganisation that moves such a block off the chain takes the tx back as local, so that
@@ -1191,32 +1197,15 @@ object PendingTransactionsManager:
     /** Set the pending-nonce gate of each sender in [[gatesToSettle]] again from what the pool holds of it: the next
       * nonce after its highest pooled one, or none for a sender with nothing pooled (B-895). Before this the gate was
       * lowered only for the senders of a [[HeadReset]], so a tx that left unmined kept its sender's gate raised: a
-      * peer's tx at that nonce was dropped until a block spent it, and the map grew by every such sender. One pass over
-      * the pool, and only when a tx has left.
+      * peer's tx at that nonce was dropped until a block spent it, and the map grew by every such sender.
       */
     def settlePendingNonces(): Unit =
       if gatesToSettle.nonEmpty then
         val senders = gatesToSettle
         gatesToSettle = Set.empty
         // as [[updatePendingNonces]] sets it: the next nonce after the highest pooled
-        val held = pendingTransactions
-          .asMap()
-          .values()
-          .asScala
-          .iterator
-          .map(_.stx)
-          .filter(stx => senders(stx.senderAddress))
-          .foldLeft(Map.empty[Address, BigInt]) { (gates, stx) =>
-            val next = stx.tx.tx.nonce + 1
-            gates.updated(stx.senderAddress, gates.get(stx.senderAddress).fold(next)(_.max(next)))
-          }
-        pendingNonces = (pendingNonces -- senders) ++ held
-
-    /** How long `tx` from a peer stays pooled unmined: `blob-transaction-timeout`, or `transaction-timeout`. */
-    def lifetimeMillis(tx: SignedTransaction): Long =
-      (if isBlobTx(tx) then txPoolConfig.blobTransactionTimeout else txPoolConfig.transactionTimeout).toMillis.max(1L)
-
-    def expiryOf(ptx: PendingTransaction): Long = ptx.addTimestamp + lifetimeMillis(ptx.stx.tx)
+        pendingNonces = (pendingNonces -- senders) ++
+          senders.iterator.flatMap(sender => senderIndex.highestNonce(sender).map(nonce => sender -> (nonce + 1)))
 
     /** The pool's cache maintenance, then the peers' transactions older than their [[lifetime]] aged out (B-712).
       *
@@ -1228,32 +1217,22 @@ object PendingTransactionsManager:
       *
       * Read on the pool's own clock (`clock`, epoch milliseconds), as `addTimestamp` is written, so a spec moves it.
       *
-      * The pool is scanned only once the earliest peer tx can be due ([[nextRemoteExpiry]]), not on every message: a
-      * scan either ages a tx out or finds the one it waited for already gone (mined, replaced), and then waits for the
-      * next. GetPoolSizeReq, read once a second by the TUI and copy-free by design (B-196), does not call it.
+      * Only the transactions due are read ([[PoolExpiries]]). GetPoolSizeReq, read once a second by the TUI and
+      * copy-free by design (B-196), does not call it.
       */
     def refresh(): Unit =
       pendingTransactions.cleanUp()
-      val now = clock()
-      if now >= nextRemoteExpiry then
-        val (stale, alive) = pendingTransactions
-          .asMap()
-          .asScala
-          .iterator
-          .filterNot(_._2.receivedFromLocalSource)
-          .toSeq
-          .partition { case (_, ptx) => now >= expiryOf(ptx) }
-        nextRemoteExpiry = alive.iterator.map((_, ptx) => expiryOf(ptx)).minOption.getOrElse(Long.MaxValue)
-        if stale.nonEmpty then
-          context.log.debug(
-            "Ageing out {} peer transaction(s) unmined, e.g. {}",
-            stale.size,
-            stale.iterator.take(3).map(_._1.toHex).mkString(", ")
-          )
-          // Counted, for the dashboard (spec 029 FR-034): aged out unmined.
-          stale.foreach(_ => metrics.expired())
-          pendingTransactions.invalidateAll(stale.map(_._1).asJava)
-          gatesToSettle ++= stale.iterator.map(_._2.stx.senderAddress)
+      val stale = expiries.at(clock()).flatMap(hash => Option(pendingTransactions.getIfPresent(hash)).map(hash -> _))
+      if stale.nonEmpty then
+        context.log.debug(
+          "Ageing out {} peer transaction(s) unmined, e.g. {}",
+          stale.size,
+          stale.iterator.take(3).map(_._1.toHex).mkString(", ")
+        )
+        // Counted, for the dashboard (spec 029 FR-034): aged out unmined.
+        stale.foreach(_ => metrics.expired())
+        pendingTransactions.invalidateAll(stale.map(_._1).asJava)
+        gatesToSettle ++= stale.iterator.map(_._2.stx.senderAddress)
       settlePendingNonces()
 
     /** The EIP-8151 signer uses of frame transaction `ft` (hash `hash`), from the dependency set its last simulation
@@ -1282,16 +1261,23 @@ object PendingTransactionsManager:
       frameDependencies -= hash
       frameSignerUses -= hash
 
-    /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
+    /** Put `ptx` in the pool, and in what is kept of it. */
     def putPooled(tx: PendingTransaction): Unit =
       val hash = tx.stx.tx.hash.value
       val ptx = withStoredOrigin(tx)
-      if ptx.addTimestamp < tx.addTimestamp && !ptx.receivedFromLocalSource then
-        nextRemoteExpiry = nextRemoteExpiry.min(expiryOf(ptx))
       pendingTransactions.put(hash, ptx)
+      if pendingTransactions.asMap().containsKey(hash) then
+        if !ptx.receivedFromLocalSource then expiries.add(expiryOf(ptx), hash)
+        val stx = ptx.stx.tx
+        senderIndex.add(
+          ptx.stx.senderAddress,
+          hash,
+          stx.tx,
+          stx.tx match
+            case sct: com.chipprbots.ethereum.domain.SetCodeTransaction => TxAdmission.setCodeAuthorities(sct)
+            case _                                                      => Nil
+        )
       ptx.stx.tx.tx match
-        case sct: com.chipprbots.ethereum.domain.SetCodeTransaction if pendingTransactions.asMap().containsKey(hash) =>
-          authoritiesByTx = authoritiesByTx.updated(hash, TxAdmission.setCodeAuthorities(sct))
         case ft: FrameTransaction if pendingTransactions.asMap().containsKey(hash) =>
           FramePoolAdmission.PayerUse.of(ft).foreach(use => framePayerUses = framePayerUses.updated(hash, use))
           val signers = signerUsesOf(hash, ft)
@@ -1310,23 +1296,12 @@ object PendingTransactionsManager:
         if known.receivedFromLocalSource || clock() < expiryOf(known) then known else p
       }
 
-    /** The pool by sender, read in one pass ([[PoolSenderIndex]]), for the pool-state rules. */
-    def poolSenderIndex(): PoolSenderIndex =
-      val pool = pendingTransactions.asMap()
-      PoolSenderIndex(
-        pool.values().asScala.iterator.map(ptx => (ptx.stx.senderAddress, ptx.stx.tx.hash.value, ptx.stx.tx.tx)),
-        pool.containsKey
-      )
-
-    /** What the pool holds that [[TxAdmission.poolRejection]] reads for a transaction from `sender` (hash `hash`), read
-      * from `index` — built at most once per batch by [[admit]], when a tx first reaches the rules (once per local
-      * submission) — rather than from a copy of the whole pool per transaction (#1675).
-      */
-    def poolView(sender: Address, hash: ByteString, index: PoolSenderIndex): TxAdmission.PoolView =
+    /** What the pool holds that [[TxAdmission.poolRejection]] reads for a transaction from `sender` (hash `hash`). */
+    def poolView(sender: Address, hash: ByteString): TxAdmission.PoolView =
       TxAdmission.PoolView(
-        senderTxs = index.pooledFrom(sender, excluding = Some(hash)),
-        hasPendingAuthorization = authoritiesByTx.valuesIterator.exists(_.contains(sender)),
-        pooledFrom = address => index.pooledFrom(address)
+        senderTxs = senderIndex.pooledFrom(sender, excluding = Some(hash)),
+        hasPendingAuthorization = senderIndex.authorizes(sender),
+        pooledFrom = address => senderIndex.pooledFrom(address)
       )
 
     /** The pooled transactions that hold a sidecar, in the order they came. */
@@ -1612,7 +1587,7 @@ object PendingTransactionsManager:
     /** Whether `stx` would take the place of a tx submitted here or held whole, which one held in part may not. */
     def replacesWhole(stx: SignedTransactionWithSender): Boolean =
       pendingNonces.contains(stx.senderAddress) &&
-        poolSenderIndex()
+        senderIndex
           .pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value)
           .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
           .exists(notForPart)
@@ -1978,11 +1953,10 @@ object PendingTransactionsManager:
       * (B-889 review W1): where the pool-state rules apply and the sender has nothing in the pool. The head's state
       * then decides its nonce (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Since B-895 the mark
       * of such a sender is taken away when its last transaction leaves ([[settlePendingNonces]]), at the next
-      * [[refresh]]; this holds for the time between, and for a job that waited in the queue across it. The index is by
-      * name: it is not built where the rules do not apply (ETC).
+      * [[refresh]]; this holds for the time between, and for a job that waited in the queue across it.
       */
-    def frameMarkStale(sender: Address, index: => PoolSenderIndex): Boolean =
-      TxAdmission.poolStateRulesApply && index.pooledFrom(sender).isEmpty
+    def frameMarkStale(sender: Address): Boolean =
+      TxAdmission.poolStateRulesApply && senderIndex.pooledFrom(sender).isEmpty
 
     /** Update pendingNonces high-water mark for accepted transactions. */
     def updatePendingNonces(txs: Iterable[SignedTransactionWithSender]): Unit =
@@ -2014,16 +1988,11 @@ object PendingTransactionsManager:
 
     /** Validate transactions against the current chain state. Rejects: stale nonces, insufficient balance for value +
       * gas. Returns only transactions that pass state validation, with the senders' accounts and the head read.
-      *
-      * @param index
-      *   the pool by sender, built only if a tx below its sender's pending-nonce gate needs it; [[admit]] passes the
-      *   one it reads for the rest of the batch, so the pool is indexed at most once per batch
       */
     def validateAgainstState(
         txs: Set[SignedTransactionWithSender],
         fromPeer: Boolean = true,
-        claimsVerified: Set[ByteString] = Set.empty,
-        index: PoolSenderIndex.Deferred = PoolSenderIndex.Deferred(() => poolSenderIndex())
+        claimsVerified: Set[ByteString] = Set.empty
     ): StateChecked =
       // 1. The pending-nonce gate first (no MPT state needed). A tx below it at the nonce of a pooled tx of its sender
       // may replace that one (B-875: go-ethereum's and core-geth's `list.Add`, which takes a remote replacement as a
@@ -2043,11 +2012,11 @@ object PendingTransactionsManager:
         pendingNonces.get(stx.senderAddress) match
           case Some(nextExpected) if stx.tx.tx.nonce < nextExpected && stx.tx.tx.isInstanceOf[FrameTransaction] =>
             val replaces = TxAdmission.poolStateRulesApply &&
-              index.get.pooledFrameAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
+              senderIndex.pooledFrameAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
             if replaces then replacing += stx.tx.hash.value
-            replaces || frameMarkStale(stx.senderAddress, index.get)
+            replaces || frameMarkStale(stx.senderAddress)
           case Some(nextExpected) if stx.tx.tx.nonce < nextExpected =>
-            val replaces = index.get.pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
+            val replaces = senderIndex.pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
             if replaces then replacing += stx.tx.hash.value else belowGate += stx.tx.hash.value
             true
           case _ => true
@@ -2073,9 +2042,9 @@ object PendingTransactionsManager:
       // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei (min-tip is not read on ETC),
       // minTip from it).
       val bestHeaderOpt = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
-      // 3. Type active at the head: TxAdmission.typeRejection, the gate local submission applies (go-ethereum and
-      // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
-      // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
+      // 3. TxAdmission.headRejection, the rules local submission applies (go-ethereum and core-geth:
+      // txpool.ValidateTransaction): its size, a type active at the head, and gas a block at the head can hold; for one
+      // back from a reorganised block, returningRejection. No head (a pool built without a reader): no gate.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
         // 4. A frame transaction (EIP-8141, spec 033 T007), from a peer or taken back at a reorganisation, meets the
         // rules local submission applies to it that read no state, before any account is read: the static constraints,
@@ -2085,7 +2054,10 @@ object PendingTransactionsManager:
         // this head, its claims not verified twice.
         val rejection = TxAdmission
           .tipRejection(stx.tx.tx, bestHeaderOpt)
-          .orElse(bestHeaderOpt.flatMap(TxAdmission.typeRejection(stx.tx.tx, _)))
+          .orElse(bestHeaderOpt.flatMap { head =>
+            if fromPeer then TxAdmission.headRejection(stx.tx, head)
+            else TxAdmission.returningRejection(stx.tx.tx, head)
+          })
           .orElse(stx.tx.tx match
             case ft: FrameTransaction =>
               bestHeaderOpt match
@@ -3015,7 +2987,7 @@ object PendingTransactionsManager:
           // core-geth applies them to a local tx too: the price bump (legacypool `list.Add`) and the overdraft of
           // the bump against the sender's pending txs (`validateTx`, B-875 review W3). A new nonce meets neither
           // here. Resending the pooled tx itself is not a replacement and still succeeds.
-          val senderTxs = poolSenderIndex().pooledFrom(sender, excluding = Some(hash))
+          val senderTxs = senderIndex.pooledFrom(sender, excluding = Some(hash))
           TxAdmission
             .replacementRejection(stx.tx, senderTxs, txPoolConfig.priceBump, txPoolConfig.blobPriceBump)
             .orElse(TxAdmission.replacementOverdraftRejection(stx.tx, account, senderTxs))
@@ -3026,7 +2998,7 @@ object PendingTransactionsManager:
             alreadyKnown =
               pendingTransactions.asMap().containsKey(hash) && !(isSampled(hash) && blobRawBytesOpt.isDefined),
             account,
-            poolView(sender, hash, poolSenderIndex()),
+            poolView(sender, hash),
             head,
             txPoolConfig.priceBump,
             txPoolConfig.blobPriceBump
@@ -3173,7 +3145,8 @@ object PendingTransactionsManager:
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
         refusedTxs.add(hash)
       if stx.tx.tx.isInstanceOf[FrameTransaction] then
-        if !retried && !momentary then refusedFrames.add(hash)
+        // the next head's gas limit can fit it: refused, but not remembered
+        if !retried && !momentary && why != TxAdmission.Rejection.ExceedsBlockGasLimit then refusedFrames.add(hash)
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
 
     /** Whom a peer's frame validation work is charged to: its node id, so that the debt outlives a reconnection from
@@ -3193,15 +3166,15 @@ object PendingTransactionsManager:
     def frameHead(): Option[BlockHeader] = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
 
     /** The hash of the pooled frame transaction that the peer's frame transaction `stx` replaces (B-889), if the dry
-      * run `checked` took it as a replacement (the pending-nonce gate's [[StateChecked.replacing]]), read from `index`.
+      * run `checked` took it as a replacement (the pending-nonce gate's [[StateChecked.replacing]]).
       */
     def replacedFrame(
         stx: SignedTransactionWithSender,
-        checked: StateChecked,
-        index: Option[PoolSenderIndex.Deferred]
+        checked: StateChecked
     ): Option[ByteString] =
       if !checked.replacing.contains(stx.tx.hash.value) then None
-      else index.flatMap(_.get.pooledFrameAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value))
+      else if !TxAdmission.poolStateRulesApply then None
+      else senderIndex.pooledFrameAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value)
 
     /** A peer's frame transactions, delivered (`PooledTransactions`) or broadcast (`Transactions`), up to the point
       * where their proof claims would be verified (B-871). In go-ethereum's order, cheapest first, on this actor and
@@ -3326,21 +3299,16 @@ object PendingTransactionsManager:
           flooding(TxFloodControl.Outcome.Counted, busy.size)
           if candidates.nonEmpty then
             framePeerDryRun = true
-            // one index of the pool for the dry run's gate and its pool rules: nothing is put between them
-            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
               try
                 validateAgainstState(
                   candidates.toSet,
                   fromPeer = true,
-                  claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet,
-                  index = dryRunIndex
+                  claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet
                 )
               finally framePeerDryRun = false
             val head = checked.head.orElse(frameHead())
             val rules = head.map(h => FramePoolAdmission.claimRules(ForkPoint.admission(h)))
-            val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
             // refused by the rules that read no claims: each by its note, or counted; one left out for want of the head's
             // state (no head read) is not the peer's: undelivered, uncounted (B-858 review W3)
             candidates.iterator.filterNot(checked.txs.contains).foreach { stx =>
@@ -3348,7 +3316,7 @@ object PendingTransactionsManager:
               else flooding(floodAside.getOrElse(stx.tx.hash.value, TxFloodControl.Outcome.Counted), 1)
             }
             candidates.iterator.filter(checked.txs.contains).foreach { stx =>
-              poolRuleRejection(stx, checked, senderIndex) match
+              poolRuleRejection(stx, checked) match
                 case Left(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
@@ -3375,7 +3343,7 @@ object PendingTransactionsManager:
                         .get(stx.senderAddress)
                         .getOrElse(Account.empty(blockchainConfig.accountStartNonce)),
                       alternates = alternatesOf(stx.tx.hash.value, peerId, keptAlternates),
-                      replaces = replacedFrame(stx, checked, senderIndex)
+                      replaces = replacedFrame(stx, checked)
                     )
                     frameQueue.offer(job) match
                       case Right(_) => ()
@@ -3433,19 +3401,17 @@ object PendingTransactionsManager:
       var next = if frameGateOpen then frameQueue.next() else None
       // the head every job started now runs against (B-858 S3, M1: go-ethereum reads `p.head` at each attempt)
       lazy val headNow = frameHead()
-      // the pool by sender, read once for the jobs started now: nothing below changes the pool
-      lazy val indexNow = poolSenderIndex()
       // the pooled frame transaction at a job's sender and nonce now, which it would replace (B-889); only where a
       // peer's replacement is taken ([[validateAgainstState]]'s gate)
       def targetNow(job: FrameEvaluation.Job): Option[ByteString] =
         if !TxAdmission.poolStateRulesApply || !pendingNonces.contains(job.stx.senderAddress) then None
-        else indexNow.pooledFrameAt(job.stx.senderAddress, job.tx.nonce, job.hash)
+        else senderIndex.pooledFrameAt(job.stx.senderAddress, job.tx.nonce, job.hash)
       while next.isDefined do
         val queued = next.get
         if pendingTransactions.asMap().containsKey(queued.hash) || refusedFrames.contains(queued.hash) then
           frameQueue.discard(queued)
         else if pendingNonces.get(queued.stx.senderAddress).exists(queued.tx.nonce < _) && targetNow(queued).isEmpty &&
-          !frameMarkStale(queued.stx.senderAddress, indexNow)
+          !frameMarkStale(queued.stx.senderAddress)
         then
           // its sender's nonce is pooled meanwhile, and not in a frame transaction it could replace (beacon N5):
           // superseded, not simulated; a sender with nothing pooled is judged as new (B-889 review W1)
@@ -3610,13 +3576,10 @@ object PendingTransactionsManager:
           restamping = Some(job.hash)
           restampRefusal = None
           try
-            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
-              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(job.hash), index = dryRunIndex)
-            val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
+              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(job.hash))
             checked.head.zip(checked.txs.find(_.tx.hash.value == job.hash)).flatMap { (h, stx) =>
-              poolRuleRejection(stx, checked, senderIndex) match
+              poolRuleRejection(stx, checked) match
                 case Left(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", job.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
@@ -3632,7 +3595,7 @@ object PendingTransactionsManager:
                         .get(stx.senderAddress)
                         .getOrElse(Account.empty(blockchainConfig.accountStartNonce)),
                       claimsHeld = job.claimsHeld && rules == job.rules,
-                      replaces = replacedFrame(stx, checked, senderIndex)
+                      replaces = replacedFrame(stx, checked)
                     )
                   )
             }
@@ -3836,16 +3799,13 @@ object PendingTransactionsManager:
         framePeerDryRun = true
         try
           judgingDelivery {
-            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
-              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(hash), index = dryRunIndex)
-            val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
+              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(hash))
             checked.head.zip(checked.txs.find(_.tx.hash.value == hash)) match
               case None =>
                 context.log.debug("Frame transaction {}: refused by the dry run at the new head", hash.toHex)
               case Some((head, stx)) =>
-                poolRuleRejection(stx, checked, senderIndex) match
+                poolRuleRejection(stx, checked) match
                   case Left(r) =>
                     context.log.debug("Rejecting tx {} from {}: {}", hash.toHex, stx.senderAddress, r.message)
                     metrics.rejected(r)
@@ -3859,7 +3819,7 @@ object PendingTransactionsManager:
                       attempt = job.attempt + 1,
                       claimsHeld = true,
                       priorNanos = job.priorNanos + elapsedNanos,
-                      replaces = replacedFrame(stx, checked, senderIndex)
+                      replaces = replacedFrame(stx, checked)
                     )
                     // ahead of every waiting job, so that only a head landing during its own run frees it (M1)
                     frameQueue.offerFirst(again) match
@@ -4477,11 +4437,8 @@ object PendingTransactionsManager:
         newTxs.size,
         pool.size
       )
-      // The pool by sender, read at most once for the whole batch, and only when a tx first needs it: the pending-nonce
-      // gate for a tx below it (B-875), or the pool-state rules (#1675).
-      val index = PoolSenderIndex.Deferred(() => poolSenderIndex())
       // Validate against chain state (nonce, balance) before adding to pool
-      val checked = validateAgainstState(newTxs, fromPeer, claimsVerified, index)
+      val checked = validateAgainstState(newTxs, fromPeer, claimsVerified)
       onChecked(checked)
       val transactionsToAdd = checked.txs
       noteBlobFunds(transactionsToAdd, checked.accounts)
@@ -4490,12 +4447,10 @@ object PendingTransactionsManager:
         Set.empty
       else
         val timestamp = clock()
-        // only where the pool-state rules apply
-        val senderIndex: Option[PoolSenderIndex.Deferred] = Option.when(TxAdmission.poolStateRulesApply)(index)
         // One tx at a time, its sidecar right after its put: a later put can size-evict an earlier tx, and the removal
         // listener must then find that tx's sidecar already stored to drop it. In nonce order per sender, so the
-        // pool-state rules see each sender's earlier txs from this batch as pooled (each is indexed once it is in, by
-        // `add` or by the build). Two txs at one sender and nonce go in hash order, so that which is judged against
+        // pool-state rules see each sender's earlier txs from this batch as pooled ([[putPooled]] indexes
+        // it). Two txs at one sender and nonce go in hash order, so that which is judged against
         // the other is the same on every run (B-879).
         // the senders this batch has put a tx of: they have one pooled, though their gate is moved only after the batch
         val putSenders = scala.collection.mutable.Set.empty[Address]
@@ -4514,14 +4469,13 @@ object PendingTransactionsManager:
               .orElse(
                 Option
                   .when(pendingNonces.contains(t.senderAddress) || putSenders(t.senderAddress))(())
-                  .flatMap(_ => index.get.pooledAt(t.senderAddress, t.tx.tx.nonce, hash))
+                  .flatMap(_ => senderIndex.pooledAt(t.senderAddress, t.tx.tx.nonce, hash))
               )
               .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
           if !(sampled.contains(hash) && displaced.exists(notForPart)) && poolAdmits(
               t,
-              checked,
-              senderIndex
-            ) && replacementAdmits(t, displaced, checked, index) &&
+              checked
+            ) && replacementAdmits(t, displaced, checked) &&
             // last: what it pushes out leaves here
             holdings
               .get(hash)
@@ -4552,11 +4506,8 @@ object PendingTransactionsManager:
             if pool.containsKey(hash) then
               putSenders += t.senderAddress
               if displaced.isDefined then metrics.replaced(1)
-            if !isLocal then nextRemoteExpiry = nextRemoteExpiry.min(timestamp + lifetimeMillis(t.tx))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
             if pool.containsKey(hash) then pendingAnnouncements.remove(hash)
-            // Not built yet: the build will read this tx from the pool.
-            if pool.containsKey(hash) then index.built.foreach(_.add(t.senderAddress, hash, t.tx.tx))
             holdings.get(hash).foreach { held =>
               storeSidecar(hash, held)
               if fromPeer && !isLocal && !fromStore(hash) && isBlobTx(t.tx) && blobHoldings.contains(hash) then
@@ -4672,19 +4623,17 @@ object PendingTransactionsManager:
       judged
 
     /** The pool-state rules ([[TxAdmission.poolRejection]]) for a peer's tx, as go-ethereum applies them to remote txs
-      * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a
-      * `senderIndex`); where the head's state was not read, only those that read the pool alone
-      * ([[TxAdmission.poolOnlyRejection]], B-907: the subpool reservation). A peer's tx at the nonce of a pooled one
-      * reaches here with that one still held (B-875, [[StateChecked.replacing]]), as does a reinjected frame
-      * transaction ([[replacing]]): the replacement rules here (the price bump, the overdraft of the bump) see it, and
-      * [[admit]] removes it as this one goes in.
+      * too. Only where they apply ([[TxAdmission.poolStateRulesApply]]); where the head's state was not read, only
+      * those that read the pool alone ([[TxAdmission.poolOnlyRejection]], B-907: the subpool reservation). A peer's tx
+      * at the nonce of a pooled one reaches here with that one still held (B-875, [[StateChecked.replacing]]), as does
+      * a reinjected frame transaction ([[replacing]]): the replacement rules here (the price bump, the overdraft of the
+      * bump) see it, and [[admit]] removes it as this one goes in.
       */
     def poolAdmits(
         t: SignedTransactionWithSender,
-        checked: StateChecked,
-        senderIndex: Option[PoolSenderIndex.Deferred]
+        checked: StateChecked
     ): Boolean =
-      poolRuleRejection(t, checked, senderIndex) match
+      poolRuleRejection(t, checked) match
         case Left(r) =>
           context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
           metrics.rejected(r)
@@ -4693,9 +4642,7 @@ object PendingTransactionsManager:
           // let through were the blob gapped: this node's conservative choice, not counted against the peer (and, as
           // any AlreadyReserved, not remembered)
           if r == TxAdmission.Rejection.AlreadyReserved && withoutHeadState(t, checked) &&
-            senderIndex.exists(index =>
-              TxAdmission.reservedOnlyByBlob(t.tx.tx, poolView(t.senderAddress, t.tx.hash.value, index.get))
-            )
+            TxAdmission.reservedOnlyByBlob(t.tx.tx, poolView(t.senderAddress, t.tx.hash.value))
           then noteFlood(t.tx.hash.value, TxFloodControl.Outcome.NotCounted)
           false
         case Right(victims) =>
@@ -4720,8 +4667,7 @@ object PendingTransactionsManager:
     def replacementAdmits(
         t: SignedTransactionWithSender,
         displaced: Option[PendingTransaction],
-        checked: StateChecked,
-        index: PoolSenderIndex.Deferred
+        checked: StateChecked
     ): Boolean =
       displaced.forall { old =>
         val rejection = (old.stx.tx.tx, t.tx.tx) match
@@ -4735,7 +4681,7 @@ object PendingTransactionsManager:
                 TxAdmission.replacementOverdraftRejection(
                   t.tx.tx,
                   account,
-                  index.get.pooledFrom(t.senderAddress, excluding = Some(t.tx.hash.value))
+                  senderIndex.pooledFrom(t.senderAddress, excluding = Some(t.tx.hash.value))
                 )
               })
         rejection.foreach { r =>
@@ -4775,53 +4721,51 @@ object PendingTransactionsManager:
 
     def poolRuleRejection(
         t: SignedTransactionWithSender,
-        checked: StateChecked,
-        senderIndex: Option[PoolSenderIndex.Deferred]
+        checked: StateChecked
     ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
-      senderIndex match
-        case None => Right(Nil) // the pool-state rules do not apply on this chain
-        case Some(index) =>
-          (checked.accounts.get(t.senderAddress), checked.head) match
-            case (Some(account), Some(head)) =>
-              TxAdmission.poolRejection(
+      if !TxAdmission.poolStateRulesApply then Right(Nil)
+      else
+        (checked.accounts.get(t.senderAddress), checked.head) match
+          case (Some(account), Some(head)) =>
+            TxAdmission.poolRejection(
+              t.tx.tx,
+              alreadyKnown = false,
+              account,
+              poolView(t.senderAddress, t.tx.hash.value),
+              head,
+              txPoolConfig.priceBump,
+              txPoolConfig.blobPriceBump
+            ) match
+              case Some(r) => Left(r)
+              case None =>
+                t.tx.tx match
+                  case ft: FrameTransaction =>
+                    // the payer's account as the state check read it: the sender's, or one read for a paymaster
+                    val payer = FramePoolAdmission.PayerUse.of(ft).map(_.payer).getOrElse(t.senderAddress)
+                    val payerAccount =
+                      if payer == t.senderAddress then account
+                      else
+                        checked.accounts
+                          .get(payer)
+                          .orElse(checked.payers.get(payer).flatten)
+                          .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                    // the signers its simulation recorded, in this same check, for a prefix that runs code (a peer's:
+                    // its evaluation job's set, recorded at the verdict, B-858 S3)
+                    val signers =
+                      if FramePoolAdmission.runsCode(ft, account) then signerUsesOf(t.tx.hash.value, ft)
+                      else Set.empty
+                    framePoolAdmits(t, ft, payerAccount, head, signers)
+                  case _ => Right(Nil)
+          case _ =>
+            // without the head's state (the read failed, or the pool has no reader): the rules that read only the
+            // pool, the subpool reservation first (B-907); the rest need the state
+            TxAdmission
+              .poolOnlyRejection(
                 t.tx.tx,
-                alreadyKnown = false,
-                account,
-                poolView(t.senderAddress, t.tx.hash.value, index.get),
-                head,
-                txPoolConfig.priceBump,
-                txPoolConfig.blobPriceBump
-              ) match
-                case Some(r) => Left(r)
-                case None =>
-                  t.tx.tx match
-                    case ft: FrameTransaction =>
-                      // the payer's account as the state check read it: the sender's, or one read for a paymaster
-                      val payer = FramePoolAdmission.PayerUse.of(ft).map(_.payer).getOrElse(t.senderAddress)
-                      val payerAccount =
-                        if payer == t.senderAddress then account
-                        else
-                          checked.accounts
-                            .get(payer)
-                            .orElse(checked.payers.get(payer).flatten)
-                            .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
-                      // the signers its simulation recorded, in this same check, for a prefix that runs code (a peer's:
-                      // its evaluation job's set, recorded at the verdict, B-858 S3)
-                      val signers =
-                        if FramePoolAdmission.runsCode(ft, account) then signerUsesOf(t.tx.hash.value, ft)
-                        else Set.empty
-                      framePoolAdmits(t, ft, payerAccount, head, signers)
-                    case _ => Right(Nil)
-            case _ =>
-              // without the head's state (the read failed, or the pool has no reader): the rules that read only the
-              // pool, the subpool reservation first (B-907); the rest need the state
-              TxAdmission
-                .poolOnlyRejection(
-                  t.tx.tx,
-                  poolView(t.senderAddress, t.tx.hash.value, index.get),
-                  checked.head.orElse(frameHead())
-                )
-                .toLeft(Nil)
+                poolView(t.senderAddress, t.tx.hash.value),
+                checked.head.orElse(frameHead())
+              )
+              .toLeft(Nil)
 
     /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing tx's hash, the pooled transaction
       * it replaces, removed only once the replacement is admitted ([[admit]]'s `replaces`).
@@ -4843,15 +4787,10 @@ object PendingTransactionsManager:
       * the replacement leaves the pooled one where it was.
       */
     def replacing(reinjected: Seq[SignedTransactionWithSender]): Replacing =
-      val pooledAt: Map[(Address, BigInt), PendingTransaction] =
-        pendingTransactions
-          .asMap()
-          .values()
-          .asScala
-          .map(ptx => (ptx.stx.senderAddress, ptx.stx.tx.tx.nonce) -> ptx)
-          .toMap
       val decided = reinjected.iterator.flatMap { r =>
-        pooledAt.get((r.senderAddress, r.tx.tx.nonce)).filterNot(_.stx.tx.hash == r.tx.hash) match
+        senderIndex
+          .pooledAt(r.senderAddress, r.tx.tx.nonce, r.tx.hash.value)
+          .flatMap(hash => Option(pendingTransactions.getIfPresent(hash))) match
           case None => Some(r -> None)
           case Some(pooled) =>
             val replaces =
@@ -4946,14 +4885,8 @@ object PendingTransactionsManager:
       refresh()
       context.log.debug("Overriding transaction: {}", newStx.hash.toHex)
       // The same tx sent again is not obsolete: the put below replaces it in place and its state stays.
-      val obsoleteTxs = pendingTransactions
-        .asMap()
-        .asScala
-        .filter(ptx =>
-          ptx._1 != newStx.hash.value &&
-            ptx._2.stx.senderAddress == newStxSender && ptx._2.stx.tx.tx.nonce == newStx.tx.nonce
-        )
-      pendingTransactions.invalidateAll(obsoleteTxs.keys.asJava)
+      val obsoleteTxs = senderIndex.allAt(newStxSender, newStx.tx.nonce, excluding = newStx.hash.value)
+      pendingTransactions.invalidateAll(obsoleteTxs.asJava)
       metrics.replaced(obsoleteTxs.size)
 
       // held in part until now: it was told of when it came
@@ -5640,16 +5573,11 @@ object PendingTransactionsManager:
           // EIP-8141: the pending frame transactions the new head makes invalid leave the pool
           revalidateFrameTxs()
           // and set again from what the pool now holds of them: the next nonce after the highest
-          updatePendingNonces(
-            pendingTransactions
-              .asMap()
-              .values()
-              .asScala
-              .iterator
-              .map(_.stx)
-              .filter(stx => senders(stx.senderAddress))
-              .toSeq
-          )
+          senders.foreach { sender =>
+            senderIndex.highestNonce(sender).foreach { nonce =>
+              pendingNonces = pendingNonces.updated(sender, pendingNonces.getOrElse(sender, BigInt(0)).max(nonce + 1))
+            }
+          }
           context.log.debug(
             "Head reset: {} txs of {} blocks removed, {} of {} reinjected",
             removed.size,
@@ -5716,9 +5644,7 @@ object PendingTransactionsManager:
           pendingTransactions.invalidateAll()
           pendingNonces = Map.empty
           gatesToSettle = Set.empty
-          authoritiesByTx = Map.empty
           minedLocal = VectorMap.empty
-          nextRemoteExpiry = Long.MaxValue
           knownTransactions.clear()
           refusedFrames.clear()
           refusedTxs.clear()
