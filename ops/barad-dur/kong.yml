@@ -212,6 +212,8 @@ upstreams:
           http_failures: 3
           timeouts: 3
         type: http
+        # With two or more targets use /readiness, which takes a node that lost its chain out (B-1336). With one it
+        # would leave no target while that node syncs.
         http_path: /health
         timeout: 10
         concurrency: 10

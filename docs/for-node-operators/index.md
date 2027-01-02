@@ -66,7 +66,7 @@ On the networks that need a consensus client the Engine API listens on `localhos
 # Liveness: 200 while the RPC server is up
 curl -s http://localhost:8546/health
 
-# Readiness: 503 until the node is ready to serve
+# Readiness: 503 until the node is at the head, and when the head gets old; the body says why
 curl -s http://localhost:8546/readiness
 
 # Sync status

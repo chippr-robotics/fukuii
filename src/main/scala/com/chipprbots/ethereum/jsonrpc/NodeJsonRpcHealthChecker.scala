@@ -9,8 +9,11 @@ import org.apache.pekko.util.Timeout
 import cats.effect.IO
 import cats.syntax.parallel.*
 
+import scala.concurrent.duration.*
+
 import com.typesafe.config.Config as TypesafeConfig
 
+import com.chipprbots.ethereum.admin.NotReady
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.*
@@ -27,7 +30,8 @@ class NodeJsonRpcHealthChecker(
     syncingController: TypedActorRef[SyncController.Command],
     config: JsonRpcHealthConfig,
     asyncConfig: AsyncConfig,
-    scheduler: Scheduler
+    scheduler: Scheduler,
+    notReady: IO[List[NotReady]]
 ) extends JsonRpcHealthChecker:
 
   given askTimeout: Timeout = asyncConfig.askTimeout
@@ -100,6 +104,16 @@ class NodeJsonRpcHealthChecker(
         case _                                                        => "SYNCED"
       })
 
+  /** What the admin listener's `/ready` refuses for (B-1336), a drain and a fence included: one judge for both paths.
+    */
+  private val headHC = JsonRpcHealthcheck
+    .fromTask("head", notReady)
+    .map(check =>
+      check.copy(healthCheck =
+        check.healthCheck.filterOrElse(_.isEmpty, check.healthCheck.fold(identity, _.map(_.message).mkString("; ")))
+      )
+    )
+
   override def healthCheck: IO[HealthcheckResponse] =
     val responseTask = List(
       peerCountHC,
@@ -115,11 +129,12 @@ class NodeJsonRpcHealthChecker(
     handleResponse(responseTask)
 
   override def readinessCheck(): IO[HealthcheckResponse] =
-    // Readiness checks: DB opened (storedBlock exists), peers > 0, tip advancing (updateStatus)
+    // Readiness checks: DB opened (storedBlock exists), peers > 0, tip advancing (updateStatus), the head fresh
     val responseTask = List(
       peerCountHC,
       storedBlockHC,
-      updateStatusHC
+      updateStatusHC,
+      headHC
     ).parSequence
       .map(_.map(_.toResult))
       .map(HealthcheckResponse.apply)
@@ -161,11 +176,27 @@ class NodeJsonRpcHealthChecker(
     progress.target - progress.current > config.syncingStatusThreshold
 
 object NodeJsonRpcHealthChecker:
-  case class JsonRpcHealthConfig(noUpdateDurationThreshold: Duration, syncingStatusThreshold: Int)
+  /** @param maxHeadAge
+    *   the operator's `max-head-age`, zero to not judge it; None where the chain's own number applies
+    * @param readyAfter
+    *   how long everything must have been well before a node that was not ready is ready again
+    */
+  case class JsonRpcHealthConfig(
+      noUpdateDurationThreshold: Duration,
+      syncingStatusThreshold: Int,
+      maxHeadAge: Option[FiniteDuration] = None,
+      readyAfter: FiniteDuration = 30.seconds
+  )
 
   object JsonRpcHealthConfig:
     def apply(rpcConfig: TypesafeConfig): JsonRpcHealthConfig =
+      def notNegative(key: String): FiniteDuration =
+        val value = rpcConfig.getDuration(key)
+        require(!value.isNegative, s"fukuii.network.rpc.$key = $value: must not be negative")
+        value.toMillis.millis
       JsonRpcHealthConfig(
         noUpdateDurationThreshold = rpcConfig.getDuration("health.no-update-duration-threshold"),
-        syncingStatusThreshold = rpcConfig.getInt("health.syncing-status-threshold")
+        syncingStatusThreshold = rpcConfig.getInt("health.syncing-status-threshold"),
+        maxHeadAge = Option.when(rpcConfig.hasPath("health.max-head-age"))(notNegative("health.max-head-age")),
+        readyAfter = notNegative("health.ready-after")
       )

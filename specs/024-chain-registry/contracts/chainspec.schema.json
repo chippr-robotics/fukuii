@@ -249,6 +249,10 @@
     "eip161-block-number": {
       "$ref": "#/$defs/blockNumber"
     },
+    "ready-max-head-age": {
+      "description": "How old the head block may be while the node says it is ready (HOCON duration such as \"48.seconds\"); zero does not judge it. Absent takes the family's: 72 seconds (eth), 10 minutes (etc).",
+      "type": "string"
+    },
     "wasp-block-number": {
       "description": "ETC fork after Spiral by block number (spec 032). At most one of wasp-block-number and wasp-timestamp.",
       "$ref": "#/$defs/blockNumber"

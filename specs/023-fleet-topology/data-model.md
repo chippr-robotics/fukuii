@@ -69,6 +69,8 @@ of role.
 | `exportLastError` | string or `null` | ingest only | 025 FR-006; `null` when none |
 | `exportState` | integer: `0` running, `1` halted, `2` fenced | ingest only | 025 exporter state, beside the four `export*` fields; `null` until 025's exporter registers |
 | `syncStopped` | string or `null` | ingest only | why the sync has stopped (spec 018 T358, B-1149); `null` while it has not. `ready` is false with it |
+| `headAge` | integer or `null` | ingest only | seconds since the head block's timestamp (B-1336) |
+| `notReady` | list of `{code, message}` | all | why `ready` is false, empty when it is true (B-1336) |
 | `retentionWindow` | object `{ "fromBlock": integer, "toBlock": integer }` or `null` | **followers only** (`replica`, `archive`) | 026 DC-3; `archive` reports `fromBlock = 0`; `null` until 026's source registers |
 | `fault` | string or `null` | **followers only** (`replica`, `archive`) | 026: the follower fault name (the name of the fault that halted the apply loop); `null` when healthy |
 | `seedBlock` | object `{ "number": integer, "hash": string }` | followers only | 026: the block the follower was seeded from; `null` object fields until seeded |
@@ -85,7 +87,7 @@ Follower roles add `fault` and `seedBlock` beside `retentionWindow` (which keeps
   "finalized": { "number": 9123392, "hash": "0x2c…9a" },
   "sourceLag": 0, "ready": true, "fenced": false, "lifecycle": "running",
   "exportLag": null, "exportQueueDepth": null, "exportBufferBytes": null, "exportLastError": null,
-  "exportState": null, "syncStopped": null,
+  "exportState": null, "syncStopped": null, "headAge": 7, "notReady": [],
   "version": "fukuii/v0.12.0/linux-amd64/openjdk-25", "timestamp": 1793490000000
 }
 ```

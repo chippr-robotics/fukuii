@@ -111,6 +111,9 @@ case class BlockchainConfig(
     // reference client: 1 mwei on ETH-family chains (geth), 1 gwei on ETC (core-geth). Not consensus: eth_gasPrice,
     // eth_maxPriorityFeePerGas and the send/sign/fill fee defaults only. See jsonrpc.GasPriceOracle.
     gasPriceOracleDefault: Option[BigInt] = None,
+    // How old the head may be while the node says it is ready (chain conf `ready-max-head-age`; zero: not judged).
+    // `None` takes the chain family's. Not consensus: the health paths only. See admin.ReadinessLimits (B-1336).
+    readyMaxHeadAge: Option[scala.concurrent.duration.FiniteDuration] = None,
     // EIP-7840 / EIP-7892 blob parameters per fork (#1637). Read from the chain conf's `blob-schedule`; a conf without
     // one gets BlobSchedule.Empty and may declare no blob fork. The default here applies only to configs built in
     // code (tests, fixture replays): go-ethereum's default Cancun/Prague/BPO1/BPO2 values, the pre-#1637 constants.
@@ -725,6 +728,13 @@ object BlockchainConfig extends Logger:
         BigInt(blockchainConfig.getString("gpo-default-price"))
       )
 
+    val readyMaxHeadAge: Option[scala.concurrent.duration.FiniteDuration] =
+      Option.when(blockchainConfig.hasPath("ready-max-head-age")) {
+        val age = blockchainConfig.getDuration("ready-max-head-age")
+        if age.isNegative then throw new IllegalArgumentException(s"ready-max-head-age = $age: must not be negative")
+        scala.concurrent.duration.FiniteDuration(age.toMillis, scala.concurrent.duration.MILLISECONDS)
+      }
+
     val checkpointExpectedBlockHash: Option[ByteString] =
       Option
         .when(blockchainConfig.hasPath("checkpoint-expected-block-hash"))(
@@ -831,6 +841,7 @@ object BlockchainConfig extends Logger:
       builderPqRegistrationAddress = builderPqRegistrationAddress,
       forkTimestamps = forkTimestamps,
       gasPriceOracleDefault = gasPriceOracleDefault,
+      readyMaxHeadAge = readyMaxHeadAge,
       blobSchedule = blobSchedule,
       checkpointExpectedBlockHash = checkpointExpectedBlockHash,
       historyPoints = readHistoryPoints(blockchainConfig),

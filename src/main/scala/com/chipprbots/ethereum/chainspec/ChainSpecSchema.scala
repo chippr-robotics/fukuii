@@ -142,6 +142,7 @@ object ChainSpecSchema:
         "base-fee-floor",
         "min-tip",
         "gpo-default-price",
+        "ready-max-head-age",
         "checkpoint-expected-block-hash",
         "history-cutoffs.*.number",
         "history-cutoffs.*.hash"

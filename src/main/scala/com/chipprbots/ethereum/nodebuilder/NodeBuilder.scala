@@ -2248,7 +2248,7 @@ trait JSONRpcControllerBuilder:
 
 trait JSONRpcHealthcheckerBuilder:
   this: NetServiceBuilder & EthBlocksServiceBuilder & JSONRpcConfigBuilder & AsyncConfigBuilder &
-    SyncControllerBuilder & ActorSystemBuilder =>
+    SyncControllerBuilder & ActorSystemBuilder & AdminServerBuilder =>
   lazy val jsonRpcHealthChecker: JsonRpcHealthChecker =
     new NodeJsonRpcHealthChecker(
       netService,
@@ -2256,7 +2256,9 @@ trait JSONRpcHealthcheckerBuilder:
       syncController,
       jsonRpcConfig.healthConfig,
       asyncConfig,
-      classicSystem.toTyped.scheduler
+      classicSystem.toTyped.scheduler,
+      // what `/ready` of the admin listener says, whether that listener is on or not (B-1336)
+      notReady = com.chipprbots.ethereum.admin.HealthReporter.snapshot(healthSources, adminConfig).map(_.notReady)
     )
 
 trait EngineApiBuilder extends Logger:
@@ -3102,12 +3104,15 @@ trait AdminServerBuilder:
   import com.chipprbots.ethereum.admin.AdminConfig
   import com.chipprbots.ethereum.admin.AdminHttpServer
   import com.chipprbots.ethereum.admin.BlockRef
+  import com.chipprbots.ethereum.admin.ConsensusClientView
   import com.chipprbots.ethereum.admin.ExporterHealthSource
   import com.chipprbots.ethereum.admin.FleetMetrics
   import com.chipprbots.ethereum.admin.FollowerFaultSource
   import com.chipprbots.ethereum.admin.HealthReporter
   import com.chipprbots.ethereum.admin.HealthSources
   import com.chipprbots.ethereum.admin.LifecycleState
+  import com.chipprbots.ethereum.admin.ReadinessGate
+  import com.chipprbots.ethereum.admin.ReadinessLimits
   import com.chipprbots.ethereum.admin.RetentionWindowSource
 
   lazy val adminConfig: AdminConfig = AdminConfig(instanceConfig.config)
@@ -3143,7 +3148,9 @@ trait AdminServerBuilder:
     def head: () => Option[BlockRef] = () =>
       if stopping then lastHead.get()
       else
-        val read = blockchainReader.getBestBlock.map(b => BlockRef(b.header.number.value, b.header.hash.value))
+        val read = blockchainReader.getBestBlock.map(b =>
+          BlockRef(b.header.number.value, b.header.hash.value, Some(b.header.unixTimestamp.toLong))
+        )
         lastHead.set(read)
         read
     // genesis never changes: read once, before the stop, and never from the store again
@@ -3179,6 +3186,30 @@ trait AdminServerBuilder:
     def forkchoiceSeen: () => Boolean = () => forkChoiceManager.isActive
     def lifecycle: () => LifecycleState = () => lifecycleController.state
     val headAdvance: HeadAdvanceTracker = new HeadAdvanceTracker(jsonRpcConfig.healthConfig.noUpdateDurationThreshold)
+    val readiness: ReadinessGate = new ReadinessGate(
+      ReadinessLimits(
+        setting = jsonRpcConfig.healthConfig.maxHeadAge,
+        ofChain = blockchainConfig.readyMaxHeadAge,
+        ethFamily = ethFamily,
+        readyAfter = jsonRpcConfig.healthConfig.readyAfter
+      )
+    )
+    // the call log, and not EngineApiMetrics: it records every call, and is made on a node without the Engine API too
+    def consensusClient: () => ConsensusClientView = () =>
+      val log = com.chipprbots.ethereum.consensus.engine.EngineCallLog.Node.snapshot
+      ConsensusClientView.of(log.calls, log.authFailures.values.sum)
+    def behindNamedHead: () => Option[Long] = () =>
+      if stopping then None
+      else
+        for
+          named <- forkChoiceManager.getRequestedHeadBlockHash.map(BlockHash(_))
+          best <- lastHead.get()
+          header <- blockchainReader.getBlockHeaderByHash(named)
+          number = header.number.value
+          // at or below the head, it is behind the head only where it is on the head's chain
+          if number > best.number ||
+            blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == header.hash)
+        yield (number - best.number).max(0).toLong
     override def exporter: Option[ExporterHealthSource] = exporterSource.get()
     override def retention: Option[RetentionWindowSource] = retentionSource.get()
     override def followerFault: Option[FollowerFaultSource] = followerFaultSource.get()

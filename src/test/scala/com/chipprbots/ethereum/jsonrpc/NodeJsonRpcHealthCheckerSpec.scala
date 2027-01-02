@@ -16,19 +16,28 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.admin.NotReady
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.jsonrpc.NodeJsonRpcHealthChecker.JsonRpcHealthConfig
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.AsyncConfig
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Config
 
 /** What the health endpoints of the JSON-RPC server say of a sync that has stopped (T358, B-1149). */
 class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFactory with BeforeAndAfterAll:
 
   private val testKit = ActorTestKit()
+  private given BlockchainConfig = Config.blockchains.blockchainConfig
   override def afterAll(): Unit = testKit.shutdownTestKit()
 
-  private def checker(status: SyncProtocol.Status): NodeJsonRpcHealthChecker =
+  private def checker(
+      status: SyncProtocol.Status,
+      block: Option[BlockResponse] = None,
+      notReady: IO[List[NotReady]] = IO.pure(Nil)
+  ): NodeJsonRpcHealthChecker =
     val controller = testKit.spawn(Behaviors.receiveMessage[SyncController.Command] {
       case SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)) =>
         replyTo ! status
@@ -40,7 +49,7 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
     val blocks = mock[EthBlocksService]
     (blocks.getBlockByNumber)
       .expects(*)
-      .returning(IO.pure(Right(EthBlocksService.BlockByNumberResponse(None))))
+      .returning(IO.pure(Right(EthBlocksService.BlockByNumberResponse(block))))
       .anyNumberOfTimes()
     new NodeJsonRpcHealthChecker(
       net,
@@ -48,7 +57,8 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
       controller,
       JsonRpcHealthConfig(noUpdateDurationThreshold = Duration.ofSeconds(60), syncingStatusThreshold = 10),
       AsyncConfig(Timeout(10.seconds)),
-      testKit.system.scheduler
+      testKit.system.scheduler,
+      notReady
     )
 
   "The health checks" should "fail with the reason when the sync has stopped" taggedAs UnitTest in {
@@ -62,4 +72,30 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
     val ready = node.readinessCheck().unsafeRunSync()
     ready.isOK shouldBe false
     ready.checks.find(_.name == "updateStatus").flatMap(_.info).getOrElse("") should include(why)
+  }
+
+  "The readiness check" should "refuse for what /ready refuses for, with its reasons (B-1336)" taggedAs UnitTest in {
+    val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
+    def ready(why: IO[List[NotReady]]) =
+      checker(SyncProtocol.Status.SyncDone, block, why).readinessCheck().unsafeRunSync()
+    val good = ready(IO.pure(Nil))
+    good.checks.map(c => c.name -> c.isOK) shouldBe
+      List("peerCount" -> true, "bestStoredBlock" -> true, "updateStatus" -> true, "head" -> true)
+    val bad = ready(
+      IO.pure(List(NotReady(NotReady.HeadOld, "the head is old"), NotReady(NotReady.NoPeers, "no peer is connected")))
+    )
+    bad.isOK shouldBe false
+    bad.checks.filterNot(_.isOK).map(c => c.name -> c.info) shouldBe
+      List("head" -> Some("the head is old; no peer is connected"))
+    // a judge that fails is not a node that is ready
+    ready(IO.raiseError(new RuntimeException("the store is closed"))).isOK shouldBe false
+  }
+
+  it should "leave /healthcheck as it was: a probe that restarts a node on it must not begin to" taggedAs UnitTest in {
+    val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
+    val old = IO.pure(List(NotReady(NotReady.HeadOld, "the head is old")))
+    val checks = checker(SyncProtocol.Status.SyncDone, block, old).healthCheck.unsafeRunSync().checks
+    checks.map(_.name) shouldBe
+      List("peerCount", "bestStoredBlock", "bestKnownBlock", "bestFetchingBlock", "updateStatus", "syncStatus")
+    checks.find(_.name == "updateStatus").map(_.isOK) shouldBe Some(true)
   }

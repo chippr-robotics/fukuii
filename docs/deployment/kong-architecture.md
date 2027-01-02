@@ -176,7 +176,7 @@ postgres-primary:
 
 **Health Endpoints**:
 - `/health`: Liveness check (process running)
-- `/readiness`: Readiness check (synced and ready)
+- `/readiness`: Readiness check (at the head of the chain, with peers; the body says why not)
 - `/healthcheck`: Detailed health status
 
 ### Prometheus

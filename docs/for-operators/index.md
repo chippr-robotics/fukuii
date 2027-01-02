@@ -127,8 +127,8 @@ The JSON-RPC HTTP server (port 8546) serves:
 | Endpoint | Meaning |
 |----------|---------|
 | `GET /health` | 200 while the RPC server is up. Use it for liveness |
-| `GET /readiness` | 200 when the node is ready, 503 otherwise. Use it for readiness |
-| `GET /healthcheck` | The detailed health report |
+| `GET /readiness` | 200 while the node is at the head of its chain and has peers, 503 with the reason otherwise. Use it for readiness |
+| `GET /healthcheck` | The detailed health report, 500 when a check fails. For people, not for liveness |
 | `GET /buildinfo` | Version and build information |
 
 ```bash
@@ -149,9 +149,17 @@ readinessProbe:
   httpGet:
     path: /readiness
     port: 8546
-  initialDelaySeconds: 120
-  periodSeconds: 60
+  periodSeconds: 10
 ```
+
+`/readiness` is 503 while the node syncs, which can take many hours, and when its head is older than its chain allows
+([48 seconds on Ethereum, 4 minutes on ETC](../api/admin-api.md#how-old-the-head-may-be)). That must only take the node
+out of the load balancer. Do not use it, `/healthcheck` or `/ready` for `livenessProbe` or `startupProbe`: Kubernetes
+would restart a node that only syncs or waits.
+
+A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
+that are not ready, so **the Service that the consensus client calls (port 8551) needs
+`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P.
 
 The RPC server must listen on the pod's interface for the kubelet to reach it. The container images keep RPC on
 loopback, so set `FUKUII_RPC_INTERFACE=0.0.0.0` (or `fukuii.network.rpc.http.interface`) together with TLS or

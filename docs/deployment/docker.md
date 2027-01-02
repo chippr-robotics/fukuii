@@ -526,12 +526,19 @@ livenessProbe:
 
 readinessProbe:
   exec:
-    command:
-    - /usr/local/bin/healthcheck.sh
-  initialDelaySeconds: 30
+    command: ["curl", "-sf", "--max-time", "4", "http://localhost:8546/readiness"]
   periodSeconds: 10
   timeoutSeconds: 5
 ```
+
+`healthcheck.sh` says that the process runs, and answers its RPC where that is on. It is for liveness only: it does
+not fail while the node syncs or has lost its consensus client, and must not, for Docker tools and Kubernetes restart
+on it. `/readiness` is the opposite: 503 while the node syncs or its head is old, and never a reason to restart. See
+[Probes](../api/admin-api.md#probes).
+
+A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
+that are not ready, so **the Service that the consensus client calls (port 8551) needs
+`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P.
 
 For distroless images, use HTTP-based probes:
 ```yaml
