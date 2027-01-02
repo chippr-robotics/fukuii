@@ -15,12 +15,15 @@ import com.typesafe.config.ConfigFactory
 import com.typesafe.config.ConfigValueFactory
 import io.circe.Json
 
+import com.chipprbots.ethereum.vm.EvmThreadSettings
+
 /** `fukuii chains list|validate` (spec 024 FR-006, contracts/cli.md): the registry as the node would load it, without a
   * node. Neither opens a datadir, binds a port or starts an actor system. Results go to stdout, so they can be piped;
   * diagnostics to stderr.
   *
-  * Exit codes: 0 the registry loads; 1 at least one entry or setting is refused; 2 a usage error, or a `validate`
-  * directory that is not one; 3 the `--datadir` check refused (every entry valid), see [[datadirCheck]].
+  * Exit codes: 0 the registry loads; 1 at least one entry or setting is refused, the JVM's EVM stack size included; 2 a
+  * usage error, or a `validate` directory that is not one; 3 the `--datadir` check refused (every entry valid), see
+  * [[datadirCheck]].
   */
 object ChainsCli:
 
@@ -60,6 +63,7 @@ object ChainsCli:
   )
 
   def main(args: Array[String]): Unit =
+    EvmThreadSettings.checkOrExit() // as the node does, before anything else (B-1057)
     sys.exit(run(args.toIndexedSeq, ConfigFactory.load().getConfig("fukuii.blockchains"), System.out, System.err))
 
   /** The command, with its configuration and streams passed in so a test can capture them. `blockchains` is the

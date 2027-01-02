@@ -60,6 +60,20 @@ object EvmThreadSettings:
             )
           case Some(size) => Right(size)
 
+  /** Why a process does not start on a stack size it cannot use, given [[configuredStackSize]]'s reason. */
+  def refusal(reason: String): String = s"$reason. Refusing to start (B-1054)"
+
+  /** What a `main` that does not run `FatalErrors.prepareProcess` runs first (B-1057): a value of [[StackSizeProperty]]
+    * that cannot be used is said on stderr and ends the process with status 1, as the node says and ends it, not later
+    * and only if an execution happens to need the EVM threads. It opens no log file, and installs no runtime, which a
+    * one-shot tool has no use for.
+    */
+  def checkOrExit(exit: Int => Unit = code => sys.exit(code)): Unit =
+    configuredStackSize.left.foreach { reason =>
+      System.err.println(refusal(reason))
+      exit(1)
+    }
+
   /** How many live EVM threads make the pool worth a WARN. The pool has no bound of its own: one thread per caller that
     * waits for an execution, so a count above this says that many executions run at once.
     */

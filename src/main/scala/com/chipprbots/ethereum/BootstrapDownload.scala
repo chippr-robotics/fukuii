@@ -91,6 +91,7 @@ object BootstrapDownload extends Logger:
 
   // scalastyle:off method.length
   def main(args: Array[String]): Unit =
+    vm.EvmThreadSettings.checkOrExit() // as the node does, before anything else (B-1057)
     // download a zip file from a url.
 
     assertAndLog(

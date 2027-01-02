@@ -221,7 +221,7 @@ object FatalErrors extends Logger:
       "IORuntime.global was in use before fukuii could install its own, so a fatal error in a fiber could leave the " +
         "node running with nothing importing. Refusing to start (B-1054)"
     )
-    val stack = evmStackSize.left.toOption.map(reason => s"$reason. Refusing to start (B-1054)")
+    val stack = evmStackSize.left.toOption.map(EvmThreadSettings.refusal)
     runtime.toList ++ stack.toList
 
   /** What the global runtime's compute threads do with an error that ends one: the JVM default handler's, or, without
