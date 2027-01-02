@@ -16,8 +16,10 @@ import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import com.typesafe.config.Config as TypesafeConfig
+import com.typesafe.config.ConfigValueType
 import org.json4s.DefaultFormats
 import org.json4s.Formats
 import org.json4s.JArray
@@ -146,7 +148,29 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
 
   protected val rateLimit = new RateLimit(config.rateLimit)
 
-  val route: Route = handleRejections(myRejectionHandler) {
+  private val callerPolicy = new HttpCallerPolicy(config.allowedHosts, config.interface, config.corsAllowedOrigins)
+
+  /** Every route, the health checks included, is behind [[HttpCallerPolicy]]. */
+  private def checkedCaller(inner: Route): Route =
+    extractRequest(request => callerPolicy.refusal(request).fold(inner)(complete(_)))
+
+  /** GraphQL runs what it is posted, so it takes the one content type the JSON-RPC route takes. */
+  private def jsonBody(inner: Route): Route =
+    extractRequestEntity { entity =>
+      if entity.contentType.mediaType == MediaTypes.`application/json` then inner
+      else complete(graphQlNotJson)
+    }
+
+  private val graphQlNotJson: HttpResponse =
+    HttpResponse(
+      status = StatusCodes.UnsupportedMediaType,
+      entity = HttpEntity(
+        ContentTypes.`application/json`,
+        """{"errors":[{"message":"POST /graphql takes a body sent with Content-Type: application/json"}]}"""
+      )
+    )
+
+  private val routes: Route = handleRejections(myRejectionHandler) {
     cors(corsSettings) {
       (path("health") & pathEndOrSingleSlash & get) {
         handleHealth()
@@ -160,10 +184,12 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
         (post & caller) { who =>
           graphQLService match
             case Some(svc) if who.graphQl =>
-              gated(graphQlDraining) {
-                extractStrictEntity(5.seconds) { entity =>
-                  val body = entity.data.utf8String
-                  handleGraphQL(svc, body)
+              jsonBody {
+                gated(graphQlDraining) {
+                  extractStrictEntity(5.seconds) { entity =>
+                    val body = entity.data.utf8String
+                    handleGraphQL(svc, body)
+                  }
                 }
               }
             case Some(_) =>
@@ -214,6 +240,8 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
       }
     }
   }
+
+  val route: Route = checkedCaller(routes)
 
   /** `/mcp`: the Model Context Protocol's Streamable HTTP transport (B-1258, docs/MCP.md), for the `mcp` namespace and
     * no other method. The node keeps no session and never speaks first, so each POST is answered with one JSON body and
@@ -513,6 +541,11 @@ object JsonRpcHttpServer extends Logger:
     /** The listener speaks TLS: from its `tls` block, or from the deprecated `mode = "https"`. */
     def tlsEnabled: Boolean = tlsBlockEnabled || mode == "https"
     val corsAllowedOrigins: HttpOriginMatcher
+
+    /** The host names served besides loopback names and IP addresses (`network.rpc.http.allowed-hosts`); empty serves
+      * every name and logs the others ([[HttpCallerPolicy]]).
+      */
+    val allowedHosts: Seq[String] = Nil
     val rateLimit: RateLimitConfig
 
     /** The time a batch of requests may take before its unfinished calls are answered "request timed out"
@@ -545,6 +578,8 @@ object JsonRpcHttpServer extends Logger:
         override val corsAllowedOrigins: HttpOriginMatcher =
           ConfigUtils.parseCorsAllowedOrigins(rpcHttpConfig, "cors-allowed-origins")
 
+        override val allowedHosts: Seq[String] = parseNames(rpcHttpConfig, "allowed-hosts")
+
         override val rateLimit: RateLimitConfig = RateLimitConfig(rpcHttpConfig.getConfig("rate-limit"))
 
         override val batchTimeout: FiniteDuration =
@@ -561,3 +596,12 @@ object JsonRpcHttpServer extends Logger:
               if rpcHttpConfig.hasPath("batch-response-max-size") then rpcHttpConfig.getLong("batch-response-max-size")
               else default.maxResponseBytes
           )
+
+    /** A list, or one comma-separated string; absent or null is empty. */
+    private def parseNames(config: TypesafeConfig, key: String): Seq[String] =
+      if !config.hasPath(key) then Nil
+      else
+        val names = config.getValue(key).valueType match
+          case ConfigValueType.LIST => config.getStringList(key).asScala.toSeq
+          case _                    => config.getString(key).split(',').toSeq
+        names.map(_.trim).filter(_.nonEmpty)

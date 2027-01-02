@@ -55,6 +55,13 @@ non-standard peer methods named `net_*` (see below) are served with `admin`. On 
 (`fukuii.network.rpc.graphql.enabled` controls it). See the [node configuration runbook](../runbooks/node-configuration.md)
 for examples.
 
+### Request Headers
+
+Send `Content-Type: application/json` with every HTTP POST, to `/`, `/graphql` and `/mcp`; anything else is answered
+415. A request with an `Origin` header (a web page) is answered 403 unless that origin is in
+`fukuii.network.rpc.http.cors-allowed-origins`. `fukuii.network.rpc.http.allowed-hosts` restricts the host names the
+listener is reached by; see [the security runbook](../runbooks/security.md#what-the-http-listener-checks-on-each-request).
+
 ### Request Format
 
 All requests follow the JSON-RPC 2.0 specification:
