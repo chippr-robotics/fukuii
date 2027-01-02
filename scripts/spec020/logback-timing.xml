@@ -142,6 +142,10 @@
     <logger name="com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager" level="INFO" />
     <logger name="com.chipprbots.ethereum.network.discovery.DnsDiscovery" level="INFO" />
     <logger name="com.chipprbots.ethereum.network.discovery.DiscoveryConfig" level="INFO" />
+    <logger name="com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder$" level="WARN" />
+    <logger name="com.chipprbots.ethereum.network.discovery.NodeParser$" level="WARN" />
+    <logger name="com.chipprbots.ethereum.network.discovery.LocalEndpoints$" level="WARN" />
+    <logger name="com.chipprbots.ethereum.network.StaticNodesLoader$" level="WARN" />
 
     <!-- Sync status and lifecycle (high-level status only) -->
     <logger name="com.chipprbots.ethereum.blockchain.sync.SyncController" level="INFO" />

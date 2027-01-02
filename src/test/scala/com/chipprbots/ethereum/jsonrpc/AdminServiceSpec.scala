@@ -424,11 +424,42 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       sent.collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id, _) => id } shouldBe List(PeerId("p1"))
   }
 
-  it should "remove an unconnected enode from the maintained set and answer false" taggedAs UnitTest in new FakePeerSetup():
+  it should "answer false for an enode neither maintained nor connected" taggedAs UnitTest in new FakePeerSetup():
     service
       .removePeer(AdminService.AdminRemovePeerRequest(s"enode://$goodId@1.2.3.4:30303"))
       .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(false))
     sentToPeerManager().collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List(goodId)
+
+  it should "answer true for a maintained enode that is not connected" taggedAs UnitTest in new FakePeerSetup():
+    // `fakeState` maintains this id, and no peer is connected
+    service
+      .removePeer(AdminService.AdminRemovePeerRequest(s"enode://${"BB" * 64}@1.2.3.4:30303"))
+      .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(true))
+    sentToPeerManager().collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List("bb" * 64)
+
+  "AdminService with a peer manager that does not answer" should "answer an error, not false or an empty list" taggedAs UnitTest in new TestSetup:
+    val silent: typed.ActorRef[PeerManagerActor.Command] =
+      typedKit.spawn(Behaviors.ignore[PeerManagerActor.Command])
+    val unanswered: AdminService = new AdminService(
+      nodeStatusHolder,
+      silent,
+      stubBlockchainReader,
+      Config.blockchains.blockchainConfig,
+      100.millis,
+      "/tmp/test-datadir",
+      registry,
+      null,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+    )
+    val enode: String = s"enode://${"cd" * 64}@1.2.3.4:30303"
+    List(
+      unanswered.addPeer(AdminService.AdminAddPeerRequest(enode)),
+      unanswered.removePeer(AdminService.AdminRemovePeerRequest(enode)),
+      unanswered.addTrustedPeer(AdminService.AdminAddTrustedPeerRequest(enode)),
+      unanswered.removeTrustedPeer(AdminService.AdminRemoveTrustedPeerRequest(enode)),
+      unanswered.maxPeers(AdminService.AdminMaxPeersRequest(5)),
+      unanswered.peers(AdminService.AdminPeersRequest())
+    ).foreach(_.unsafeRunSync() shouldBe Left(JsonRpcError.InternalError))
 
   // ---- maxPeers range, admin state --------------------------------------------------------------------------
 

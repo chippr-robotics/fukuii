@@ -620,6 +620,36 @@ rpc.example.com {
 Instead of using a reverse proxy, the node can serve TLS itself, and authenticate its clients; see
 [TLS and mTLS on the node](#tls-and-mtls-on-the-node) below.
 
+### What the HTTP Listener Checks on Each Request
+
+These checks concern web browsers: they decide which web pages can use the node from a browser that can reach it. They
+are not a credential. A program on a host that can reach the port can send any header, so who may call is decided by
+the bind address, the firewall, the namespaces in `apis` and, with TLS, [client certificates](#tls-and-mtls-on-the-node).
+
+| Request header | What the node does | Setting |
+|----------------|--------------------|---------|
+| `Origin` | Refused (403) unless the origin is on the list. The list is empty by default, which refuses every page. The node never derives an allowed origin from the request itself. | `fukuii.network.rpc.http.cors-allowed-origins` (WebSocket: `rpc.ws.allowed-origins`, loopback pages by default) |
+| `Host` | Loopback names, IP addresses and the configured `interface` are always served. Other names: see below. Checked on every route of the HTTP listener, the health checks included. | `fukuii.network.rpc.http.allowed-hosts` |
+| `Content-Type` | `POST /`, `/graphql` and `/mcp` take `application/json` only (415 otherwise). | none |
+
+While `allowed-hosts` is empty (the default), any host name is served, and each is logged once at WARN for the first 16
+names; one further line then says that more names are not shown. Set it to the names the node is reached by and every
+other name is answered 403, with the setting in the text. An entry is a host name or IP address, without a scheme or a
+path (`rpc.example.com`, not `https://rpc.example.com`); the node does not start on any other form:
+
+```hocon
+fukuii.network.rpc.http.allowed-hosts = ["fukuii", "fukuii.rpc.svc.cluster.local", "rpc.example.com"]
+# or, where the node is only ever reached as localhost or by IP address:
+fukuii.network.rpc.http.allowed-hosts = ["localhost"]
+```
+
+List what arrives in the header: the Docker Compose or Kubernetes service name clients and probes use, and the public
+name where a reverse proxy passes `Host` through (nginx `proxy_set_header Host $host`, as in the example above, and
+Caddy's default). `["*"]` serves every name without the warning. The Engine API is not covered: it requires its JWT.
+
+The HTTP and WebSocket listeners have one `apis` list each and no password. To keep `admin`, `miner` or `personal`
+from the callers of a listener, leave them out of its `apis` and use IPC, or grant them to a client certificate.
+
 ### TLS and mTLS on the Node
 
 Every network listener can serve TLS from a shared profile (spec 030): JSON-RPC HTTP (with GraphQL and the health
