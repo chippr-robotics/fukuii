@@ -315,6 +315,7 @@ class EngineApiController(
 
             attributes match
               case Right(payloadAttrs) =>
+                if payloadAttrs.isDefined then engineApiService.noteBuildsBlocks()
                 engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
               // The attributes are judged AFTER the forkchoice state is applied, and only on a VALID head
               // (paris.md engine_forkchoiceUpdatedV1 points 7 and 8, which shanghai.md, cancun.md and amsterdam.md
@@ -613,7 +614,9 @@ class EngineApiController(
     * The selection is an eth/72 cell mask: bit `i % 8` of byte `i / 8` is cell `i`. go-ethereum decodes it so
     * (core/types/custody_bitmap.go) and Lighthouse encodes it so (`CustodyColumnsBitArray`). The execution-apis give no
     * order, and their example (`0x00..03` for cells 0 and 1) has the bytes the other way round. Cells of the blob
-    * itself are slices of it; the others are computed here, about 3 ms a blob, rather than kept.
+    * itself are slices of it; the others are computed here, about 3 ms a blob, rather than kept. Of a blob the pool
+    * holds in part, a cell it does not hold is `null`, with its proof; the blob is `null` if none of those asked for is
+    * held.
     */
   private def handleGetBlobsV4(request: JsonRpcRequest): IO[JsonRpcResponse] = IO {
     def answer(result: JValue): JsonRpcResponse = JsonRpcResponse("2.0", Some(result), None, reqId(request))
@@ -637,11 +640,16 @@ class EngineApiController(
           .zip(blobs)
           .distinctBy(_._1)
           .map { case (hash, blob) =>
-            hash -> blob.fold[JValue](JNull)(encodeBlobCellsAndProofs(_, cells))
+            def whole(blob: Option[BlobIndex.Blob]) = blob.map(encodeBlobCellsAndProofs(_, cells) -> true)
+            hash -> whole(blob)
+              .orElse(engineApiService.blobCellsHeld(hash).flatMap(encodeCellsHeld(_, cells)))
+              // it may have been made whole since the first look
+              .orElse(whole(engineApiService.getBlobs(Seq(hash), BlobSidecar.Version1).flatten.headOption))
           }
           .toMap
-        EngineApiMetrics.recordGetBlobs(version = 4, hashes.size, blobs.count(_.isDefined))
-        answer(JArray(hashes.map(byHash)))
+        // found: with every cell asked for
+        EngineApiMetrics.recordGetBlobs(version = 4, hashes.size, hashes.count(byHash(_).exists(_._2)))
+        answer(JArray(hashes.map(byHash(_).fold[JValue](JNull)(_._1))))
   }
 
   /** BlobCellsAndProofsV1, of the cells `mask` (an eth/72 cell mask) selects. */
@@ -649,6 +657,16 @@ class EngineApiController(
     JObject(
       "blob_cells" -> JArray(BlobCells.cellsOf(Seq(blob.blob), mask).map(c => JString(byteStringToHex(c))).toList),
       "proofs" -> JArray(BlobCells.indices(mask).map(i => JString(byteStringToHex(blob.proofs(i)))).toList)
+    )
+
+  /** BlobCellsAndProofsV1 of a blob held in part, if one of the cells `mask` selects is, and whether all of them are.
+    */
+  private def encodeCellsHeld(held: Map[Int, BlobIndex.CellAndProof], mask: ByteString): Option[(JValue, Boolean)] =
+    val asked = BlobCells.indices(mask).map(held.get)
+    def data(of: BlobIndex.CellAndProof => ByteString): JValue =
+      JArray(asked.map(_.fold[JValue](JNull)(c => JString(byteStringToHex(of(c))))).toList)
+    Option.when(asked.exists(_.isDefined))(
+      JObject("blob_cells" -> data(_.cell), "proofs" -> data(_.proof)) -> asked.forall(_.isDefined)
     )
 
   /** BlobAndProofV1, or BlobAndProofV2 for V2 and V3. */

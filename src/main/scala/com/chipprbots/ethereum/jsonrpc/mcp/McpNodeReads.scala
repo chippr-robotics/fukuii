@@ -306,6 +306,29 @@ object McpNodeReads:
         .map(_.number.value)
         .getOrElse(throw noSuchBlock(block))
 
+  /** The blocks `from_block` and `to_block` name, by default `defaultBlocks` that end with the best one of `head`.
+    *
+    * @param named
+    *   the block of a name the caller takes beside those of [[blockNumber]]
+    */
+  def range(
+      args: Option[JValue],
+      deps: McpDependencies,
+      head: HeadView,
+      defaultBlocks: Int,
+      named: String => Option[BlockHeader] = _ => None
+  ): (BigInt, BigInt) =
+    // 'latest' is the head this answer is made at: one read anew may be higher by now
+    def number(block: String): BigInt =
+      named(block).fold(
+        if blockParam(block) == BlockParam.Latest then head.number else blockNumber(deps, block)
+      )(_.number.value)
+    val to = text(args, "to_block").fold(head.number)(number)
+    val from = text(args, "from_block").fold((to - defaultBlocks + 1).max(0))(number)
+    if to > head.number then throw new McpArgumentError(s"to_block $to is above the best block, ${head.number}")
+    if from > to then throw new McpArgumentError(s"from_block $from is above to_block $to")
+    (from, to)
+
   def noSuchBlock(block: String): McpToolError =
     new McpToolError(McpErrorCode.NotFound, s"no such block in the chain: ${McpStratumTools.clean(block, 80)}")
 
@@ -340,9 +363,15 @@ object McpNodeReads:
       accessList: List[AccessListItem],
       authorizations: List[SetCodeAuthorization],
       intrinsicGas: Option[BigInt],
+      calldataFloor: Option[BigInt],
+      actions: Vector[TxAction],
       frames: Option[FrameTransaction] = None,
       frameReceipt: Option[FrameTxReceipt] = None
   )
+
+  def authorizations(tx: Transaction): List[SetCodeAuthorization] = tx match
+    case t: SetCodeTransaction => t.authorizationList
+    case _                     => Nil
 
   /** What a mined transaction offered and paid for gas, in wei.
     *
@@ -357,6 +386,8 @@ object McpNodeReads:
     *   what it paid per gas, base fee included
     * @param fee
     *   what it paid in all, blobs included; none without a receipt
+    * @param blobFee
+    *   what of that was for blobs; none for a transaction without any
     */
   final case class TxPayment(
       kind: String,
@@ -367,7 +398,8 @@ object McpNodeReads:
       price: BigInt,
       blobs: Int,
       blobPrice: Option[BigInt],
-      fee: Option[BigInt]
+      fee: Option[BigInt],
+      blobFee: Option[BigInt]
   )
 
   private def payment(tx: Transaction, header: BlockHeader, gasUsed: Option[BigInt], receipt: Option[Receipt])(using
@@ -376,6 +408,7 @@ object McpNodeReads:
     val blobs = Transaction.blobVersionedHashes(tx).size
     val blobPrice = BlobGasUtils.blobBaseFeeOf(header, config)
     val price = Transaction.effectiveGasPrice(tx, header.baseFee, blobPrice)
+    val blobFee = BlobGasUtils.GAS_PER_BLOB * blobs * blobPrice
     val (kind, maxFee, maxTip) = tx match
       case _: LegacyTransaction         => ("0 (legacy)", None, None)
       case _: TransactionWithAccessList => ("1 (access list)", None, None)
@@ -398,10 +431,11 @@ object McpNodeReads:
           // goes. GASPRICE spreads the maximum over the gas limit instead, so at a tight maximum gas times price is less
           case t: FrameTransaction =>
             val base = header.baseFee.getOrElse(BigInt(0))
-            val burnt = gas * base + FrameTransaction.blobGas(t) * blobPrice
+            val burnt = gas * base + blobFee
             burnt + (t.maxPriorityFeePerGas * gas).min(FrameTransaction.maxCost(t, base, blobPrice) - burnt)
-          case _ => gas * price + BlobGasUtils.GAS_PER_BLOB * blobs * blobPrice
-      }
+          case _ => gas * price + blobFee
+      },
+      blobFee = Option.when(blobs > 0)(blobFee)
     )
 
   /** The transaction's 32-byte hash, or a refusal. */
@@ -446,6 +480,10 @@ object McpNodeReads:
       val before = if index == 0 then BigInt(0) else all(index - 1).cumulativeGasUsed
       all(index).cumulativeGasUsed - before
     }
+    // by the rules of the transaction's own block; from Amsterdam they ask who sent it
+    val (intrinsicGas, calldataFloor) = stx.tx match
+      case t: FrameTransaction => (Some(FrameTransaction.intrinsicGas(t)), Some(FrameTransaction.calldataFloorGas(t)))
+      case t => from.map(StxLedger.intrinsicAndFloor(t, _, header)).fold((None, None))((i, f) => (Some(i), f))
     TxView(
       hash = stx.hash.value,
       header = header,
@@ -465,15 +503,10 @@ object McpNodeReads:
       created = from.filter(_ => stx.tx.isContractInit).map(CallErrors.createAddress(_, stx.tx.nonce)),
       input = stx.tx.payload,
       accessList = Transaction.accessList(stx.tx),
-      authorizations = stx.tx match
-        case t: SetCodeTransaction => t.authorizationList
-        case _                     => Nil
-      ,
-      // by the rules of the transaction's own block; from Amsterdam they ask who sent it
-      intrinsicGas = stx.tx match
-        case t: FrameTransaction => Some(FrameTransaction.intrinsicGas(t))
-        case t                   => from.map(StxLedger.intrinsicAndFloor(t, _, header)._1)
-      ,
+      authorizations = authorizations(stx.tx),
+      intrinsicGas = intrinsicGas,
+      calldataFloor = calldataFloor,
+      actions = TxAction.of(stx.tx),
       frames = Some(stx.tx).collect { case t: FrameTransaction => t },
       frameReceipt = receipt.collect { case r: FrameTxReceipt => r }
     )

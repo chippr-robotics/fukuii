@@ -15,7 +15,9 @@ class IncludedBlobsSpec extends AnyFlatSpec with Matchers:
 
   private class Setup(room: Int):
     val index = new BlobIndex
-    val included = new IncludedBlobs(index, maxBytes = form(1).length.toLong * room)
+    var told: (Int, Long) = (0, 0L)
+    val included =
+      new IncludedBlobs(index, maxBytes = form(1).length.toLong * room, (held, bytes) => told = (held, bytes))
     def keep(i: Int, head: Int): Unit = included.keep(tx(i), Seq(hash(i)), form(i), head)
 
     /** Of transactions 1 to 5, those kept: the index must agree. */
@@ -23,6 +25,7 @@ class IncludedBlobsSpec extends AnyFlatSpec with Matchers:
       val held = (1 to 5).filter(i => included.get(tx(i)).contains(form(i)))
       index.hashes shouldBe held.map(hash).toSet
       included.isEmpty shouldBe held.isEmpty
+      told shouldBe (held.size, held.map(form(_).length.toLong).sum)
       held
 
   "The blobs of included transactions" should "be kept within the byte limit, the oldest going first" taggedAs UnitTest in

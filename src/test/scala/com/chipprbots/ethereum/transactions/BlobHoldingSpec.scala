@@ -25,7 +25,15 @@ class BlobHoldingSpec extends AnyFlatSpec with Matchers:
     )
 
   "One held in part" should "count as if it were whole" taggedAs UnitTest in {
-    sampled(2, 1, 5).chargedBytes shouldBe 100 + 2 * BlobCells.BlobSize
+    for blobs <- 1 to 6 do
+      def form(each: ByteString*): ByteString = BlobIndexFixtures.networkForm(
+        each,
+        (1 to blobs).map(BlobIndexFixtures.commitment),
+        Seq.fill(blobs * 128)(ByteString(new Array[Byte](48))),
+        version = 1
+      )
+      val whole = form(Seq.fill(blobs)(ByteString(new Array[Byte](BlobCells.BlobSize)))*)
+      sampled(blobs, 1, 5).copy(body = form()).chargedBytes shouldBe BlobHolding.Full(whole).chargedBytes
     BlobHolding.Full(ByteString(1, 2, 3)).chargedBytes shouldBe 3
   }
 
@@ -46,6 +54,17 @@ class BlobHoldingSpec extends AnyFlatSpec with Matchers:
     BlobHolding.servedMask(mask(7), anyFull = true, held) shouldBe mask(7)
     BlobHolding.servedMask(mask(1, 5, 7), anyFull = false, held) shouldBe mask(1)
     BlobHolding.servedMask(mask(7), anyFull = false, held) shouldBe mask(7)
+  }
+
+  it should "get every cell that was announced, and any part of them" taggedAs UnitTest in {
+    val held = sampled(2, 3, 70, 90).copy(announced = BitSet(3, 70))
+    val asked = Seq(Seq(3), Seq(70), Seq(3, 70)).map(BlobCells.maskOf(_))
+    asked.last shouldBe BlobCells.maskOf(held.announced)
+    asked.foreach { of =>
+      BlobHolding.servedMask(of, anyFull = false, Seq(held)) shouldBe of
+      BlobCells.answer(Seq(hash(1)), Map.empty, of, 100, sampled = Map(hash(1) -> held)) shouldBe
+        Vector(hash(1) -> held.cellsAt(of).get)
+    }
   }
 
   it should "leave out those held in part that lack a cell of it" taggedAs UnitTest in {

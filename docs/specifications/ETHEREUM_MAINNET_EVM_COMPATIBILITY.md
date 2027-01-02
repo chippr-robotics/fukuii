@@ -6,8 +6,8 @@ open. Read from the code on `staging` on **2026-12-31**, after release 1.0.1.
 **In short:** every opcode, precompile and transaction type of mainnet's fork schedule through Osaka and its two
 blob-parameter forks (BPO1, BPO2) is implemented, and so is Amsterdam, which activates on mainnet on 2027-01-26. The
 open points are not missing EVM features. They are listed under [Open gaps](#open-gaps): fukuii has not yet followed
-Ethereum mainnet at its head, the CI job for the Osaka fixtures is new and not required, and an import that executes
-mainnet from genesis stops at London.
+Ethereum mainnet at its head, the CI job for the Osaka fixtures is new and not required, and mainnet's history from
+block 2,703,359 to the merge has not been imported by execution.
 
 This page covers mainnet through Osaka. For Amsterdam's EIPs, Engine API and networking see
 [Glamsterdam](GLAMSTERDAM.md); for EIP-8141 see [Frame transactions](FRAME-TRANSACTIONS.md).
@@ -23,8 +23,8 @@ Activation values are those of `src/main/resources/conf/base/chains/eth-chain.co
 | Fork | Mainnet activation | Status |
 |------|--------------------|--------|
 | Frontier to Berlin | block 0 to 12,244,000 | Implemented |
-| London | block 12,965,000 | Implemented, except its difficulty-bomb delay ([gap 3](#open-gaps)) |
-| Arrow Glacier, Gray Glacier | blocks 13,773,000 and 15,050,000 | In the fork id; their bomb delays are not implemented ([gap 3](#open-gaps)) |
+| London | block 12,965,000 | Implemented |
+| Arrow Glacier, Gray Glacier | blocks 13,773,000 and 15,050,000 | Implemented |
 | Paris (the Merge) | block 15,537,394 | Implemented |
 | Shanghai | 2023-04-12, `1681338455` | Implemented |
 | Cancun | 2024-03-13, `1710338135` | Implemented |
@@ -59,8 +59,8 @@ Paths are under `src/main/scala/com/chipprbots/ethereum/`.
 | [3198](https://eips.ethereum.org/EIPS/eip-3198) | BASEFEE opcode | `vm/OpCode.scala` |
 | [3529](https://eips.ethereum.org/EIPS/eip-3529) | Smaller refunds | `ledger/BlockPreparator.scala` |
 | [3541](https://eips.ethereum.org/EIPS/eip-3541) | New code starting with `0xEF` refused | `vm/VM.scala` |
-| [3554](https://eips.ethereum.org/EIPS/eip-3554) | Bomb delay (London) | **Not implemented** ([gap 3](#open-gaps)) |
-| [4345](https://eips.ethereum.org/EIPS/eip-4345), [5133](https://eips.ethereum.org/EIPS/eip-5133) | Bomb delays (Arrow and Gray Glacier) | **Not implemented** ([gap 3](#open-gaps)) |
+| [3554](https://eips.ethereum.org/EIPS/eip-3554) | Bomb delay (London) | `consensus/pow/difficulty/EthashDifficultyCalculator.scala` (after 1.0.1) |
+| [4345](https://eips.ethereum.org/EIPS/eip-4345), [5133](https://eips.ethereum.org/EIPS/eip-5133) | Bomb delays (Arrow and Gray Glacier) | `consensus/pow/difficulty/EthashDifficultyCalculator.scala` (after 1.0.1) |
 | [3675](https://eips.ethereum.org/EIPS/eip-3675) | Proof of stake; the consensus client drives the chain | `consensus/engine/` |
 | [4399](https://eips.ethereum.org/EIPS/eip-4399) | Opcode `0x44` returns PREVRANDAO after the Merge | `vm/OpCode.scala` (`DIFFICULTY`) |
 
@@ -200,13 +200,22 @@ which only report. The runs below were made by hand, so they describe one build 
 
 This run came before 1.0.0's new state storage and before the native BN254 code.
 
-**2026-12-31, block import again, on `staging` after 1.0.1.** The fixtures of the `EEST Osaka` job, from execution-specs
-release `tests@v21.0.0`, replayed by hand with the native library: 34,443 of 34,443 (Osaka 17,547, Prague 16,787, and the
-Prague to Osaka, Osaka to BPO1 and BPO1 to BPO2 transitions 109). Paris, Shanghai and Cancun were not repeated.
+**2026-12-31, block import again, on `staging` after 1.0.1.** The fixtures of the `EEST Osaka` job, from
+execution-specs release `tests@v21.0.0`, replayed by hand with the native library: 34,443 of 34,443 (Osaka 17,547,
+Prague 16,787, and the Prague to Osaka, Osaka to BPO1 and BPO1 to BPO2 transitions 109). Paris, Shanghai and Cancun
+were not repeated.
 
 **2026-12, the first 1.0.0 candidate** ([release notes](../releases/1.0.0.md#validation)): Hive `engine` 383 of 383,
 one shard of `consume-engine` 874 of 874, `rpc-compat` 471 of 471, and an import of Ethereum mainnet from genesis to
 block 2,703,359.
+
+**2026-12-31, mainnet's own headers, London to the merge.** All 2,572,394 headers from block 12,965,000 to 15,537,393
+pass the import validator's rules, the seal excepted: difficulty, gas limit, base fee, timestamp and the rest. The
+Ethash seal passes for 181 headers, at least two in each of the 86 epochs. The headers come from the AWS public
+blockchain dataset, which rounds large difficulties and has no `mixHash`: the difficulties were recomputed from
+genesis with go-ethereum's rules and match the dataset's rounded values, and fukuii computed the 181 mix hashes, each
+confirmed by the block hash. The run was made by hand on the code after 1.0.1; ten of these headers are in the test
+fixtures. It executed no transactions.
 
 ## Open gaps
 
@@ -219,9 +228,10 @@ The `B-` numbers are items in the project's backlog.
    covers Amsterdam and the transition into it, and Hive's shard plan uses a fixture release that ends at Prague. The
    required `consume-rlp` job is cut off by its time limit, and the two runs looked at contained only Amsterdam tests
    (B-1314).
-3. **Executing mainnet from genesis stops at London (B-1315).** The difficulty-bomb delays of EIP-3554, EIP-4345 and
-   EIP-5133 are not implemented, so the header check refuses block 12,965,000. This was found by reading the code; no
-   recorded import has reached that block. SNAP sync, the default on mainnet, does not make this check.
+3. **Mainnet's proof-of-work blocks have not been executed past block 2,703,359 (B-1316).** Up to and including 1.0.1
+   such an import would have stopped at London, because the bomb delays of EIP-3554, 4345 and 5133 were missing
+   (B-1315). The headers are now checked ([test evidence](#test-evidence)), but no import has run the blocks'
+   transactions. SNAP sync, the default on mainnet, does not execute this history.
 4. **Block execution is slow at the head (B-1256, B-1266).** On Sepolia, 1.0.0 took 1.25 s for a median block. Running
    a block's transactions in parallel from its Amsterdam access list is not built.
 5. **Engine API edge cases.** A fork choice to a payload that a reorganisation overtook is answered `SYNCING` at first

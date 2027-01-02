@@ -1,12 +1,20 @@
 package com.chipprbots.ethereum.consensus.engine
 
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.FunctionCounter
 import io.micrometer.core.instrument.Gauge
+import io.micrometer.core.instrument.Timer
+import org.json4s.JsonAST.JArray
+import org.json4s.JsonAST.JNull
+import org.json4s.JsonAST.JObject
+import org.json4s.JsonAST.JValue
 
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.metrics.MetricsContainer
 
 /** The last call of one Engine API method that [[EngineApiMetrics]] recorded: when (wall clock, epoch milliseconds) and
@@ -140,9 +148,46 @@ object EngineApiMetrics extends MetricsContainer:
     * is answered `null` unless it is complete. `syncing` counts the calls answered `null` because the node is syncing.
     */
   def recordGetBlobs(version: Int, wanted: Int, found: Int): Unit =
-    countGetBlobs(version, if found == wanted then "complete" else if found > 0 then "partial" else "missing")
+    countGetBlobs(version, getBlobsOutcome(wanted, found))
+
+  private def getBlobsOutcome(wanted: Int, found: Int): String =
+    if found == wanted then "complete" else if found > 0 then "partial" else "missing"
 
   def recordGetBlobsWhileSyncing(version: Int): Unit = countGetBlobs(version, "syncing")
+
+  /** Whether an entry of an `engine_getBlobs` answer is a blob, with every cell that was asked for (version 4). */
+  private def isFound(entry: JValue): Boolean = entry match
+    case JObject(fields) =>
+      fields.forall {
+        case (_, JArray(values)) => !values.contains(JNull)
+        case _                   => true
+      }
+    case _ => false
+
+  /** How long an `engine_getBlobs` answer that is a list took, as `engine_getblobs_duration{version,outcome}` (B-1319),
+    * the outcome as [[recordGetBlobs]] has it, since an answer without blobs is quick: from the request's body being
+    * read to the answer's being rendered, which for a full block is megabytes of text. Not the time to send it. An
+    * error, a `null` and the answer to an empty request are not timed.
+    */
+  def recordGetBlobsTime(method: String, answer: JsonRpcResponse, nanos: Long): Unit =
+    for
+      version <- GetBlobsVersions.get(method)
+      case JArray(entries) <- answer.result
+      if entries.nonEmpty
+    do
+      Timer
+        .builder("engine.getblobs.duration")
+        .description("From an engine_getBlobs request being read to its answer, a list, being rendered")
+        .tag("version", version)
+        .tag("outcome", getBlobsOutcome(entries.size, entries.count(isFound)))
+        .serviceLevelObjectives(GetBlobsBuckets*)
+        .register(metrics.registry)
+        .record(nanos, TimeUnit.NANOSECONDS)
+
+  private val GetBlobsVersions: Map[String, String] = (1 to 4).map(v => s"engine_getBlobsV$v" -> v.toString).toMap
+
+  // the Engine API gives the consensus client's call one second
+  private val GetBlobsBuckets: Seq[Duration] = Seq(10, 50, 100, 250, 500, 1000, 2000).map(Duration.ofMillis(_))
 
   private def countGetBlobs(version: Int, outcome: String): Unit =
     Counter

@@ -96,6 +96,59 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
     asks.map(_.cells -- kept).toSet.size should be > 16
   }
 
+  it should "ask one peer for several samples at once, for the same cell more" taggedAs UnitTest in {
+    val txs = (1 to 6).map(hash)
+    def begun(limits: Limits) = txs.zipWithIndex.foldLeft(fresh(limits).hears(ann, All, txs*).hears(bob, All, txs*)) {
+      case (p, (of, i)) =>
+        p.start(of, cat, ByteString(1), 1L, 1, split = false, 0L, Some(Sample(kept, ByteString(i), until = 2000L)))
+          .toOption
+          .get
+    }
+    val step = begun(Limits()).next(0)
+    step.asks.map(_.peer).toSet.size shouldBe step.asks.size
+    step.asks.flatMap(_.hashes).toSet shouldBe txs.toSet
+    step.asks.foreach { ask =>
+      (ask.cells & kept) shouldBe kept
+      ask.cells should have size 3
+    }
+    step.asks.foldLeft(step.planner)((p, ask) => p.answers(ask, ask.cells)).completed.map(_._1).toSet shouldBe txs.toSet
+
+    // no more than a peer computes at once; the others wait for the answers
+    val few = begun(Limits(computedPerRequest = 2)).next(0)
+    few.asks.map(_.hashes.size) shouldBe Vector(2, 2)
+    few.planner.next(1).asks shouldBe empty
+    few.planner.answers(few.asks.head, few.asks.head.cells).next(2).asks.map(_.hashes.size) shouldBe Vector(2)
+  }
+
+  it should "ask for another cell of who left a sample out, after the others, and once only" taggedAs UnitTest in {
+    val txs = Seq(tx, hash(2))
+    val begun = txs.foldLeft(fresh().hears(ann, All, txs*).hears(bob, All, txs*))((p, of) =>
+      p.start(of, cat, ByteString(1), 1L, 1, split = true, 0L, Some(Sample(kept, ByteString(1), until = 2000L)))
+        .toOption
+        .get
+    )
+    def leavesOut(step: Step[ByteString]): Planner =
+      val ask = step.asks.find(_.hashes.contains(tx)).get
+      step.planner.replied(ask.peer, ask.id, Map(hash(2) -> gives(ask.cells)))
+    val first = begun.next(0)
+    val second = leavesOut(first).next(1)
+    val (one, two) = (first.asks.find(_.hashes.contains(tx)).get, second.asks.find(_.hashes.contains(tx)).get)
+    two.peer should not be one.peer
+    val third = leavesOut(second).next(2)
+    val again = third.asks.find(_.hashes.contains(tx)).get
+    if again.peer == one.peer then again.cells should not be one.cells else again.cells should not be two.cells
+    // now it does not have every cell, and one peer is too few
+    val fourth = leavesOut(third)
+    fourth.next(3).asks shouldBe empty
+    asked(fourth.next(2000)).values.toSet shouldBe Set(Data)
+  }
+
+  it should "fetch the whole in place of a sample once told to" taggedAs UnitTest in {
+    val waiting = sampling(fresh().hears(ann, All, tx), ann).next(0)
+    waiting.asks shouldBe empty
+    asked(waiting.planner.withoutSamples.next(1)) shouldBe Map(ann -> Data)
+  }
+
   it should "wait for a second peer with every cell, then take the whole of the first" taggedAs UnitTest in {
     val one = sampling(fresh().hears(ann, All, tx).hears(bob, Data, tx), ann)
     val waiting = one.next(1999)
@@ -154,7 +207,9 @@ class BlobFetchPlannerSpec extends AnyFlatSpec with Matchers with ScalaCheckProp
   }
 
   it should "ask a peer for cells it has to compute in one request at a time" taggedAs UnitTest in {
-    val planner = Seq(ann, bob).foldLeft(fresh())((p, peer) => p.hears(peer, All, hash(1), hash(2), hash(3)))
+    // too many for one request
+    val limits = Limits(computedPerRequest = 1)
+    val planner = Seq(ann, bob).foldLeft(fresh(limits))((p, peer) => p.hears(peer, All, hash(1), hash(2), hash(3)))
     val begun = (1 to 3).foldLeft(planner)((p, n) =>
       p.start(hash(n), cat, ByteString(1), 1L, 1, split = false, 0L, Some(Sample(kept, ByteString(n), until = 2000L)))
         .toOption

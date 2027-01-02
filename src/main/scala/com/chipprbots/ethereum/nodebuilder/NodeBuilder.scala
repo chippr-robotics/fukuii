@@ -915,7 +915,8 @@ object PendingTransactionsManagerBuilder:
               ),
               blobIndex = blobIndex,
               finalizedNumber = finalizedBlockNumber,
-              blobStore = blobPoolStore
+              blobStore = blobPoolStore,
+              blobFullFetchPercent = txPoolConfig.blobFullFetchPercent
             )
           )
           .onFailure[Throwable](

@@ -18,6 +18,9 @@ final class BlobIndex:
 
   private val held = new AtomicReference[Held](Empty)
 
+  /** The transactions held in part, by hash. */
+  private val parts = new AtomicReference[Map[ByteString, Part]](Map.empty)
+
   /** `holder` holds the transaction `txHash`, whose blobs are `versionedHashes` in order, with the sidecar in
     * `networkForm`. In place of what that holder held for it before.
     */
@@ -38,13 +41,32 @@ final class BlobIndex:
       )
     }
 
+  /** The pool holds the transaction `txHash` in part: `held`, of the blobs `versionedHashes` in order. In place of what
+    * it held for it before.
+    */
+  def putPart(txHash: ByteString, versionedHashes: Seq[ByteString], held: BlobHolding.Sampled): Unit =
+    val _ = parts.updateAndGet(_.updated(txHash, Part(versionedHashes, held)))
+
+  /** What is held of the blob `versionedHash` by the transactions held in part: its cells and their proofs, by index.
+    */
+  def cellsHeld(versionedHash: ByteString): Option[Map[Int, CellAndProof]] =
+    parts.get.valuesIterator
+      .map(part => part.versionedHashes.indexOf(versionedHash) -> part.held)
+      .collect { case (i, held) if i >= 0 => cellsOf(held, i) }
+      .flatten
+      .reduceOption(_ ++ _)
+
   /** `holder` no longer holds the transaction `txHash`, or its sidecar. */
   def remove(txHash: ByteString, holder: Holder = Holder.Pool): Unit =
+    if holder == Holder.Pool then
+      val _ = parts.updateAndGet(_ - txHash)
     val _ = held.updateAndGet(_.without(Key(txHash, holder)))
 
-  def clear(): Unit = held.set(Empty)
+  def clear(): Unit =
+    held.set(Empty)
+    parts.set(Map.empty)
 
-  /** The versioned hashes held. */
+  /** The versioned hashes held whole. */
   def hashes: Set[ByteString] = held.get.byBlob.keySet
 
   /** For each of `wanted`, in order, the blob if a transaction held carries it in a sidecar of `version`. All of them
@@ -79,6 +101,10 @@ object BlobIndex:
   /** One blob with its commitment and proofs: its blob proof (version 0) or its 128 cell proofs (version 1). */
   final case class Blob(blob: ByteString, commitment: ByteString, proofs: Seq[ByteString])
 
+  final case class CellAndProof(cell: ByteString, proof: ByteString)
+
+  final private case class Part(versionedHashes: Seq[ByteString], held: BlobHolding.Sampled)
+
   final private case class Carrier(versionedHashes: Seq[ByteString], networkForm: ByteString)
 
   /** @param byBlob
@@ -102,6 +128,14 @@ object BlobIndex:
       }
 
   private val Empty: Held = Held(Map.empty, Map.empty)
+
+  /** The cells held of blob `i`, with their proofs, which were verified. */
+  private def cellsOf(held: BlobHolding.Sampled, i: Int): Option[Map[Int, CellAndProof]] =
+    BlobSidecar.fromNetworkForm(held.body.toArray[Byte]).toOption.map { sidecar =>
+      held.cells.flatMap { (index, ofBlobs) =>
+        sidecar.proofs.lift(i * CellProofsPerBlob + index).map(proof => index -> CellAndProof(ofBlobs(i), proof))
+      }
+    }
 
   private def blobAt(sidecar: BlobSidecar, i: Int): Option[Blob] =
     val each = if sidecar.version == BlobSidecar.Version1 then CellProofsPerBlob else 1

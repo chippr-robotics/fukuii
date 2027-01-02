@@ -567,18 +567,30 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
   ) in {
     val isClosed = new AtomicBoolean(false)
     val refused = new AtomicInteger(0)
+    val running = new AtomicInteger(0)
+    val released = new AtomicBoolean(false)
     val compute = new ExecutionContext:
       override def execute(task: Runnable): Unit =
         if isClosed.get then
           refused.incrementAndGet()
           throw new RejectedExecutionException("closed")
-        else IORuntime.global.compute.execute(task)
+        else
+          running.incrementAndGet()
+          IORuntime.global.compute.execute { () =>
+            try task.run()
+            finally running.decrementAndGet(): Unit
+          }
       override def reportFailure(cause: Throwable): Unit = IORuntime.global.compute.reportFailure(cause)
     val closing = IORuntime.builder().setCompute(compute, () => ()).build()
     try
       test {
         new Fixture:
           override lazy val nodeRuntime: IORuntime = closing
+          // Releasing the service takes a while, in which the manager serves no nodes already.
+          override lazy val discoveryServiceResource: Resource[IO, NodeSource] =
+            Resource.make(IO.pure(NodeSource.discv4(discoveryService)))(_ =>
+              IO.sleep(300.millis) *> IO(released.set(true))
+            )
           override lazy val discoveryConfig: DiscoveryConfig =
             defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
           (() => discoveryService.getRandomNodes).expects().returning(IO.never).anyNumberOfTimes()
@@ -588,7 +600,12 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
             peerDiscoveryManager ! PeerDiscoveryManager.Start
             eventually(getPeers(Guard).nodes should not be empty)
             peerDiscoveryManager ! PeerDiscoveryManager.Stop
-            eventually(getPeers(Guard).nodes shouldBe empty)
+            // Not when the nodes are gone: that is so while the service is still being released, on this runtime. What
+            // the end of the release leads to is submitted before the task that ends it is over.
+            eventually {
+              released.get shouldBe true
+              running.get shouldBe 0
+            }
             isClosed.set(true)
             testKit.stop(peerDiscoveryManager, Guard)
             refused.get shouldBe 0

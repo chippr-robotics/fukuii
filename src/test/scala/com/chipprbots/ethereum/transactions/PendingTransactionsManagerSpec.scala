@@ -2871,7 +2871,7 @@ class PendingTransactionsManagerSpec
       gives(peer, request)
       eventually(inPart shouldBe Set(hash))
       sidecars shouldBe empty
-      // told to the one peer that did not have it, without the cell more
+      // told without the cell more
       etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg shouldBe
         ETHPackets.NewPooledTransactionHashes72(
           Seq(Transaction.Type03),
@@ -2927,6 +2927,108 @@ class PendingTransactionsManagerSpec
       eventually(inPart shouldBe Set(hash))
     )
 
+  /** One that holds `blob` in part, with every peer told of it but the one that gave the body. */
+  private class HoldsSample extends SampleHolders:
+    private val source: Peer = startWith(2)
+    locally {
+      val (peer, request) = sampleRequest()
+      gives(peer, request)
+    }
+    told(kept) shouldBe allBut(source)
+    def allBut(peer: Peer): Set[PeerId] = Set(peer1.id, peer2.id, peer3.id) - peer.id
+
+    /** Who is told of the tx next, as one whose `cells` are here. */
+    def told(cells: Seq[Int]): Set[PeerId] =
+      (1 to 2).map { _ =>
+        val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+        sent.message.underlyingMsg shouldBe ETHPackets.NewPooledTransactionHashes72(
+          Seq(Transaction.Type03),
+          Seq(BigInt(body().length)),
+          Seq(hash),
+          BlobCells.maskOf(cells)
+        )
+        sent.peerId
+      }.toSet
+    def nothingAsked(): Unit = etcPeerManager.expectNoMessage(1500.millis)
+
+  it should "make a blob tx held in part whole once this node builds blocks, and tell its peers" taggedAs UnitTest in
+    (new HoldsSample:
+      pendingTransactionsManager ! BuildsBlocks
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      val (peer, request) = cellRequest()
+      request.mask shouldBe BlobCells.DataMask
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      inPart shouldBe empty
+      told(0 until 128) shouldBe allBut(source)
+      nothingAsked()
+    )
+
+  it should "fetch the cells its consensus client has come to keep, and tell its peers" taggedAs UnitTest in
+    (new HoldsSample:
+      val more: Seq[Int] = Seq(3, 5, 70, 90)
+      pendingTransactionsManager ! BlobCustody(BlobCells.maskOf(more))
+      val (source, id) = bodyRequest()
+      serves(source, id, body())
+      val (peer, request) = cellRequest()
+      BlobCells.indices(request.mask) should ((contain allElementsOf more).and(have) size 5)
+      gives(peer, request)
+      told(more) shouldBe allBut(source)
+      inPart shouldBe Set(hash)
+      nothingAsked()
+    )
+
+  it should "ask for no more of a blob tx where its consensus client keeps fewer cells" taggedAs UnitTest in
+    (new HoldsSample:
+      Seq(BlobCells.maskOf(Seq(3)), BlobCells.NoMask).foreach(pendingTransactionsManager ! BlobCustody(_))
+      nothingAsked()
+      inPart shouldBe Set(hash)
+    )
+
+  it should "ask again for the rest of a blob tx held in part that nobody gave" taggedAs UnitTest in
+    (new HoldsSample:
+      pendingTransactionsManager ! BuildsBlocks
+      for _ <- 1 to 2 do
+        val (peer, id) = bodyRequest()
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(id, Nil), peer.id)
+        )
+      nothingAsked()
+      now.addAndGet(60000)
+      bodyRequest()
+      inPart shouldBe Set(hash)
+    )
+
+  it should "ask any peer for the rest of a blob tx whose holders are gone" taggedAs UnitTest in
+    (new HoldsSample:
+      Seq(peer1, peer2).foreach(p => pendingTransactionsManager ! WrappedPeerEvent(PeerEvent.PeerDisconnected(p.id)))
+      pendingTransactionsManager ! BuildsBlocks
+      val (peer, id) = bodyRequest()
+      peer shouldBe peer3
+      serves(peer, id, body())
+      val (_, request) = cellRequest()
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      nobodyDropped()
+    )
+
+  it should "ask first for more of those it was longest not asked of" taggedAs UnitTest in {
+    val wanted = (1 to 20).map(i => ByteString(i))
+    def due(asked: Map[ByteString, Long], now: Long) = PendingTransactionsManager.moreDue(wanted.iterator, asked, now)
+    due(Map.empty, 0) shouldBe wanted.take(8)
+    due(wanted.take(8).map(_ -> 0L).toMap, 60000) shouldBe wanted.slice(8, 16)
+    due(wanted.map(w => w -> (100L - w.head)).toMap, 60095) shouldBe wanted.drop(4).reverse.take(8)
+    due(wanted.map(_ -> 1L).toMap, 60000) shouldBe empty
+  }
+
+  it should "fetch every blob tx whole once this node builds blocks" taggedAs UnitTest in
+    (new SampleHolders:
+      pendingTransactionsManager ! BuildsBlocks
+      startWith(2)
+      cellRequest()._2.mask shouldBe BlobCells.DataMask
+    )
+
   it should "take a blob tx whole where a sample does not fit the proofs, and drop only who gave both" taggedAs UnitTest in
     (new SampleHolders:
       val source: Peer = startWith(2)
@@ -2958,6 +3060,136 @@ class PendingTransactionsManagerSpec
       startWith(2)
       cellRequest()._2.mask shouldBe BlobCells.DataMask
     )
+
+  // ---- what is counted of blobs (B-1319) ------------------------------------------------------------------------------
+
+  it should "count what peers sent of a blob tx held in part, and of the rest of it" taggedAs UnitTest in
+    (new HoldsSample:
+      import BlobMetrics.*
+      private val taken = blobMetrics.snapshot
+      taken.received(Form.Sample) shouldBe 4L * BlobCells.CellSize
+      taken.received(Form.Cells) shouldBe 0
+      taken.taken shouldBe Map(Holding.Full -> 0L, Holding.Sampled -> 1L)
+      taken.completed shouldBe 0
+      taken.transactions(Held.Pooled) shouldBe 1
+
+      pendingTransactionsManager ! BuildsBlocks
+      private val (source, id) = bodyRequest()
+      serves(source, id, body())
+      private val (peer, request) = cellRequest()
+      gives(peer, request)
+      eventually(sidecars shouldBe Map(hash -> whole))
+      // the same tx: completed, not taken again
+      private val made = blobMetrics.snapshot
+      made.received(Form.Sample) shouldBe 4L * BlobCells.CellSize
+      made.received(Form.Cells) shouldBe 64L * BlobCells.CellSize
+      made.taken shouldBe taken.taken
+      made.completed shouldBe 1
+      made.transactions(Held.Pooled) shouldBe 1
+      made.bytes(Held.Pooled) shouldBe whole.length
+      pendingTransactionsManager ! RemoveTransactions(Seq(blob))
+      pooled shouldBe empty
+      blobMetrics.snapshot.bytes(Held.Pooled) shouldBe 0
+      blobMetrics.snapshot.transactions(Held.Pooled) shouldBe 0
+    )
+
+  it should "count a blob tx's bytes each time a peer sends them, and the tx once" taggedAs UnitTest in
+    (new BlobDeliverySetup(headTimestamp = 100L):
+      import BlobMetrics.*
+      val blob: SignedTransaction = realBlobTx()
+      val form: ByteString =
+        RealSidecar.version0(blob, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+      val other: SignedTransaction = newStx().tx
+      def send(peer: Peer): Unit =
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.PooledTransactions(
+              BigInt(1),
+              Seq(other, blob),
+              blobTxRawBytes = Map(blob.hash.value -> form),
+              originalSizes = Seq(100, form.length)
+            ),
+            peer.id
+          )
+        )
+      connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH69)
+      send(peer1)
+      eventually(pooled should contain(blob.hash.value))
+      send(peer1)
+      eventually(blobMetrics.snapshot.received(Form.Whole) shouldBe 2L * form.length)
+      blobMetrics.snapshot.received(Form.Body) shouldBe 0
+      blobMetrics.snapshot.taken shouldBe Map(Holding.Full -> 1L, Holding.Sampled -> 0L)
+      // the same message of an eth/72 peer brings no blobs
+      connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72, peer2)
+      send(peer2)
+      eventually(blobMetrics.snapshot.received(Form.Body) shouldBe form.length)
+      blobMetrics.snapshot.received(Form.Whole) shouldBe 2L * form.length
+    )
+
+  it should "count a peer disconnected over cells once, by its client, and cells nobody asked for" taggedAs UnitTest in
+    (new CellSetup(headTimestamp = 200L):
+      import com.chipprbots.ethereum.network.NetworkPeerManagerActor.{PeerInfo, RemoteStatus}
+      val status: RemoteStatus = RemoteStatus(
+        com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72,
+        1L,
+        com.chipprbots.ethereum.domain.ChainWeight.totalDifficultyOnly(0),
+        ByteString(new Array[Byte](32)),
+        ByteString(new Array[Byte](32))
+      ).copy(remoteClientId = "Nethermind/v2.0.0/linux-x64")
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.PeerHandshakeSuccessful(peer1, PeerInfo(status, forkAccepted = true))
+      )
+      val badMask: WrappedPeerEvent = WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes72(Nil, Nil, Nil, ByteString(1, 2)),
+          peer1.id
+        )
+      )
+      pendingTransactionsManager ! badMask
+      pendingTransactionsManager ! badMask
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets
+            .Cells(9, Seq(ByteString("none")), Seq(Seq(ByteString(new Array[Byte](2048)))), BlobCells.DataMask),
+          peer1.id
+        )
+      )
+      pooled shouldBe empty
+      blobMetrics.snapshot.dropped shouldBe Map((BlobMetrics.Over.Cells, "nethermind") -> 1L)
+      blobMetrics.snapshot.received(BlobMetrics.Form.Cells) shouldBe 2048
+    )
+
+  it should "count the blob txs pushed out for room, and not those submitted here as taken" taggedAs UnitTest in new TestSetup:
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L))
+    val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    Seq(keyPair1, keyPair2, keyPair3).zipWithIndex.foreach { (key, i) =>
+      ptm ! AddOrOverrideTransaction(blobStx(key, tip = 10 + i), Some(networkForm(131330)))
+    }
+    pool(this, ptm).pendingTransactions should have size 2
+    private val counted = blobMetrics.snapshot
+    counted.evicted shouldBe 1
+    counted.evictedBytes shouldBe 131330
+    counted.transactions(BlobMetrics.Held.Pooled) shouldBe 2
+    counted.bytes(BlobMetrics.Held.Pooled) shouldBe 2L * 131330
+    counted.taken.values.sum shouldBe 0
+    ptm ! ClearPendingTransactions
+    pool(this, ptm).pendingTransactions shouldBe empty
+    blobMetrics.snapshot.bytes(BlobMetrics.Held.Pooled) shouldBe 0
+    blobMetrics.snapshot.transactions(BlobMetrics.Held.Pooled) shouldBe 0
+
+  it should "count the blobs kept of an included tx apart from those pooled" taggedAs UnitTest in new ReorgSetup:
+    import BlobMetrics.Held
+    val all: Long = forms.values.map(_.length.toLong).sum
+    val first: Long = forms(txs.head.hash.value).length.toLong
+    blobMetrics.snapshot.bytes shouldBe Map(Held.Pooled -> all, Held.Included -> 0L)
+    reset(Seq(txs.take(1)))
+    blobMetrics.snapshot.bytes shouldBe Map(Held.Pooled -> (all - first), Held.Included -> first)
+    blobMetrics.snapshot.transactions shouldBe Map(Held.Pooled -> (txs.size - 1L), Held.Included -> 1L)
+    val before: Map[BlobMetrics.Holding, Long] = blobMetrics.snapshot.taken
+    reset(Nil, back = txs.take(1))
+    blobMetrics.snapshot.bytes shouldBe Map(Held.Pooled -> all, Held.Included -> 0L)
+    // it came back off the chain, not from a peer
+    blobMetrics.snapshot.taken shouldBe before
 
   it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(
     headTimestamp = 200L
@@ -4098,6 +4330,9 @@ class PendingTransactionsManagerSpec
       held shouldBe Map(own.hash.value -> (true, 1_000_000L), peers.hash.value -> (false, 1_000_000L))
       pool(run, pendingTransactionsManager).blobTxNetworkBytes shouldBe forms
       blobIndex.lookup(Seq(RealSidecar.versionedHash), BlobSidecar.Version0).head.isDefined shouldBe true
+      // held, and not from a peer again
+      blobMetrics.snapshot.transactions(BlobMetrics.Held.Pooled) shouldBe 2
+      blobMetrics.snapshot.taken.values.sum shouldBe 0
       sidecarChecks.get() shouldBe 0
       onDisk shouldBe forms.keySet
       stop()
@@ -4808,6 +5043,7 @@ class PendingTransactionsManagerSpec
         sidecarExecutor = sidecarExecutor,
         blobIndex = blobIndex,
         finalizedNumber = () => finalizedNumber.get(),
+        blobMetrics = blobMetrics,
         blobStore = blobStore,
         txGossipGate = gossipGate,
         blobFullFetchPercent = blobFullFetchPercent
@@ -5210,8 +5446,16 @@ class PendingTransactionsManagerSpec
       ),
       s"pending-tx-topic-${java.util.UUID.randomUUID()}"
     )
+    val blobMetrics: BlobMetrics = new BlobMetrics
     val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
-      PendingTransactionsManager(txPoolConfig, peerManager.ref, etcPeerManager.ref, peerMessageBus.ref, pendingTxTopic),
+      PendingTransactionsManager(
+        txPoolConfig,
+        peerManager.ref,
+        etcPeerManager.ref,
+        peerMessageBus.ref,
+        pendingTxTopic,
+        blobMetrics = blobMetrics
+      ),
       s"ptm-test-${java.util.UUID.randomUUID()}"
     )
 
@@ -5231,6 +5475,7 @@ class PendingTransactionsManagerSpec
         pendingTxTopic,
         txGossipGate = gate,
         metrics = metrics,
+        blobMetrics = blobMetrics,
         clock = clock,
         blobIndex = blobIndex
       ),
