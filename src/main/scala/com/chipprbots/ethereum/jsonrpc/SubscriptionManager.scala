@@ -19,7 +19,6 @@ import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
 
 /** Manages WebSocket subscriptions for eth_subscribe / eth_unsubscribe.
@@ -180,39 +179,24 @@ object SubscriptionManager:
     // ---- newHeads ----
 
     def notifyNewHeads(block: Block): Unit =
-      subscriptions.values.collect { case s: NewHeadsSubscription => s }.foreach { sub =>
-        val result = blockHeaderJson(block, sub.includeTransactions)
-        push(sub.connectionId, subscriptionEnvelope(sub.subscriptionId, result))
-      }
+      val headSubs = subscriptions.values.collect { case s: NewHeadsSubscription => s }
+      if headSubs.nonEmpty then
+        // the header eth_getHeaderByNumber answers, so every fork's fields are here (B-1339)
+        val header = EthBlocksJsonMethodsImplicits.headerJson(block.header)(using blockchainConfig)
+        headSubs.foreach { sub =>
+          val result = blockHeaderJson(block, header, sub.includeTransactions)
+          push(sub.connectionId, subscriptionEnvelope(sub.subscriptionId, result))
+        }
 
-    def blockHeaderJson(block: Block, includeTransactions: Boolean): JValue =
-      val h = block.header
-      val base = JObject(
-        "number" -> JString("0x" + h.number.value.toString(16)),
-        "hash" -> JString("0x" + h.hash.value.toHex),
-        "parentHash" -> JString("0x" + h.parentHash.value.toHex),
-        "sha3Uncles" -> JString("0x" + h.ommersHash.value.toHex),
-        "logsBloom" -> JString("0x" + h.logsBloom.value.toHex),
-        "transactionsRoot" -> JString("0x" + h.transactionsRoot.value.toHex),
-        "stateRoot" -> JString("0x" + h.stateRoot.value.toHex),
-        "receiptsRoot" -> JString("0x" + h.receiptsRoot.value.toHex),
-        "miner" -> JString(h.beneficiary.toString),
-        "difficulty" -> JString("0x" + h.difficulty.value.toString(16)),
-        "extraData" -> JString("0x" + h.extraData.toHex),
-        "gasLimit" -> JString("0x" + h.gasLimit.value.toString(16)),
-        "gasUsed" -> JString("0x" + h.gasUsed.value.toString(16)),
-        "timestamp" -> JString("0x" + h.unixTimestamp.toHexString),
-        "nonce" -> JString("0x" + h.nonce.toHex)
-      )
+    // `includeTransactions` is fukuii's own: go-ethereum's newHeads takes no parameter and sends the header alone
+    def blockHeaderJson(block: Block, header: JValue, includeTransactions: Boolean): JValue =
       if includeTransactions then
-        base.merge(
+        header.merge(
           JObject(
-            "transactions" -> JArray(
-              block.body.transactionList.map(tx => JString("0x" + tx.hash.toHex)).toList
-            )
+            "transactions" -> JArray(block.body.transactionList.map(tx => JString("0x" + tx.hash.toHex)).toList)
           )
         )
-      else base
+      else header
 
     // ---- logs ----
 
@@ -227,16 +211,20 @@ object SubscriptionManager:
             logSubs.foreach { sub =>
               if logMatchesSubscription(log, sub) then
                 val tx = block.body.transactionList(txIndex)
-                val logJson = JObject(
-                  "removed" -> JBool(removed),
-                  "logIndex" -> JString("0x" + globalIdx.toHexString),
-                  "transactionIndex" -> JString("0x" + txIndex.toHexString),
-                  "transactionHash" -> JString("0x" + tx.hash.toHex),
-                  "blockHash" -> JString("0x" + block.header.hash.value.toHex),
-                  "blockNumber" -> JString("0x" + block.header.number.value.toString(16)),
-                  "address" -> JString(log.loggerAddress.toString),
-                  "data" -> JString("0x" + log.data.toHex),
-                  "topics" -> JArray(log.logTopics.map(t => JString("0x" + t.toHex)).toList)
+                // the log object eth_getLogs answers, so the two cannot differ (B-1339)
+                val logJson = EthFilterJsonMethodsImplicits.encodeTxLog(
+                  FilterManager.TxLog(
+                    logIndex = globalIdx,
+                    transactionIndex = txIndex,
+                    transactionHash = tx.hash.value,
+                    blockHash = block.header.hash.value,
+                    blockNumber = block.header.number.value,
+                    address = log.loggerAddress,
+                    data = log.data,
+                    topics = log.logTopics,
+                    blockTimestamp = Some(block.header.unixTimestamp.toUnsignedBigInt)
+                  ),
+                  removed
                 )
                 push(sub.connectionId, subscriptionEnvelope(sub.subscriptionId, logJson))
             }

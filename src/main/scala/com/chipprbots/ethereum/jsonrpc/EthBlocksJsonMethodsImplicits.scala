@@ -3,6 +3,9 @@ package com.chipprbots.ethereum.jsonrpc
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
 
+import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockBody
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.*
 import com.chipprbots.ethereum.jsonrpc.EthTxJsonMethodsImplicits.transactionResponseJsonEncoder
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams
@@ -10,6 +13,7 @@ import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder.OptionToNull.*
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder.NoParamsMethodDecoder
+import com.chipprbots.ethereum.utils.BlockchainConfig
 
 object EthBlocksJsonMethodsImplicits extends JsonMethodsImplicits:
 
@@ -144,6 +148,12 @@ object EthBlocksJsonMethodsImplicits extends JsonMethodsImplicits:
     baseBlockResponseEncoder.encodeJson(block) match
       case JObject(fields) => JObject(fields.filterNot { case (k, _) => BodyDerivedKeys.contains(k) })
       case other           => other
+
+  /** `header` as the eth_getHeaderBy* methods answer it, for a caller that has no response object: `eth_subscribe`
+    * newHeads (B-1339). The one place a header becomes JSON, so the two cannot differ.
+    */
+  private[jsonrpc] def headerJson(header: BlockHeader)(using BlockchainConfig): JValue =
+    encodeHeader(BlockResponse(Block(header, BlockBody(Nil, Nil)), emitTotalDifficulty = false))
 
   given eth_getHeaderByHash: (JsonMethodDecoder[HeaderByHashRequest] & JsonEncoder[HeaderByHashResponse]) =
     new JsonMethodDecoder[HeaderByHashRequest] with JsonEncoder[HeaderByHashResponse]:

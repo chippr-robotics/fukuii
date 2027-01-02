@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder.NoParamsM
 object EthFilterJsonMethodsImplicits extends JsonMethodsImplicits:
 
   // Manual encoder for TxLog to avoid Scala 3 reflection issues
-  private def encodeTxLog(log: FilterManager.TxLog): JValue =
+  private[jsonrpc] def encodeTxLog(log: FilterManager.TxLog, removed: Boolean = false): JValue =
     val base = List(
       "logIndex" -> encodeAsHex(log.logIndex),
       "transactionIndex" -> encodeAsHex(log.transactionIndex),
@@ -23,7 +23,7 @@ object EthFilterJsonMethodsImplicits extends JsonMethodsImplicits:
       "address" -> encodeAsHex(log.address.bytes),
       "data" -> encodeAsHex(log.data),
       "topics" -> JArray(log.topics.toList.map(encodeAsHex)),
-      "removed" -> JBool(false)
+      "removed" -> JBool(removed)
     )
     val tsField = log.blockTimestamp.map(ts => "blockTimestamp" -> encodeAsHex(ts)).toList
     JObject(base ::: tsField)
@@ -66,7 +66,7 @@ object EthFilterJsonMethodsImplicits extends JsonMethodsImplicits:
           case _ => Left(InvalidParams())
       override def encodeJson(t: GetFilterChangesResponse): JValue =
         t.filterChanges match
-          case FilterManager.LogFilterChanges(logs)                    => JArray(logs.map(encodeTxLog).toList)
+          case FilterManager.LogFilterChanges(logs)                    => JArray(logs.map(encodeTxLog(_)).toList)
           case FilterManager.BlockFilterChanges(blockHashes)           => JArray(blockHashes.map(encodeAsHex).toList)
           case FilterManager.PendingTransactionFilterChanges(txHashes) => JArray(txHashes.map(encodeAsHex).toList)
 
@@ -83,7 +83,7 @@ object EthFilterJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def encodeJson(t: GetFilterLogsResponse): JValue =
         t.filterLogs match
-          case LogFilterLogs(logs)                    => JArray(logs.map(encodeTxLog).toList)
+          case LogFilterLogs(logs)                    => JArray(logs.map(encodeTxLog(_)).toList)
           case BlockFilterLogs(blockHashes)           => JArray(blockHashes.map(encodeAsHex).toList)
           case PendingTransactionFilterLogs(txHashes) => JArray(txHashes.map(encodeAsHex).toList)
 
@@ -97,7 +97,7 @@ object EthFilterJsonMethodsImplicits extends JsonMethodsImplicits:
           case _ => Left(InvalidParams())
 
       override def encodeJson(t: GetLogsResponse): JValue =
-        JArray(t.filterLogs.logs.map(encodeTxLog).toList)
+        JArray(t.filterLogs.logs.map(encodeTxLog(_)).toList)
 
   private def extractFilter(obj: JObject): Either[JsonRpcError, Filter] =
     def allSuccess[T](eithers: Seq[Either[JsonRpcError, T]]): Either[JsonRpcError, Seq[T]] =

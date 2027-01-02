@@ -8,6 +8,7 @@ import org.apache.pekko.stream.OverflowStrategy
 import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.stream.scaladsl.SourceQueueWithComplete
+import org.apache.pekko.util.ByteString
 
 import scala.concurrent.Await
 import scala.concurrent.Future
@@ -24,13 +25,16 @@ import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.LegacyReceipt
 import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
+import com.chipprbots.ethereum.utils.Config
 
 /** Unit tests for SubscriptionManager actor.
   *
@@ -273,10 +277,10 @@ class SubscriptionManagerSpec
     val mgr = testKit.spawn(SubscriptionManager(setup.blockchainReader, makePendingTxTopic(), topic))
     def withLog(block: Block, tag: Int): Block =
       val receipt = LegacyReceipt(
-        HashOutcome(org.apache.pekko.util.ByteString("r")),
+        HashOutcome(ByteString("r")),
         42,
-        BloomFilter(org.apache.pekko.util.ByteString.empty),
-        Seq(TxLogEntry(Address(1), Seq(org.apache.pekko.util.ByteString(1)), org.apache.pekko.util.ByteString(tag)))
+        BloomFilter(ByteString.empty),
+        Seq(TxLogEntry(Address(1), Seq(ByteString(1)), ByteString(tag)))
       )
       setup.blockchainWriter.storeReceipts(block.header.hash, Seq(receipt)).commit()
       block
@@ -284,7 +288,7 @@ class SubscriptionManagerSpec
       val b = fixtureBlock.copy(header =
         fixtureBlock.header.copy(
           number = fixtureBlock.header.number + number,
-          extraData = org.apache.pekko.util.ByteString(salt.toByte)
+          extraData = ByteString(salt.toByte)
         )
       )
       withLog(b, salt)
@@ -375,6 +379,9 @@ class SubscriptionManagerSpec
 
     val results = Await.result(messages, 5.seconds).map(m => parse(m) \ "params" \ "result")
     results.map(r => (r \ "removed").values) shouldBe Seq(false)
+    // the members of an eth_getLogs entry, blockTimestamp among them (B-1339)
+    results.map(r => (r \ "blockTimestamp").values) shouldBe
+      Seq("0x" + adopted.header.unixTimestamp.toUnsignedBigInt.toString(16))
   }
 
   it should "not push newHeads to other connections" taggedAs UnitTest in {
@@ -404,4 +411,80 @@ class SubscriptionManagerSpec
     Thread.sleep(200)
     val messages2 = source2.take(1).completionTimeout(50.millis).runWith(Sink.seq)(using mat)
     intercept[Exception](Await.result(messages2, 200.millis))
+  }
+
+  // B-1339: newHeads is the header eth_getHeaderByNumber answers, for every fork of both chain families
+  private val fork: ByteString = ByteString(Array.fill[Byte](32)(7))
+  private val baseKeys = Set(
+    "number",
+    "hash",
+    "parentHash",
+    "nonce",
+    "mixHash",
+    "sha3Uncles",
+    "logsBloom",
+    "transactionsRoot",
+    "stateRoot",
+    "receiptsRoot",
+    "miner",
+    "difficulty",
+    "extraData",
+    "gasLimit",
+    "gasUsed",
+    "timestamp"
+  )
+  private val london = baseKeys + "baseFeePerGas"
+  private val shanghai = london + "withdrawalsRoot"
+  private val cancun = shanghai ++ Set("blobGasUsed", "excessBlobGas", "parentBeaconBlockRoot")
+  private val prague = cancun + "requestsHash"
+
+  private val headerForks: Seq[(String, HeaderExtraFields, Set[String])] = Seq(
+    ("a header without a base fee (ETC, and ETH before London)", HeaderExtraFields.HefEmpty, baseKeys),
+    ("a header with a base fee alone (London, ETC Olympia)", HeaderExtraFields.HefPostOlympia(7), london),
+    ("a Shanghai header", HeaderExtraFields.HefPostShanghai(7, fork), shanghai),
+    ("a Cancun header", HeaderExtraFields.HefPostCancun(7, fork, 1, 2, fork), cancun),
+    ("a Prague header", HeaderExtraFields.HefPostPrague(7, fork, 1, 2, fork, fork), prague),
+    (
+      "an Amsterdam header",
+      HeaderExtraFields.HefPostAmsterdam(7, fork, 1, 2, fork, fork, fork, 9),
+      prague ++ Set("blockAccessListHash", "slotNumber")
+    )
+  )
+
+  private def newHead(block: Block, params: Option[JValue]): JValue =
+    val (mgr, blockTopic) = makeManagerWithBlockTopic()
+    val (queue, source) = makeQueue()
+    val messages = collectN(source, 1)
+    mgr ! RegisterConnection("conn-header", queue)
+    subscribe(mgr, "conn-header", "newHeads", params)
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(block))
+    parse(Await.result(messages, 5.seconds).head) \ "params" \ "result"
+
+  private def keys(value: JValue): Set[String] = value match
+    case JObject(fields) => fields.map(_._1).toSet
+    case other           => fail(s"not an object: $other")
+
+  headerForks.foreach { case (name, extraFields, expected) =>
+    it should s"push newHeads as eth_getHeaderByNumber answers $name (B-1339)" taggedAs UnitTest in {
+      given BlockchainConfig = Config.blockchains.blockchainConfig
+      val block = fixtureBlock.copy(header = fixtureBlock.header.copy(extraFields = extraFields))
+      val byNumber = EthBlocksJsonMethodsImplicits.eth_getHeaderByNumber.encodeJson(
+        EthBlocksService.HeaderByNumberResponse(Some(BlockResponse(block.header, None, pendingBlock = false)))
+      )
+
+      val pushed = newHead(block, None)
+
+      keys(pushed) shouldBe expected
+      // compared as it goes on the wire, which is what a client reads
+      pushed shouldBe parse(compact(render(byNumber)))
+      (pushed \ "miner").values shouldBe "0x" + block.header.beneficiary.toHex
+    }
+  }
+
+  it should "add the transaction hashes to newHeads only where includeTransactions asks for them" taggedAs UnitTest in {
+    val pushed = newHead(fixtureBlock, Some(JObject("includeTransactions" -> JBool(true))))
+
+    keys(pushed) shouldBe baseKeys + "transactions"
+    (pushed \ "transactions").children.map(_.values) shouldBe
+      fixtureBlock.body.transactionList.map(tx => "0x" + tx.hash.toHex)
   }
