@@ -21,6 +21,12 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.StagedBlockState
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.ReexecutionDiverged
+import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
+import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
 import com.chipprbots.ethereum.domain.BlockBody
@@ -31,8 +37,8 @@ import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
-/** What is kept of the blocks under execution (B-1341), and that it changes nothing of their import: Mordor's own
-  * blocks, with and without it.
+/** What is kept of the blocks under execution (B-1341), and that it changes nothing of their import: 60 of Mordor's
+  * blocks, all of them empty, with it on and with it off.
   */
 class BlocksAtWorkSpec extends AnyFlatSpec with Matchers:
 
@@ -54,6 +60,26 @@ class BlocksAtWorkSpec extends AnyFlatSpec with Matchers:
     val thrown = intercept[IllegalStateException](work.during(hash(1))(throw new IllegalStateException("the block")))
     thrown.getMessage shouldBe "the block"
     work.first shouldBe empty
+  }
+
+  it should "let a block be the first again that another writer's race ended, and no other" taggedAs UnitTest in {
+    val at = BlockRef(hash(9), 9, hash(8))
+    def tried(fault: RuntimeException): Int =
+      val work = new BlocksAtWork.Kept
+      intercept[RuntimeException](work.during(hash(1))(throw fault)) shouldBe fault
+      work.first shouldBe empty
+      work.during(hash(1))(work.first.size)
+    Seq(
+      new StateBusy("another", "an adoption"),
+      new StaleStateViewException(at, 1, 3, "it moved"),
+      // the head moved under the batch: the commit finds another block's state
+      new StateUnavailable("the disk holds another block")
+    ).foreach(race => withClue(s"$race: ")(tried(race) shouldBe 1))
+    Seq(
+      new ReexecutionDiverged("block 9"),
+      new StateUnavailable("the root", cause = Some(UnavailableCause.RootDamaged)),
+      new IllegalStateException("anything else")
+    ).foreach(kept => withClue(s"$kept: ")(tried(kept) shouldBe 0))
   }
 
   it should "be more than one where two threads execute" taggedAs UnitTest in {

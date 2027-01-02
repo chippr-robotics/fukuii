@@ -64,6 +64,27 @@ class HistoryPruneRunnerSpec extends AnyFlatSpec with Matchers with Eventually:
     appState.getHistoryEarliestHash() shouldBe Some(blocks(8).hash)
     runner.stop()
 
+  it should "begin nothing before the run before it has ended, however that ends (B-1341)" taggedAs UnitTest in new Node:
+    Seq[Promise[Unit] => Unit](_.success(()), _.failure(new IllegalStateException("the last batch"))).foreach { ends =>
+      val node = new Node {}
+      val before = Promise[Unit]()
+      val asked = new AtomicInteger(0)
+      val runner = new HistoryPruneRunner(
+        node.maintenance(),
+        () =>
+          asked.incrementAndGet()
+          None
+      )
+      runner.start(after = before.future)
+      // a bounded wait in real time: the intent would be written within it
+      new java.util.concurrent.CountDownLatch(1).await(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+      node.appState.getHistoryPruneCursor() shouldBe None
+      asked.get() shouldBe 0
+      ends(before)
+      eventually(node.pruned shouldBe true)
+      runner.stop()
+    }
+
   it should "end the wait when the downloader ends: the death-watch" taggedAs UnitTest in new Node:
     val ack = new DownloaderAck
     val asked = new AtomicInteger(0)

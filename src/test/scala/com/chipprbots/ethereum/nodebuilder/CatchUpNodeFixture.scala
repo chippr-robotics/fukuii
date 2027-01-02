@@ -57,11 +57,14 @@ trait CatchUpNodeFixture extends Matchers:
     *   the data directory of a node that stopped, for one started on it again
     * @param network
     *   whose configuration the node has
+    * @param allowed
+    *   the block an archive's operator permitted one clear for
     */
   final protected class Started(
       mode: StateConfig.Mode,
       opened: Option[EphemDataSource] = None,
-      network: String = "sepolia"
+      network: String = "sepolia",
+      allowed: Option[ByteString] = None
   ) extends StdNode(Config)
       with EphemBlockchainTestSetup:
     // lazy: the traits below build the storages before this body runs
@@ -76,7 +79,7 @@ trait CatchUpNodeFixture extends Matchers:
         override protected def statePathLive: Boolean = true
         override protected def stateConfig: StateConfig =
           val config = StateConfig(Config.config)
-          config.copy(pruning = config.pruning.copy(mode = mode))
+          config.copy(pruning = config.pruning.copy(mode = mode), archiveAllowClear = allowed)
 
     @volatile private var millis = 0L
     override protected def escalationNow(): Long = millis
@@ -142,6 +145,13 @@ trait CatchUpNodeFixture extends Matchers:
       tip = header(tip.number.value.toInt + 1, tip.hash.value)
       storeByHash(tip)
       refusedTip()
+
+    /** A slot in which the consensus client names a head whose block the node was never sent: no recovery is asked for.
+      */
+    def namesAnUnknownHead(): Unit =
+      millis += Slot
+      asked += 1
+      forkChoice(ByteString(BigInt(asked).toByteArray.reverse.padTo(32, 6.toByte))) shouldBe PayloadStatus.Syncing
 
     /** The consensus client names the head it named last once more, `afterMillis` later. */
     def namedAgain(afterMillis: Long): Unit =

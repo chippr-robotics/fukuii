@@ -7,8 +7,10 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EscalationHandler.Outcome
 import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.StateClearWithdrawn
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
+import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
 import com.chipprbots.ethereum.ledger.BlocksAtWork
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -120,6 +122,15 @@ class LongPauseEscalationSpec extends AnyFlatSpec with Matchers with CatchUpNode
     after.handed shouldBe empty
   }
 
+  it should "be away only when no fork choice comes, whatever becomes of those that do" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val node = basic
+      standsStill(node, 40)
+      (1 to 12).foreach(_ => node.namesAnUnknownHead())
+      standsStill(node, 24)
+      node.handed should have size 1
+    }
+
   // ---- one block ----
 
   "A node that executes one block for 15 minutes" should "keep its state" taggedAs
@@ -195,7 +206,47 @@ class LongPauseEscalationSpec extends AnyFlatSpec with Matchers with CatchUpNode
       node.anchored shouldBe false
     }
 
-  it should "be carried out for a damaged state, though a block is executed" taggedAs (UnitTest, ConsensusTest) in {
+  it should "be held to what it was given for, when another was decided before its clear began" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val node = basic
+      val port = node.stateEscalationPort.get
+      def decided(): (StateEscalation, Option[GivenUpBranch]) =
+        port.decide(node.handed.last, node.now) match
+          case Outcome.Escalate(record, givenUpFor, _) => (record, givenUpFor)
+          case other                                   => fail(s"not decided: $other")
+      node.watch.refusedUnreachable("abcd", "below the records")
+      val outOfReach = decided()
+      standsStill(node, 65)
+      val toCome = decided()
+      node.whileABlockExecutes {
+        a[StateClearWithdrawn] should be thrownBy port.clear(toCome._1, toCome._2)
+        node.anchored shouldBe true
+        port.clear(outOfReach._1, outOfReach._2) shouldBe true
+        node.anchored shouldBe false
+      }
+    }
+
+  "An archive that its operator permitted a clear" should "wait no longer, and keep its state, when it follows again before the clear" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val asks = new Started(StateConfig.Mode.Archive)
+      standsStill(asks, 65)
+      asks.held.get should include("a header of its chain is not stored")
+      val waitsAt = asks.storagesInstance.storages.appStateStorage.getArchiveHold().get.branch.hash
+
+      val node = new Started(StateConfig.Mode.Archive, allowed = Some(waitsAt))
+      standsStill(node, 65)
+      node.held should not be empty
+      // above every head that it refused
+      a[StateClearWithdrawn] should be thrownBy node.clearAsDecided(node.watch.headSet(100000))
+      node.anchored shouldBe true
+      node.held shouldBe None
+      node.storagesInstance.storages.appStateStorage.getArchiveHold() shouldBe None
+    }
+
+  "A verdict on a damaged state" should "be carried out, though a block is executed" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
     val node = basic
     node.whileABlockExecutes {
       node.damaged()
@@ -327,16 +378,19 @@ class LongPauseEscalationSpec extends AnyFlatSpec with Matchers with CatchUpNode
 
   it should "not give a state up earlier, nor a damaged one later, when the wall clock is set" taggedAs
     (UnitTest, ConsensusTest) in {
-      Seq(TwentyMinutes, -TwentyMinutes).foreach { moved =>
+      for
+        moved <- Seq(TwentyMinutes, -TwentyMinutes)
+        // found by the fork choices, and by regular sync alone
+        damage <- Seq[Started => Unit](_.damaged(), _.importMetAFault())
+      do
         val node = basic
-        node.damaged()
+        damage(node)
         standsStill(node, 30)
         node.wallClockMoves(moved)
         standsStill(node, 33)
         node.handed shouldBe empty
         standsStill(node, 2)
         node.handed.map(_.kind).distinct.toList shouldBe List(EscalationKind.LocalFault)
-      }
       val back = basic
       standsStill(back, 30)
       back.wallClockMoves(-TwentyMinutes)

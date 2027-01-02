@@ -93,6 +93,8 @@ final class EscalationWatch(
   // how long the node was asked, and how much of that counts towards the trigger's 64 slots
   private var asked: Long = 0L
   private var counted: Long = 0L
+  // how much of `counted` was added since the last refusal: taken back when the next one is excused
+  private var sinceRefusal: Long = 0L
   // the refusals since the last progress, excused or not, and what `asked` was at the first
   private var stuck: Long = 0L
   private var stuckSince: Long = 0L
@@ -122,6 +124,11 @@ final class EscalationWatch(
       else None
     }
 
+  /** A fork choice came, whatever becomes of it. Those that find a recovery under way share its end, which may be
+    * minutes off: the node is asked meanwhile, and is not away.
+    */
+  def forkChoiceCame(): Unit = synchronized(heard())
+
   /** A block of the consensus client's chain could not be executed for a fault of this node's state: regular sync met
     * it, and the fork choices only find that the block is missing (B-1341). It is not counted itself; the refusals are,
     * and nothing excuses them until the head moves.
@@ -139,7 +146,7 @@ final class EscalationWatch(
     * few hex digits). Dropped when the head has moved since it was asked for, unless it is itself that move.
     */
   def ended(outcome: Outcome, head: String, askedIn: Long, hash: Option[ByteString] = None): Unit = synchronized {
-    val credit = heard()
+    heard()
     classify(outcome) match
       // what was recovered may be a head the node has since moved past: no head is said to be set by it
       case Signal.HeadMoved    => val _ = moved(End.AtTheHead)
@@ -158,9 +165,11 @@ final class EscalationWatch(
         val atWork = firstExecutions()
         val excused = toCome && atWork.exists(atWorkBefore)
         atWorkBefore = atWork
+        val between = sinceRefusal
+        sinceRefusal = 0
         val verdict =
           if excused then
-            counted -= credit
+            counted -= between
             excusedForWork += 1
             Verdict.Waiting(trigger.refused)
           else
@@ -201,7 +210,7 @@ final class EscalationWatch(
     * which the node was asked; after a long one the count begins again, unless a fault of the state is in it. The wall
     * clock says only that the node was away: it goes on while the machine sleeps, and somebody may set it.
     */
-  private def heard(): Long =
+  private def heard(): Unit =
     val at = now()
     val wall = wallClock.fold(at)(_())
     val (gap, away) = heardAt.fold((0L, 0L)) { (before, wallBefore) =>
@@ -212,24 +221,24 @@ final class EscalationWatch(
     val credit = gap.min(CreditedMillis)
     asked += credit
     counted += credit
+    sinceRefusal += credit
     if away >= AwayMillis && !faulted && trigger.refused > 0 then
       trigger.headMoved()
       saying = None
       info(
-        s"[STATE-WAIT] No fork choice was refused or followed for ${away / 60000} min: this node or its consensus " +
-          "client was away. The count of refused fork choices begins again"
+        s"[STATE-WAIT] No fork choice came for ${away / 60000} min: this node or its consensus client was away. The " +
+          "count of refused fork choices begins again"
       )
-    credit
 
   /** A fork choice was refused where no recovery is asked for: its head is on a chain the state does not reach. */
   def refusedUnreachable(head: String, why: String, hash: Option[ByteString] = None): Unit = synchronized {
-    val _ = heard()
+    heard()
     told(trigger.unreachable(), s"head $head cannot be reached: $why", hash, None, seenNow(toCome = false))
   }
 
   /** A fork choice was refused where no recovery is asked for, for a fault of this node. */
   def refusedForAFault(head: String, why: String, hash: Option[ByteString] = None): Unit = synchronized {
-    val _ = heard()
+    heard()
     faulted = true
     told(
       trigger.localFault(counted),
@@ -263,13 +272,13 @@ final class EscalationWatch(
     * ancestor of the head is answered VALID.
     */
   def headMoved(): Unit = synchronized {
-    val _ = heard()
+    heard()
     moved(End.AtTheHead): Unit
   }
 
   /** A fork choice was followed: the head was set to block `number`. */
   def headSet(number: BigInt): Unit = synchronized {
-    val _ = heard()
+    heard()
     moved(End.HeadSet(number)): Unit
   }
 

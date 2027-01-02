@@ -2170,9 +2170,12 @@ object SyncController:
             // asked for again and holds the verdicts up meanwhile: the next one is decided at once, whatever it is for
             log.info("[STATE-WAIT] The state is kept, and regular sync goes on: {}", kept.why)
             com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.escalationWithdrawn()
-            // stopped as the clear was asked for, and no new regular sync begins that would start it again
+            // Both were stopped as the clear was asked for, and no new regular sync begins that would start them: the
+            // chain's backfill goes on from its cursors, and then the history maintenance, which asks it for its
+            // answer
+            val goesOn = maybeStartBackfillResume(regularSync).getOrElse(runningRegularSync(regularSync))
             startHistoryMaintenance()
-            waiting.unstashAll(runningRegularSync(regularSync))
+            waiting.unstashAll(goesOn)
           case StateClearEnded(_, _, scala.util.Failure(failed)) =>
             // A clear that began and did not end leaves its mark: the node finishes it at its next start, before
             // anything reads the state. It does not go on over rows that are half gone.
@@ -3690,6 +3693,8 @@ object SyncController:
     // the maintenance starts when it is done.
     private val historyAck = new DownloaderAck
     private var historyRunner: Option[HistoryPruneRunner] = None
+    // the end of the run stopped last, its batch under way included: the next one waits for it (B-1341)
+    private var historyRunEnded: scala.concurrent.Future[Unit] = scala.concurrent.Future.unit
 
     /** Asks the resumer to answer after the messages it has now. */
     private def askResumerForAnswer(resumer: TypedActorRef[ChainDownloader.Command])(): scala.concurrent.Future[Unit] =
@@ -3717,7 +3722,7 @@ object SyncController:
         )
         val runner = new HistoryPruneRunner(maintenance, () => historyAck.acknowledge())(using IORuntime.global)
         log.info("[HISTORY-PRUNE] history maintenance starts (prune, compaction, transaction-index window)")
-        runner.start()
+        runner.start(after = historyRunEnded)
         historyRunner = Some(runner)
       }
 
@@ -3726,9 +3731,9 @@ object SyncController:
 
     /** [[stopHistoryMaintenance]], completing once the run has ended (spec 023 S5b-1): its batch under way included. */
     private def stopHistoryMaintenanceAwaited(): scala.concurrent.Future[Unit] =
-      val ended = historyRunner.fold(scala.concurrent.Future.unit)(_.stopAwaited())
+      historyRunner.foreach(runner => historyRunEnded = runner.stopAwaited())
       historyRunner = None
-      ended
+      historyRunEnded
 
     /** Spawn a standalone `ChainDownloader` to resume background chain backfill from persisted cursors. Returns
       * `Some(runningRegularSyncWithStandaloneBackfill)` when a resumer is spawned; `None` when SNAP has not completed,

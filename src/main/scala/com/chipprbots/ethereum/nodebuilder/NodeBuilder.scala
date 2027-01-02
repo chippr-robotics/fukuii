@@ -2818,8 +2818,12 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
         EscalationHandler.RefusedClearHoldsMillis.min(escalationCooldownMillis)
       )
       new SyncController.StateEscalationPort:
-        // what the clear that was asked for last is for: one is decided at a time, and cleared after it (B-1341)
-        @volatile private var toClearFor: Option[EscalationWatch.Request] = None
+        // Each verdict that is to be acted on, by the very record it was answered with (B-1341): the next may be
+        // decided before the clear of this one begins, and is of another matter. Written by the controller, read by
+        // the clear on a thread of its own. Bounded: a record that never comes to its clear was dropped on the way
+        @volatile private var toClearFor: Vector[(StateEscalation, EscalationWatch.Request)] = Vector.empty
+        private def verdictOf(record: StateEscalation): Option[EscalationWatch.Request] =
+          toClearFor.collectFirst { case (of, request) if of eq record => request }
         private def noLongerStands(request: EscalationWatch.Request): Option[String] =
           escalationWatch.flatMap(_.noLongerStands(request))
         def decide(request: EscalationWatch.Request, nowMillis: Long): EscalationHandler.Outcome =
@@ -2829,8 +2833,9 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
             val decided =
               archiveHolds.fold(handler.onRequest(request, nowMillis))(_.decide(handler.onRequest(request, nowMillis)))
             decided match
-              case _: EscalationHandler.Outcome.Escalate => toClearFor = Some(request)
-              case _                                     => ()
+              case EscalationHandler.Outcome.Escalate(record, _, _) =>
+                toClearFor = (toClearFor :+ (record -> request)).takeRight(256)
+              case _ => ()
             decided
         override def held: Option[String] = archiveHolds.flatMap(_.reason)
         def clear(record: StateEscalation, givenUpFor: Option[GivenUpBranch]): Boolean =
@@ -2845,7 +2850,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               Some(record),
               givenUpFor,
               // it waited for a recovery and for the locks: asked again where nothing can change any more
-              () => toClearFor.flatMap(noLongerStands)
+              () => verdictOf(record).flatMap(noLongerStands)
             )
             // after the clear, not before (beacon): a fork choice that lands in between would name again, for the hours
             // of the sync, a head whose state is then deleted

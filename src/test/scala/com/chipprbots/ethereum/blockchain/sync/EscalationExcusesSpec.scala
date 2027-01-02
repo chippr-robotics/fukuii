@@ -127,11 +127,50 @@ class EscalationExcusesSpec extends AnyFlatSpec with Matchers:
     rig.requests.head.why should include("101 fork choices")
   }
 
-  // an operator who set 1000000 refusals has as many at the most (StateConfig), and no product of them overflows
-  it should "not come early for a very large setting" taggedAs UnitTest in {
-    val rig = new Rig(atMost = Int.MaxValue)
+  // 180000 slots in milliseconds are more than an Int holds: with the refusals reached, only the slots are wanting
+  it should "not come early for a setting whose slots do not fit an Int" taggedAs UnitTest in {
+    val atMost = 180000
+    val rig = new Rig(atMost)
     rig.atWork = Set(1)
-    rig.refused(1000)
+    (1 to atMost + 10).foreach { _ =>
+      rig.clock += Slot / 4
+      rig.watch.ended(Outcome.MissingBody(block(9)), "abcd", rig.watch.currentRun)
+    }
+    rig.requests shouldBe empty
+    rig.refused(3 * atMost / 4)
+    rig.requests should not be empty
+    rig.requests.head.seen.map(_.lastResort) shouldBe Some(true)
+  }
+
+  "A fork choice that shares a recovery" should "be heard, so that a long one that ends with nothing is no pause" taggedAs UnitTest in {
+    val rig = new Rig
+    (1 to 64).foreach { _ =>
+      // the recovery takes 12 slots, and the consensus client names a head in each
+      (1 to 12).foreach { _ =>
+        rig.clock += Slot
+        rig.watch.forkChoiceCame()
+      }
+      rig.requests shouldBe empty
+      rig.watch.ended(Outcome.NotAdopted("a branch"), "abcd", rig.watch.currentRun)
+    }
+    rig.told shouldBe empty
+    rig.requests should have size 1
+  }
+
+  it should "not have the time of an excused refusal counted" taggedAs UnitTest in {
+    val rig = new Rig
+    def slot(): Unit =
+      rig.clock += Slot
+      rig.watch.forkChoiceCame()
+      rig.watch.ended(Outcome.MissingBody(block(9)), "abcd", rig.watch.currentRun)
+    rig.atWork = Set(1)
+    (1 to 100).foreach(_ => slot())
+    rig.atWork = Set.empty
+    // four in a slot: 64 refusals are soon there, and the slots of the block at work are no part of the 64
+    (1 to 200).foreach { _ =>
+      rig.clock += Slot / 4
+      rig.watch.ended(Outcome.MissingBody(block(9)), "abcd", rig.watch.currentRun)
+    }
     rig.requests shouldBe empty
   }
 

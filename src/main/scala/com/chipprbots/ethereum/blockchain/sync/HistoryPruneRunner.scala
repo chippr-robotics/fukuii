@@ -68,8 +68,12 @@ final class HistoryPruneRunner(
         acknowledgement.flatMap(_ => IO(maintenance.acknowledged())) >> loop
     }
 
-  def start(): Unit =
-    val run = loop.handleErrorWith {
+  /** @param after
+    *   the end of the run before this one, if one is ending: its last batch is under way, and no step of this one
+    *   begins before it has ended. However it ends
+    */
+  def start(after: Future[Unit] = Future.unit): Unit =
+    val run = (IO.fromFutureCancelable(IO.pure(after -> IO.unit)).attempt.void >> loop).handleErrorWith {
       case _: TimeoutException =>
         IO(
           log.warn(

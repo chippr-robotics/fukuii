@@ -284,9 +284,10 @@ The table gives the results **before** the change, on the branch point. All of t
 
 All seven that fail do so at the assertion on the request to give the state up, not in the set-up.
 
-With the change: `EscalationExcusesSpec` (each excuse, and what ends it), `BlocksAtWorkSpec` (with an import of Mordor's
-blocks that writes the same, in the same order), `ClearWithdrawnSpec` (the head rises by import before the clear),
-`StakeStateFaultSpec`, and one test in `SyncControllerSpec`. The escalation specs that were there are not edited.
+With the change: `EscalationExcusesSpec` (each excuse, and what ends it), `BlocksAtWorkSpec` (with an import of 60 empty
+Mordor blocks that gives the same results and the same writes, in the same order, with the record of blocks at work on
+and with it off; the old code is not compared with the new), `ClearWithdrawnSpec` (the head rises by import before the
+clear), `StakeStateFaultSpec`, and two tests in `SyncControllerSpec`. The escalation specs that were there are not edited.
 
 **What the tests leave out.** A node stores only headers that were sent to it, so a pause alone cannot produce the
 `TooLong` outcome of more than 8,192 stored blocks; it is counted like `MissingHeader`, and `CatchUpProgressSpec` has it.
@@ -363,9 +364,19 @@ Engine API still answers at that speed.
   watch of a damaged state at once, and `BlockImporter` of any other fault of the state that lasts (three times in a row
   on one block). A view that went stale, or a busy head, is none.
 - **A branch that was not adopted** (`NotAdopted`) counts, and is no fault: it does not stop a pause from counting.
-- **The last look** is in `clearUnderTheLocks`, directly before the first write. A fork choice followed since ends every
+- **The last look** is in `clearUnderTheLocks`, directly before the first write, and once before the refusals of an
+  archive: one that follows again has no hold, and its clear would end as refused. A fork choice followed since ends every
   verdict of proof of stake. The head that moved, or a block in its first execution, ends only one about blocks to come;
   the block does not end the last resort. No open adoption can have begun: one opens under the same lock, and is looked
   for before. Requests about a branch are not looked at. It takes no lock: the run and the anchor are volatile.
 - **A clear that is not wanted any more** ends as `StateClearWithdrawn`, a third outcome: nothing is written, no verdict
-  is held up for 10 minutes, and the history prune starts again.
+  is held up for 10 minutes, and what the verdict stopped starts again: the chain's backfill, from its cursors, and the
+  history maintenance, once the run before it has ended its last batch. A clear that was *refused* still leaves both
+  stopped until regular sync starts again, as before.
+- **Each verdict is held to what it was given for**: the clear looks at the verdict its own record was made from, not at
+  the one that was decided last.
+- **Every fork choice is heard** (`forkChoiceCame`), also one that shares a recovery that takes minutes, or names a head
+  that is not stored: the node is asked, and is not away. Time between two refusals of which the second is excused is no
+  part of the 64 slots.
+- **A race is no execution**: a block whose execution ended because another writer moved or held the state, or because
+  the state it stands on was not held, may be executed "for the first time" again.

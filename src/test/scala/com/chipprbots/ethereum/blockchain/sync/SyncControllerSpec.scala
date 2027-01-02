@@ -1505,6 +1505,58 @@ class SyncControllerSpec
     regularSyncChild(testSetup) shouldBe running
   }
 
+  // B-1341 (vault): the verdict stopped both, and no new regular sync begins that would start them again
+  it should "go on with the chain's backfill and the history prune when the clear was no longer wanted" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+    import com.chipprbots.ethereum.db.storage.pathstate.StateClearWithdrawn
+    import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
+    val record = StateEscalation(1763236800000L, EscalationKind.LocalFault, ByteString(Array.fill[Byte](32)(5)), 7000)
+    val port = new EscalationPort(EscalationHandler.Outcome.Escalate(record, None, "blocks are to come"))
+    port.clearFails = Some(new StateClearWithdrawn("the head has moved since"))
+    val release = new java.util.concurrent.CountDownLatch(1)
+    port.holdTheClear = Some(release)
+    stateEscalation = Some(port)
+    val asked = new java.util.concurrent.LinkedBlockingQueue[TypedActorRef[snap.ChainDownloader.Progress]]()
+    resumerBehavior = Some(withheldResumer(asked, new java.util.concurrent.atomic.AtomicReference(null)))
+    val chain = seededForPruneWithResumer(testSetup)
+    def resumers: Set[String] = syncController.children.map(_.path.name).filter(_.startsWith("backfill-resumer")).toSet
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val running = regularSyncChild(testSetup)
+    withClue("the prune asks the backfill: ")(
+      asked.poll(10, java.util.concurrent.TimeUnit.SECONDS) should not be null
+    )
+    val before = resumers
+    before should have size 1
+    try
+      syncController ! SyncController.WrappedSyncProtocol(escalationRequest)
+      eventually {
+        someTimePasses()
+        port.clearThreads.size() shouldBe 1
+        assert(resumers.isEmpty)
+      }
+      asked.clear()
+    finally release.countDown()
+    eventually {
+      someTimePasses()
+      assert(resumers.size == 1)
+    }
+    resumers should not be before
+    regularSyncChild(testSetup) shouldBe running
+    val answer = asked.poll(10, java.util.concurrent.TimeUnit.SECONDS)
+    withClue("the prune asks the backfill that goes on: ")(answer should not be null)
+    bodiesBelowTheCutoff(testSetup, chain) shouldBe Seq.fill(5)(true)
+    answer ! snap.ChainDownloader.Progress(0, 0, 0, 50)
+    eventually {
+      someTimePasses()
+      assert(bodiesBelowTheCutoff(testSetup, chain) == Seq.fill(5)(false))
+    }
+    stopNode(syncController)
+  }
+
   // B-307 (forge): the clear waits for a move of the head, deletes ranges and writes synced: off the controller's thread
   it should "clear off its own thread, answer meanwhile, and give up one state at a time (C5a part 7b)" taggedAs (
     UnitTest,

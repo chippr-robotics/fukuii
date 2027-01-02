@@ -1764,6 +1764,10 @@ final class PathStateStorage(
               "follow from where it ends. Ask again once it has ended"
           )
         }
+        def keepWhatIsWantedAgain(): Unit = withdrawn().foreach(why => throw new StateClearWithdrawn(why))
+        // before the refusals too: an archive that follows its chain again has no hold any more, and without one the
+        // clear would be refused, which is another answer: asked for again, with the verdicts held up meanwhile
+        keepWhatIsWantedAgain()
         refuseToEndAHistory()
         if escalation.isDefined then refuseToClearAnArchive()
         val index = new BlockNumberMappingStorage(dataSource)
@@ -1783,7 +1787,7 @@ final class PathStateStorage(
           val begins: Seq[DataUpdate] =
             appState.stateClearBatch(genesisHash, atMillis, escalation, givenUpFor, trim, retry).updates
           // no attempt can have begun since it was looked for above: one opens its hold under the state lock
-          withdrawn().foreach(why => throw new StateClearWithdrawn(why))
+          keepWhatIsWantedAgain()
           archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(begins))
           directWritesFollowTheAnchor()
