@@ -32,6 +32,30 @@ class EvmThreadSettingsSpec extends AnyFlatSpec with Matchers:
       }
   }
 
+  // Why: 8 MiB was the minimum before B-1057, so a node may have a value from 8 to 12 MiB. It is refused, not raised
+  // unsaid to the minimum, and the message says what changed and what to do.
+  it should "refuse a value between the old minimum and the new one, and say what to do" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    LeastStackSize shouldBe 12L * 1024 * 1024
+    for size <- List(8L * 1024 * 1024, 10L * 1024 * 1024, LeastStackSize - 1) do
+      withClue(s"$size: ") {
+        val reason = parseStackSize(Some(size.toString)).left.toOption.get
+        reason should include(s"is $size bytes: it must be at least 12582912 (12 MiB, raised from 8 MiB)")
+        reason should include("remove the option for the default, 16777216")
+      }
+  }
+
+  it should "refuse a value above the most, and take the most" taggedAs (UnitTest, VMTest) in {
+    parseStackSize(Some(MostStackSize.toString)) shouldBe Right(256L * 1024 * 1024)
+    for size <- List(MostStackSize + 1, 16L * 1024 * 1024 * 1024, Long.MaxValue) do
+      withClue(s"$size: ") {
+        parseStackSize(Some(size.toString)).left.toOption.get should include("it must be at most 268435456 (256 MiB)")
+      }
+    DefaultStackSize should ((be >= LeastStackSize).and(be <= MostStackSize))
+  }
+
   "warnLargePool" should "warn only above the threshold, and at most once a minute" taggedAs (UnitTest, VMTest) in {
     warnLargePool(LargePoolThreads, now = 0L, lastWarned = None) shouldBe false
     warnLargePool(LargePoolThreads + 1, now = 0L, lastWarned = None) shouldBe true

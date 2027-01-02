@@ -14,13 +14,14 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * [[EvmStackProbe]] runs in a child JVM with `-Xint`, where every frame is an interpreter frame, the largest kind: a
   * compiled frame deoptimised in the middle of a deep execution becomes one. For each kind of frame it finds the least
-  * stack that runs 1,025 of them (call depths 0 to 1,024) on one thread. The EVM threads' stack must be at least
-  * [[Margin]] times the largest; and 1 MiB, the stack `-Xss1M` gives the launcher's other threads, must not be enough,
-  * which is why the EVM does not run on them.
+  * stack that runs 1,025 of them (call depths 0 to 1,024) on one thread. The least stack an operator may set
+  * ([[EvmThreadSettings.LeastStackSize]], B-1057) must be at least [[Margin]] times the largest, and must run each of
+  * them on the EVM threads themselves; and 1 MiB, the stack `-Xss1M` gives the launcher's other threads, must not be
+  * enough, which is why the EVM does not run on them.
   */
 class EvmStackSizeSpec extends AnyFlatSpec with Matchers:
 
-  /** How many times the largest measured stack the EVM threads get. */
+  /** How many times the largest measured stack the EVM threads get, at the least an operator may set. */
   private val Margin = 4L
 
   private def runProbe(): (Int, String) =
@@ -31,6 +32,7 @@ class EvmStackSizeSpec extends AnyFlatSpec with Matchers:
         java,
         "-Xint",
         "-Xmx512m",
+        s"-D${EvmThreadSettings.StackSizeProperty}=${EvmThreadSettings.LeastStackSize}",
         "-cp",
         System.getProperty("java.class.path"),
         "com.chipprbots.ethereum.vm.EvmStackProbe"
@@ -64,8 +66,10 @@ class EvmStackSizeSpec extends AnyFlatSpec with Matchers:
         withClue(s"$kind: ")(depth shouldBe EvmConfig.MaxCallDepth)
       }
       val largest = measured.values.map(_._1).max
-      info(f"largest ${largest / 1024}%,d KiB; the EVM threads have ${EvmThreads.StackSize / 1024}%,d KiB")
-      (largest * Margin) should be <= EvmThreads.StackSize
+      val allowed = EvmThreadSettings.LeastStackSize
+      info(f"largest ${largest / 1024}%,d KiB; the EVM threads have at least ${allowed / 1024}%,d KiB")
+      (largest * Margin) should be <= allowed
+      DeepCalls.Kind.values.foreach(kind => output should include(s"EVM-THREAD $allowed $kind ok"))
       output should include(s"AT-1M ${DeepCalls.Kind.Call} overflow")
     }
   }

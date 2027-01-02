@@ -15,16 +15,25 @@ object EvmThreadSettings:
     *
     * Measured (`EvmStackSizeSpec`, in a child JVM run with `-Xint`): the interpreter's frames are the largest a JVM
     * makes, and a compiled frame that is deoptimised in the middle of a deep execution becomes one. 1,025 frames of the
-    * EVM need at most 2,688 KiB there, the most of the six frame kinds, with a precompile at the leaf. 16 MiB is about
-    * six times that, and costs address space, not memory: a thread's stack is reserved when it starts and committed as
-    * it is used, so a thread that never runs a deep execution uses as little as any other.
+    * EVM needed at most 2,688 KiB there when this was set (B-1054), the most of the frame kinds and of a precompile at
+    * the leaf, and 1,856 KiB in January 2027. 16 MiB is about six times the larger, and costs address space, not
+    * memory: a thread's stack is reserved when it starts and committed as it is used, so a thread that never runs a
+    * deep execution uses as little as any other.
     */
   val DefaultStackSize: Long = 16L * 1024 * 1024
 
-  /** The least stack [[StackSizeProperty]] may set: 8 MiB, about three times the measured worst case, so that an
-    * operator who lowers it keeps a margin for a JVM whose frames are larger than the measuring one's.
+  /** The least stack [[StackSizeProperty]] may set: 12 MiB, more than four times the worst case measured (4 times 2,688
+    * KiB is 10.5 MiB), so that an operator who lowers it keeps a margin for a JVM whose frames are larger than the
+    * measuring one's. `EvmStackSizeSpec` holds it to that. It was 8 MiB, about three times, before B-1057.
     */
-  val LeastStackSize: Long = 8L * 1024 * 1024
+  val LeastStackSize: Long = 12L * 1024 * 1024
+
+  /** The largest stack [[StackSizeProperty]] may set: 256 MiB, about a hundred times the worst case measured. No
+    * execution can use more, as the EVM bounds its depth, so a larger value is a mistake (a digit too many, a size in
+    * the wrong unit): every thread would reserve that much address space, and a pool of [[LargePoolThreads]] of them
+    * already reserves 64 GiB at this size.
+    */
+  val MostStackSize: Long = 256L * 1024 * 1024
 
   /** The stack [[StackSizeProperty]] sets, read from the system properties now: [[DefaultStackSize]] when it is not
     * set, and the reason when its value cannot be used.
@@ -40,7 +49,15 @@ object EvmThreadSettings:
           case None =>
             Left(s"-D$StackSizeProperty is '$raw': it must be a whole number of bytes, e.g. $DefaultStackSize")
           case Some(size) if size < LeastStackSize =>
-            Left(s"-D$StackSizeProperty is $size bytes: it must be at least $LeastStackSize (8 MiB)")
+            Left(
+              s"-D$StackSizeProperty is $size bytes: it must be at least $LeastStackSize (12 MiB, raised from 8 MiB). " +
+                s"Set a larger value, or remove the option for the default, $DefaultStackSize (16 MiB)"
+            )
+          case Some(size) if size > MostStackSize =>
+            Left(
+              s"-D$StackSizeProperty is $size bytes: it must be at most $MostStackSize (256 MiB). Set a smaller value, " +
+                s"or remove the option for the default, $DefaultStackSize (16 MiB)"
+            )
           case Some(size) => Right(size)
 
   /** How many live EVM threads make the pool worth a WARN. The pool has no bound of its own: one thread per caller that
