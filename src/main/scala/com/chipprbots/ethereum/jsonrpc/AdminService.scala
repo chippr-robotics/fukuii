@@ -463,7 +463,7 @@ class AdminService(
       }
       .handleError { ex =>
         log.error("Failed to get peers for admin_peers", ex)
-        Right(AdminPeersResponse(Seq.empty))
+        Left(JsonRpcError.InternalError)
       }
 
   /** Besu AdminAddPeer: parses enode → DefaultPeer → peerNetwork.addMaintainedConnectionPeer(peer) → boolean. Returns
@@ -483,39 +483,38 @@ class AdminService(
           .map(r => Right(AdminAddPeerResponse(r.wasAdded)))
           .handleError { ex =>
             log.error(s"Failed to add peer: ${loggable(req.enodeUrl)}", ex)
-            Right(AdminAddPeerResponse(false))
+            Left(JsonRpcError.InternalError)
           }
       case Left(why) =>
         log.warn(s"Refused enode URL for admin_addPeer (${loggable(req.enodeUrl)}): $why")
         IO.pure(Right(AdminAddPeerResponse(false)))
 
   /** Besu AdminRemovePeer: peerNetwork.removeMaintainedConnectionPeer(peer) → boolean (wasRemoved). Removes from the
-    * maintained set (prevents auto-reconnect) AND disconnects the live connection if present. Returns true if a live
-    * peer was found and disconnected; false if the peer was only in the maintained set.
+    * maintained set (prevents auto-reconnect) and disconnects the live connection if present. Returns true if it did
+    * either; false if the node was neither maintained nor connected, or the URL is not an enode.
     */
   def removePeer(req: AdminRemovePeerRequest): ServiceResponse[AdminRemovePeerResponse] =
     parseEnode(req.enodeUrl) match
       case Right(uri) =>
         val targetId = uri.getUserInfo.toLowerCase
-        peerManager
-          .askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
-          .map { peersResult =>
+        val removal =
+          for
+            // read before the removal below, which has no answer of its own
+            state <- peerManager.askForTyped[PeerManagerActor.AdminState](PeerManagerActor.GetAdminStateCmd(_))
+            peersResult <- peerManager.askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
+          yield
             // Always remove from maintained set to prevent auto-reconnect
             peerManager ! PeerManagerActor.RemoveMaintainedPeerCmd(targetId)
             val matchingPeer = peersResult.peers.keys.find { peer =>
               peer.nodeId.exists(nid => Hex.toHexString(nid.toArray).toLowerCase == targetId)
             }
-            matchingPeer match
-              case Some(peer) =>
-                peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer.id)
-                Right(AdminRemovePeerResponse(true))
-              case None =>
-                Right(AdminRemovePeerResponse(false))
-          }
-          .handleError { ex =>
-            log.error(s"Failed to remove peer: ${loggable(req.enodeUrl)}", ex)
-            Right(AdminRemovePeerResponse(false))
-          }
+            matchingPeer.foreach(peer => peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer.id))
+            val removed = matchingPeer.isDefined || state.maintainedNodeIds.contains(targetId)
+            Right(AdminRemovePeerResponse(removed))
+        removal.handleError { ex =>
+          log.error(s"Failed to remove peer: ${loggable(req.enodeUrl)}", ex)
+          Left(JsonRpcError.InternalError)
+        }
       case Left(why) =>
         log.warn(s"Refused enode URL for admin_removePeer (${loggable(req.enodeUrl)}): $why")
         IO.pure(Right(AdminRemovePeerResponse(false)))
@@ -776,7 +775,7 @@ class AdminService(
           .map(r => Right(AdminAddTrustedPeerResponse(r.success)))
           .handleError { ex =>
             log.error(s"Failed to add trusted peer: ${loggable(req.enodeUrl)}", ex)
-            Right(AdminAddTrustedPeerResponse(false))
+            Left(JsonRpcError.InternalError)
           }
       case Left(why) =>
         log.warn(s"Refused enode URL for admin_addTrustedPeer (${loggable(req.enodeUrl)}): $why")
@@ -796,7 +795,7 @@ class AdminService(
           .map(r => Right(AdminRemoveTrustedPeerResponse(r.success)))
           .handleError { ex =>
             log.error(s"Failed to remove trusted peer: ${loggable(req.enodeUrl)}", ex)
-            Right(AdminRemoveTrustedPeerResponse(false))
+            Left(JsonRpcError.InternalError)
           }
       case Left(why) =>
         log.warn(s"Refused enode URL for admin_removeTrustedPeer (${loggable(req.enodeUrl)}): $why")
@@ -865,7 +864,7 @@ class AdminService(
         .map(r => Right(AdminMaxPeersResponse(r.success)))
         .handleError { ex =>
           log.error(s"Failed to set max peers to ${req.maxPeers}", ex)
-          Right(AdminMaxPeersResponse(false))
+          Left(JsonRpcError.InternalError)
         }
 
   /** The operator-set state of the peer manager: the override of the outgoing limit and the limit in force, the trusted

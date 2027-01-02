@@ -82,6 +82,32 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
       json.hcursor.downField("data").downField("chainID").as[String].toOption.get should startWith("0x")
     }
 
+  it should "take a body only as application/json" taggedAs (UnitTest, RPCTest) in new TestSetup:
+    val body: Array[Byte] = """{"query":"{ chainID }"}""".getBytes("UTF-8")
+    val refused: Seq[ContentType] = Seq(
+      ContentTypes.`text/plain(UTF-8)`,
+      ContentTypes.`application/octet-stream`,
+      ContentType(MediaTypes.`application/x-www-form-urlencoded`),
+      ContentTypes.NoContentType
+    )
+    refused.foreach { contentType =>
+      HttpRequest(HttpMethods.POST, "/graphql", entity = HttpEntity(contentType, body)) ~>
+        Route.seal(server.route) ~> check {
+          status shouldBe StatusCodes.UnsupportedMediaType
+          responseAs[String] should include("Content-Type: application/json")
+        }
+    }
+
+  it should "take application/json with parameters" taggedAs (UnitTest, RPCTest) in new TestSetup:
+    val parameters: Seq[Map[String, String]] = Seq(Map("charset" -> "utf-8"), Map("foo" -> "bar"))
+    parameters.foreach { params =>
+      val mediaType = MediaType.customWithOpenCharset("application", "json", params = params)
+      val contentType = ContentType(mediaType, () => HttpCharsets.`UTF-8`)
+      val body: Array[Byte] = """{"query":"{ chainID }"}""".getBytes("UTF-8")
+      HttpRequest(HttpMethods.POST, "/graphql", entity = HttpEntity(contentType, body)) ~>
+        Route.seal(server.route) ~> check(status shouldBe StatusCodes.OK)
+    }
+
   it should "return 400 on invalid JSON body" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val req: HttpRequest = HttpRequest(
       method = HttpMethods.POST,
