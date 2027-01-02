@@ -147,6 +147,8 @@ class ShippedDiscoveryLoggingSpec
             manager ! PeerDiscoveryManager.EnrolmentOverdue
             manager ! PeerDiscoveryManager.GetDiscoveredNodesInfoReq(probe.ref)
             val _ = probe.receiveMessage(10.seconds)
+            // Each enrolment is reported at the next look at the answers, up to a second later.
+            eventually(ours(started).count(_.startsWith("Discovery enrolled")).shouldBe(answering.size))
           }
         finally started.close()
       }
