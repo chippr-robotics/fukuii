@@ -383,6 +383,15 @@ object TxAdmission:
       */
     case BlobPoolFull extends Rejection("transaction underpriced: the blob pool is full")
 
+    /** FUKUII POLICY (B-1344): the pool is at `tx-pool-size`, and this transaction ranks no higher than those it would
+      * push out ([[PoolRanking]]).
+      */
+    case PoolFull extends Rejection("transaction underpriced: the pool is full")
+
+    /** FUKUII POLICY (B-1344): `limit` transactions of the sender wait for an earlier nonce already, as this one would.
+      */
+    case GappedLimit(limit: Int) extends Rejection(s"sender has $limit transactions past a nonce gap, the most allowed")
+
     /** FUKUII POLICY (B-1281): the sender has `limit` blob transactions pooled, none at this nonce. */
     case BlobSenderLimit(limit: Int) extends Rejection(s"sender has $limit pending blob transactions, the most allowed")
 

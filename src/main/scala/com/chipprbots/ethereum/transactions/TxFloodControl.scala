@@ -309,9 +309,11 @@ object TxFloodControl:
       case AuthorityReserved           => Outcome.Counted
       case AlreadyReserved             => Outcome.Counted
       // this node's own bounds
-      case SidecarOverBudget  => Outcome.NotCounted
-      case BlobPoolFull       => Outcome.NotCounted
-      case _: BlobSenderLimit => Outcome.NotCounted
+      case SidecarOverBudget => Outcome.NotCounted
+      case BlobPoolFull      => Outcome.NotCounted
+      // a relay cannot see what this pool holds
+      case PoolFull | _: GappedLimit => Outcome.Deferred
+      case _: BlobSenderLimit        => Outcome.NotCounted
 
   /** Whether a refusal stays true, so that the pool remembers the hash and does not fetch it again (B-884): the
     * malformations and bad proofs, a signature that does not recover, a size over the limit, a nonce below the

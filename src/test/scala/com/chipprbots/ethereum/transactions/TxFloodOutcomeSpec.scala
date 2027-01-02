@@ -38,6 +38,8 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
     Rejection.CellProofNotSupported -> Outcome.Counted,
     Rejection.SidecarOverBudget -> Outcome.NotCounted,
     Rejection.BlobPoolFull -> Outcome.NotCounted,
+    Rejection.PoolFull -> Outcome.Deferred,
+    Rejection.GappedLimit(1) -> Outcome.Deferred,
     Rejection.BlobSenderLimit(1) -> Outcome.NotCounted,
     Rejection.BlobLimitExceeded(1, 1) -> Outcome.Counted,
     Rejection.TooManyBlobs(1, 1) -> Outcome.Counted,

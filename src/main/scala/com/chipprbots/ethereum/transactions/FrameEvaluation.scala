@@ -438,6 +438,7 @@ final case class FrameEvaluationConfig(
         case Rejection.FrameCapacityUnderpriced | Rejection.FrameSenderPending    => movedPoolCharge
         case Rejection.ReplaceUnderpriced | _: Rejection.ReplaceUnderpricedDetail => movedPoolCharge
         case Rejection.InflightTxLimitReached | Rejection.AlreadyReserved         => movedPoolCharge
+        case Rejection.PoolFull                                                   => movedPoolCharge
         case _                                                                    => 0L
 
   /** What a refusal in a job's own verdict is charged, in nanoseconds (B-858 S3, the coordinator's decision, FUKUII

@@ -103,8 +103,8 @@ class PendingTransactionsManagerPoolRulesSpec
     given BlockchainConfig = cfg
 
     private val states = new StatesByHash
-    private val stateRoot: Array[Byte] =
-      state
+    private def headOver(accounts: Map[Address, Account]): Block =
+      val stateRoot = accounts
         .foldLeft(
           MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
@@ -112,7 +112,23 @@ class PendingTransactionsManagerPoolRulesSpec
           )
         ) { case (trie, (address, account)) => trie.put(crypto.kec256(address.toArray), account) }
         .getRootHash
-    private val best = Block(head.copy(stateRoot = TrieRoot(ByteString(stateRoot))), BlockBody.empty)
+      Block(head.copy(stateRoot = TrieRoot(ByteString(stateRoot))), BlockBody.empty)
+    @volatile private var best = headOver(state)
+
+    /** The head moves onto a block that holds `block` and leaves `accounts`. */
+    def moveOnto(accounts: Map[Address, Account], block: SignedTransaction*): Unit =
+      best = headOver(accounts)
+      ref ! HeadReset(Seq(block), Nil)
+
+    /** The head moves off the block that held `block`, and leaves `accounts`. */
+    def moveOff(accounts: Map[Address, Account], block: SignedTransaction*): Unit =
+      best = headOver(accounts)
+      ref ! HeadReset(Nil, block)
+
+    /** The head moves to a block whose state is not held. */
+    def moveOntoUnread(): Unit =
+      best = Block(head.copy(stateRoot = TrieRoot(ByteString(new Array[Byte](31)) ++ ByteString(7))), BlockBody.empty)
+      ref ! HeadReset(Seq(Nil), Nil)
     // The reader holds the state: the pool reads the best block's accounts through it (`stateAt`).
     private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
@@ -845,11 +861,12 @@ class PendingTransactionsManagerPoolRulesSpec
     given BlockchainConfig = sepolia
     val pool = new Pool(sepolia, pragueHead, capacity = 2)
     val first = signed(dynamic(sepolia, nonce = 5), newKey())
-    val others = (1 to 2).map(_ => signed(dynamic(sepolia), newKey()))
+    val others = (1 to 2).map(_ => signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), newKey()))
     pool.fromPeer("a", first)
     others.foreach(pool.fromPeer("a", _))
     pool.pooled.toSet shouldBe others.toSet
     pool.metrics.snapshot.evicted shouldBe 1L
+    pool.ref ! RemoveTransactions(Seq(others(0)))
     pool.fromPeer("b", first)
     pool.pooled.toSet shouldBe Set(others(1), first)
     pool.rejected shouldBe Map.empty
@@ -997,7 +1014,6 @@ class PendingTransactionsManagerPoolRulesSpec
     val k = newKey()
     val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
     val capacity = poolConfigWith(TxPoolConfig.DefaultPriceBump).txPoolSize
-    // the bystanders first, so that the least recently used tx is one of them
     val bystanders = (1 until capacity).map(_ => signed(dynamic(sepolia), newKey()))
     bystanders.foreach(stx => pool.submit(stx, funded()) shouldBe Right(()))
     val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
@@ -1011,21 +1027,213 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.metrics.snapshot.evicted shouldBe 0L
   }
 
-  // The pool evicts by size only once it holds `tx-pool-size` txs, the least recently used first (one cache segment:
-  // with Guava's default four, a full quarter evicted below the size).
-  "the pool" should "hold exactly tx-pool-size txs before it evicts one" taggedAs UnitTest in {
+  // ---- B-1344: a full pool keeps the transactions that pay most ----------------------------------------------------
+
+  /** A small pool, and a funded key per sender. */
+  private class Full(cfg: BlockchainConfig, head: BlockHeader, val keys: Seq[AsymmetricCipherKeyPair], capacity: Int)
+      extends Pool(cfg, head, state = keys.map(k => Address(k) -> funded()).toMap, capacity = capacity):
+    def tx(from: Int, price: BigInt, nonce: BigInt = 0): SignedTransaction =
+      signed(legacy(nonce, price * Gwei), keys(from))(using cfg)
+    def evicted: Long = metrics.snapshot.evicted
+    def sender(stx: SignedTransaction): Address = SignedTransaction.getSender(stx)(using cfg).get
+
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    def full(senders: Int, capacity: Int): Full = new Full(cfg, head, Seq.fill(senders)(newKey()), capacity)
+
+    "a full pool" should s"make room for a transaction by the one that pays least ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 5, capacity = 3)
+      import pool.tx
+      val (a, b, c) = (tx(0, 3), tx(1, 2), tx(2, 4))
+      pool.fromPeer("a", a, b)
+      pool.submit(c, funded()) shouldBe Right(())
+      pool.evicted shouldBe 0L
+      val d = tx(3, 5)
+      pool.fromPeer("a", d)
+      pool.pooled.toSet shouldBe Set(a, c, d)
+      val e = tx(4, 6)
+      pool.submit(e, funded()) shouldBe Right(())
+      pool.pooled.toSet shouldBe Set(c, d, e)
+      pool.evicted shouldBe 2L
+    }
+
+    it should s"refuse one that pays no more than the least, and change nothing ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 2)
+      import pool.tx
+      val held = Seq(tx(0, 3), tx(1, 3))
+      pool.fromPeer("a", held*)
+      pool.fromPeer("a", tx(2, 2))
+      pool.fromPeer("a", tx(2, 3))
+      pool.pooled.toSet shouldBe held.toSet
+      pool.rejected shouldBe Map("PoolFull" -> 2L)
+      pool.evicted shouldBe 0L
+    }
+
+    it should s"take a replacement, which needs no room ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 2, capacity = 2)
+      import pool.tx
+      val high = tx(0, 9)
+      pool.fromPeer("a", high, tx(1, 2))
+      val better = tx(1, 3)
+      pool.fromPeer("a", better)
+      pool.pooled.toSet shouldBe Set(high, better)
+      pool.evicted shouldBe 0L
+    }
+
+    it should s"evict a sender's last nonce, never one that others wait for ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 2, capacity = 3)
+      import pool.tx
+      val own = Seq(tx(0, 2, 0), tx(0, 9, 1), tx(0, 9, 2))
+      pool.fromPeer("a", own*)
+      val other = tx(1, 3)
+      pool.fromPeer("a", other)
+      pool.pooled.toSet shouldBe own.take(2).toSet + other
+      // the nonce it left is free again, for one that pays more than the last now there
+      pool.fromPeer("b", tx(0, 9, 0))
+      pool.fromPeer("b", tx(0, 8, 2))
+      pool.pooled.toSet shouldBe Set(tx(0, 9, 0), own(1), tx(0, 8, 2))
+    }
+
+    it should s"rank a sender's transactions past the first ${PoolRanking.SenderSlots} below everyone's ($name)" taggedAs UnitTest in {
+      val capacity = PoolRanking.SenderSlots + 2
+      val pool = full(senders = 4, capacity = capacity)
+      import pool.tx
+      val own = (0 until capacity).map(n => tx(0, 50, n))
+      pool.fromPeer("a", own*)
+      pool.pooled should have size capacity.toLong
+      val others = Seq(tx(1, 2), tx(2, 2))
+      pool.fromPeer("a", others*)
+      pool.pooled.toSet shouldBe (own.take(PoolRanking.SenderSlots) ++ others).toSet
+      pool.fromPeer("a", tx(3, 2))
+      pool.pooled.toSet shouldBe (own.take(PoolRanking.SenderSlots) ++ others).toSet
+    }
+
+    it should s"evict one that waits for an earlier nonce, or that its sender can no longer pay, first ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 5, capacity = 3)
+      import pool.tx
+      val (poor, plain) = (tx(0, 30), tx(1, 3))
+      pool.fromPeer("a", tx(2, 50, nonce = 4), poor, plain)
+      pool.pooled should have size 3
+      val one = tx(3, 2)
+      pool.fromPeer("a", one)
+      pool.pooled.toSet shouldBe Set(poor, plain, one)
+      // a block takes the sender's balance
+      val accounts = pool.keys.map(k => Address(k) -> funded()).toMap
+      pool.moveOnto(accounts.updated(Address(pool.keys.head), funded(balance = 1)))
+      val two = tx(4, 2)
+      pool.fromPeer("a", two)
+      pool.pooled.toSet shouldBe Set(plain, one, two)
+    }
+
+    it should s"not fetch again what it evicted or refused ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 3, capacity = 1)
+      import pool.tx
+      val (low, high, lower) = (tx(0, 3), tx(1, 4), tx(2, 2))
+      pool.fromPeer("a", low)
+      pool.fromPeer("a", high)
+      pool.fromPeer("a", lower)
+      pool.pooled shouldBe Seq(high)
+      val fresh = tx(2, 9)
+      val _ = pool.connectPeer("b")
+      Seq(low, lower, fresh).foreach(announceTo(pool, "b", _))
+      requested(pool) shouldBe Some(Seq(fresh.hash.value))
+    }
+
+    it should s"keep the transactions submitted here, up to half of it, whatever they pay (B-736, $name)" taggedAs UnitTest in {
+      val pool = full(senders = 8, capacity = 4)
+      import pool.tx
+      val mine = Seq(tx(0, 2), tx(1, 2))
+      pool.fromPeer("a", (2 to 5).map(tx(_, 9))*)
+      mine.foreach(pool.submit(_, funded()) shouldBe Right(()))
+      pool.pooled should contain allElementsOf mine
+      pool.size.size shouldBe 4
+      // past the half, as anyone's
+      pool.submit(tx(6, 2), funded()) shouldBe Left(Rejection.PoolFull)
+      val better = tx(6, 20)
+      pool.submit(better, funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(7, 30))
+      pool.pooled.toSet shouldBe mine.toSet ++ Set(better, tx(7, 30))
+      // one that leaves gives its place up
+      pool.ref ! RemoveTransactions(mine.take(1))
+      pool.fromPeer("a", tx(2, 40))
+      pool.submit(tx(5, 2), funded()) shouldBe Right(())
+      pool.pooled.toSet shouldBe Set(mine(1), tx(7, 30), tx(2, 40), tx(5, 2))
+    }
+
+    it should s"not keep one submitted here that the chain cannot include ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 2)
+      import pool.tx
+      val gapped = tx(0, 50, nonce = 3)
+      pool.submit(gapped, funded()) shouldBe Right(())
+      val others = Seq(tx(1, 2), tx(2, 2))
+      others.foreach(pool.fromPeer("a", _))
+      pool.pooled.toSet shouldBe others.toSet
+    }
+
+    it should s"take one submitted here back when its block leaves the chain ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 2)
+      import pool.tx
+      val accounts = pool.keys.map(k => Address(k) -> funded()).toMap
+      val mine = tx(0, 3)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.moveOnto(accounts.updated(Address(pool.keys.head), funded(nonce = 1)), mine)
+      pool.fromPeer("a", tx(1, 3), tx(2, 3))
+      pool.pooled should have size 2
+      pool.moveOff(accounts, mine)
+      pool.pooled should (contain(mine).and(have) size 2)
+    }
+
+    it should s"rank what is pooled behind a block's transactions once all of those are back ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 4)
+      import pool.tx
+      val accounts = pool.keys.map(k => Address(k) -> funded()).toMap
+      // two senders, each with a transaction pooled behind the one in the block
+      val (back, behind) = (Seq(tx(0, 9), tx(1, 9)), Seq(tx(0, 9, 1), tx(1, 9, 1)))
+      pool.moveOnto(accounts.map { case (a, _) =>
+        a -> funded(nonce = if back.exists(pool.sender(_) == a) then 1 else 0)
+      })
+      pool.fromPeer("a", behind ++ Seq(tx(2, 2), tx(3, 2))*)
+      pool.pooled should have size 4
+      pool.moveOff(accounts, back*)
+      pool.pooled.toSet shouldBe (back ++ behind).toSet
+    }
+
+    it should s"rank one submitted here by its account when its sender's other leaves for it ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 3)
+      import pool.tx
+      // the half is taken
+      pool.submit(tx(1, 9), funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(0, 9, nonce = 5), tx(2, 2))
+      pool.pooled should have size 3
+      val mine = tx(0, 9)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.fromPeer("a", tx(3, 5))
+      pool.pooled.toSet shouldBe Set(tx(1, 9), mine, tx(3, 5))
+    }
+
+    "a sender" should s"have at most ${PoolRanking.GappedSlots} transactions wait for an earlier nonce ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 1, capacity = 300)
+      import pool.tx
+      val gapped = (1 to PoolRanking.GappedSlots).map(n => tx(0, 2, n))
+      pool.fromPeer("a", gapped*)
+      pool.fromPeer("a", tx(0, 2, PoolRanking.GappedSlots + 1))
+      pool.pooled.toSet shouldBe gapped.toSet
+      pool.rejected shouldBe Map("GappedLimit" -> 1L)
+      val first = tx(0, 2)
+      pool.fromPeer("a", first, tx(0, 2, PoolRanking.GappedSlots + 1))
+      pool.pooled should have size (PoolRanking.GappedSlots + 2).toLong
+    }
+
+  it should "rank by what it pays the proposer at the next base fee, not by the tip it names (ETH)" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
-    val pool = new Pool(sepolia, pragueHead)
-    val capacity = poolConfigWith(TxPoolConfig.DefaultPriceBump).txPoolSize
-    val txs = (1 to capacity).map(_ => signed(dynamic(sepolia), newKey()))
-    txs.foreach(stx => pool.submit(stx, funded()) shouldBe Right(()))
-    pool.size.size shouldBe capacity
-    pool.metrics.snapshot.evicted shouldBe 0L
-    val one = signed(dynamic(sepolia), newKey())
-    pool.submit(one, funded()) shouldBe Right(())
-    pool.size.size shouldBe capacity
-    pool.metrics.snapshot.evicted shouldBe 1L
-    pool.pooled.toSet shouldBe txs.tail.toSet + one
+    val keys = Seq.fill(3)(newKey())
+    val pool = new Pool(sepolia, pragueHead, state = keys.map(k => Address(k) -> funded()).toMap, capacity = 2)
+    val base = com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(pragueHead, sepolia)
+    val capped = signed(dynamic(sepolia, maxFee = base + Gwei, tip = base + Gwei), keys(0))
+    val plain = signed(dynamic(sepolia, maxFee = base + 9 * Gwei, tip = 3 * Gwei), keys(1))
+    val one = signed(dynamic(sepolia, maxFee = base + 9 * Gwei, tip = 2 * Gwei), keys(2))
+    pool.fromPeer("a", capped, plain)
+    pool.fromPeer("a", one)
+    pool.pooled.toSet shouldBe Set(plain, one)
   }
 
   // ---- B-1344: every transaction meets the head's gas rules and the size limit, whoever sent it --------------------
@@ -1137,6 +1345,56 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.fromPeer("a", signed(withGas(0, 10_000_000, data = 49_153, creates = true), k))
     pool.pooled shouldBe empty
     pool.rejected shouldBe Map("InitCodeTooLarge" -> 1L)
+  }
+
+  // ---- B-1344: at each head, the transactions whose nonce the chain has used leave ----------------------------------
+
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    "a new head" should s"drop the transactions whose nonce another one used, from a peer and submitted here ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val (k, l) = (newKey(), newKey())
+      val at = Map(Address(k) -> funded(), Address(l) -> funded())
+      val pool = new Pool(cfg, head, state = at)
+      val (spent, next) = (signed(legacy(nonce = 0), k), signed(legacy(nonce = 1), k))
+      pool.fromPeer("a", spent, next)
+      val mine = signed(legacy(nonce = 0), l)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.pooled.toSet shouldBe Set(spent, next, mine)
+      def other(k: AsymmetricCipherKeyPair) = signed(legacy(nonce = 0, value = 2), k)
+      pool.moveOnto(at.transform((_, _) => funded(nonce = 1)), other(k), other(l))
+      pool.pooled shouldBe Seq(next)
+      // its nonce is free again, and not held by a mark of what left
+      pool.fromPeer("b", signed(legacy(nonce = 1), l))
+      pool.pooled should have size 2
+    }
+
+    it should s"read the senders of its block at once, and the others over the next heads ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val keys = Seq.fill(PendingTransactionsManager.AccountsPerHead + 20)(newKey())
+      val before = keys.map(k => Address(k) -> funded()).toMap
+      val after = before.transform((_, _) => funded(nonce = 1))
+      val pool = new Pool(cfg, head, state = before, capacity = 1000)
+      pool.fromPeer("a", keys.map(k => signed(legacy(), k))*)
+      pool.pooled should have size keys.size.toLong
+      val last = pool.pooled.last
+      val sender = SignedTransaction.getSender(last).get
+      val key = keys.find(Address(_) == sender).get
+      pool.moveOnto(after, signed(legacy(value = 2), key))
+      pool.pooled should not contain last
+      pool.pooled should have size 19
+      pool.moveOnto(after)
+      pool.pooled shouldBe empty
+    }
+
+  it should "change nothing where its state cannot be read" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val tx = signed(legacy(), k)
+    pool.fromPeer("a", tx)
+    pool.pooled shouldBe Seq(tx)
+    pool.moveOntoUnread()
+    pool.pooled shouldBe Seq(tx)
   }
 
   // W2: a reinjected tx that would replace a pooled one, refused at the new head, leaves the pooled one where it was.

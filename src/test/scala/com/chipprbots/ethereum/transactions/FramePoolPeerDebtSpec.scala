@@ -226,7 +226,8 @@ class FramePoolPeerDebtSpec
       // contract code the head's accounts may name (by its hash), for the sender-code rules and a simulation
       codes: Seq[ByteString] = Nil,
       // the node's prefix simulator (B-909): a local frame tx whose prefix runs code is simulated on the actor
-      simulating: Boolean = false
+      simulating: Boolean = false,
+      poolSize: Int = 1_000
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -282,7 +283,7 @@ class FramePoolPeerDebtSpec
     val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
     val metrics = new TxPoolMetrics
     private val poolConfig: TxPoolConfig = new TxPoolConfig:
-      override val txPoolSize: Int = 1_000
+      override val txPoolSize: Int = poolSize
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val transactionTimeout: FiniteDuration = timeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
@@ -772,6 +773,38 @@ class FramePoolPeerDebtSpec
     // not remembered: another announcer's copy is fetched
     pool.announce("p2", peerTx)
     pool.expectRequestFor(peerTx.hash.value)
+  }
+
+  it should "take a peer's frame tx into a full pool by what it pays, and refuse one that pays no more (B-1344)" taggedAs UnitTest in {
+    val keys = Seq.fill(4)(newKey())
+    val gated = new Gated
+    val pool = new Pool(keys.map(Address(_) -> funded()).toMap, gated, noNodeShare, poolSize = 2)
+    def plain(k: AsymmetricCipherKeyPair): SignedTransaction =
+      val tx = com.chipprbots.ethereum.domain.LegacyTransaction(
+        0,
+        com.chipprbots.ethereum.domain.GasPrice(4 * Gwei),
+        com.chipprbots.ethereum.domain.GasAmount(21_000),
+        Some(Address(0x42)),
+        1,
+        ByteString.empty
+      )
+      SignedTransaction.sign(tx, k, Some(chainId))
+    def paying(k: AsymmetricCipherKeyPair, tip: BigInt): SignedTransaction =
+      SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), tip = tip, maxFee = Gwei * 100_000_000))
+    val held = keys.take(2).map(plain)
+    pool.broadcast("p1", held*)
+    pool.pooled shouldBe held.toSet
+    // refused before its claims are verified
+    pool.broadcast("p1", paying(keys(2), 1 * Gwei))
+    pool.pooled shouldBe held.toSet
+    pool.rejected shouldBe Map("PoolFull" -> 1L)
+    gated.size shouldBe 0
+    val better = paying(keys(3), 5 * Gwei)
+    pool.broadcast("p1", better)
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, ok(1.milli))
+    eventually(pool.pooled should contain(better))
+    pool.size.size shouldBe 2
   }
 
   /** Frame capacity one slot: a peer's frame tx passes the dry run into its job, then a local tx of a higher tip takes
