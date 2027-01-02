@@ -8,82 +8,81 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.Transaction
 
-/** The pool's transactions by sender, for the pool-state rules ([[TxAdmission.poolRejection]]) while one batch of peer
-  * transactions is admitted (#1675).
+/** The pool's transactions by sender, and the authorities of its set-code transactions, kept as each enters and leaves
+  * (#1675, B-1344), so that no rule scans the pool: a lookup costs the sender's own transactions.
   *
-  * The rules read, for each transaction admitted, the sender's pooled transactions (and, for a set-code transaction,
-  * each authority's). Collecting those by copying and scanning the whole pool for every transaction made one batch
-  * O(batch x pool). This index is built from the pool at most once per batch, when the first transaction reaches the
-  * rules ([[PoolSenderIndex.Deferred]]), and stays exact while the batch is admitted:
-  *   - a transaction the batch puts in the pool is [[add]]ed, so a sender's later transactions in the batch see it;
-  *   - a lookup skips every indexed transaction that `isPooled` no longer reports (a later put size-evicted it, its
-  *     sidecar was dropped, or it expired), so nothing that has left the pool is read.
-  *
-  * Plain mutable state, owned by the pool actor for the duration of one admission.
+  * Plain mutable state, owned by the pool actor: [[add]] as a transaction is put, [[remove]] from the pool's removal
+  * listener, which every way out passes.
   */
-final private[transactions] class PoolSenderIndex(isPooled: ByteString => Boolean):
-  private val bySender = mutable.HashMap.empty[Address, mutable.ArrayBuffer[(ByteString, Transaction)]]
-  private val indexed = mutable.HashSet.empty[ByteString]
+final private[transactions] class PoolSenderIndex:
+  private val bySender = mutable.HashMap.empty[Address, mutable.LinkedHashMap[ByteString, Transaction]]
 
-  /** Index `tx` (hash `hash`) under `sender`. A hash already indexed is ignored: the pool holds one entry per hash. */
-  def add(sender: Address, hash: ByteString, tx: Transaction): Unit =
-    if indexed.add(hash) then bySender.getOrElseUpdate(sender, mutable.ArrayBuffer.empty) += (hash -> tx)
+  /** go-ethereum's `lookup.auths`: how many pooled set-code transactions name an address as an authority. */
+  private val authorities = mutable.HashMap.empty[Address, Int]
+  private val authoritiesByTx = mutable.HashMap.empty[ByteString, Set[Address]]
 
-  /** `sender`'s transactions still in the pool, in the order indexed, leaving out `excluding` (the transaction being
-    * admitted). O(the sender's indexed transactions).
+  /** Index `tx` (hash `hash`) under `sender`, with the authorities its authorizations recover to. A hash already
+    * indexed is ignored: the pool holds one entry per hash.
     */
-  def pooledFrom(sender: Address, excluding: Option[ByteString] = None): Seq[Transaction] =
-    bySender.get(sender) match
-      case None => Vector.empty
-      case Some(entries) =>
-        entries.iterator.collect { case (hash, tx) if !excluding.contains(hash) && isPooled(hash) => tx }.toVector
+  def add(sender: Address, hash: ByteString, tx: Transaction, authorizedBy: => Seq[Address] = Nil): Unit =
+    val own = bySender.getOrElseUpdate(sender, mutable.LinkedHashMap.empty)
+    if !own.contains(hash) then
+      own += hash -> tx
+      val named = authorizedBy.toSet
+      if named.nonEmpty then
+        authoritiesByTx += hash -> named
+        named.foreach(a => authorities += a -> (authorities.getOrElse(a, 0) + 1))
 
-  /** The hash of `sender`'s transaction at `nonce` still in the pool, other than `excluding` (B-875: the pooled
-    * transaction a peer's same-nonce transaction would replace). O(the sender's indexed transactions).
-    */
-  def pooledAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
-    bySender.get(sender).flatMap { entries =>
-      entries.collectFirst { case (hash, tx) if tx.nonce == nonce && hash != excluding && isPooled(hash) => hash }
+  def remove(sender: Address, hash: ByteString): Unit =
+    bySender.get(sender).foreach { own =>
+      own -= hash
+      if own.isEmpty then bySender -= sender
     }
-
-  /** [[pooledAt]] for a frame transaction only (B-889): the pooled frame transaction a peer's frame transaction at the
-    * same sender and nonce would replace. A transaction of any other type there is not one a frame transaction
-    * replaces. O(the sender's indexed transactions).
-    */
-  def pooledFrameAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
-    bySender.get(sender).flatMap { entries =>
-      entries.collectFirst {
-        case (hash, tx: FrameTransaction) if tx.nonce == nonce && hash != excluding && isPooled(hash) =>
-          hash
+    authoritiesByTx.remove(hash).foreach {
+      _.foreach { a =>
+        authorities.updateWith(a)(_.map(_ - 1).filter(_ > 0))
       }
     }
 
-object PoolSenderIndex:
+  /** Whether a pooled set-code transaction names `address` as an authority. */
+  def authorizes(address: Address): Boolean = authorities.contains(address)
 
-  /** An index of `pooled` (sender, hash, transaction), read in one pass. */
-  def apply(
-      pooled: IterableOnce[(Address, ByteString, Transaction)],
-      isPooled: ByteString => Boolean
-  ): PoolSenderIndex =
-    val index = new PoolSenderIndex(isPooled)
-    pooled.iterator.foreach { case (sender, hash, tx) => index.add(sender, hash, tx) }
-    index
+  /** `sender`'s transactions, in the order they came, leaving out `excluding` (the transaction being admitted). */
+  def pooledFrom(sender: Address, excluding: Option[ByteString] = None): Seq[Transaction] =
+    from(sender).collect { case (hash, tx) if !excluding.contains(hash) => tx }.toVector
 
-  /** A [[PoolSenderIndex]] built on first use, so a batch in which no transaction reaches the pool-state rules (the
-    * head's state was not read for its sender) does not pay the O(pool) build.
-    *
-    * Built late, the index reads the pool as it is then, which already holds every transaction the batch has put; so a
-    * put needs [[PoolSenderIndex.add]] only once the index is [[built]].
+  /** The hashes of `sender`'s transactions at `nonce`, other than `excluding`. */
+  def allAt(sender: Address, nonce: BigInt, excluding: ByteString): Seq[ByteString] =
+    from(sender).collect { case (hash, tx) if tx.nonce == nonce && hash != excluding => hash }.toVector
+
+  /** The hash of `sender`'s transaction at `nonce`, other than `excluding` (B-875: the pooled transaction a peer's
+    * same-nonce transaction would replace).
     */
-  final private[transactions] class Deferred(build: () => PoolSenderIndex):
-    private var index: Option[PoolSenderIndex] = None
+  def pooledAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
+    from(sender).collectFirst { case (hash, tx) if tx.nonce == nonce && hash != excluding => hash }
 
-    /** The index, built on the first call. */
-    def get: PoolSenderIndex = index.getOrElse {
-      val fresh = build()
-      index = Some(fresh)
-      fresh
-    }
+  /** [[pooledAt]] for a frame transaction only (B-889): the pooled frame transaction a peer's frame transaction at the
+    * same sender and nonce would replace. A transaction of any other type there is not one a frame transaction
+    * replaces.
+    */
+  def pooledFrameAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
+    from(sender).collectFirst { case (hash, tx: FrameTransaction) if tx.nonce == nonce && hash != excluding => hash }
 
-    /** The index, if [[get]] has built it. */
-    def built: Option[PoolSenderIndex] = index
+  /** The highest nonce `sender` has pooled. */
+  def highestNonce(sender: Address): Option[BigInt] = from(sender).map(_._2.nonce).maxOption
+
+  private def from(sender: Address): Iterator[(ByteString, Transaction)] =
+    bySender.get(sender).fold(Iterator.empty)(_.iterator)
+
+/** When each pooled transaction that ages out is due to, earliest first. Owned by the pool actor as [[PoolSenderIndex]]
+  * is.
+  */
+final private[transactions] class PoolExpiries:
+  private val due = mutable.TreeMap.empty[Long, Set[ByteString]]
+
+  def add(at: Long, hash: ByteString): Unit = due += at -> (due.getOrElse(at, Set.empty) + hash)
+
+  def remove(at: Long, hash: ByteString): Unit = due.updateWith(at)(_.map(_ - hash).filter(_.nonEmpty)): Unit
+
+  /** The transactions due at `now`, which stay here until they are [[remove]]d. */
+  def at(now: Long): Seq[ByteString] = due.iterator.takeWhile(_._1 <= now).flatMap(_._2).toVector

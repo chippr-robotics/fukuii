@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.transactions
 import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
+import scala.util.Random
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -15,9 +16,7 @@ import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 
-/** #1675: the pool-state rules read each sender's pooled transactions for every transaction admitted. They used to copy
-  * and scan the whole pool per transaction, O(batch x pool); [[PoolSenderIndex]] reads the pool once per batch.
-  */
+/** What the pool keeps by sender and by lifetime as transactions enter and leave (#1675, B-1344). */
 class PoolSenderIndexSpec extends AnyFlatSpec with Matchers:
 
   private def tx(nonce: Int): Transaction =
@@ -32,79 +31,85 @@ class PoolSenderIndexSpec extends AnyFlatSpec with Matchers:
   private def pool(size: Int): Seq[(Address, ByteString, Transaction)] =
     (0 until size).map(i => (if i % 2 == 0 then alice else bob, hash(i), tx(i)))
 
-  "PoolSenderIndex" should "read the pool once, however many lookups follow" taggedAs UnitTest in {
-    val snapshot = pool(1000)
-    var reads = 0
-    val counted = snapshot.iterator.map { entry =>
-      reads += 1
-      entry
-    }
-    val index = PoolSenderIndex(counted, _ => true)
-    (1 to 1000).foreach { i =>
-      index.pooledFrom(if i % 2 == 0 then alice else bob, excluding = Some(hash(i)))
-    }
-    reads shouldBe 1000
-  }
+  private def indexOf(pooled: Seq[(Address, ByteString, Transaction)]): PoolSenderIndex =
+    val index = new PoolSenderIndex
+    pooled.foreach((sender, hash, tx) => index.add(sender, hash, tx))
+    index
 
-  it should "give a sender's pooled txs, in pool order, without the one being admitted" taggedAs UnitTest in {
-    val index = PoolSenderIndex(pool(6), _ => true)
+  "PoolSenderIndex" should "give each sender's transactions, leaving out the one being admitted" taggedAs UnitTest in {
+    val index = indexOf(pool(6))
     index.pooledFrom(alice, excluding = Some(hash(2))) shouldBe Seq(tx(0), tx(4))
     index.pooledFrom(bob) shouldBe Seq(tx(1), tx(3), tx(5))
     index.pooledFrom(Address(3)) shouldBe empty
+    index.highestNonce(alice) shouldBe Some(BigInt(4))
+    index.highestNonce(Address(3)) shouldBe None
   }
 
-  it should "see a tx the batch adds, and stop seeing one that leaves the pool" taggedAs UnitTest in {
-    val inPool = mutable.Set.from((0 until 6).map(hash))
-    val index = PoolSenderIndex(pool(6), inPool.contains)
-
-    // An earlier tx of the batch is put in the pool: a later one from the same sender sees it.
-    inPool += hash(100)
-    index.add(alice, hash(100), tx(100))
-    index.pooledFrom(alice) shouldBe Seq(tx(0), tx(2), tx(4), tx(100))
-
-    // A later put size-evicts tx 2: it is no longer read.
-    inPool -= hash(2)
-    index.pooledFrom(alice) shouldBe Seq(tx(0), tx(4), tx(100))
+  it should "give nothing of a transaction that left, and hold one entry per hash" taggedAs UnitTest in {
+    val index = indexOf(pool(6))
+    index.add(alice, hash(4), tx(4))
+    index.remove(alice, hash(4))
+    index.remove(alice, hash(99))
+    index.pooledFrom(alice) shouldBe Seq(tx(0), tx(2))
+    index.highestNonce(alice) shouldBe Some(BigInt(2))
+    index.pooledAt(alice, 4, excluding = hash(9)) shouldBe None
   }
 
-  it should "list a hash once, as the pool holds it once" taggedAs UnitTest in {
-    val index = PoolSenderIndex(pool(2), _ => true)
-    index.add(alice, hash(0), tx(0))
-    index.pooledFrom(alice) shouldBe Seq(tx(0))
-  }
-
-  it should "find a sender's pooled frame tx at a nonce, and no tx of another type there (B-889)" taggedAs UnitTest in {
+  it should "find what a transaction at a sender and nonce would replace" taggedAs UnitTest in {
     val frame = FrameTransaction(1, Vector.empty, 3, alice, Vector.empty, 1, 1, Nil)
-    val inPool = mutable.Set(hash(0), hash(1), hash(2))
-    val index =
-      PoolSenderIndex(Seq((alice, hash(0), tx(0)), (alice, hash(1), frame), (bob, hash(2), tx(3))), inPool.contains)
+    val index = indexOf(Seq((alice, hash(0), tx(0)), (alice, hash(1), frame), (bob, hash(2), tx(3))))
     index.pooledFrameAt(alice, 3, excluding = hash(9)) shouldBe Some(hash(1))
-    // not the one being admitted, nor another nonce, nor a legacy tx at the nonce
     index.pooledFrameAt(alice, 3, excluding = hash(1)) shouldBe None
     index.pooledFrameAt(alice, 0, excluding = hash(9)) shouldBe None
     index.pooledAt(alice, 0, excluding = hash(9)) shouldBe Some(hash(0))
     index.pooledFrameAt(bob, 3, excluding = hash(9)) shouldBe None
-    // nor one that has left the pool
-    inPool -= hash(1)
-    index.pooledFrameAt(alice, 3, excluding = hash(9)) shouldBe None
+    index.allAt(alice, 3, excluding = hash(9)) shouldBe Seq(hash(1))
+    index.allAt(alice, 3, excluding = hash(1)) shouldBe empty
   }
 
-  it should "not be built until a tx reaches the pool-state rules, and then once" taggedAs UnitTest in {
-    // The live pool, by hash, in insertion order.
-    val live = mutable.LinkedHashMap.from(pool(6).map((sender, h, t) => h -> (sender, t)))
-    var builds = 0
-    val deferred = PoolSenderIndex.Deferred { () =>
-      builds += 1
-      PoolSenderIndex(live.iterator.map { case (h, (sender, t)) => (sender, h, t) }, live.contains)
+  it should "know an authority until the last transaction that names it leaves" taggedAs UnitTest in {
+    val index = new PoolSenderIndex
+    val carol = Address(3)
+    index.add(alice, hash(0), tx(0), Seq(carol, carol))
+    index.add(bob, hash(1), tx(1), Seq(carol))
+    index.add(bob, hash(1), tx(1), Seq(carol))
+    index.remove(alice, hash(0))
+    index.authorizes(carol) shouldBe true
+    index.remove(bob, hash(1))
+    index.authorizes(carol) shouldBe false
+  }
+
+  it should "agree with a scan of the pool after any run of additions and removals" taggedAs UnitTest in {
+    val random = new Random(1344)
+    val index = new PoolSenderIndex
+    val live = mutable.LinkedHashMap.empty[ByteString, (Address, Transaction, Seq[Address])]
+    (1 to 3000).foreach { step =>
+      if live.nonEmpty && random.nextInt(5) < 2 then
+        val (h, (sender, _, _)) = live.toVector(random.nextInt(live.size))
+        live -= h
+        index.remove(sender, h)
+      else
+        val (sender, t) = (Address(random.nextInt(8)), tx(random.nextInt(20)))
+        val named = Seq.fill(random.nextInt(3))(Address(100 + random.nextInt(4)))
+        live += hash(step) -> (sender, t, named)
+        index.add(sender, hash(step), t, named)
+      (0 until 8).map(Address(_)).foreach { a =>
+        val own = live.values.collect { case (`a`, t, _) => t }.toSeq
+        index.pooledFrom(a) shouldBe own
+        index.highestNonce(a) shouldBe own.map(_.nonce).maxOption
+      }
+      (100 until 104).map(Address(_)).foreach(a => index.authorizes(a) shouldBe live.values.exists(_._3.contains(a)))
     }
+  }
 
-    // admit puts a tx that no rule checked (its sender's state was not read), as it does on its post-put path.
-    live += hash(100) -> (alice, tx(100))
-    deferred.built.foreach(_.add(alice, hash(100), tx(100)))
-    builds shouldBe 0 // a batch in which no tx reaches the rules builds no index
-
-    // The first tx that reaches the rules builds it from the pool as it is then, so the earlier put is in it.
-    deferred.get.pooledFrom(alice) shouldBe Seq(tx(0), tx(2), tx(4), tx(100))
-    deferred.get
-    builds shouldBe 1
+  "PoolExpiries" should "give those due, and only while they are held" taggedAs UnitTest in {
+    val expiries = new PoolExpiries
+    expiries.add(10, hash(0))
+    expiries.add(10, hash(1))
+    expiries.add(20, hash(2))
+    expiries.at(9) shouldBe empty
+    expiries.at(10).toSet shouldBe Set(hash(0), hash(1))
+    expiries.remove(10, hash(0))
+    expiries.remove(20, hash(0)) // not held there
+    expiries.at(20).toSet shouldBe Set(hash(1), hash(2))
   }
