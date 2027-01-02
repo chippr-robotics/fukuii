@@ -629,11 +629,13 @@ the bind address, the firewall, the namespaces in `apis` and, with TLS, [client 
 | Request header | What the node does | Setting |
 |----------------|--------------------|---------|
 | `Origin` | Refused (403) unless the origin is on the list. The list is empty by default, which refuses every page. The node never derives an allowed origin from the request itself. | `fukuii.network.rpc.http.cors-allowed-origins` (WebSocket: `rpc.ws.allowed-origins`, loopback pages by default) |
-| `Host` | Loopback names, IP addresses and the configured `interface` are always served, as is a request without one. Other names: see below. Checked on every route of the HTTP listener, the health checks included. | `fukuii.network.rpc.http.allowed-hosts` |
+| `Host` | Loopback names, IP addresses and the configured `interface` are always served. Other names: see below. Checked on every route of the HTTP listener, the health checks included. | `fukuii.network.rpc.http.allowed-hosts` |
 | `Content-Type` | `POST /`, `/graphql` and `/mcp` take `application/json` only (415 otherwise). | none |
 
-While `allowed-hosts` is empty (the default), any host name is served and the first requests for each are logged at
-WARN. Set it to the names the node is reached by and every other name is answered 403, with the setting in the text:
+While `allowed-hosts` is empty (the default), any host name is served, and each is logged once at WARN for the first 16
+names; one further line then says that more names are not shown. Set it to the names the node is reached by and every
+other name is answered 403, with the setting in the text. An entry is a host name or IP address, without a scheme or a
+path (`rpc.example.com`, not `https://rpc.example.com`); the node does not start on any other form:
 
 ```hocon
 fukuii.network.rpc.http.allowed-hosts = ["fukuii", "fukuii.rpc.svc.cluster.local", "rpc.example.com"]

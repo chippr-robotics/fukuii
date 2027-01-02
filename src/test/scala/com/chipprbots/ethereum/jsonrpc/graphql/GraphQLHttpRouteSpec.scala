@@ -98,6 +98,16 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
         }
     }
 
+  it should "take application/json with parameters" taggedAs (UnitTest, RPCTest) in new TestSetup:
+    val parameters: Seq[Map[String, String]] = Seq(Map("charset" -> "utf-8"), Map("foo" -> "bar"))
+    parameters.foreach { params =>
+      val mediaType = MediaType.customWithOpenCharset("application", "json", params = params)
+      val contentType = ContentType(mediaType, () => HttpCharsets.`UTF-8`)
+      val body: Array[Byte] = """{"query":"{ chainID }"}""".getBytes("UTF-8")
+      HttpRequest(HttpMethods.POST, "/graphql", entity = HttpEntity(contentType, body)) ~>
+        Route.seal(server.route) ~> check(status shouldBe StatusCodes.OK)
+    }
+
   it should "return 400 on invalid JSON body" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val req: HttpRequest = HttpRequest(
       method = HttpMethods.POST,

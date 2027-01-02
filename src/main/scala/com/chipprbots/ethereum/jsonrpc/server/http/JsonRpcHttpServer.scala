@@ -157,7 +157,9 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   /** GraphQL runs what it is posted, so it takes the one content type the JSON-RPC route takes. */
   private def jsonBody(inner: Route): Route =
     extractRequestEntity { entity =>
-      if entity.contentType.mediaType == MediaTypes.`application/json` then inner
+      // type and subtype alone, as the JSON-RPC route's unmarshaller reads them: parameters do not change the type
+      val mediaType = entity.contentType.mediaType
+      if mediaType.mainType == "application" && mediaType.subType == "json" then inner
       else complete(graphQlNotJson)
     }
 
@@ -578,7 +580,7 @@ object JsonRpcHttpServer extends Logger:
         override val corsAllowedOrigins: HttpOriginMatcher =
           ConfigUtils.parseCorsAllowedOrigins(rpcHttpConfig, "cors-allowed-origins")
 
-        override val allowedHosts: Seq[String] = parseNames(rpcHttpConfig, "allowed-hosts")
+        override val allowedHosts: Seq[String] = parseHosts(rpcHttpConfig, "allowed-hosts")
 
         override val rateLimit: RateLimitConfig = RateLimitConfig(rpcHttpConfig.getConfig("rate-limit"))
 
@@ -596,6 +598,17 @@ object JsonRpcHttpServer extends Logger:
               if rpcHttpConfig.hasPath("batch-response-max-size") then rpcHttpConfig.getLong("batch-response-max-size")
               else default.maxResponseBytes
           )
+
+    /** [[parseNames]], refusing the start on an entry that could never match a `Host` header. */
+    private def parseHosts(config: TypesafeConfig, key: String): Seq[String] =
+      val entries = parseNames(config, key)
+      entries.find(!HttpCallerPolicy.isEntry(_)).foreach { entry =>
+        throw new IllegalArgumentException(
+          s"${HttpCallerPolicy.HostsKey}: '${WsOriginPolicy.sanitize(entry)}' is not a host name. Give the name alone, " +
+            "without a scheme or a path, as in \"rpc.example.com\" or \"fukuii\", or \"*\" for every name."
+        )
+      }
+      entries
 
     /** A list, or one comma-separated string; absent or null is empty. */
     private def parseNames(config: TypesafeConfig, key: String): Seq[String] =

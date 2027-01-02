@@ -120,7 +120,6 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
     served.foreach { name =>
       withClue(s"$name: ")(statusOf(route, json().addHeader(host(name))) shouldBe StatusCodes.OK)
     }
-    withClue("no Host header: ")(statusOf(route, json()) shouldBe StatusCodes.OK)
   }
 
   it should "refuse any other name, on every route, naming the setting, and run nothing" taggedAs (
@@ -171,6 +170,18 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
     lines.head should include("fukuii.network.rpc.http.allowed-hosts")
   }
 
+  it should "name only the first 16, and say once that further names are not shown" taggedAs (UnitTest, RPCTest) in {
+    val route = server().route
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThread, classOf[HttpCallerPolicy].getName) {
+        (1 to 20).map(i => statusOf(route, json().addHeader(host(s"name$i"))))
+      }
+    val lines = events.map(_.getFormattedMessage)
+    lines should have size 17
+    lines.count(_.contains("further names are not shown")) shouldBe 1
+    lines.last should include("further names are not shown")
+  }
+
   "allowed-hosts" should "be empty where a configuration does not carry it, and read as a list or one string" taggedAs (
     UnitTest,
     RPCTest
@@ -184,6 +195,27 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
     read("""["a", "b.example"]""") shouldBe Seq("a", "b.example")
     read("\"a, b.example\"") shouldBe Seq("a", "b.example")
     read("null") shouldBe Nil
+    read("""["*", "rpc.example.com:443", "192.168.1.2", "[::1]:8546", "fe80::1"]""") should have size 5
+  }
+
+  it should "refuse the start on an entry that is not a host name, showing the right form" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val base = ConfigFactory.load().getConfig("fukuii")
+    Seq(
+      "https://rpc.example.com",
+      "http://fukuii:8546",
+      "rpc.example.com/",
+      "a b",
+      "*.example.com",
+      "fukuii:http"
+    ).foreach { entry =>
+      val config = ConfigFactory.parseString(s"network.rpc.http.allowed-hosts = [\"$entry\"]").withFallback(base)
+      val refused = intercept[IllegalArgumentException](JsonRpcHttpServerConfig(config).allowedHosts)
+      refused.getMessage should include(s"'$entry' is not a host name")
+      refused.getMessage should include("\"rpc.example.com\"")
+    }
   }
 
   // ---- Origin ----------------------------------------------------------------------------------------------------
@@ -224,6 +256,12 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
     statusOf(route, json().addHeader(RawHeader("Origin", "not an origin"))) shouldBe StatusCodes.OK
   }
 
+  it should "refuse two Origin headers, a listed one first included" taggedAs (UnitTest, RPCTest) in {
+    val route = server(origins = HttpOriginMatcher(Own)).route
+    val twice = json().withHeaders(Origin(Own), Origin(HttpOrigin("http://other.example")))
+    statusOf(route, twice) shouldBe StatusCodes.Forbidden
+  }
+
   // ---- content type ----------------------------------------------------------------------------------------------
 
   "the HTTP listener" should "run nothing posted as anything but application/json" taggedAs (UnitTest, RPCTest) in {
@@ -239,12 +277,14 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
 
   "a bound listener" should "hold the same rules for the headers as they arrive" taggedAs (UnitTest, RPCTest) in {
     val binding = Await.result(Http().newServerAt("127.0.0.1", 0).bind(server(Seq("fukuii")).route), 10.seconds)
-    def send(lines: String*): Int =
+    def send(lines: String*): Int = request("1.1", lines)
+    def send10(lines: String*): Int = request("1.0", lines)
+    def request(version: String, lines: Seq[String]): Int =
       val socket = new Socket()
       try
         socket.connect(new InetSocketAddress("127.0.0.1", binding.localAddress.getPort), 5000)
         socket.setSoTimeout(30000)
-        val head = "POST / HTTP/1.1" +: lines :+ s"Content-Length: ${Body.length}" :+ "Connection: close"
+        val head = s"POST / HTTP/$version" +: lines :+ s"Content-Length: ${Body.length}" :+ "Connection: close"
         socket.getOutputStream.write((head ++ Seq("", Body)).mkString("\r\n").getBytes(StandardCharsets.UTF_8))
         new String(socket.getInputStream.readAllBytes(), StandardCharsets.UTF_8).split(' ')(1).toInt
       finally socket.close()
@@ -263,6 +303,10 @@ class HttpCallerPolicySpec extends AnyFlatSpec with Matchers with ScalatestRoute
         withClue(s"Origin: $origin: ")(send(local, json, s"Origin: $origin") shouldBe 403)
       }
       send(local, json, "Origin: http://a.example", "Origin: http://b.example") shouldBe 403
+      // parameters do not change the type
+      send(local, "Content-Type: application/json; foo=bar") shouldBe 200
+      // HTTP/1.0 needs a Host header here too
+      send10(json) shouldBe 400
       send(local) shouldBe 415
       send(local, "Content-Type: text/plain", json) shouldBe 400
     finally Await.result(binding.unbind(), 10.seconds): Unit

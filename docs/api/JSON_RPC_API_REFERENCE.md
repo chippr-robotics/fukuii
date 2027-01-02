@@ -62,6 +62,11 @@ Send `Content-Type: application/json` with every HTTP POST, to `/`, `/graphql` a
 `fukuii.network.rpc.http.cors-allowed-origins`. `fukuii.network.rpc.http.allowed-hosts` restricts the host names the
 listener is reached by; see [the security runbook](../runbooks/security.md#what-the-http-listener-checks-on-each-request).
 
+### Invalid Enode URLs
+
+`admin_addPeer`, `admin_removePeer`, `admin_addTrustedPeer` and `admin_removeTrustedPeer` answer `false` to a value
+that is not an enode URL, and the node logs why. go-ethereum answers an error.
+
 ### Request Format
 
 All requests follow the JSON-RPC 2.0 specification:
