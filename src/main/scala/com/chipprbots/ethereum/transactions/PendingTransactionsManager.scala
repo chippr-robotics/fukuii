@@ -2073,9 +2073,9 @@ object PendingTransactionsManager:
       // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei (min-tip is not read on ETC),
       // minTip from it).
       val bestHeaderOpt = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
-      // 3. Type active at the head: TxAdmission.typeRejection, the gate local submission applies (go-ethereum and
-      // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
-      // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
+      // 3. TxAdmission.headRejection, the rules local submission applies (go-ethereum and core-geth:
+      // txpool.ValidateTransaction): its size, a type active at the head, and gas a block at the head can hold; for one
+      // back from a reorganised block, returningRejection. No head (a pool built without a reader): no gate.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
         // 4. A frame transaction (EIP-8141, spec 033 T007), from a peer or taken back at a reorganisation, meets the
         // rules local submission applies to it that read no state, before any account is read: the static constraints,
@@ -2085,7 +2085,10 @@ object PendingTransactionsManager:
         // this head, its claims not verified twice.
         val rejection = TxAdmission
           .tipRejection(stx.tx.tx, bestHeaderOpt)
-          .orElse(bestHeaderOpt.flatMap(TxAdmission.typeRejection(stx.tx.tx, _)))
+          .orElse(bestHeaderOpt.flatMap { head =>
+            if fromPeer then TxAdmission.headRejection(stx.tx, head)
+            else TxAdmission.returningRejection(stx.tx.tx, head)
+          })
           .orElse(stx.tx.tx match
             case ft: FrameTransaction =>
               bestHeaderOpt match
@@ -3173,7 +3176,8 @@ object PendingTransactionsManager:
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
         refusedTxs.add(hash)
       if stx.tx.tx.isInstanceOf[FrameTransaction] then
-        if !retried && !momentary then refusedFrames.add(hash)
+        // the next head's gas limit can fit it: refused, but not remembered
+        if !retried && !momentary && why != TxAdmission.Rejection.ExceedsBlockGasLimit then refusedFrames.add(hash)
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
 
     /** Whom a peer's frame validation work is charged to: its node id, so that the debt outlives a reconnection from

@@ -250,6 +250,7 @@ object TxFloodControl:
     import TxAdmission.Rejection.*
     rejection match
       case _: TypeNotSupported         => Outcome.Counted
+      case _: OversizedData            => Outcome.Counted
       case _: InitCodeTooLarge         => Outcome.Counted
       case _: GasLimitTooHigh          => Outcome.Counted
       case ExceedsBlockGasLimit        => Outcome.Counted
@@ -313,7 +314,7 @@ object TxFloodControl:
       case _: BlobSenderLimit => Outcome.NotCounted
 
   /** Whether a refusal stays true, so that the pool remembers the hash and does not fetch it again (B-884): the
-    * malformations and bad proofs, a signature that does not recover, an init code over its limit, a nonce below the
+    * malformations and bad proofs, a signature that does not recover, a size over the limit, a nonce below the
     * account's. Not the refusals a block, a fork, a balance, a pool's fullness or this node's own want can undo.
     */
   def remembered(rejection: TxAdmission.Rejection): Boolean =
@@ -322,8 +323,8 @@ object TxFloodControl:
       case Outcome.Invalid | Outcome.BadProof => true
       case _ =>
         rejection match
-          case InvalidSignature | _: InitCodeTooLarge | _: NonceTooLow => true
-          case _                                                       => false
+          case InvalidSignature | _: OversizedData | _: NonceTooLow => true
+          case _                                                    => false
 
   /** What the caller does about a peer after a [[TxFloodControl.report]]. In observe-only mode the caller logs and
     * counts it, and does nothing.
