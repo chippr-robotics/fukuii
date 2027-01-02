@@ -329,6 +329,9 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
         stopped,
         code =>
           exits += code; ()
+        ,
+        // the stop has ended, but its deadline would still halt this JVM, and every suite after this one with it
+        halt = _ => ()
       )
       val guard = Fukuii.diskGuard(Limit, Dirs(Seq(data), Nil), stop, _ => Volume("d", 1 * MiB))
       guard.check()
