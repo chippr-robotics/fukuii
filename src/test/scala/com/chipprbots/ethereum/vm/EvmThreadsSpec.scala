@@ -131,6 +131,22 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
     test.guarantee(IO(release.countDown())).timeout(90.seconds).unsafeRunSync() shouldBe ((true, None, None, true))
   }
 
+  // Why (W1): on a runtime whose compute pool is the JDK's, a hand-over that throws left the fiber without an end.
+  it should "fail the call, without running its body, when the system gives no thread, and serve the next one" taggedAs (
+    UnitTest,
+    VMTest
+  ) in RefusedThreads.onEngineRuntime { engineRuntime =>
+    for runtime <- List(engineRuntime, global) do
+      val ran = new AtomicBoolean(false)
+      val call = EvmThreads.blocking(ran.set(true))
+      val refused = RefusedThreads.during(call.attempt.timeoutAndForget(30.seconds).unsafeRunSync()(using runtime))
+      refused.left.toOption.get shouldBe an[EvmThreads.EvmThreadRefused]
+      refused.left.toOption.get.getCause shouldBe an[OutOfMemoryError]
+      ran.get shouldBe false
+      call.timeoutAndForget(30.seconds).unsafeRunSync()(using runtime)
+      ran.get shouldBe true
+  }
+
   it should "finish a body that has started before its cancellation or its timeout is answered, as IO.blocking does" taggedAs (
     UnitTest,
     VMTest

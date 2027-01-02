@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 import cats.effect.IO
@@ -75,11 +76,12 @@ object EvmThreads extends Logger:
     * import, one branch at a time; the JSON-RPC methods that execute (`eth_call`, `eth_estimateGas`,
     * `eth_createAccessList`, the traces, `eth_simulateV1`), behind `StateRead`'s permits, one per core; the Engine
     * API's `newPayload` and payload builds, one for each request; and the block a miner builds. Idle threads go after a
-    * minute. Daemon threads: the pool is never shut down, and holds no JVM open. Both matter to [[blocking]] too: Cats
-    * Effect drops a fiber whose executor rejects it, without a word, and this pool never rejects. A pool larger than
-    * [[EvmThreadSettings.LargePoolThreads]] is reported at WARN, at most once a minute.
+    * minute. Daemon threads: the pool is never shut down, and holds no JVM open. So the pool itself never rejects work,
+    * but the system can refuse it a new thread (a PID or a task limit), and then `execute` throws an
+    * `OutOfMemoryError`: [[blocking]] fails its call for it. A pool larger than [[EvmThreadSettings.LargePoolThreads]]
+    * is reported at WARN, at most once a minute.
     */
-  private val pool: ThreadPoolExecutor =
+  private[vm] val pool: ThreadPoolExecutor =
     new ThreadPoolExecutor(
       0,
       Int.MaxValue,
@@ -107,7 +109,8 @@ object EvmThreads extends Logger:
 
   /** The EVM threads, for an `IO` that executes blocks: `IO.delay(...).evalOn(EvmThreads.executionContext)`. A fiber
     * that runs here and dies of a fatal error is Cats Effect's to report; its thread then dies too, and `FatalErrors`
-    * halts the node.
+    * halts the node. So does a thread the system refuses, for a fiber of the global runtime (block import), whose
+    * compute threads report it. On a runtime with another compute pool that fiber would never end: use [[blocking]].
     */
   val executionContext: ExecutionContext = ExecutionContext.fromExecutor(pool)
 
@@ -118,8 +121,52 @@ object EvmThreads extends Logger:
     *
     * As with `IO.blocking`, a `body` that has started is not cut short: a cancelled or timed-out caller waits for it. A
     * caller must hold no lock of the chain: `body` runs on another thread, for which it is someone else's.
+    *
+    * When the system refuses the pool a new thread, the call fails with [[EvmThreadRefused]], on any runtime, and the
+    * node goes on. Nothing of `body` has run then: no lock is held, nothing is written and no block is judged, so the
+    * caller can ask again, and is served as soon as a thread is idle or the limit lets go. To halt would take a
+    * validator's node down for the minutes of a restart, for a limit that an RPC burst or another process may have
+    * reached for a moment. Block import does halt the node for it ([[executionContext]]), as it has no caller to tell.
     */
-  def blocking[A](body: => A): IO[A] = IO.delay(body).evalOn(executionContext)
+  def blocking[A](body: => A): IO[A] =
+    IO.defer {
+      val handOver = new HandOver
+      IO.delay {
+        handOver.refusal.foreach(cause => throw new EvmThreadRefused(cause))
+        body
+      }.evalOn(handOver)
+    }
+
+  /** The system gave the EVM pool no new thread, and the work did not run. Not fatal, unlike its cause: see
+    * [[blocking]].
+    */
+  final class EvmThreadRefused(cause: Throwable)
+      extends RuntimeException(s"no thread to execute on: the system refused the EVM a new one ($cause)", cause)
+
+  /** The pool, for one call of [[blocking]]. Cats Effect gives up a fiber whose executor throws: it drops it without a
+    * word for a `RejectedExecutionException`, and for anything else leaves it to the thread, which on the Engine API's
+    * runtime ends it nowhere. So what `execute` throws is kept in [[refusal]], and the fiber goes on here, on the
+    * caller's thread, only to fail with it.
+    */
+  final private class HandOver extends ExecutionContext:
+    @volatile var refusal: Option[Throwable] = None
+
+    def execute(work: Runnable): Unit =
+      // run once, by the pool or here: `execute` might throw after the pool has taken the work
+      val taken = new AtomicBoolean(false)
+      try pool.execute(() => if taken.compareAndSet(false, true) then work.run())
+      catch
+        case refused: Throwable =>
+          if taken.compareAndSet(false, true) then
+            log.error(
+              "[EVM] the system refused a new EVM thread, with {} live: a call fails",
+              pool.getPoolSize,
+              refused
+            )
+            refusal = Some(refused)
+            work.run()
+
+    def reportFailure(cause: Throwable): Unit = executionContext.reportFailure(cause)
 
   // On an EVM thread, while it runs a body for a caller: that caller.
   private val caller = new ThreadLocal[Thread]

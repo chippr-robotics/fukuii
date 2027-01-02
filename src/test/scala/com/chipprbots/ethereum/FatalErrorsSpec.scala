@@ -375,6 +375,28 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "halt the JVM with status 1 (a call on the Engine API's runtime, B-1057)" taggedAs UnitTest in {
+    val (status, output) = runRuntimeProbe("fukuii", "engine")
+    withClue(output) {
+      status shouldBe 1
+      output should include("fukuii-evm-")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+    }
+  }
+
+  // What EvmThreads.blocking does not do (it fails its call): import has no caller to tell.
+  "A thread the system refuses block import" should "halt the JVM with status 1 (B-1057)" taggedAs UnitTest in {
+    val (status, output) = runRuntimeProbe("fukuii", "import-refused")
+    withClue(output) {
+      status shouldBe 1
+      output should include("unable to create native thread")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+      (output should not).include("RAN")
+    }
+  }
+
   // Why: this pins the Cats Effect behaviour of the 12-19 hang. If an upgrade changes it, the hooks are still correct.
   "A StackOverflowError inside IO, without the hooks" should "leave the JVM running with its runtimes shut down" taggedAs (
     UnitTest

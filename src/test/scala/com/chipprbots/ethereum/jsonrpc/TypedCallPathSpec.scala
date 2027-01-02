@@ -54,6 +54,7 @@ import com.chipprbots.ethereum.vm.EvmThreads
 import com.chipprbots.ethereum.vm.OutOfGas
 import com.chipprbots.ethereum.vm.ProgramContext
 import com.chipprbots.ethereum.vm.ProgramResult
+import com.chipprbots.ethereum.vm.RefusedThreads
 
 /** #1629 S3: every message-call endpoint runs [[TxArgs]] through [[CallTxBuilder]] and `StxLedger.simulateCall` /
   * `estimateCallGas`, so each transaction type is honoured as go-ethereum's call path honours it (internal/ethapi
@@ -387,7 +388,19 @@ class TypedCallPathSpec
     askedOn.asScala.toSet shouldBe Set(Thread.currentThread())
     answer shouldBe direct
 
-  it should "raise eth_estimateGas by the authorization's cost" taggedAs (UnitTest, RPCTest) in new Node:
+  // W1: it failed fatally, or never ended; its permit must come back too
+  "eth_call" should "fail when the system gives no thread, keep no permit, and answer when asked again" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Node:
+    val permits: Long = StateRead.readingPermitsCount.unsafeRunSync()
+    val asked: cats.effect.IO[Either[Throwable, Either[JsonRpcError, CallResponse]]] =
+      service.call(CallRequest(args(FeeEcho), BlockParam.Latest)).attempt.timeoutAndForget(30.seconds)
+    RefusedThreads.during(asked.unsafeRunSync()).left.value shouldBe an[EvmThreads.EvmThreadRefused]
+    StateRead.readingPermitsCount.unsafeRunSync() shouldBe permits
+    asked.unsafeRunSync().value.isRight shouldBe true
+
+  "estimateCallGas" should "raise eth_estimateGas by the authorization's cost" taggedAs (UnitTest, RPCTest) in new Node:
     val without: BigInt = estimate(args(authority)).value
     val withAuth: BigInt =
       estimate(args(authority, _.copy(authorizationList = Some(List(authorization(AddressEcho)))))).value

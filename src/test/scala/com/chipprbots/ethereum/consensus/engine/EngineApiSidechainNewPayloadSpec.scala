@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.vm.EvmThreadSettings
 import com.chipprbots.ethereum.vm.EvmThreads
 import com.chipprbots.ethereum.vm.ProgramContext
 import com.chipprbots.ethereum.vm.ProgramResult
+import com.chipprbots.ethereum.vm.RefusedThreads
 
 /** engine_newPayload must not move the canonical chain: only engine_forkchoiceUpdated does.
   *
@@ -362,6 +363,87 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         askedOn.asScala.toSeq.distinct should have size 1
         askedOn.asScala.head shouldBe a[EvmThreads.EvmThread]
       )
+
+    "stay on one EVM thread for a getPayload rebuild, a pending block and a testing_ build" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new ThreadSetup:
+      block2
+      def onOneEvmThread[A](call: => A): A =
+        askedOn.clear()
+        val answer = call
+        val threads = askedOn.asScala.toSeq
+        threads should not be empty
+        threads.distinct should have size 1
+        threads.head shouldBe a[EvmThreads.EvmThread]
+        answer
+
+      poolContents.set(Seq(transfer(2)))
+      val id: ByteString = fcu(block2, withAttributes = true).payloadId.getOrElse(fail("no payload id"))
+      poolContents.set(Seq(transfer(2), transfer(3)))
+      onOneEvmThread(engineApi.resolvePayload(id).unsafeRunSync())
+        .fold(fail(_), identity)
+        .block
+        .body
+        .numberOfTxs shouldBe 2
+
+      onOneEvmThread(
+        engineApi.buildPendingBlock(block2, attrs(block2.header, 0x61), ByteString.empty).unsafeRunSync()
+      ).block.body.numberOfTxs shouldBe 2
+
+      val testing = new com.chipprbots.ethereum.jsonrpc.TestingService(
+        engineApi,
+        blockchainReader,
+        blockchainWriter,
+        forkChoiceManager,
+        blockTopic = None,
+        gasLimitTarget = block2.header.gasLimit.value
+      )
+      onOneEvmThread(
+        testing
+          .buildBlock(
+            com.chipprbots.ethereum.jsonrpc.TestingService
+              .BuildBlockRequest(block2.hash.value, attrs(block2.header, 0x62), None, None)
+          )
+          .unsafeRunSync()
+      ).fold(e => fail(e.message), identity).block.body.numberOfTxs shouldBe 2
+
+    // W1: on the Engine API's own runtime, where the call never ended
+    "answer newPayload with an error when the system gives no thread, and VALID when asked again" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new ThreadSetup:
+      val three: Block = payloadOn(block1, Seq(tx1, transfer(2)), randao = 0x71)
+      val executedBefore: Int = executions.get
+      RefusedThreads.onEngineRuntime { runtime =>
+        val call = newPayloadIO(three).attempt.timeoutAndForget(30.seconds)
+        RefusedThreads.during(call.unsafeRunSync()(using runtime)).left.toOption.get shouldBe
+          an[EvmThreads.EvmThreadRefused]
+        // it was not judged: neither stored nor invalid
+        blockchainReader.getBlockHeaderByHash(three.hash) shouldBe None
+        executions.get shouldBe executedBefore
+        call.unsafeRunSync()(using runtime).map(_.status) shouldBe Right(Valid)
+      }
+
+    "answer a forkchoiceUpdated whose build gets no thread, its retry too, and build when asked again" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new ThreadSetup:
+      block2
+      poolContents.set(Seq(transfer(2)))
+      RefusedThreads.onEngineRuntime { runtime =>
+        val call = engineApi
+          .forkchoiceUpdated(
+            ForkChoiceState(block2.hash.value, ByteString(new Array[Byte](32)), ByteString(new Array[Byte](32))),
+            Some(attrs(block2.header, randao = 0x0d))
+          )
+          .timeoutAndForget(30.seconds)
+        RefusedThreads.during {
+          for _ <- 1 to 2 do
+            call.unsafeRunSync()(using runtime).left.toOption.get should include("no thread to execute on")
+        }
+        call.unsafeRunSync()(using runtime).toOption.flatMap(_.payloadId) should not be empty
+      }
 
     "finish for every one of many at once, with RPC calls holding every permit and more threads in use than are warned of" taggedAs (
       UnitTest,
