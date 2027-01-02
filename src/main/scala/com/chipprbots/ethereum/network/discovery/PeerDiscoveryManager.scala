@@ -319,9 +319,18 @@ object PeerDiscoveryManager:
             val more = if bootnodes.size > MaxNodesInLog then s" and ${bootnodes.size - MaxNodesInLog} more" else ""
             val message =
               s"No bootstrap node answered within $EnrolmentGrace: protocol=$protocol bootnodes=[$names$more]."
-            // On a chain whose bootstrap nodes speak only the other protocol this is every start of a healthy node.
+            lazy val others = enrolled.map(_._1).mkString(",")
             if enrolled.isEmpty then log.warn("{} Check that UDP is not blocked.", message)
-            else log.info("{} Over {} one did, so these may not speak it.", message, enrolled.map(_._1).mkString(","))
+            // The nodes of discv4 are `enode://` ones, which should answer it.
+            else if protocol == status.of(DialFilter.Protocol.Discv4)._1 then
+              log.warn(
+                "{} Over {} one did. Check that UDP to and from these nodes is not blocked, that the router passes " +
+                  "the discovery port on to this node, that no other program uses that port, and that the clock is right.",
+                message,
+                others
+              )
+            // On a chain whose bootstrap nodes speak only discv4 this is every start of a healthy node.
+            else log.info("{} Over {} one did, so these may not speak it.", message, others)
         }
 
       def logStatus(): Unit =

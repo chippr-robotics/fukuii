@@ -150,6 +150,12 @@
     <logger name="com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager" level="INFO" />
     <logger name="com.chipprbots.ethereum.network.discovery.DnsDiscovery" level="INFO" />
     <logger name="com.chipprbots.ethereum.network.discovery.DiscoveryConfig" level="INFO" />
+    <!-- The warnings of these three, which the package's ERROR below would hide (B-1331): a protocol that cannot start,
+         a bootstrap or static node that cannot be used, a configured name that has no address. The `$` is part of the
+         object's class name. ShippedDiscoveryLoggingSpec checks that the lines are shown. -->
+    <logger name="com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder$" level="WARN" />
+    <logger name="com.chipprbots.ethereum.network.discovery.NodeParser$" level="WARN" />
+    <logger name="com.chipprbots.ethereum.network.discovery.LocalEndpoints$" level="WARN" />
 
     <!-- Sync status and lifecycle (high-level status only) -->
     <logger name="com.chipprbots.ethereum.blockchain.sync.SyncController" level="INFO" />

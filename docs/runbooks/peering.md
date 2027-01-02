@@ -224,8 +224,20 @@ If no bootstrap node answers over any protocol within a minute, there is one war
 No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
 ```
 
-If the other protocol did reach one, it is an INFO line that ends with `Over v4 one did, so these may not speak it.` The
+If the other protocol did reach one, it depends on which. With an answer over discv5 and none over discv4 it is a
+warning, as these `enode://` nodes should answer discv4. It ends with `Over v5 one did. Check that UDP to and from these
+nodes is not blocked, that the router passes the discovery port on to this node, that no other program uses that port,
+and that the clock is right.` With an answer over discv4 and none over discv5 it is an INFO line that ends with
+`Over v4 one did, so these may not speak it.` The
 node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.
+
+A protocol that cannot start is a warning too:
+
+| Line | Meaning |
+|---|---|
+| `discv4 cannot start; discovery goes on without it` (or `discv5`) | the other protocol runs alone; the cause follows |
+| `Nodes that ask over discv5 are told of no others` | discv5 is off, and the part that only answers did not start |
+| `Failed to start peer discovery; ...` | no discovery at all, for one because the UDP port is taken |
 
 The same as metrics, each with the label `protocol` (`v4`, `v5`); the
 [metrics reference](../operations/metrics-reference.md) has all of them:
@@ -394,8 +406,8 @@ the UDP port too. The node does not name an address without a UDP port, because 
 from their discv4 table, while they keep a node whose record names no address.
 
 If the record names no address, the node still finds others and connects to them. Over discv4 they keep it at the address
-where it answered them, and name it to others. Over discv5 they cannot name it to others. The log says
-`New node record: ...` for each change.
+where it answered them, and name it to others. Over discv5 they cannot name it to others. At the DEBUG or INFO level of
+`com.chipprbots.ethereum.network.discovery.DiscoveryServiceBuilder$` the log says `New node record: ...` for each change.
 
 **E. Manually add peers**
 
