@@ -36,6 +36,7 @@ import contextlib
 import csv
 import fcntl
 import http.client
+import itertools
 import json
 import os
 import re
@@ -68,13 +69,17 @@ CLASSES = {
     "discovery.AddressVotes$Vote": ("votes on our address", 2 * 256),
     "discovery.DialCandidates$Known": ("nodes to dial", 4096),
 }
-# The gauge app_network_discovery_remembered, by protocol and store. The stores of discv4 have no fixed number: they must
-# not grow. "ours" has 64 places, and more for the bootstrap nodes.
+# The gauge app_network_discovery_remembered, by protocol and store. "ours" has 64 places, and more for the bootstrap nodes.
 STORES = {
     "v5 table": 17 * 26, "v5 ours": 64 + 64, "v5 waiting": 64, "v5 offers": 2 * 256, "v5 offered": 4096, "v5 unreported": 1024,
-    "v5 connected": 64, "v4 bonds": None, "v4 bonding": None, "v4 record-requests": None, "v4 elsewhere": None,
-    "v5 callers": 1024, "v4 callers": None,
+    "v5 connected": 64, "v5 callers": 1024, "v4 nodes": 16384, "v4 bonds": 32768, "v4 bonding": 1024, "v4 record-requests": 1024,
+    "v4 elsewhere": 16384, "v4 callers": 32768,
 }  # fmt: skip
+# The age of the oldest bond of discv4 when it is read. A bond lasts 12 hours. After that it leaves within two minutes, the
+# scan-interval, however long a lookup takes. The margin of 5 minutes leaves room for one that is missed on a busy host.
+# If the node stops looking for expired bonds, the age goes on growing and passes the limit.
+OLDEST = "oldest v4 bond, s"
+OLDEST_LIMIT = 12 * 3600 + 300
 HEAP, OUTSIDE = "heap in use, MB", "outside the heap, MB"
 # Counters: how much more there is than at the last reading.
 COUNTERS = {
@@ -83,9 +88,14 @@ COUNTERS = {
     "v5 lookups": 'app_network_discovery_lookups_total{protocol="v5"}',
     "v5 nodes found": 'app_network_discovery_found_total{protocol="v5"}',
     "v4 nodes found": 'app_network_discovery_found_total{protocol="v4"}',
+    # Attempts: a node that comes back counts again.
+    "v4 records refused": 'app_network_discovery_rejected_total{protocol="v4",reason="record-limit"}',
+    "v4 bonds refused": 'app_network_discovery_rejected_total{protocol="v4",reason="bond-limit"}',
+    "v4 bondings refused": 'app_network_discovery_rejected_total{protocol="v4",reason="bonding-limit"}',
+    "v4 callers refused": 'app_network_discovery_rejected_total{protocol="v4",reason="caller-limit"}',
 }
 COLUMNS = ["hour", "peers", HEAP, OUTSIDE, "of that the JVM, MB", "CPU, s", *COUNTERS,
-           *(store for store, _ in CLASSES.values()), *STORES, "failed"]  # fmt: skip
+           *(store for store, _ in CLASSES.values()), *STORES, OLDEST, "failed"]  # fmt: skip
 # The loggers of discovery, also as logback shortens them: c.c.e.n.d.PeerDiscoveryManager, c.c.s.d.e.v5.DiscoveryService.
 DISCOVERY = re.compile(r"(com|c)\.(chipprbots|c)\.((ethereum|e)\.(network|n)\.(discovery|d)|scalanet|s)\.")
 
@@ -293,8 +303,8 @@ def judge_peers(counts: dict[str, list[list[int | None]]]) -> tuple[list[str], b
     if any(2 * len(valid[build]) <= len(starts) for build, starts in counts.items()):
         return [*peers_table(counts), f"peers   FAIL  too few valid starts: {({b: len(v) for b, v in valid.items()})}"], False
     new, previous = statistics.median(valid["new"]), statistics.median(valid["previous"])
-    # No peers at all says that the test did not work.
-    passed = new > 0 and new >= previous
+    # No peers at all, of either build, says that the test did not work.
+    passed = previous > 0 and new >= previous
     verdict = f"peers   {'PASS' if passed else 'FAIL'}  at the end: new {valid['new']}, previous {valid['previous']}; the medians count"
     return [*peers_table(counts), verdict], passed
 
@@ -362,6 +372,8 @@ def read_stores(metrics: str) -> dict[str, int]:
         if line.startswith("app_network_discovery_remembered{"):
             labels = dict(re.findall(r'(\w+)="([^"]*)"', line))
             found[f"{labels['protocol']} {labels['store']}"] = int(float(line.rsplit(" ", 1)[1]))
+        elif line.startswith("app_network_discovery_oldest_bond_seconds{"):
+            found[OLDEST] = int(float(line.rsplit(" ", 1)[1]))
     return found
 
 
@@ -402,11 +414,12 @@ def keeps_growing(values: list[float]) -> bool:
 def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, every: int = 3600) -> tuple[list[str], bool]:
     """What there was in the second quarter, in the last and at most, with the limit of each.
 
-    Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit or, where it has none, its median in
-    the last quarter is more than a quarter above the one in the second; if discv4 has no bond or discv5 no node after an
-    hour; if a warning or error of discovery comes in more than half of the hours; or if something was not measured.
+    Fails if memory keeps growing ([[keeps_growing]]); if a store is above its limit; if discv4 has no bond or
+    discv5 no node after an hour; if after the first 12 hours the oldest bond has expired, there is none, or two readings
+    in a row do not say; if a warning or error of discovery comes in more than half of the hours; or if something was not
+    measured.
     """
-    limits = dict(CLASSES.values()) | STORES
+    limits = dict(CLASSES.values()) | STORES | {OLDEST: OLDEST_LIMIT}
     lines = [f"soak    {'':<26}{'2nd quarter':>12}{'last quarter':>13}{'most':>9}{'limit':>8}"]
     good = [row for row in rows if not row["failed"]]
     failures = [f"no reading in hour {row['hour']}: {row['failed']}" for row in rows if row["failed"]]
@@ -415,7 +428,7 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
     problems = []
     for name in COLUMNS[1:-1]:
         values = [float(row[name]) for row in good if row.get(name)]
-        if len(values) < len(good):
+        if len(values) < len(good) and name != OLDEST:  # see below
             problems.append(f"not measured: {name}")
         if not values:
             continue
@@ -426,9 +439,6 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
             problem = "over its limit"
         elif name in (HEAP, OUTSIDE) and keeps_growing(values):
             problem = "keeps growing"
-        # Small numbers go up and down.
-        elif name in limits and limit is None and late > 1.25 * early and late - early > 20:
-            problem = "grows"
         if problem:
             problems.append(f"{problem}: {name}")
         lines.append(f"soak    {name:<26}{early:>12.0f}{late:>13.0f}{max(values):>9.0f}{limit or '-':>8}{'  ' + problem if problem else ''}")
@@ -436,12 +446,21 @@ def judge_soak(rows: list[dict[str, str]], repeats: dict[str, int], hours: int, 
         empty = [row["hour"] for row in good if int(row["hour"]) * every >= 3600 and row.get(name) and float(row[name]) == 0]
         if empty:
             problems.append(f"none in hours {', '.join(empty)}: {name}")
+    ages = [(row["hour"], row.get(OLDEST)) for row in rows if int(row["hour"]) * every >= 13 * 3600]
+    wrong = [hour for hour, age in ages if age and not 0 < float(age) <= OLDEST_LIMIT]
+    if wrong:
+        problems.append(f"not between 0 and {OLDEST_LIMIT} in hours {', '.join(wrong)}: {OLDEST}")
+    unknown = [hour for (_, before), (hour, age) in itertools.pairwise(ages) if not before and not age]
+    if unknown:
+        problems.append(f"not measured twice in a row, up to hours {', '.join(unknown)}: {OLDEST}")
     often = {line: count for line, count in repeats.items() if count > max(2, len(rows) / 2)}
     lines += [f"soak    in {count} of {len(rows)} hours: {line}" for line, count in sorted(often.items(), key=lambda e: -e[1])]
     if any(DISCOVERY.match(line.split()[1]) or "iscovery" in line for line in often):
         problems.append("a line of discovery repeats")
     if len(rows) < hours:
         problems.append(f"ended after {len(rows)} hours")
+    if 10 * len(failures) > len(rows):
+        problems.append(f"{len(failures)} of {len(rows)} readings failed")
     if not any(float(row["peers"] or 0) for row in good):
         problems.append("no peers at any time, so this says nothing")
     lines += [f"soak    {problem}" for problem in problems]
@@ -484,7 +503,7 @@ def read_node(node: Node, before: dict[str, float]) -> dict[str, object]:
         "of that the JVM, MB": (committed - in_heap) // 1024,
         **since,
         **objects,
-        **{store: count for store, count in read_stores(metrics).items() if store in STORES},
+        **{store: count for store, count in read_stores(metrics).items() if store in COLUMNS},
     }
 
 

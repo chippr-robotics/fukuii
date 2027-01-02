@@ -758,11 +758,11 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
       discoveryStartNodes = sampleNodes.map(n => BootstrapNode(toENode(n), None))
     )
 
-  it should "warn of discv5 if only discv4 has enrolled, and the other way round" taggedAs (
+  it should "report, and not warn of, discv5 if only discv4 has enrolled, and the other way round" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
-    def warnsOf(silent: String, answers: String): Unit = test {
+    def reports(silent: String, answers: String): Unit = test {
       new V5Fixture:
         override def test(): Unit =
           val lines = logged {
@@ -771,13 +771,13 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
             pass(1.second)
             pass(60.seconds)
           }
-          lines.map(_.getLevel) shouldBe List(Level.INFO, Level.WARN)
+          lines.map(_.getLevel) shouldBe List(Level.INFO, Level.INFO)
           lines.head.getFormattedMessage should include(s"protocol=$answers")
           lines.last.getFormattedMessage should include(s"protocol=$silent")
           lines.last.getFormattedMessage should include(s"Over $answers one did")
     }
-    warnsOf(silent = "v5", answers = "v4")
-    warnsOf(silent = "v4", answers = "v5")
+    reports(silent = "v5", answers = "v4")
+    reports(silent = "v4", answers = "v5")
   }
 
   it should "report on discv5 alone, also where discv4 is on but did not start" taggedAs (

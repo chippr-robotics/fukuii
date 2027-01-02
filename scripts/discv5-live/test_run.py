@@ -59,6 +59,10 @@ class Peers(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("too few valid starts", lines[-1])
 
+    def test_the_other_build_without_peers_says_nothing(self):
+        self.assertFalse(run.judge_peers({"new": [[5]], "previous": [[0]]})[1])
+        self.assertTrue(run.judge_peers({"new": [[5]], "previous": [[5]]})[1])
+
     def test_an_interrupted_run_keeps_its_rows(self):
         answers = iter(["0x3", None, KeyboardInterrupt()])
 
@@ -83,9 +87,39 @@ class Soak(unittest.TestCase):
         self.assertFalse(passes(rows(23)))
         self.assertFalse(passes([]))
         self.assertFalse(passes(rows(24, v5_sessions=lambda n: 2000 if n == 9 else 5)))
-        # Up to its limit it may grow; without one it may not.
+        # Up to its limit it may grow.
         self.assertTrue(passes(rows(24, v5_sessions=lambda n: 40 * n)))
-        self.assertFalse(passes(rows(24, v4_bonds=lambda n: 40 * n)))
+        self.assertTrue(passes(rows(24, v4_bonds=lambda n: 1300 * n)))
+        self.assertFalse(passes(rows(24, v4_bonds=lambda n: 1400 * n)))
+        self.assertFalse(passes(rows(24, v4_elsewhere=lambda n: 16385)))
+        self.assertTrue(all(run.STORES.values()))
+
+    def test_an_expired_bond_that_stays(self):
+        name = run.OLDEST.replace(" ", "_")
+        never_forgotten, fine = rows(24, **{name: lambda n: 3600 * n - 60}), rows(24, **{name: lambda n: min(3600 * n, 43260)})
+        self.assertTrue(passes(fine))
+        for hour, value, passed in ((12, "0", True), (13, "0", False), (13, "43500", True), (24, "43501", False), (20, "", True)):
+            with self.subTest(hour=hour, value=value):
+                changed = [dict(row) for row in fine]
+                changed[hour - 1][run.OLDEST] = value
+                self.assertEqual(passes(changed), passed)
+        failed = dict.fromkeys(run.COLUMNS, "") | {"failed": "x"}
+        for name, hours, passed in (("one", [20], True), ("two apart", [15, 20], True), ("two in a row", [19, 20], False)):
+            for kind, change in (("failed", failed), ("not published", {run.OLDEST: ""})):
+                with self.subTest(name, kind=kind):
+                    changed = [row | change | {"hour": row["hour"]} if int(row["hour"]) in hours else row for row in fine]
+                    self.assertEqual(passes(changed), passed)
+        # From a file, as the run writes it.
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "soak.json").write_text(json.dumps({"hours": 24, "every": 3600}))
+            with Path(folder, "soak.csv").open("w", newline="") as file:
+                writer = run.csv.DictWriter(file, run.COLUMNS)
+                writer.writeheader()
+                writer.writerows(never_forgotten)
+            lines, passed = run.soak_table(Path(folder))
+        self.assertFalse(passed)
+        problems = [line for line in lines if "not between" in line or "over its limit" in line]
+        self.assertTrue(any("in hours 13, 14, 15," in line for line in problems), problems)
 
     def test_memory(self):
         for name in ("heap", "outside"):
@@ -128,6 +162,9 @@ class Soak(unittest.TestCase):
         lines, passed = run.judge_soak(some, {}, 24)
         self.assertTrue(passed)
         self.assertTrue(any("hour 4: TimeoutError" in line for line in lines))
+        for n in (8, 13):
+            some[n] = some[3] | {"hour": str(n + 1)}
+        self.assertFalse(run.judge_soak(some, {}, 24)[1])
 
     def test_lines_that_repeat(self):
         for logger, passed in (
@@ -168,7 +205,7 @@ class Soak(unittest.TestCase):
                 [folder] = Path(work).iterdir()
                 self.assertEqual(len((folder / "soak.csv").read_text().splitlines()), count + 1)
                 self.assertIn(end, (folder / "table.txt").read_text())
-                self.assertEqual(code, 0 if end == "6 of 6" else 1)
+                self.assertEqual(code, 1)  # half of the readings failed, or the run ended early
                 self.assertEqual(stopped, ["discv5-live-soak.service"])
 
     def test_classes_of_the_build(self):

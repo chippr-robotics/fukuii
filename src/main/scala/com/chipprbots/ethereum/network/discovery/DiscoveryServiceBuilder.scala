@@ -341,11 +341,13 @@ trait DiscoveryServiceBuilder extends Logger:
       pingDedup = pingDedup,
       onPong = (peer, us) =>
         // Remembered here, as discv5 may forget the node first.
-        if isV5Caller(peer.id) then callers.add(peer)
+        val isV5 = isV5Caller(peer.id)
+        if isV5 then
+          val _ = callers.add(peer)
         votes.add(
           peer.address.inetSocketAddress.getAddress,
           new InetSocketAddress(us.ip, us.udpPort),
-          isChosen = !callers.contains(peer)
+          isChosen = !isV5 && !callers.contains(peer)
         )
     )
 

@@ -183,7 +183,7 @@ object BundledNetworksSpec:
   /** What the protocols are set to on every network, if the operator says nothing. */
   object DiscoveryDefaults:
     val Discv4: Boolean = true
-    val Discv5: Boolean = false
+    val Discv5: Boolean = true
 
   /** The networks one can start by name, and whether discovery is on. */
   private val Networks: Map[String, Boolean] =

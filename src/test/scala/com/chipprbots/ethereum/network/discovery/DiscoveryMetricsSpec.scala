@@ -35,6 +35,7 @@ class DiscoveryMetricsSpec extends AnyFlatSpec with Matchers:
     DiscoveryMetrics.observe(status)
 
     status.v4.publish(DiscoveryStats.Table(5, 4, 30, 20, 10, 3))
+    status.v4.publishOldestBond(Some(System.currentTimeMillis - 43210500L))
     status.v4.recordLookup()
     status.v4.recordFound(7)
     status.v4.recordRejection(RejectReason.NoTcp)
@@ -45,6 +46,7 @@ class DiscoveryMetricsSpec extends AnyFlatSpec with Matchers:
     measured("nodes.live") shouldBe 20.0
     measured("nodes.eth") shouldBe 10.0
     measured("nodes.discovery.only") shouldBe 3.0
+    measured("oldest.bond.seconds") should ((be >= 43210.0).and(be < 43270.0))
     measured("lookups") shouldBe 1.0
     measured("found") shouldBe 7.0
     measured("rejected", Some("no-tcp")) shouldBe 1.0

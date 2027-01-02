@@ -218,13 +218,13 @@ ERROR [ServerActor] - Failed to bind to port 30303
 For each protocol, the log says once that a bootstrap node answered (`Discovery enrolled: protocol=v5 ...`), and while the
 node wants peers, what it has found (`Discovery status: protocol=v5 nodes=... live=... withEth=... lookups=...`).
 
-If no bootstrap node answers over a protocol within a minute, there is one warning for that protocol:
+If no bootstrap node answers over any protocol within a minute, there is one warning for each:
 
 ```
 No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check that UDP is not blocked.
 ```
 
-If the other protocol did reach one, it ends with `Over v4 one did, so these may not speak this protocol` instead. The
+If the other protocol did reach one, it is an INFO line that ends with `Over v4 one did, so these may not speak it.` The
 node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.
 
 The same as metrics, each with the label `protocol` (`v4`, `v5`); the
@@ -730,8 +730,8 @@ fukuii.network {
 
 ### Running Without a Public Address
 
-A node behind a router that forwards nothing needs no setting. It finds others over each protocol that is on and
-connects to them; others cannot connect to it. What its record says is in the table of
+A node behind a router that forwards nothing needs no setting. It finds others over both protocols and connects to
+them; others cannot connect to it. What its record says is in the table of
 [section D](#problem-zero-or-very-few-peers). To let others connect, forward the TCP and the UDP port, or use UPnP.
 
 On a private network without public nodes, the record names the private address, and nodes of that network find each
@@ -741,8 +741,8 @@ other. Give them at least one bootstrap node of their own.
 
 `conf/bootnode.conf` ([boot node mode](operating-modes.md#starting-a-boot-node)) works for both protocols. For discv5:
 
-1. Set `fukuii.network.discovery.discv5-enabled = true`, so that the node looks for others too. If discv5 is off, it
-   names only the nodes that contacted it.
+1. Leave `fukuii.network.discovery.discv5-enabled` on, as it is by default, so that the node looks for others too. If
+   discv5 is off, it names only the nodes that contacted it.
 2. Set `discovery.host` to its public address, so that its record names it from the start.
 3. Open the UDP port and keep the source address of the packets (next section).
 4. Keep `<datadir>/node.key`: with another key it is another node.
