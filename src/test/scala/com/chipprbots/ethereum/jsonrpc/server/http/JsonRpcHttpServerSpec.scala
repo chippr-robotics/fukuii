@@ -465,6 +465,30 @@ class JsonRpcHttpServerSpec
     started.asScala.toList shouldEqual List("fast", "fast", "fast", "slow")
     cancelled.get.unsafeRunSync()(using runtime) shouldEqual (())
 
+  it should "cancel a log search and answer -32002 before the listener gives up (B-1338)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    import cats.effect.Deferred
+    val runtime: cats.effect.unsafe.IORuntime = mockJsonRpcHttpServer.runtime
+    val cancelled: Deferred[IO, Unit] = Deferred.unsafe[IO, Unit]
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .once()
+      .returning(IO.never[JsonRpcResponse].onCancel(cancelled.complete(()).void))
+    val server: FakeJsonRpcHttpServer = new FakeJsonRpcHttpServer(
+      mockJsonRpcController,
+      mockJsonRpcHealthChecker,
+      serverConfig,
+      serverConfig.corsAllowedOrigins
+    ):
+      override protected def searchDeadline: Option[IO[Unit]] = Some(IO.unit)
+    post("""{"jsonrpc":"2.0","method":"eth_getLogs","params":[{}],"id":1}""") ~> Route.seal(server.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      JsonRpcHttpServerSpec.parser(responseAs[String]).error shouldEqual Some(JsonRpcError.RequestTimeout)
+    }
+    cancelled.get.unsafeRunSync()(using runtime) shouldEqual (())
+
   it should "answer a batch within its configured deadline over HTTP" taggedAs (UnitTest, RPCTest) in new TestSetup:
     mockJsonRpcController.handleRequest
       .expects(*)

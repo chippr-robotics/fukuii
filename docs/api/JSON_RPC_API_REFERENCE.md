@@ -996,20 +996,28 @@ curl -X POST http://localhost:8546 \
 
 **MCP Context**: Direct log querying without filter creation. Preferred for one-off queries.
 
-**Limits and long queries**: both limits are off by default, as go-ethereum's `--rpc.rangelimit` is. The `-32602`
-refusal is go-ethereum's; the `-32005` one follows the wording some hosted providers use.
+**Limits and long queries**: `max-block-range` and `max-logs` are off by default, as go-ethereum's
+`--rpc.rangelimit` is. The range refusal is go-ethereum's words; the result refusal is reth's,
+shortened.
 
 | Setting (`fukuii.filter.*`) | Applies to | Refusal |
 |---|---|---|
 | `max-block-range` (`toBlock - fromBlock`) | `eth_getLogs`, `eth_getFilterLogs` | `-32602` "exceed maximum block range N" |
-| `max-logs` | `eth_getLogs`, `eth_getFilterLogs` | `-32005` "query returned more than N results" |
+| `max-logs` | `eth_getLogs`, `eth_getFilterLogs` | `-32602` "query exceeds max results N" |
+| `log-scan-memory` (`auto`: an eighth of the heap) | every log search | `-32005`, ask for a smaller range or again later |
 | `max-concurrent-log-scans` (default 4) | scans over more than 256 blocks | none: the scan waits its turn |
-| `filter-manager-query-timeout` (default 3 minutes) | every filter call | the scan stops, and the call fails |
+| `filter-manager-query-timeout` (default 3 minutes) | every filter call | `-32002` "request timed out" |
 
-A scan runs beside the other filter calls, and stops when its request is cancelled (a batch past its time, an IPC
-or MCP deadline). A plain HTTP request that the client abandons is not seen as cancelled: its scan runs until it ends or
-the query timeout passes. `eth_getFilterChanges` has no limit, since its filter has moved on and a refusal would lose
-the logs.
+The memory budget is shared by the searches in flight, and counts their logs while they are collected. Each has 4 MiB of its own, and when the budget is full one
+search at a time may go on beyond it, so a query that fits the node alone still works.
+
+A scan runs beside the other filter calls. It is cancelled with its request (a batch past its time, an IPC or MCP
+deadline), and a single HTTP log request is cancelled shortly before `pekko.http.server.request-timeout` (20 s by
+default), after which nobody would read its answer.
+
+`eth_getFilterChanges` moves a filter on only when its answer is handed over: after a failed, cancelled or timed-out
+poll, the next one reads the same blocks. (Blocks below the history cutoff are the exception: they do not come back.)
+While one poll of a filter is being searched for, another of the same filter is answered with no changes, unless the first one's request was cancelled.
 
 ---
 

@@ -10,6 +10,7 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.util.ByteString
 
@@ -19,7 +20,9 @@ import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.duration.*
 
+import com.typesafe.config.ConfigFactory
 import org.scalamock.scalatest.MockFactory
+import org.scalatest.concurrent.Eventually.*
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
@@ -79,7 +82,9 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         extraFields = extraFields
       )
 
-    // while armed, a read of block `Held` says so on `reached` and waits for `released`
+    val holdAt = new AtomicInteger(Held)
+    val pendingBlock = new AtomicReference[Option[PendingBlock]](None)
+    // while armed, a read of block `holdAt` says so on `reached` and waits for `released`
     val armed = new AtomicBoolean(false)
     val reached = new CountDownLatch(1)
     val released = new CountDownLatch(1)
@@ -89,7 +94,7 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       override def getBlockHeaderByNumber(number: BigInt): Option[BlockHeader] =
         if broken.get then throw new IllegalStateException("the store is broken")
         reads.incrementAndGet()
-        if number == Held && armed.compareAndSet(true, false) then
+        if number == holdAt.get && armed.compareAndSet(true, false) then
           reached.countDown()
           assert(released.await(30, TimeUnit.SECONDS), "the held scan was never released")
         Option.unless(missing.get.contains(number))(header(number))
@@ -101,10 +106,30 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     def awaitHeld(): Unit = assert(reached.await(30, TimeUnit.SECONDS), "no scan reached the held block")
     def release(): Unit = released.countDown()
 
-    def manager(blockRange: Long = 0, logLimit: Int = 0, wideScans: Int = 1): ActorRef[FilterManager.Command] =
+    // a pending block that logged what every block logs
+    def setPending(number: Int): Unit =
+      pendingBlock.set(Some(PendingBlock(Block(header(number), body), receipts)))
+
+    def scans(budget: Long = 0, free: Long = LogMemory.FreePerSearch): LogScans =
+      new LogScans(reader, 1, new LogMemory(budget, free))
+
+    def manager(
+        blockRange: Long = 0,
+        logLimit: Int = 0,
+        wideScans: Int = 1,
+        queryTimeout: FiniteDuration = 1.minute
+    ): ActorRef[FilterManager.Command] =
+      testKit.spawn(behaviour(blockRange, logLimit, wideScans, queryTimeout))
+
+    def behaviour(
+        blockRange: Long = 0,
+        logLimit: Int = 0,
+        wideScans: Int = 1,
+        queryTimeout: FiniteDuration = 1.minute
+    ): Behavior[FilterManager.Command] =
       val filterConfig = new FilterConfig:
         override val filterTimeout: FiniteDuration = 5.minutes
-        override val filterManagerQueryTimeout: FiniteDuration = 1.minute
+        override val filterManagerQueryTimeout: FiniteDuration = queryTimeout
         override val maxBlockRange: Long = blockRange
         override val maxLogs: Int = logLimit
         override val maxConcurrentLogScans: Int = wideScans
@@ -114,20 +139,18 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         override val transactionTimeout: FiniteDuration = 5.seconds
         override val getTransactionFromPoolTimeout: FiniteDuration = 5.seconds
       val pendingSource = new PendingSource:
-        def peek(): Option[PendingBlock] = None
+        def peek(): Option[PendingBlock] = pendingBlock.get
         def pending(): Option[PendingBlockAndState] = None
         def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Left("no pending block"))
         override def servesWork: Boolean = true
-      testKit.spawn(
-        FilterManager(
-          reader,
-          pendingSource,
-          mock[KeyStore],
-          testKit.createTestProbe[PendingTransactionsManager.Command]().ref,
-          filterConfig,
-          txPoolConfig,
-          () => HistoryRange.Full
-        )
+      FilterManager(
+        reader,
+        pendingSource,
+        mock[KeyStore],
+        testKit.createTestProbe[PendingTransactionsManager.Command]().ref,
+        filterConfig,
+        txPoolConfig,
+        () => HistoryRange.Full
       )
 
   private def blocks(from: Int, to: Int): (Option[BlockParam], Option[BlockParam]) =
@@ -190,21 +213,197 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   it should "run no more wide scans at once than it is set to" taggedAs UnitTest in {
     val chain = new Chain
-    val manager = chain.manager(wideScans = 1)
+    val scans = chain.scans()
+    def scan(to: Int): IO[Either[JsonRpcError, Seq[TxLog]]] =
+      scans.run(LogFilter(0, None, None, None, Nil), 0, to, Nil, 0, new AtomicBoolean(), IO.never)
     chain.hold()
-    val first = ask(manager, 0, 1000)
+    val first = scan(1000).start.unsafeRunSync()
     chain.awaitHeld()
-    val second = ask(manager, 0, 600)
-    // the actor has taken the second up once it answers a narrow query asked after it
-    logsOf(ask(manager, 1, 1))
-    chain.reads.get shouldBe Held + 2 // blocks 0..500 of the first, and the narrow one's: none of the second
+    val second = scan(600).start.unsafeRunSync()
+
+    // one of the two comes about: it waits for the lane, or it reads
+    eventually(timeout(30.seconds))(assert(scans.wideWaiting.unsafeRunSync() > 0 || chain.reads.get > Held + 1))
+    scans.wideWaiting.unsafeRunSync() shouldBe 1
+    chain.reads.get shouldBe Held + 1
 
     chain.release()
-    positions(logsOf(first)) shouldBe allOf(0, 1000)
-    positions(logsOf(second)) shouldBe allOf(0, 600)
+    first.joinWithNever.unsafeRunSync().map(_.size) shouldBe Right(2002)
+    second.joinWithNever.unsafeRunSync().map(_.size) shouldBe Right(1202)
   }
 
-  it should "stop a scan whose caller is gone" taggedAs UnitTest in {
+  it should "keep its lanes across a restart of the actor" taggedAs UnitTest in {
+    val chain = new Chain
+    // one behaviour set up twice, as the supervisor does when it restarts the actor
+    val behaviour = chain.behaviour(queryTimeout = 10.seconds)
+    val old = testKit.spawn(behaviour)
+    chain.hold()
+    ask(old, 0, 1000)
+    chain.awaitHeld()
+
+    errorOf(ask(testKit.spawn(behaviour), 0, 1000)) shouldBe JsonRpcError.RequestTimeout
+    chain.reads.get shouldBe Held + 1
+    chain.release()
+  }
+
+  it should "answer request timed out before the ask for it gives up" taggedAs UnitTest in {
+    val chain = new Chain
+    val queryTimeout = 10.seconds
+    val filterConfig = new FilterConfig:
+      override val filterTimeout: FiniteDuration = 5.minutes
+      override val filterManagerQueryTimeout: FiniteDuration = queryTimeout
+    val manager = chain.manager(queryTimeout = queryTimeout)
+    val service = new EthFilterService(manager, filterConfig, chain.reader)
+    val (from, to) = blocks(0, 1000)
+    chain.hold()
+    ask(manager, 0, 1000)
+    chain.awaitHeld()
+
+    service
+      .getLogs(EthFilterService.GetLogsRequest(EthFilterService.Filter(from, to, None, Nil)))
+      .unsafeRunSync() shouldBe Left(JsonRpcError.RequestTimeout)
+    chain.release()
+  }
+
+  it should "refuse, of several searches, those the shared memory has no room for" taggedAs UnitTest in {
+    val chain = new Chain
+    val scans = chain.scans(budget = 100000, free = 0)
+    def scan(from: Int, to: Int): IO[Either[JsonRpcError, Seq[TxLog]]] =
+      scans.run(LogFilter(0, None, None, None, Nil), from, to, Nil, 0, new AtomicBoolean(), IO.never)
+    chain.hold()
+    // alone past the budget: it goes on, as the only one that may
+    val large = scan(0, 1000).start.unsafeRunSync()
+    chain.awaitHeld()
+
+    scan(0, 9).unsafeRunSync().map(_.size) shouldBe Right(20)
+    scan(0, 99).unsafeRunSync() shouldBe Left(JsonRpcError.LogMemoryBusy)
+
+    chain.release()
+    large.joinWithNever.unsafeRunSync().map(_.size) shouldBe Right(2002)
+    scan(0, 99).unsafeRunSync().map(_.size) shouldBe Right(200)
+    scans.memory.inUse shouldBe 0
+  }
+
+  "LogMemory" should "share one budget, spare the small searches and let one search beyond it" taggedAs UnitTest in {
+    val memory = new LogMemory(100, 10)
+    val first = memory.account()
+    val second = memory.account()
+    val third = memory.account()
+
+    first.add(70) shouldBe true // 60 of the budget
+    second.add(50) shouldBe true // 40 more: full
+    memory.inUse shouldBe 100
+    third.add(10) shouldBe true // its own
+    third.add(1000) shouldBe true // the one that may go beyond
+    memory.inUse shouldBe 100
+    first.add(1) shouldBe false
+    second.add(1) shouldBe false
+    memory.account().add(10) shouldBe true
+
+    third.close()
+    first.close()
+    memory.inUse shouldBe 40
+    second.add(1000) shouldBe true
+    memory.inUse shouldBe 0
+    new LogMemory(0, 0).account().add(Long.MaxValue / 2) shouldBe true
+  }
+
+  "eth_getFilterLogs" should "not move a filter back behind a poll that was answered meanwhile" taggedAs UnitTest in {
+    val chain = new Chain
+    val manager = chain.manager()
+    val filter = newLogFilter(manager, 0)
+    chain.hold()
+    val logs = testKit.createTestProbe[FilterLogs]()
+    manager ! GetFilterLogs(filter, logs.ref)
+    chain.awaitHeld()
+    chain.head.set(1010)
+    chain.holdAt.set(-1)
+    val changes = testKit.createTestProbe[FilterChanges]()
+    manager ! GetFilterChanges(filter, changes.ref)
+    positions(changes.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1001, 1010)
+
+    chain.release()
+    positions(logs.expectMessageType[LogFilterLogs](30.seconds).logs) shouldBe allOf(0, 1000)
+    chain.head.set(1012)
+    manager ! GetFilterChanges(filter, changes.ref)
+    positions(changes.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1011, 1012)
+  }
+
+  "The filter settings" should "read the memory budget as auto, a size or 0" taggedAs UnitTest in {
+    def budget(value: String): Long =
+      FilterConfig(ConfigFactory.parseString(s"""filter {
+        filter-timeout = 10.minutes
+        filter-manager-query-timeout = 3.minutes
+        log-scan-memory = $value
+      }""")).logScanMemory
+
+    budget("auto") shouldBe Runtime.getRuntime.maxMemory / 8
+    budget("64m") shouldBe 64L * 1024 * 1024
+    budget("0") shouldBe 0
+  }
+
+  "A poll" should "lose no log when it is cancelled: the next one reads the same blocks" taggedAs UnitTest in {
+    val chain = new Chain
+    val manager = chain.manager()
+    val filter = newLogFilter(manager, 0)
+    chain.head.set(1010)
+    chain.holdAt.set(1005)
+    chain.hold()
+    val gone = new AtomicBoolean()
+    val changes = testKit.createTestProbe[FilterChanges]()
+    manager ! GetFilterChanges(filter, changes.ref, gone)
+    chain.awaitHeld()
+    gone.set(true)
+    chain.release()
+    changes.expectMessageType[LogsUnavailable](30.seconds)
+
+    manager ! GetFilterChanges(filter, changes.ref)
+    positions(changes.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1001, 1010)
+  }
+
+  it should "lose no log when it fails, a pending one included" taggedAs UnitTest in {
+    val chain = new Chain
+    val manager = chain.manager()
+    val created = testKit.createTestProbe[NewLogFilterReply]()
+    manager ! NewLogFilter(Some(BlockParam.WithNumber(0)), Some(BlockParam.Pending), None, Nil, created.ref)
+    val filter = created.expectMessageType[NewFilterResponse].id
+    chain.head.set(1002)
+    chain.setPending(1003)
+    val changes = testKit.createTestProbe[FilterChanges]()
+    def poll(): Unit = manager ! GetFilterChanges(filter, changes.ref)
+
+    chain.broken.set(true)
+    poll()
+    changes.expectMessageType[LogsUnavailable](30.seconds).error shouldBe JsonRpcError.InternalError
+
+    chain.broken.set(false)
+    poll()
+    positions(changes.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1001, 1003)
+    poll()
+    changes.expectMessageType[LogFilterChanges](30.seconds).logs shouldBe empty
+  }
+
+  it should "be handed nothing while another of its filter is searched for, and nothing twice" taggedAs UnitTest in {
+    val chain = new Chain
+    val manager = chain.manager()
+    val filter = newLogFilter(manager, 0)
+    chain.head.set(1010)
+    chain.holdAt.set(1005)
+    chain.hold()
+    val first = testKit.createTestProbe[FilterChanges]()
+    val second = testKit.createTestProbe[FilterChanges]()
+    manager ! GetFilterChanges(filter, first.ref)
+    chain.awaitHeld()
+    chain.head.set(1012)
+    manager ! GetFilterChanges(filter, second.ref)
+    second.expectMessageType[LogFilterChanges](30.seconds).logs shouldBe empty
+
+    chain.release()
+    positions(first.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1001, 1010)
+    manager ! GetFilterChanges(filter, second.ref)
+    positions(second.expectMessageType[LogFilterChanges](30.seconds).logs) shouldBe allOf(1011, 1012)
+  }
+
+  "A scan" should "stop when its caller is gone" taggedAs UnitTest in {
     val chain = new Chain
     val manager = chain.manager()
     val gone = new AtomicBoolean()
@@ -242,7 +441,7 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   it should "answer request timed out, having read nothing, where no lane came free in time" taggedAs UnitTest in {
     val chain = new Chain
-    val scans = new LogScans(chain.reader, 1)
+    val scans = chain.scans()
     val filter = LogFilter(0, None, None, None, Nil)
     def scan(timeUp: IO[Unit]): IO[Either[JsonRpcError, Seq[TxLog]]] =
       scans.run(filter, 0, 1000, Nil, 0, new AtomicBoolean(), timeUp)
@@ -282,7 +481,7 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   it should "stop a running scan when its time is up" taggedAs UnitTest in {
     val chain = new Chain
-    val scans = new LogScans(chain.reader, 1)
+    val scans = chain.scans()
     val due = Deferred.unsafe[IO, Unit]
     val told = new CountDownLatch(1)
     chain.hold()
@@ -312,7 +511,7 @@ class FilterManagerScanSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val chain = new Chain
     val manager = chain.manager(logLimit = 10)
 
-    errorOf(ask(manager, 0, 1000)) shouldBe JsonRpcError(-32005, "query returned more than 10 results", None)
+    errorOf(ask(manager, 0, 1000)) shouldBe JsonRpcError(-32602, "query exceeds max results 10", None)
     chain.reads.get shouldBe 6
     logsOf(ask(manager, 0, 4)) should have size 10
   }

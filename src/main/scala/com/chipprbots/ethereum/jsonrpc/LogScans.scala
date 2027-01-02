@@ -10,6 +10,7 @@ import cats.effect.std.Semaphore
 
 import scala.annotation.tailrec
 import scala.collection.mutable
+import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogFilter
@@ -22,13 +23,24 @@ import com.chipprbots.ethereum.utils.Logger
   *
   * How many run at once is bounded, in two lanes: a range of at most [[LogScans.NarrowRange]] blocks (a poll of a
   * filter, an application that follows the head) does not wait behind the wide ones. A scan asks between two blocks
-  * whether it is still wanted: it stops when its caller is gone or its time is up.
+  * whether it is still wanted: it stops when its caller is gone or its time is up. What they collect is bounded by one
+  * [[LogMemory]].
+  *
+  * One of these outlives a restart of the filter manager, so that the lanes and the budget still count the scans the
+  * old actor started.
   */
-final private[jsonrpc] class LogScans(blockchainReader: BlockchainReader, maxWideScans: Int) extends Logger:
+final private[jsonrpc] class LogScans(
+    blockchainReader: BlockchainReader,
+    maxWideScans: Int,
+    private[jsonrpc] val memory: LogMemory
+) extends Logger:
   import LogScans.*
 
   private val narrow = Semaphore.in[SyncIO, IO](NarrowScansAtOnce.toLong).unsafeRunSync()
   private val wide = Semaphore.in[SyncIO, IO](maxWideScans.max(1).toLong).unsafeRunSync()
+
+  /** How many wide scans wait for their lane. */
+  def wideWaiting: IO[Long] = wide.count.map(free => (-free).max(0L))
 
   /** The logs of blocks `from` .. `to` that `filter` matches, then `pending`.
     *
@@ -55,7 +67,13 @@ final private[jsonrpc] class LogScans(blockchainReader: BlockchainReader, maxWid
     IO(new AtomicBoolean(false))
       .flatMap { late =>
         val stop = () => gone.get || late.get
-        val scanned = lane.permit.use(_ => IO.blocking(scan(filter, from, to, pending, maxLogs, stop)))
+        val scanned = lane.permit.use { _ =>
+          IO.blocking {
+            val account = memory.account()
+            try scan(filter, from, to, pending, maxLogs, stop, account)
+            finally account.close()
+          }
+        }
         // `late` is set before the race cancels the scan: a blocking one cannot be cancelled, and ends by itself
         IO.race(scanned, timeUp *> IO { late.set(true); onTimeUp() })
           .map(_.left.getOrElse(Left(JsonRpcError.RequestTimeout)))
@@ -74,7 +92,8 @@ final private[jsonrpc] class LogScans(blockchainReader: BlockchainReader, maxWid
       to: BigInt,
       pending: Seq[TxLog],
       maxLogs: Int,
-      stop: () => Boolean
+      stop: () => Boolean,
+      account: LogMemory#Account
   ): Either[JsonRpcError, Seq[TxLog]] =
     val wanted = bloomBytes(filter)
     val found = Vector.newBuilder[TxLog]
@@ -98,7 +117,8 @@ final private[jsonrpc] class LogScans(blockchainReader: BlockchainReader, maxWid
                 blockchainReader.getBlockBodyByHash(header.hash) match
                   case Some(body) =>
                     val added = appendLogs(filter, Block(header, body), receipts, found)
-                    recur(number + 1, count + added)
+                    if account.add(added.bytes) then recur(number + 1, count + added.count)
+                    else Left(JsonRpcError.LogMemoryBusy)
                   case None => notHeld(number, "body")
               case None => notHeld(number, "receipts")
           case Some(_) => recur(number + 1, count)
@@ -112,6 +132,12 @@ final private[jsonrpc] class LogScans(blockchainReader: BlockchainReader, maxWid
     }
 
 object LogScans:
+  /** What [[appendLogs]] appended: how many logs, and what they take ([[LogMemory.bytesOf]]). */
+  final case class Appended(count: Int, bytes: Long)
+
+  /** When a scan gives up: a little before the caller's `timeout`, so that the caller is still there to be told. */
+  def deadlineWithin(timeout: FiniteDuration): FiniteDuration = timeout - (timeout / 10).min(1.second)
+
   /** The widest range that does not wait behind wide scans. */
   val NarrowRange: Int = 256
 
@@ -125,18 +151,19 @@ object LogScans:
     logTopics.size >= filterTopics.size &&
       filterTopics.zip(logTopics).forall { case (filter, log) => filter.isEmpty || filter.contains(log) }
 
-  /** Appends to `out` the logs of `block` that `filter` matches, in their order, and says how many. */
+  /** Appends to `out` the logs of `block` that `filter` matches, in their order. */
   def appendLogs(
       filter: LogFilter,
       block: Block,
       receipts: Seq[Receipt],
       out: mutable.Builder[TxLog, ?]
-  ): Int =
+  ): Appended =
     val wanted = bloomBytes(filter)
     // indexed once: the body's list is read for every matching log
     lazy val transactions = block.body.transactionList.toVector
     var blockLogIndex = 0
     var added = 0
+    var bytes = 0L
     receipts.iterator.zipWithIndex.foreach { case (receipt, txIndex) =>
       if wanted.isEmpty || BloomFilter.containsAnyOf(receipt.logsBloomFilter.value, wanted) then
         receipt.logs.iterator.zipWithIndex.foreach { case (log, localIdx) =>
@@ -154,7 +181,8 @@ object LogScans:
               blockTimestamp = Some(block.header.unixTimestamp.toUnsignedBigInt)
             )
             added += 1
+            bytes += LogMemory.bytesOf(log.logTopics.size, log.data.size)
         }
       blockLogIndex += receipt.logs.size
     }
-    added
+    Appended(added, bytes)

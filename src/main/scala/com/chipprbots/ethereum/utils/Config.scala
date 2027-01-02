@@ -254,6 +254,7 @@ trait FilterConfig:
   val maxBlockRange: Long = 0
   val maxLogs: Int = 0
   val maxConcurrentLogScans: Int = 4
+  val logScanMemory: Long = Runtime.getRuntime.maxMemory / 8
 
 object FilterConfig:
   def apply(etcClientConfig: TypesafeConfig): FilterConfig =
@@ -267,6 +268,10 @@ object FilterConfig:
       override val maxBlockRange: Long = optional("max-block-range", 0)
       override val maxLogs: Int = optional("max-logs", 0L).toInt
       override val maxConcurrentLogScans: Int = optional("max-concurrent-log-scans", 4L).toInt
+      override val logScanMemory: Long =
+        if !filterConfig.hasPath("log-scan-memory") || filterConfig.getString("log-scan-memory") == "auto" then
+          Runtime.getRuntime.maxMemory / 8
+        else filterConfig.getBytes("log-scan-memory").longValue
       private def optional(key: String, default: Long): Long =
         if filterConfig.hasPath(key) then filterConfig.getLong(key) else default
 

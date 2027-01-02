@@ -75,11 +75,19 @@ object JsonRpcError extends JsonMethodsImplicits:
     */
   def BlockRangeTooLong(limit: Long): JsonRpcError = InvalidParams(s"exceed maximum block range $limit")
 
-  /** A log query with more logs than `filter.max-logs`: -32005 (EIP-1474 "limit exceeded"), worded as hosted providers
-    * are understood to word it (Infura; not checked against a source), which applications look for before they ask
-    * again for a smaller range.
+  /** A log query with more logs than `filter.max-logs`: reth's words, without the range to retry with that its message
+    * goes on to suggest, and its code, -32602 (crates/rpc/rpc/src/eth/filter.rs; go-ethereum has no such limit).
     */
-  def TooManyLogs(limit: Int): JsonRpcError = JsonRpcError(-32005, s"query returned more than $limit results", None)
+  def TooManyLogs(limit: Int): JsonRpcError = InvalidParams(s"query exceeds max results $limit")
+
+  /** The log searches in flight hold what they may together (`filter.log-scan-memory`): -32005, EIP-1474 "limit
+    * exceeded", in fukuii's own words.
+    */
+  val LogMemoryBusy: JsonRpcError = JsonRpcError(
+    -32005,
+    "the node has no memory free for the logs of this query: ask for a smaller block range, or ask again later",
+    None
+  )
 
   /** -32002 "request timed out": go-ethereum's `errcodeTimeout` and `errMsgTimeout` (rpc/errors.go), the answer to a
     * batch call that did not run, or did not finish, before the batch deadline (rpc/handler.go `handleBatch`).
