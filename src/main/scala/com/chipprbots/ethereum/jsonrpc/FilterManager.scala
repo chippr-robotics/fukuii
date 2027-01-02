@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.jsonrpc
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 import org.apache.pekko.actor.Cancellable
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.Behavior
@@ -18,7 +20,6 @@ import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.keystore.KeyStore
-import com.chipprbots.ethereum.ledger.BloomFilter
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.utils.FilterConfig
@@ -39,16 +40,23 @@ object FilterManager:
   case class NewBlockFilter(replyTo: ActorRef[NewFilterResponse]) extends Command
   case class NewPendingTransactionFilter(replyTo: ActorRef[NewFilterResponse]) extends Command
   case class UninstallFilter(id: BigInt, replyTo: ActorRef[UninstallFilterResponse.type]) extends Command
-  case class GetFilterLogs(id: BigInt, replyTo: ActorRef[FilterLogs]) extends Command
-  case class GetFilterChanges(id: BigInt, replyTo: ActorRef[FilterChanges]) extends Command
+
+  /** `gone` on the three commands that read blocks is set by an asker that stops waiting, and ends its scan. */
+  case class GetFilterLogs(id: BigInt, replyTo: ActorRef[FilterLogs], gone: AtomicBoolean = new AtomicBoolean())
+      extends Command
+  case class GetFilterChanges(id: BigInt, replyTo: ActorRef[FilterChanges], gone: AtomicBoolean = new AtomicBoolean())
+      extends Command
   case class GetLogs(
       fromBlock: Option[BlockParam],
       toBlock: Option[BlockParam],
       address: Option[Seq[Address]],
       topics: Seq[Seq[ByteString]],
-      replyTo: ActorRef[LogsReply]
+      replyTo: ActorRef[LogsReply],
+      gone: AtomicBoolean = new AtomicBoolean()
   ) extends Command
   private case class FilterTimeout(id: BigInt) extends Command
+  // what a scan beside the actor found, to be dealt with on the actor's own thread
+  private case class Scanned(deliver: () => Unit) extends Command
 
   // ── Filter model ────────────────────────────────────────────────────────────
 
@@ -167,6 +175,9 @@ object FilterManager:
 
   private def pendingLogKey(log: TxLog): PendingLogKey = (log.transactionHash, log.address, log.topics, log.data)
 
+  /** What a log request reads: blocks `from` .. `to` (none when `from > to`), then `pending`. */
+  final private case class LogRange(from: BigInt, to: BigInt, pending: Seq[TxLog])
+
   // ── Behavior ────────────────────────────────────────────────────────────────
 
   def apply(
@@ -181,7 +192,26 @@ object FilterManager:
       txPoolConfig: TxPoolConfig,
       // the node's held range of history, read per request (spec 018 C9 d7)
       historyRange: () => HistoryRange
-  ): Behavior[Command] = Behaviors.setup { ctx =>
+  ): Behavior[Command] =
+    // made here and not in `setup`, which runs again when the actor restarts: the scans the old actor started still run
+    val scans = new LogScans(
+      blockchainReader,
+      filterConfig.maxConcurrentLogScans,
+      new LogMemory(filterConfig.logScanMemory)
+    )
+    behavior(blockchainReader, pendingSource, keyStore, pendingTransactionsManager, filterConfig, txPoolConfig)(
+      historyRange,
+      scans
+    )
+
+  private def behavior(
+      blockchainReader: BlockchainReader,
+      pendingSource: PendingSource,
+      keyStore: KeyStore,
+      pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
+      filterConfig: FilterConfig,
+      txPoolConfig: TxPoolConfig
+  )(historyRange: () => HistoryRange, scans: LogScans): Behavior[Command] = Behaviors.setup { ctx =>
     given ec: ExecutionContext = ctx.executionContext
     given ioRuntime: IORuntime = IORuntime.global
     given timeout: Timeout = Timeout(txPoolConfig.pendingTxManagerQueryTimeout)
@@ -196,8 +226,16 @@ object FilterManager:
     // the pending logs each log filter has been handed by `eth_getFilterChanges` (B-653): core-geth sends a pending log
     // once, when its transaction is added, and a poll that finds the same pending block must not hand them out again
     var handedPendingLogs: Map[BigInt, Set[PendingLogKey]] = Map.empty
+    // the log filters whose `eth_getFilterChanges` is being searched for, each with that poll's `gone`: one at a time
+    var polling: Map[BigInt, AtomicBoolean] = Map.empty
 
     def generateId(): BigInt = BigInt(Random.nextLong()).abs
+
+    // `from` is where the bookmark stood when the request that ends now was taken. Another request answered since may
+    // have moved it, and it does not go back then: those blocks were handed out already
+    def moveBookmark(id: BigInt, from: BigInt, to: BigInt): Unit =
+      val current = lastCheckBlocks.getOrElse(id, from)
+      lastCheckBlocks += (id -> (if current == from then to else current.max(to)))
 
     def resetTimeout(id: BigInt): Unit =
       filterTimeouts.get(id).foreach(_.cancel())
@@ -215,49 +253,10 @@ object FilterManager:
       lastCheckBlocks -= id
       lastCheckTimestamps -= id
       handedPendingLogs -= id
+      polling -= id
       filterTimeouts.get(id).foreach(_.cancel())
       filterTimeouts -= id
       replyTo ! UninstallFilterResponse
-
-    def topicsMatch(logTopics: Seq[ByteString], filterTopics: Seq[Seq[ByteString]]): Boolean =
-      logTopics.size >= filterTopics.size &&
-        filterTopics.zip(logTopics).forall { case (filter, log) => filter.isEmpty || filter.contains(log) }
-
-    def getLogsFromBlock(filter: LogFilter, block: Block, receipts: Seq[Receipt]): Seq[TxLog] =
-      val bytesToCheckInBloomFilter = filter.address.map(_.map(_.bytes)).getOrElse(Nil) ++ filter.topics.flatten
-      var blockLogIndex = 0
-      receipts.zipWithIndex.foldLeft(Nil: Seq[TxLog]) { case (logsSoFar, (receipt, txIndex)) =>
-        val txLogs =
-          if bytesToCheckInBloomFilter.isEmpty || BloomFilter.containsAnyOf(
-              receipt.logsBloomFilter.value,
-              bytesToCheckInBloomFilter
-            )
-          then
-            receipt.logs.zipWithIndex
-              .map { case (log, localIdx) => (log, blockLogIndex + localIdx) }
-              .filter { case (log, _) =>
-                filter.address.forall(addrs => addrs.contains(log.loggerAddress)) &&
-                topicsMatch(log.logTopics, filter.topics)
-              }
-              .map { case (log, logIndex) =>
-                val tx = block.body.transactionList(txIndex)
-                TxLog(
-                  logIndex = logIndex,
-                  transactionIndex = txIndex,
-                  transactionHash = tx.hash.value,
-                  blockHash = block.header.hash.value,
-                  blockNumber = block.header.number.value,
-                  address = log.loggerAddress,
-                  data = log.data,
-                  topics = log.logTopics,
-                  // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
-                  blockTimestamp = Some(block.header.unixTimestamp.toUnsignedBigInt)
-                )
-              }
-          else Nil
-        blockLogIndex += receipt.logs.size
-        logsSoFar ++ txLogs
-      }
 
     def resolveBlockNumber(blockParam: BlockParam, bestBlockNumber: BigInt): BigInt =
       blockParam match
@@ -270,58 +269,24 @@ object FilterManager:
         case BlockParam.Finalized => bestBlockNumber
         case BlockParam.Pending   => bestBlockNumber
 
-    /** The logs of the blocks of `filter`'s range, or why they cannot be answered whole (spec 018 C9 d7, conduit C5 and
-      * C6). The range is checked up front against the held range: one that reaches the blocks not held yet is refused
-      * whole, whatever the filter, before any block is read. Above that, a block whose header, receipts or body is
-      * missing is a hole and refuses the range too: an answer is never cut short or skips a block. The range ends at
-      * the best block: above it the chain has no block yet, which is no hole (a filter may name a block not mined). A
-      * `pending` end of the range is the best block here; the pending block's own logs are [[pendingLogsOf]].
+    /** The blocks of `filter`'s range, fixed when it is asked for, or why it cannot be answered whole (spec 018 C9 d7,
+      * conduit C5 and C6). The range is checked up front against the held range: one that reaches the blocks not held
+      * yet is refused whole, whatever the filter, before any block is read. The range ends at the best block: above it
+      * the chain has no block yet, which is no hole (a filter may name a block not mined). A `pending` end of the range
+      * is the best block here; the pending block's own logs are [[pendingLogsOf]].
       */
-    def minedLogs(filter: LogFilter, startingBlockNumber: Option[BigInt]): Either[JsonRpcError, Seq[TxLog]] =
-      val bytesToCheckInBloomFilter = filter.address.map(_.map(_.bytes)).getOrElse(Nil) ++ filter.topics.flatten
-
-      def notHeld(number: BigInt, what: String): Left[JsonRpcError, Nothing] =
-        ctx.log.debug("Log range refused: block {} has no {} stored", number, what)
-        Left(JsonRpcError.BlockBodyNotFound)
-
-      @tailrec
-      def recur(
-          currentBlockNumber: BigInt,
-          toBlockNumber: BigInt,
-          logsSoFar: Seq[TxLog]
-      ): Either[JsonRpcError, Seq[TxLog]] =
-        if currentBlockNumber > toBlockNumber then Right(logsSoFar)
-        else
-          blockchainReader.getBlockHeaderByNumber(currentBlockNumber) match
-            case Some(header)
-                if bytesToCheckInBloomFilter.isEmpty || BloomFilter.containsAnyOf(
-                  header.logsBloom.value,
-                  bytesToCheckInBloomFilter
-                ) =>
-              blockchainReader.getReceiptsByHash(header.hash) match
-                case Some(receipts) =>
-                  blockchainReader.getBlockBodyByHash(header.hash) match
-                    case Some(body) =>
-                      recur(
-                        currentBlockNumber + 1,
-                        toBlockNumber,
-                        logsSoFar ++ getLogsFromBlock(filter, Block(header, body), receipts)
-                      )
-                    case None => notHeld(currentBlockNumber, "body")
-                case None => notHeld(currentBlockNumber, "receipts")
-            case Some(_) => recur(currentBlockNumber + 1, toBlockNumber, logsSoFar)
-            case None    => notHeld(currentBlockNumber, "header")
-
-      val bestBlockNumber = blockchainReader.getBestBlockNumber
-      val fromBlockNumber =
+    def minedRange(
+        filter: LogFilter,
+        startingBlockNumber: Option[BigInt],
+        bestBlockNumber: BigInt
+    ): Either[JsonRpcError, LogRange] =
+      val from =
         startingBlockNumber.getOrElse(
           resolveBlockNumber(filter.fromBlock.getOrElse(BlockParam.Latest), bestBlockNumber)
         )
-      val toBlockNumber =
+      val to =
         resolveBlockNumber(filter.toBlock.getOrElse(BlockParam.Latest), bestBlockNumber).min(bestBlockNumber)
-      HistoryGate
-        .checkRange(historyRange(), fromBlockNumber, toBlockNumber)
-        .flatMap(_ => recur(fromBlockNumber, toBlockNumber, Nil))
+      HistoryGate.checkRange(historyRange(), from, to).map(_ => LogRange(from, to, Nil))
 
     /** The matching logs of the pending block, as ResolveBlock has it (B-624): the one built on the head now. The
       * source keeps it only while the head and its generation are those it was built on, which is what a block a miner
@@ -329,40 +294,103 @@ object FilterManager:
       * With none, no logs of it. Core-geth's `Filter.pendingLogs`.
       */
     def pendingLogsOf(filter: LogFilter): Seq[TxLog] =
-      pendingSource.peek().map(p => getLogsFromBlock(filter, p.block, p.receipts)).getOrElse(Nil)
+      pendingSource.peek().fold(Nil: Seq[TxLog]) { p =>
+        val found = Vector.newBuilder[TxLog]
+        LogScans.appendLogs(filter, p.block, p.receipts, found)
+        found.result()
+      }
 
     def spanOf(filter: LogFilter): Either[JsonRpcError, LogSpan] =
       logSpan(filter.fromBlock, filter.toBlock, pendingSource.servesWork)
 
-    /** The logs of `filter`'s range, or why they cannot be answered (B-653, core-geth `Filter.Logs`): the blocks', the
-      * pending block's, or both, by [[logSpan]].
+    val noBlocks = LogRange(1, 0, Nil)
+
+    /** What `eth_getLogs` and `eth_getFilterLogs` read, or why they cannot be answered (B-653, core-geth
+      * `Filter.Logs`): the blocks', the pending block's, or both, by [[logSpan]]. `max-block-range` limits the blocks,
+      * as go-ethereum's `--rpc.rangelimit` does (`end - begin > limit`, eth/filters/filter.go).
       */
-    def getLogs(filter: LogFilter, startingBlockNumber: Option[BigInt] = None): Either[JsonRpcError, Seq[TxLog]] =
+    def queryRange(filter: LogFilter): Either[JsonRpcError, LogRange] =
+      def limited: Either[JsonRpcError, LogRange] =
+        minedRange(filter, None, blockchainReader.getBestBlockNumber).flatMap { range =>
+          val limit = filterConfig.maxBlockRange
+          if limit > 0 && range.to - range.from > limit then Left(JsonRpcError.BlockRangeTooLong(limit))
+          else Right(range)
+        }
       spanOf(filter).flatMap {
-        case LogSpan.Mined       => minedLogs(filter, startingBlockNumber)
-        case LogSpan.PendingOnly => Right(pendingLogsOf(filter))
-        case LogSpan.MinedAndPending =>
-          minedLogs(filter, startingBlockNumber).map(_ ++ pendingLogsOf(filter))
+        case LogSpan.Mined           => limited
+        case LogSpan.PendingOnly     => Right(noBlocks.copy(pending = pendingLogsOf(filter)))
+        case LogSpan.MinedAndPending => limited.map(_.copy(pending = pendingLogsOf(filter)))
       }
 
-    /** What `eth_getFilterChanges` answers a log filter with: the logs of the blocks since `lastCheckBlock`, and the
-      * pending block's logs that the filter has not been handed (core-geth sends each pending log once, as its
-      * transaction is added).
+    /** Hands `done` the logs of `range`, on the actor's thread: at once where it has no block to read, else when
+      * [[LogScans]] has read them.
       */
-    def logChanges(id: BigInt, filter: LogFilter, lastCheckBlock: BigInt): Either[JsonRpcError, Seq[TxLog]] =
-      spanOf(filter).flatMap { span =>
-        val mined: Either[JsonRpcError, Seq[TxLog]] =
-          if span == LogSpan.PendingOnly then Right(Nil) else minedLogs(filter, Some(lastCheckBlock + 1))
-        mined.map { blockLogs =>
-          if span == LogSpan.Mined then blockLogs
+    def search(filter: LogFilter, range: LogRange, maxLogs: Int, gone: AtomicBoolean)(
+        done: Either[JsonRpcError, Seq[TxLog]] => Unit
+    ): Unit =
+      if range.from > range.to then
+        val logs = range.pending
+        done(if maxLogs > 0 && logs.size > maxLogs then Left(JsonRpcError.TooManyLogs(maxLogs)) else Right(logs))
+      else
+        val self = ctx.self
+        val timeUp = IO.sleep(LogScans.deadlineWithin(filterConfig.filterManagerQueryTimeout))
+        scans
+          .run(filter, range.from, range.to, range.pending, maxLogs, gone, timeUp)
+          .flatMap(result => IO(self ! Scanned(() => done(result))))
+          .unsafeRunAndForget()
+
+    /** What `eth_getFilterChanges` answers a log filter with: the logs of the blocks since its bookmark, and the
+      * pending block's logs that the filter has not been handed (core-geth sends each pending log once, as its
+      * transaction is added). No limit of `filter.max-*` applies.
+      *
+      * The bookmark and the handed pending logs move only when the answer is handed to a caller who still waits: a poll
+      * that fails, times out or is cancelled leaves them, and the next poll reads the same logs. Only below the history
+      * cutoff does a failed poll move on, as those blocks never come back. One poll of a filter is searched for at a
+      * time: another that arrives meanwhile is answered with no changes, so that no log is handed out twice. A poll
+      * whose caller is gone holds no such place.
+      */
+    def logChanges(
+        id: BigInt,
+        filter: LogFilter,
+        gone: AtomicBoolean,
+        replyTo: ActorRef[FilterChanges]
+    ): Unit =
+      val bestBlockNumber = blockchainReader.getBestBlockNumber
+      val bookmark = lastCheckBlocks.getOrElse(id, bestBlockNumber)
+      var keys: Option[Set[PendingLogKey]] = None
+      val range = spanOf(filter).flatMap { span =>
+        val mined =
+          if span == LogSpan.PendingOnly then Right(noBlocks)
+          else minedRange(filter, Some(bookmark + 1), bestBlockNumber)
+        mined.map { blocks =>
+          if span == LogSpan.Mined then blocks
           else
             val current: Seq[TxLog] = pendingLogsOf(filter)
-            val keys: Seq[PendingLogKey] = current.map(pendingLogKey)
+            val currentKeys: Seq[PendingLogKey] = current.map(pendingLogKey)
             val handed: Set[PendingLogKey] = handedPendingLogs.getOrElse(id, Set.empty)
-            handedPendingLogs += (id -> keys.toSet[PendingLogKey])
-            blockLogs ++ current.zip(keys).collect { case (log, key) if !handed.contains(key) => log }
+            keys = Some(currentKeys.toSet[PendingLogKey])
+            blocks.copy(pending = current.zip(currentKeys).collect {
+              case (log, key) if !handed.contains(key) => log
+            })
         }
       }
+
+      def finish(result: Either[JsonRpcError, Seq[TxLog]]): Unit =
+        // not the place of a later poll that took this abandoned one's
+        if polling.get(id).exists(_ eq gone) then polling -= id
+        val handedOver = result match
+          case Right(_)    => !gone.get
+          case Left(error) => error == JsonRpcError.PrunedHistory
+        if handedOver && filters.contains(id) then
+          moveBookmark(id, bookmark, bestBlockNumber)
+          keys.foreach(handed => handedPendingLogs += (id -> handed))
+        replyTo ! result.fold(LogsUnavailable(_), LogFilterChanges(_))
+
+      range match
+        case Left(error) => finish(Left(error))
+        case Right(r) =>
+          polling += (id -> gone)
+          search(filter, r, 0, gone)(finish)
 
     def getBlockHashesAfter(blockNumber: BigInt): Seq[ByteString] =
       val bestBlock = blockchainReader.getBestBlockNumber
@@ -389,19 +417,37 @@ object FilterManager:
             case Left(_) => IO.raiseError(new RuntimeException("Cannot get account list"))
         }
 
-    def doGetFilterLogs(id: BigInt, replyTo: ActorRef[FilterLogs]): Unit =
+    def doGetLogs[R >: LogFilterLogs | LogsUnavailable](
+        filter: LogFilter,
+        gone: AtomicBoolean,
+        replyTo: ActorRef[R]
+    )(onLogs: () => Unit): Unit =
+      queryRange(filter) match
+        case Left(error) => replyTo ! LogsUnavailable(error)
+        case Right(range) =>
+          search(filter, range, filterConfig.maxLogs, gone) {
+            case Left(error) => replyTo ! LogsUnavailable(error)
+            case Right(logs) =>
+              if !gone.get then onLogs()
+              replyTo ! LogFilterLogs(logs)
+          }
+
+    def doGetFilterLogs(id: BigInt, replyTo: ActorRef[FilterLogs], gone: AtomicBoolean): Unit =
       val filterOpt = filters.get(id)
-      filterOpt.foreach { _ =>
-        lastCheckBlocks += (id -> blockchainReader.getBestBlockNumber)
-        lastCheckTimestamps += (id -> System.currentTimeMillis())
-      }
+      // the bookmark of a log filter moves once its logs are handed over; the others have none to lose here
+      val best = filterOpt.map(_ => blockchainReader.getBestBlockNumber)
+      val bookmark = best.map(number => lastCheckBlocks.getOrElse(id, number))
+      def handedOver(): Unit =
+        best.zip(bookmark).foreach((to, from) => if filters.contains(id) then moveBookmark(id, from, to))
+      filterOpt.foreach(_ => lastCheckTimestamps += (id -> System.currentTimeMillis()))
       resetTimeout(id)
 
       filterOpt match
         case Some(logFilter: LogFilter) =>
-          replyTo ! getLogs(logFilter).fold(LogsUnavailable(_), LogFilterLogs(_))
+          doGetLogs(logFilter, gone, replyTo)(() => handedOver())
 
         case Some(_: BlockFilter) =>
+          handedOver()
           replyTo ! BlockFilterLogs(Nil)
 
         case Some(_: PendingTransactionFilter) =>
@@ -413,23 +459,21 @@ object FilterManager:
         case None =>
           replyTo ! LogFilterLogs(Nil)
 
-    def doGetFilterChanges(id: BigInt, replyTo: ActorRef[FilterChanges]): Unit =
-      val bestBlockNumber = blockchainReader.getBestBlockNumber
-      val lastCheckBlock = lastCheckBlocks.getOrElse(id, bestBlockNumber)
+    def doGetFilterChanges(id: BigInt, replyTo: ActorRef[FilterChanges], gone: AtomicBoolean): Unit =
       val lastCheckTimestamp = lastCheckTimestamps.getOrElse(id, System.currentTimeMillis())
-
       val filterOpt = filters.get(id)
-      filterOpt.foreach { _ =>
-        lastCheckBlocks += (id -> bestBlockNumber)
-        lastCheckTimestamps += (id -> System.currentTimeMillis())
-      }
+      filterOpt.foreach(_ => lastCheckTimestamps += (id -> System.currentTimeMillis()))
       resetTimeout(id)
 
       filterOpt match
         case Some(logFilter: LogFilter) =>
-          replyTo ! logChanges(id, logFilter, lastCheckBlock).fold(LogsUnavailable(_), LogFilterChanges(_))
+          if polling.get(id).exists(!_.get) then replyTo ! LogFilterChanges(Nil)
+          else logChanges(id, logFilter, gone, replyTo)
 
         case Some(_: BlockFilter) =>
+          val bestBlockNumber = blockchainReader.getBestBlockNumber
+          val lastCheckBlock = lastCheckBlocks.getOrElse(id, bestBlockNumber)
+          lastCheckBlocks += (id -> bestBlockNumber)
           replyTo ! BlockFilterChanges(getBlockHashesAfter(lastCheckBlock).takeRight(maxBlockHashesChanges))
 
         case Some(_: PendingTransactionFilter) =>
@@ -467,17 +511,20 @@ object FilterManager:
         doUninstallFilter(id, replyTo)
         Behaviors.same
 
-      case GetFilterLogs(id, replyTo) =>
-        doGetFilterLogs(id, replyTo)
+      case GetFilterLogs(id, replyTo, gone) =>
+        doGetFilterLogs(id, replyTo, gone)
         Behaviors.same
 
-      case GetFilterChanges(id, replyTo) =>
-        doGetFilterChanges(id, replyTo)
+      case GetFilterChanges(id, replyTo, gone) =>
+        doGetFilterChanges(id, replyTo, gone)
         Behaviors.same
 
-      case GetLogs(fromBlock, toBlock, address, topics, replyTo) =>
-        val filter = LogFilter(0, fromBlock, toBlock, address, topics)
-        replyTo ! getLogs(filter, None).fold(LogsUnavailable(_), LogFilterLogs(_))
+      case GetLogs(fromBlock, toBlock, address, topics, replyTo, gone) =>
+        doGetLogs(LogFilter(0, fromBlock, toBlock, address, topics), gone, replyTo)(() => ())
+        Behaviors.same
+
+      case Scanned(deliver) =>
+        deliver()
         Behaviors.same
 
       case FilterTimeout(id) =>

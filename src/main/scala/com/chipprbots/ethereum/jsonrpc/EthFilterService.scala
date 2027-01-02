@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.jsonrpc
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.Scheduler
@@ -11,6 +13,7 @@ import org.apache.pekko.util.Timeout
 import cats.effect.IO
 
 import scala.annotation.unused
+import scala.concurrent.Future
 
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.FilterManager as FM
@@ -55,6 +58,14 @@ class EthFilterService(
   given timeout: Timeout = Timeout(filterConfig.filterManagerQueryTimeout)
   given scheduler: Scheduler = system.toTyped.scheduler
 
+  /** A request that reads blocks: when it is cancelled (a batch past its time, an IPC or MCP deadline), the scan it
+    * asked for is told to stop (B-1338).
+    */
+  private def asked[A](ask: AtomicBoolean => Future[A]): IO[A] =
+    IO(new AtomicBoolean(false)).flatMap { gone =>
+      IO.fromFutureCancelable(IO((ask(gone), IO(gone.set(true)))))
+    }
+
   def newFilter(req: NewFilterRequest): ServiceResponse[NewFilterResponse] =
     import req.filter.*
 
@@ -90,17 +101,14 @@ class EthFilterService(
     ).map(_ => Right(UninstallFilterResponse(success = true)))
 
   def getFilterChanges(req: GetFilterChangesRequest): ServiceResponse[GetFilterChangesResponse] =
-    IO.fromFuture(
-      IO(filterManager.ask[FM.FilterChanges](replyTo => FM.GetFilterChanges(req.filterId, replyTo)))
-    ).map {
-      case FM.LogsUnavailable(error)            => Left(error)
-      case filterChanges: FM.FilterChangesFound => Right(GetFilterChangesResponse(filterChanges))
-    }
+    asked(gone => filterManager.ask[FM.FilterChanges](replyTo => FM.GetFilterChanges(req.filterId, replyTo, gone)))
+      .map {
+        case FM.LogsUnavailable(error)            => Left(error)
+        case filterChanges: FM.FilterChangesFound => Right(GetFilterChangesResponse(filterChanges))
+      }
 
   def getFilterLogs(req: GetFilterLogsRequest): ServiceResponse[GetFilterLogsResponse] =
-    IO.fromFuture(
-      IO(filterManager.ask[FM.FilterLogs](replyTo => FM.GetFilterLogs(req.filterId, replyTo)))
-    ).map {
+    asked(gone => filterManager.ask[FM.FilterLogs](replyTo => FM.GetFilterLogs(req.filterId, replyTo, gone))).map {
       case FM.LogsUnavailable(error)      => Left(error)
       case filterLogs: FM.FilterLogsFound => Right(GetFilterLogsResponse(filterLogs))
     }
@@ -145,11 +153,9 @@ class EthFilterService(
           case None =>
             IO.pure(Right(GetLogsResponse(FM.LogFilterLogs(Nil))))
           case Some((resolvedFrom, resolvedTo)) =>
-            IO.fromFuture(
-              IO(
-                filterManager.ask[FM.LogsReply](replyTo =>
-                  FM.GetLogs(resolvedFrom, resolvedTo, address, topics, replyTo)
-                )
+            asked(gone =>
+              filterManager.ask[FM.LogsReply](replyTo =>
+                FM.GetLogs(resolvedFrom, resolvedTo, address, topics, replyTo, gone)
               )
             ).map {
               case filterLogs: FM.LogFilterLogs => Right(GetLogsResponse(filterLogs))

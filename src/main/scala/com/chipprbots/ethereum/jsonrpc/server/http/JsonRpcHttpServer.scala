@@ -9,6 +9,7 @@ import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.server.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
+import org.apache.pekko.http.scaladsl.settings.ServerSettings
 import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
@@ -33,6 +34,7 @@ import com.chipprbots.ethereum.faucet.jsonrpc.FaucetJsonRpcController
 import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
 import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.*
+import com.chipprbots.ethereum.jsonrpc.LogScans
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
 import com.chipprbots.ethereum.jsonrpc.mcp.McpProtocol
 import com.chipprbots.ethereum.jsonrpc.mcp.McpStateless
@@ -49,6 +51,8 @@ import com.chipprbots.ethereum.utils.ConfigUtils
 import com.chipprbots.ethereum.utils.Logger
 
 trait JsonRpcHttpServer extends Json4sSupport with Logger:
+  private val LogSearchMethods = Set("eth_getLogs", "eth_getFilterLogs", "eth_getFilterChanges")
+
   val jsonRpcController: JsonRpcBaseController
   val jsonRpcHealthChecker: JsonRpcHealthChecker
   val config: JsonRpcHttpServerConfig
@@ -363,8 +367,28 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   def handleRequest(request: JsonRpcRequest): StandardRoute = handleRequest(jsonRpcController, request)
 
   private def handleRequest(controller: JsonRpcBaseController, request: JsonRpcRequest): StandardRoute =
-    if request.isNotification then complete(controller.handleRequest(request).map(_ => noAnswer).unsafeToFuture())
-    else complete(handleResponse(controller.handleRequest(request)).unsafeToFuture())
+    if request.isNotification then complete(answerInTime(controller, request).map(_ => noAnswer).unsafeToFuture())
+    else complete(handleResponse(answerInTime(controller, request)).unsafeToFuture())
+
+  /** Ends when this listener is about to give up on a request (`pekko.http.server.request-timeout`, 20 s by default,
+    * after which it answers 503 and nobody reads the answer). None where it never does. A test replaces it.
+    */
+  protected def searchDeadline: Option[IO[Unit]] =
+    ServerSettings(actorSystem).timeouts.requestTimeout match
+      case timeout: FiniteDuration => Some(IO.sleep(LogScans.deadlineWithin(timeout)))
+      case _                       => None
+
+  /** The controller's answer. A log search is cancelled, which ends its scan and leaves its filter where it was, and
+    * answered -32002, before the listener gives up (B-1338). Other methods are not cut: some carry on by design.
+    */
+  private def answerInTime(controller: JsonRpcBaseController, request: JsonRpcRequest): IO[JsonRpcResponse] =
+    val answered = controller.handleRequest(request)
+    searchDeadline.filter(_ => LogSearchMethods.contains(request.method)).fold(answered) { deadline =>
+      IO.race(answered, deadline)
+        .map(_.left.getOrElse {
+          JsonRpcResponse("2.0", None, Some(JsonRpcError.RequestTimeout), request.id.getOrElse(JNull))
+        })
+    }
 
   // Every JSON-RPC answer, error or not, is a 200: the error is in the body (go-ethereum rpc/http.go). Parse errors,
   // invalid requests and invalid params answered 400 here before (B-025).
