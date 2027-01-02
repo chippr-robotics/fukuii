@@ -173,6 +173,9 @@
     <!-- Ephemery: the startup report, the choice of iteration, and the exit at its reset (spec 028) -->
     <logger name="com.chipprbots.ethereum.ephemery" level="INFO" />
 
+    <!-- Free disk space (B-1358): [LOW-DISK] warnings come before the stop, and must show under the ERROR root -->
+    <logger name="com.chipprbots.ethereum.db.DiskGuard$" level="INFO" />
+
     <!-- Genesis and checkpoint loading -->
     <logger name="com.chipprbots.ethereum.blockchain.data.GenesisDataLoader" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.data.BootstrapCheckpointLoader" level="INFO" />

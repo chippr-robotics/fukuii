@@ -69,6 +69,46 @@ Fukuii uses RocksDB, a high-performance key-value store:
 - **Compression** - Data is compressed (typically Snappy or LZ4)
 - **Write-Ahead Log (WAL)** - Ensures durability
 
+## Low disk space: the node warns, then stops
+
+The node looks at the free space of the file systems of the data directory and of the database every 10 seconds, and
+every second once it is near the limit. `fukuii.db.min-free-disk` is the limit, 2 GiB by default (go-ethereum:
+`--datadir.minfreedisk`); `0` switches the guard off.
+
+| Free space | What happens |
+|---|---|
+| below 5 x the limit (10 GiB) | `[LOW-DISK]` warning, every 10 minutes |
+| below the limit (2 GiB) | `[LOW-DISK-STOP]`: a clean stop, as for SIGTERM, and exit code 74 |
+| below the limit already at start | the node runs and warns; it stops only below a quarter of the limit (512 MiB) |
+| below a quarter of the limit at start | the node does not start (exit 74), and the database is not opened |
+
+The whole limit applies again as soon as the file system has had that much free. A log folder on a file system of its
+own is only warned about, below 512 MiB. A file system whose free space cannot be read (some network and overlay file
+systems) is warned about once and left out. Metrics: `app_disk_free_bytes`, `app_disk_min_free_bytes`. The dashboard's
+own alerts (`fukuii.tui.alerts.disk-warn`, `disk-error`) are separate and change nothing.
+
+While it stops, the node refuses new JSON-RPC requests first, then closes the Engine API; a consensus client then sees
+the execution client offline. A validator misses its duties until the node is back, which costs little and is not
+slashable; point the consensus client at a second execution client if that matters.
+
+#### `[LOW-DISK-STOP]`: the node stops or does not start, exit code 74
+
+The data directory's or database's file system is nearly full. The database was closed (or never opened).
+
+- Do: free space or move the data to a larger disk, then start the node. The line names the folder.
+- Do not: delete files inside `rocksdb/`, or let a service manager restart it in a loop.
+
+Service managers:
+
+- systemd: add `RestartPreventExitStatus=74` to `[Service]`.
+- Docker: `restart: unless-stopped` and `on-failure` restart on every code; no policy excludes one. The restarted node
+  runs down to 512 MiB, stops again, and is then refused at each start without opening the database. Watch for exit
+  status 74 or the tag. Each start empties `logs/fukuii.log`; `docker logs` keeps the lines.
+
+A write that fails for lack of space before the guard acts (a burst larger than the limit) is a
+`[STORE-FAILED]` stop during block import. RocksDB writes each batch to its log as one record and the node replays up
+to the first unreadable one, so a batch is kept whole or not at all.
+
 ## Disk Space Requirements
 
 ### Minimum Requirements

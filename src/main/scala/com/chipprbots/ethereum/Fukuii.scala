@@ -15,6 +15,8 @@ import com.chipprbots.ethereum.console.TuiConfig
 import com.chipprbots.ethereum.console.TuiEnv
 import com.chipprbots.ethereum.crypto.Secp256k1Backend
 import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
+import com.chipprbots.ethereum.db.DiskGuard
+import com.chipprbots.ethereum.db.DiskMetrics
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
@@ -209,6 +211,25 @@ object Fukuii extends Logger:
     // Any throw from building or starting the node ends the process (B-274): logged at ERROR, the terminal restored
     // before the message is printed on stderr, what started shut down within a bound, exit 1. A refusal
     // (EngineApiStartupRefusal) is printed and logged as its one line; anything else with its stack trace in the log.
+    // B-1358: a node whose disk is all but full does not open its database, and one that runs is stopped in time.
+    val diskLimit =
+      try DiskGuard.limitFrom(Config.config)
+      catch
+        case e: ConfigException =>
+          log.error("Configuration error: {}", e.getMessage)
+          sys.exit(1)
+    val diskDirs = DiskGuard.Dirs(
+      data = Seq(Config.config.getString("datadir"), Config.config.getString("db.rocksdb.path")).map(Paths.get(_)),
+      logs = Seq(Paths.get(ConfigFactory.load().getString("logging.logs-dir")))
+    )
+    diskLimit.flatMap(DiskGuard.refusalAtStart(_, diskDirs)).foreach { refusal =>
+      DiskGuard.logLine(DiskGuard.Level.Error, refusal)
+      Tui.current.foreach(_.shutdown())
+      System.err.println(refusal)
+      deps.exit(DiskGuard.ExitCode)
+    }
+    val stoppedForDisk = new java.util.concurrent.atomic.AtomicBoolean(false)
+
     var node: Option[BaseNode] = None
     val started = NodeStartup.startOrExit(
       () =>
@@ -221,6 +242,8 @@ object Fukuii extends Logger:
         node = Some(built)
         // SIGTERM stops this node and exits 0 when its database closed, not the JVM's 143 (B-426).
         StopSignal.install(() => built.stopForExit())
+        // Before start(), which can write for long (a checkpoint import): the same stop as SIGTERM's.
+        diskLimit.foreach(startDiskGuard(_, diskDirs, () => built.stopForExit(), stoppedForDisk, deps.exit))
         built.start()
       ,
       NodeStartup.OnFailure(
@@ -231,7 +254,8 @@ object Fukuii extends Logger:
         ,
         shutdown = () => node.foreach(_.shutdown()),
         shutdownBound = NodeStartup.DefaultShutdownBound,
-        exit = deps.exit
+        // A start that fails because the guard is stopping the node under it exits as the guard's stop does.
+        exit = code => deps.exit(if stoppedForDisk.get then DiskGuard.ExitCode else code)
       )
     )
 
@@ -245,6 +269,37 @@ object Fukuii extends Logger:
       val stopThenExit: Int => Unit = code =>
         StopSignal.stopThenExit(s"exit $code", () => node.forall(_.stopForExit()), deps.exit, _ => code)
       EphemeryResetWatchdog.startFor(Config.config, deps.copy(exit = stopThenExit))
+
+  /** Starts the watch of the free space (B-1358) and registers what it measures. */
+  private def startDiskGuard(
+      limit: Long,
+      dirs: DiskGuard.Dirs,
+      stop: () => Boolean,
+      stopped: java.util.concurrent.atomic.AtomicBoolean,
+      exit: Int => Unit
+  ): Unit =
+    val guard = new DiskGuard(
+      limit,
+      dirs,
+      DiskGuard.readVolume,
+      () => System.nanoTime(),
+      diskStop(stop, stopped, exit),
+      DiskGuard.logLine
+    )
+    guard.start()
+    DiskMetrics.register(guard, limit)
+
+  /** The guard's stop: SIGTERM's, and exit 74 whether or not the database closed cleanly, so that a service manager
+    * told not to restart on it does not start the node onto a full disk.
+    */
+  private[ethereum] def diskStop(
+      stop: () => Boolean,
+      stopped: java.util.concurrent.atomic.AtomicBoolean,
+      exit: Int => Unit
+  ): String => Unit =
+    why =>
+      stopped.set(true)
+      StopSignal.stopThenExit(s"low disk space: $why", stop, exit, _ => DiskGuard.ExitCode)
 
   private def truncateLogs(): Unit =
     import scala.util.Try
