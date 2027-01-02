@@ -83,7 +83,7 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
     }
 
   it should "take a body only as application/json" taggedAs (UnitTest, RPCTest) in new TestSetup:
-    val body = """{"query":"{ chainID }"}""".getBytes("UTF-8")
+    val body: Array[Byte] = """{"query":"{ chainID }"}""".getBytes("UTF-8")
     val refused: Seq[ContentType] = Seq(
       ContentTypes.`text/plain(UTF-8)`,
       ContentTypes.`application/octet-stream`,
