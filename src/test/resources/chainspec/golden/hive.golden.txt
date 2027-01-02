@@ -68,6 +68,7 @@ depositContractAddress = none
 validatorPqRegistrationAddress = none
 builderPqRegistrationAddress = none
 gasPriceOracleDefault = none
+readyMaxHeadAge = 0ms
 blobSchedule.cancun.target = 3
 blobSchedule.cancun.max = 6
 blobSchedule.cancun.baseFeeUpdateFraction = 3338477

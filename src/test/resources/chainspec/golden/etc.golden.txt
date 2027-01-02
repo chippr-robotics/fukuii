@@ -107,6 +107,7 @@ depositContractAddress = none
 validatorPqRegistrationAddress = none
 builderPqRegistrationAddress = none
 gasPriceOracleDefault = none
+readyMaxHeadAge = 240000ms
 blobSchedule.cancun = none
 blobSchedule.prague = none
 blobSchedule.bpo1 = none

@@ -125,7 +125,7 @@ pause. The limit is the chain's:
 | Chain | Limit | Why |
 |-------|-------|-----|
 | Ethereum mainnet | 48 seconds | Three slots missed in a row. At 1 % of slots missed, a healthy node meets it about once in 140 days. |
-| Other chains with a consensus client | 72 seconds | Five slots missed in a row: test networks miss more. |
+| Other chains with a consensus client | 2 minutes | Nine slots missed in a row: test networks miss many (Sepolia nearly one in five when this was measured). |
 | ETC | 4 minutes | Gaps vary on proof of work. With 13 s on average, a healthy node meets it once in some decades; five block times (65 s) would be met 45 times a day. |
 | Mordor, other proof-of-work chains | 10 minutes | Mordor's gaps grow several times over when a miner leaves. |
 | `gorgoroth`, `hive`, `test` | Not judged | The chain moves when somebody moves it. |
@@ -172,7 +172,8 @@ WARN and INFO in the log say when an `ingest` node stops being ready, with its r
 
 A node behind a consensus client is not ready until that client has reached it. In Kubernetes a Service leaves out pods
 that are not ready, so **the Service that the consensus client calls (port 8551) needs
-`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P.
+`publishNotReadyAddresses: true`**, or the two wait for each other for ever. The same goes for a Service for P2P,
+and for a standby node: point the consensus client at it first, and then wait for it to be ready.
 
 The same figures are exported as Prometheus gauges tagged with `role` and `chain`: see `app_fleet_*` in the
 [metrics reference](../operations/metrics-reference.md).

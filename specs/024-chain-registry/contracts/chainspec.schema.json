@@ -250,7 +250,7 @@
       "$ref": "#/$defs/blockNumber"
     },
     "ready-max-head-age": {
-      "description": "How old the head block may be while the node says it is ready (HOCON duration such as \"48.seconds\"); zero does not judge it. Absent takes the family's: 72 seconds (eth), 10 minutes (etc).",
+      "description": "How old the head block may be while the node says it is ready (HOCON duration such as \"48.seconds\"); zero does not judge it. Absent takes the family's: 2 minutes (eth), 10 minutes (etc).",
       "type": "string"
     },
     "wasp-block-number": {

@@ -204,6 +204,28 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     node.run(1.minute)(s => slots(s)(client.newBlock())) shouldBe List(30L -> true)
   }
 
+  it should "not be ready while it syncs, with a target or without one yet" taggedAs UnitTest in {
+    val node = new Node(ethFamily = true, ReadinessLimits.EthDefault)
+    val client = new Client(node)
+    node.headRef = node.headRef.copy(timestamp = Some(Start - 86400))
+    node.status = Status.Syncing(0, Status.Progress(0, 0), None) // SNAP has no pivot yet: read as a lag of 0 before
+    node.named = None
+    client.forkChoice("SYNCING")
+    (node.codes should contain).allOf(NotReady.HeadOld, NotReady.LagUnknown, NotReady.NoForkChoice)
+    node.status = Status.Syncing(0, Status.Progress(1000, 9000), None)
+    (node.codes should contain).allOf(NotReady.HeadOld, NotReady.Behind)
+    node.run(10.minutes)(s => slots(s)(client.forkChoice("SYNCING"))) shouldBe Nil
+  }
+
+  it should "be given 2 minutes where the chain names no limit, for test networks miss many slots" taggedAs UnitTest in {
+    val node = new Node(ethFamily = true, ReadinessLimits.EthDefault)
+    val client = new Client(node)
+    client.newBlock()
+    node.run(115.seconds)() shouldBe Nil
+    client.newBlock()
+    node.run(5.minutes)() shouldBe List(125L -> false)
+  }
+
   it should "not be ready while its state is held" taggedAs UnitTest in {
     val (node, client) = mainnet()
     node.status = Status.Stopped("this archive waits for its operator")
@@ -245,6 +267,26 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     said.headAge shouldBe Some(1800L)
     said.notReady.map(_.code) shouldBe List(NotReady.HeadOld, NotReady.HeadNotAdvancing)
     said.notReady.head.message should include("the chain may stand still")
+  }
+
+  it should "be given 10 minutes on Mordor, whose gaps grow when a miner leaves" taggedAs UnitTest in {
+    val node = new Node(ethFamily = false, ReadinessLimits.PowDefault)
+    node.run(30.minutes)() shouldBe List(605L -> false)
+  }
+
+  it should "not be ready while it syncs, while its sync has stopped, or while it catches up" taggedAs UnitTest in {
+    val node = etc()
+    node.status = Status.Stopped("the state failed closed")
+    node.codes shouldBe List(NotReady.SyncStopped)
+    node.nowMs += 20.minutes.toMillis // away, and now within ready-lag-blocks of its peers
+    node.status = Status.Syncing(1000, Status.Progress(1040, 1100), None)
+    node.codes shouldBe List(NotReady.HeadOld)
+    node.status = Status.Syncing(1000, Status.Progress(1000, 1100), None)
+    node.codes shouldBe List(NotReady.HeadOld, NotReady.Behind)
+    node.status = Status.SyncDone
+    node.block()
+    node.codes shouldBe List(NotReady.Settling)
+    node.run(1.minute)() shouldBe List(30L -> true)
   }
 
   it should "be judged by the age of its head after a restart too" taggedAs UnitTest in {
@@ -321,7 +363,7 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
       val c = Config.blockchains.blockchains(chain)
       ReadinessLimits(setting, c.readyMaxHeadAge, c.networkType == NetworkType.ETH, 30.seconds).maxHeadAge
     of("eth") shouldBe Some(48.seconds)
-    List("sepolia", "hoodi", "plataberget").foreach(c => withClue(c)(of(c) shouldBe Some(72.seconds)))
+    List("sepolia", "hoodi", "plataberget").foreach(c => withClue(c)(of(c) shouldBe Some(2.minutes)))
     of("etc") shouldBe Some(4.minutes)
     of("mordor") shouldBe Some(10.minutes)
     of("hive") shouldBe None

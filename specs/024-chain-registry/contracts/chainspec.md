@@ -46,7 +46,7 @@ Rules of thumb:
 | `gas-tie-breaker` | boolean | no, deprecated | both | Removed (B-284): read by nothing. Accepted and ignored for one release so that a chain file that sets it loads; rejected after. |
 | `treasury-address` | address | optional | both | ECIP-1112 treasury; built-ins use `${fukuii.olympia.treasury-address}`. |
 | `base-fee-floor`, `min-tip`, `gpo-default-price` | integer or decimal string | optional | both | Fee-market and gas-oracle parameters. |
-| `ready-max-head-age` | HOCON duration, not negative | optional | both | How old the head may be while the node says it is ready; `0.seconds` does not judge it. Absent: 72 seconds (eth), 10 minutes (etc). Not consensus (B-1336). |
+| `ready-max-head-age` | HOCON duration, not negative | optional | both | How old the head may be while the node says it is ready; `0.seconds` does not judge it. Absent: 2 minutes (eth), 10 minutes (etc). Not consensus (B-1336). |
 | `bootstrap-nodes` | array of enode URLs | yes (may be empty) | both | |
 | `dns-discovery-domains` | array of `enrtree://` URLs | optional | both | |
 | `allowed-miners` | array of hex public keys | optional | etc | `restricted-pow` miner set. |

@@ -61,6 +61,7 @@ of role.
 | `finalized` | object `{ "number": integer, "hash": string }` | all | ETH family: `ForkChoiceManager`'s finalized block (null fields until the first `forkchoiceUpdated`); ETC family: **block 0** (D-6: only genesis is final) |
 | `sourceLag` | integer or `null` | all | blocks behind the source: ingest = best known peer height − head (null before any peer status); followers = exporter head on the record stream − applied head (026); sim = follower head − pinned head |
 | `ready` | boolean | all | per-role readiness (contracts/role-matrix.md); always `false` in `Draining`, `Fenced`, `Stopping` |
+| `notReady` | list of `{code, message}` | all | why `ready` is false, empty when it is true (B-1336) |
 | `fenced` | boolean | all | `true` iff lifecycle state is `Fenced` (equivalently `fleet.fenced` present) |
 | `lifecycle` | string: `running` \| `draining` \| `fenced` \| `stopping` | all | §2 state; informative, additive to `ready`/`fenced` |
 | `exportLag` | integer or `null` | **role = ingest only** | 025 FR-006: head − export position; `null` until 025's exporter registers |
@@ -70,7 +71,6 @@ of role.
 | `exportState` | integer: `0` running, `1` halted, `2` fenced | ingest only | 025 exporter state, beside the four `export*` fields; `null` until 025's exporter registers |
 | `syncStopped` | string or `null` | ingest only | why the sync has stopped (spec 018 T358, B-1149); `null` while it has not. `ready` is false with it |
 | `headAge` | integer or `null` | ingest only | seconds since the head block's timestamp (B-1336) |
-| `notReady` | list of `{code, message}` | all | why `ready` is false, empty when it is true (B-1336) |
 | `retentionWindow` | object `{ "fromBlock": integer, "toBlock": integer }` or `null` | **followers only** (`replica`, `archive`) | 026 DC-3; `archive` reports `fromBlock = 0`; `null` until 026's source registers |
 | `fault` | string or `null` | **followers only** (`replica`, `archive`) | 026: the follower fault name (the name of the fault that halted the apply loop); `null` when healthy |
 | `seedBlock` | object `{ "number": integer, "hash": string }` | followers only | 026: the block the follower was seeded from; `null` object fields until seeded |
@@ -85,9 +85,9 @@ Follower roles add `fault` and `seedBlock` beside `retentionWindow` (which keeps
   "role": "ingest", "chainKey": "sepolia", "chainId": 11155111,
   "head": { "number": 9123456, "hash": "0x6b…e1" },
   "finalized": { "number": 9123392, "hash": "0x2c…9a" },
-  "sourceLag": 0, "ready": true, "fenced": false, "lifecycle": "running",
+  "sourceLag": 0, "ready": true, "notReady": [], "fenced": false, "lifecycle": "running",
   "exportLag": null, "exportQueueDepth": null, "exportBufferBytes": null, "exportLastError": null,
-  "exportState": null, "syncStopped": null, "headAge": 7, "notReady": [],
+  "exportState": null, "syncStopped": null, "headAge": 7,
   "version": "fukuii/v0.12.0/linux-amd64/openjdk-25", "timestamp": 1793490000000
 }
 ```

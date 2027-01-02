@@ -89,8 +89,10 @@ object ReadinessLimits:
     */
   val Grace: FiniteDuration = 24.seconds
 
-  /** A chain behind a consensus client that sets no number of its own: six slots, met by five missed slots in a row. */
-  val EthDefault: FiniteDuration = 72.seconds
+  /** A chain behind a consensus client that sets no number of its own: ten slots, met by nine missed slots in a row.
+    * Sepolia missed nearly one in five when this was chosen, and would meet six slots twice a day.
+    */
+  val EthDefault: FiniteDuration = 2.minutes
 
   /** A proof-of-work chain that sets none: 46 times the mean block time of 13 s, so that a test network that lost most
     * of its hash rate is still ready.
