@@ -439,6 +439,42 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
     new NetworkIdFixture(none, none, isCompatible = true)
   }
 
+  it should "ask again if it has just bonded and the first request came before the peer knew of the bond" in {
+    // How long the peer takes to note our PONG, whether we had a bond, and how often we ask until there is an answer.
+    val cases = Table(
+      ("bonded", "peer needs", "requests", "has record"),
+      (false, 100.millis, 2, true),
+      (false, 1.hour, 2, false),
+      (true, 1.hour, 1, false)
+    )
+    forAll(cases) { (isBonded, needs, expected, hasRecord) =>
+      val fixture = new Fixture:
+        val requests = new AtomicInteger(0)
+        override lazy val config = defaultConfig.copy(requestTimeout = 3.seconds)
+        override lazy val rpc = unimplementedRPC.copy(
+          ping = _ => _ => IO.pure(Some(None)),
+          enrRequest = _ =>
+            _ =>
+              // It ignores a request until it has noted the bond, and we wait in vain.
+              IO(requests.incrementAndGet()) >> IO.monotonic.flatMap(now =>
+                if now > config.requestTimeout + needs then IO.pure(Some(remoteENR))
+                else IO.sleep(config.requestTimeout).as(None)
+              )
+        )
+        override val test = for
+          now <- service.currentTimeMillis
+          _ <- stateRef.update(_.withLastPongTimestamp(remotePeer, now)).whenA(isBonded)
+          record <- service.fetchEnr(remotePeer)
+          state <- stateRef.get
+        yield
+          record shouldBe Option.when(hasRecord)(remoteENR)
+          state.nodeMap.contains(remotePeer.id) shouldBe hasRecord
+          state.fetchEnrMap shouldBe empty
+          requests.get shouldBe expected
+      TestControl.executeEmbed(fixture.test).unsafeRunSync()
+    }
+  }
+
   behavior of "storePeer"
 
   trait FullBucketFixture extends Fixture:

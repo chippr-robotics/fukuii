@@ -888,7 +888,8 @@ object DiscoveryService extends LazyLogging:
       * already.
       *
       * Use delay=true if there's a high chance that the other side is still bonding with us and hasn't received our
-      * Pong yet, in which case they'd ignore the ENRRequest.
+      * Pong yet, in which case they'd ignore the ENRRequest. Without a delay that can happen too if we bond first: then
+      * a request without an answer is sent once more.
       */
     protected[v4] def fetchEnr(
         peer: Peer[A],
@@ -912,14 +913,15 @@ object DiscoveryService extends LazyLogging:
         case Left(result) => result
 
         case Right(fetch) =>
-          val maybeEnr = bond(peer).flatMap {
-            case false =>
+          def request = rpc.enrRequest(peer)(())
+          val maybeEnr = isBonded(peer).product(bond(peer)).flatMap {
+            case (_, false) =>
               IO(logger.debug(s"Could not bond with $peer to fetch ENR")).as(None)
-            case true =>
+            case (wasBonded, true) =>
               IO(logger.debug(s"Fetching the ENR from $peer...")) >>
-                rpc
-                  .enrRequest(peer)(())
+                request
                   .delayBy(if delay then config.requestTimeout else Duration.Zero)
+                  .flatMap(answer => if answer.isEmpty && !wasBonded && !delay then request else IO.pure(answer))
                   .flatMap {
                     case None =>
                       // At this point we are still bonded with the peer, so they think they can send us requests.

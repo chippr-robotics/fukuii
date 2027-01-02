@@ -319,7 +319,10 @@ class Discv5DiscoverySpec extends AnyFlatSpec with Matchers with Eventually with
           for
             _ <- (IO.sleep(20.millis) >> IO(calling.votes.winners())).iterateUntil(_.v4.isDefined).timeout(60.seconds)
             // It has a place once it has answered.
-            _ <- (IO.sleep(20.millis) >> IO(asked.status.v5Nodes.table.live)).iterateUntil(_ > 0).unlessA(isV5)
+            _ <- (IO.sleep(20.millis) >> IO(asked.status.v5Nodes.table.live))
+              .iterateUntil(_ > 0)
+              .timeout(60.seconds)
+              .unlessA(isV5)
             _ <- source.addPublished(Set(calling.node))
             _ <- lookUpUntil(source, protocol)(calling.node -> true)
             _ <- (IO.sleep(20.millis) >> IO(asked.status.v5Nodes.table.live)).iterateUntil(_ > 0).timeout(60.seconds)
