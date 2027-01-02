@@ -447,6 +447,8 @@ ReadWritePaths=/data/fukuii
 
 Restart=on-failure
 RestartSec=10
+# 74: the disk is nearly full (disk-management.md); 78: the configuration is refused. Neither is cured by a restart.
+RestartPreventExitStatus=74 78
 # Room for the bounded stop steps (up to ~119 s) and the RocksDB close after them (B-444); systemd's default of 90 s
 # can SIGKILL the node mid-close.
 TimeoutStopSec=180

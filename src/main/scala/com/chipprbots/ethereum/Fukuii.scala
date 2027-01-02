@@ -5,6 +5,8 @@ import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.util.logging.LogManager
 
+import scala.concurrent.duration.*
+
 import com.typesafe.config.ConfigException
 import com.typesafe.config.ConfigFactory
 import org.rocksdb
@@ -15,6 +17,8 @@ import com.chipprbots.ethereum.console.TuiConfig
 import com.chipprbots.ethereum.console.TuiEnv
 import com.chipprbots.ethereum.crypto.Secp256k1Backend
 import com.chipprbots.ethereum.crypto.zksnark.Bn254Backend
+import com.chipprbots.ethereum.db.DiskGuard
+import com.chipprbots.ethereum.db.DiskMetrics
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
@@ -26,6 +30,7 @@ import com.chipprbots.ethereum.nodebuilder.StdNode
 import com.chipprbots.ethereum.nodebuilder.StopSignal
 import com.chipprbots.ethereum.nodebuilder.TestNode
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.FenceSignal
 import com.chipprbots.ethereum.utils.JvmFlagGuard
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.NativeBackends
@@ -199,16 +204,43 @@ object Fukuii extends Logger:
         tui.render()
       else printBanner()
 
+    // Any throw from building or starting the node ends the process (B-274): logged at ERROR, the terminal restored
+    // before the message is printed on stderr, what started shut down within a bound, exit 1. A refusal
+    // (EngineApiStartupRefusal) is printed and logged as its one line; anything else with its stack trace in the log.
+    // B-1358: a node whose disk is all but full does not open its database, and one that runs is stopped in time. The
+    // same for `import`, which writes fastest of all; `export` only reads.
+    val diskLimit =
+      try DiskGuard.limitFrom(Config.config)
+      catch
+        case e: ConfigException =>
+          log.error("Configuration error: {}", e.getMessage)
+          sys.exit(1)
+    val dirs = diskDirs(
+      Config.config.getString("datadir"),
+      Config.config.getString("db.rocksdb.path"),
+      ConfigFactory.load().getString("logging.logs-dir")
+    )
+    val guardedLimit = diskLimit.filterNot(_ => chainToolCommand.contains(ChainTool.Export))
+    guardedLimit.flatMap(DiskGuard.refusalAtStart(_, dirs)).foreach { refusal =>
+      DiskGuard.logLine(DiskGuard.Level.Error, refusal)
+      Tui.current.foreach(_.shutdown())
+      System.err.println(refusal)
+      deps.exit(DiskGuard.ExitCode)
+    }
+
     if chainToolCommand.isDefined then
       // Test mode wipes the database on start; never let that meet a chain export or import.
       if Config.testmode then
         log.error("export / import are not available in test mode")
         sys.exit(2)
-      sys.exit(ChainTool.run(args.toIndexedSeq, Config))
+      // An import that meets the limit stops before its next block, and closes the database as it does when done.
+      val lowSpace = new FenceSignal
+      guardedLimit.foreach(diskGuard(_, dirs, _ => lowSpace.raise(): Unit).start())
+      val code = ChainTool.run(args.toIndexedSeq, Config, lowSpace)
+      sys.exit(exitFor(lowSpace.isFenced, code))
 
-    // Any throw from building or starting the node ends the process (B-274): logged at ERROR, the terminal restored
-    // before the message is printed on stderr, what started shut down within a bound, exit 1. A refusal
-    // (EngineApiStartupRefusal) is printed and logged as its one line; anything else with its stack trace in the log.
+    val stoppedForDisk = new java.util.concurrent.atomic.AtomicBoolean(false)
+
     var node: Option[BaseNode] = None
     val started = NodeStartup.startOrExit(
       () =>
@@ -221,6 +253,12 @@ object Fukuii extends Logger:
         node = Some(built)
         // SIGTERM stops this node and exits 0 when its database closed, not the JVM's 143 (B-426).
         StopSignal.install(() => built.stopForExit())
+        // Before start(), which can write for long (a checkpoint import): the same stop as SIGTERM's.
+        diskLimit.foreach { limit =>
+          val guard = diskGuard(limit, dirs, diskStop(() => built.stopForExit(), stoppedForDisk, deps.exit))
+          guard.start()
+          DiskMetrics.register(guard, limit)
+        }
         built.start()
       ,
       NodeStartup.OnFailure(
@@ -231,7 +269,8 @@ object Fukuii extends Logger:
         ,
         shutdown = () => node.foreach(_.shutdown()),
         shutdownBound = NodeStartup.DefaultShutdownBound,
-        exit = deps.exit
+        // A start that fails because the guard is stopping the node under it exits as the guard's stop does.
+        exit = code => deps.exit(exitFor(stoppedForDisk.get, code))
       )
     )
 
@@ -245,6 +284,53 @@ object Fukuii extends Logger:
       val stopThenExit: Int => Unit = code =>
         StopSignal.stopThenExit(s"exit $code", () => node.forall(_.stopForExit()), deps.exit, _ => code)
       EphemeryResetWatchdog.startFor(Config.config, deps.copy(exit = stopThenExit))
+
+  /** What the disk guard watches (B-1358): the data directory and the database stop the node, the log folder not. */
+  private[ethereum] def diskDirs(datadir: String, database: String, logs: String): DiskGuard.Dirs =
+    DiskGuard.Dirs(data = Seq(datadir, database).map(Paths.get(_)), logs = Seq(Paths.get(logs)))
+
+  private[ethereum] def diskGuard(
+      limit: Long,
+      dirs: DiskGuard.Dirs,
+      stop: String => Unit,
+      read: java.nio.file.Path => DiskGuard.Reading = DiskGuard.readVolume
+  ): DiskGuard =
+    new DiskGuard(limit, dirs, read, () => System.nanoTime(), stop, DiskGuard.logLine)
+
+  /** The status a process that stopped for lack of disk space ends with, whatever else it would have ended with. */
+  private[ethereum] def exitFor(stoppedForDisk: Boolean, code: Int): Int =
+    if stoppedForDisk then DiskGuard.ExitCode else code
+
+  /** How long the guard's stop may take before the process is ended. A clean stop takes about two minutes at most, its
+    * database close apart, which has no bound of its own.
+    */
+  private[ethereum] val DiskStopDeadline: FiniteDuration = 5.minutes
+
+  /** The guard's stop: SIGTERM's, and exit 74 whether or not the database closed cleanly, so that a service manager
+    * told not to restart on it does not start the node onto a full disk. A stop that hangs (a database close that does
+    * not return) would leave the node up and deaf, so after `deadline` the process is halted with the same status; the
+    * next start replays the log, as after a kill.
+    */
+  private[ethereum] def diskStop(
+      stop: () => Boolean,
+      stopped: java.util.concurrent.atomic.AtomicBoolean,
+      exit: Int => Unit,
+      deadline: FiniteDuration = DiskStopDeadline,
+      halt: Int => Unit = code => Runtime.getRuntime.halt(code)
+  ): String => Unit =
+    why =>
+      stopped.set(true)
+      val onTime = new Thread(
+        () =>
+          Thread.sleep(deadline.toMillis)
+          try log.error(s"[LOW-DISK-STOP] The stop has not ended after $deadline: halting, exit ${DiskGuard.ExitCode}")
+          finally halt(DiskGuard.ExitCode)
+        ,
+        "disk-stop-deadline"
+      )
+      onTime.setDaemon(true)
+      onTime.start()
+      StopSignal.stopThenExit(s"low disk space: $why", stop, exit, _ => DiskGuard.ExitCode)
 
   private def truncateLogs(): Unit =
     import scala.util.Try

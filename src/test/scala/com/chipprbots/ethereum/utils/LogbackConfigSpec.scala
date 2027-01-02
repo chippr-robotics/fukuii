@@ -30,7 +30,13 @@ class LogbackConfigSpec extends AnyFlatSpec with Matchers:
       case console: ConsoleAppender[?] => console.getEncoder
       case other                       => fail(s"the root logger's CONSOLE appender is $other")
 
-  "logback.xml" should "be read with no warning and write plain text by default" taggedAs UnitTest in {
+  "logback.xml" should "keep the disk guard's warnings whatever the root level is" taggedAs UnitTest in {
+    configured(json = false) { context =>
+      context.getLogger("com.chipprbots.ethereum.db.DiskGuard$").getLevel shouldBe ch.qos.logback.classic.Level.INFO
+    }
+  }
+
+  it should "be read with no warning and write plain text by default" taggedAs UnitTest in {
     configured(json = false) { context =>
       problems(context) shouldBe empty
       consoleEncoder(context) shouldBe a[PatternLayoutEncoder]

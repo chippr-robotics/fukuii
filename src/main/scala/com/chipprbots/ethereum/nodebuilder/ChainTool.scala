@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.InstanceConfig
 import com.chipprbots.ethereum.utils.LazyLogger
 
@@ -48,8 +49,12 @@ object ChainTool extends LazyLogger:
 
   def isCommand(arg: String): Boolean = Commands.contains(arg)
 
-  /** Runs `args` (`export ...` or `import ...`) and returns the process exit code. */
-  def run(args: Seq[String], instanceConfig: InstanceConfig): Int =
+  /** Runs `args` (`export ...` or `import ...`) and returns the process exit code.
+    *
+    * @param lowSpace
+    *   raised when the disk is nearly full (B-1358): an import stops before its next block
+    */
+  def run(args: Seq[String], instanceConfig: InstanceConfig, lowSpace: FenceState = FenceState.Never): Int =
     args.toList match
       case Export :: file :: rest =>
         parseRange(rest) match
@@ -62,7 +67,7 @@ object ChainTool extends LazyLogger:
                 case Left(err) => log.error(err); 1
             }
       case Import :: files if files.nonEmpty =>
-        withNode(instanceConfig) { node =>
+        withNode(instanceConfig, lowSpace) { node =>
           given com.chipprbots.ethereum.utils.BlockchainConfig = node.blockchainConfig
           // A fresh datadir has no genesis yet; an initialised one is checked against the configured genesis.
           node.genesisDataLoader.loadGenesisData()
@@ -162,11 +167,13 @@ object ChainTool extends LazyLogger:
     )
     2
 
-  private def withNode(instanceConfig: InstanceConfig)(f: ChainToolNode => Int): Int =
+  private def withNode(instanceConfig: InstanceConfig, lowSpace: FenceState = FenceState.Never)(
+      f: ChainToolNode => Int
+  ): Int =
     val datadir = Try(instanceConfig.config.getString("datadir")).getOrElse("<datadir>")
     var node: Option[ChainToolNode] = None
     try
-      node = Some(new ChainToolNode(instanceConfig))
+      node = Some(new ChainToolNode(instanceConfig, lowSpace))
       f(node.get)
     catch
       // a data directory of the hash state layout (spec 018 C8a): its message says what to do, so no stack trace
@@ -210,7 +217,10 @@ object ChainTool extends LazyLogger:
     * and it ran once the tool had closed the database: discovery logged errors on the closed RocksDB, the actor system,
     * the IPC server and the second database close overran or failed, and the exit took 123 s.
     */
-  private[nodebuilder] class ChainToolNode(config: InstanceConfig) extends StdNode(config):
+  private[nodebuilder] class ChainToolNode(config: InstanceConfig, lowSpace: FenceState = FenceState.Never)
+      extends StdNode(config):
+    override protected def chainImportFence: FenceState = lowSpace
+
     // StdNode's strict `blockchainHost` reaches the peer manager, and the peer manager the discovery manager, so a
     // StdNode spawns both as it is constructed, the tool included (B-620): discovery then reads the known-nodes store
     // and holds the means to start UDP discovery and the DNS walk, and the peer manager those to dial. Only

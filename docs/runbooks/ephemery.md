@@ -72,13 +72,14 @@ shutdown hooks, which close RocksDB. Run it under a supervisor that restarts it,
 # systemd
 Restart=on-failure
 RestartSec=120
-RestartPreventExitStatus=78
+RestartPreventExitStatus=78 74
 ```
 
-Exit 78 (`EX_CONFIG`) is permanent, so the unit must not restart on it; Docker's `--restart on-failure` cannot exclude
+Exit 78 (`EX_CONFIG`) is permanent, so the unit must not restart on it, nor on 74 (the disk is nearly full, see
+[Low disk space](disk-management.md#low-disk-space-the-node-warns-then-stops)); Docker's `--restart on-failure` cannot exclude
 it, so watch for 78 in the logs. Do not cap the retries. Set `fukuii.ephemery.exit-at-reset = false` to only log a WARN
 at the reset and keep running (for a run with no supervisor). Exit codes are 0 (a normal stop), 75 (the reset), 69 (the
-iteration has ended and the next cannot be had now), 78 (permanent refusal) and 1 (the existing configuration errors, and
+iteration has ended and the next cannot be had now), 74 (the disk is nearly full), 78 (permanent refusal) and 1 (the existing configuration errors, and
 unexpected or I/O failures, which a restart may clear).
 
 ## Refresh after a reset
@@ -119,7 +120,7 @@ any of that.
 ExecStart=/opt/fukuii/bin/fukuii ephemery
 Restart=on-failure
 RestartSec=120
-RestartPreventExitStatus=78
+RestartPreventExitStatus=78 74
 # the bounded stop steps (up to ~119 s) and the RocksDB close after them (B-444)
 TimeoutStopSec=180
 ```
