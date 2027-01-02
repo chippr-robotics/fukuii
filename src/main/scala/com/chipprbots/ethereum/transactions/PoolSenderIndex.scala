@@ -47,6 +47,12 @@ final private[transactions] class PoolSenderIndex:
   /** Whether a pooled set-code transaction names `address` as an authority. */
   def authorizes(address: Address): Boolean = authorities.contains(address)
 
+  def holds(sender: Address): Boolean = bySender.contains(sender)
+
+  def senders: Iterator[Address] = bySender.keysIterator
+
+  def entriesFrom(sender: Address): Seq[(ByteString, Transaction)] = from(sender).toVector
+
   /** `sender`'s transactions, in the order they came, leaving out `excluding` (the transaction being admitted). */
   def pooledFrom(sender: Address, excluding: Option[ByteString] = None): Seq[Transaction] =
     from(sender).collect { case (hash, tx) if !excluding.contains(hash) => tx }.toVector

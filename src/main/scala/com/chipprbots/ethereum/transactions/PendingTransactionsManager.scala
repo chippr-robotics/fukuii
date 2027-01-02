@@ -109,6 +109,11 @@ object PendingTransactionsManager:
   private[transactions] val WedgedGiveUps: Int = 3
   private[transactions] val FrameSlotSize: Long = 32L * 1024
 
+  /** How many pooled senders' accounts a new head reads, beside those its blocks touched: a pool of 5,000 senders is
+    * read through in about 20 heads.
+    */
+  private[transactions] val AccountsPerHead: Int = 256
+
   /** EIP-8141 "Replacement and Eviction": "A block producer SHOULD bound the unpaid validation work it spends on any
     * one pending frame transaction ... after a bounded number of consecutive block-building attempts ... the bound
     * SHOULD permit more than one attempt before eviction." Policy (B-878, `txPool.frame-unpaid-builds`, default 3, at
@@ -690,8 +695,10 @@ object PendingTransactionsManager:
       */
     val roomlessBlobs = new RefusedHashes(RefusedFrameMemory, BlobRoomMemoryAge, clock)
 
-    /** The accounts of the pooled blob transactions' senders, as read at their admission and at each head since. */
-    var blobFunds: Map[Address, BlobEviction.Funds] = Map.empty
+    /** The accounts of the pooled transactions' senders, as read at their admission and at the heads since
+      * ([[settleSenders]]), the least recently read first.
+      */
+    var senderFunds: VectorMap[Address, BlobEviction.Funds] = VectorMap.empty
 
     /** A peer's frame transactions have their proof claims verified off this actor, and a peer is charged for those
       * whose claims do not hold ([[FrameEvaluation]], B-871). The executor is made only for a frame transaction that
@@ -1204,6 +1211,7 @@ object PendingTransactionsManager:
         val senders = gatesToSettle
         gatesToSettle = Set.empty
         // as [[updatePendingNonces]] sets it: the next nonce after the highest pooled
+        senderFunds = senderFunds -- senders.filterNot(senderIndex.holds)
         pendingNonces = (pendingNonces -- senders) ++
           senders.iterator.flatMap(sender => senderIndex.highestNonce(sender).map(nonce => sender -> (nonce + 1)))
 
@@ -1352,16 +1360,17 @@ object PendingTransactionsManager:
           others :+ BlobEviction.Entry(hash, t.senderAddress, t.tx.tx, bytes, Long.MaxValue),
           txPoolConfig.blobSidecarBudgetBytes,
           nextFees(),
-          blobFunds.get
+          senderFunds.get
         )
         Either.cond(!out.exists(_.hash == hash), out, TxAdmission.Rejection.BlobPoolFull)
 
-    /** Note the accounts of the blob transactions' senders among `txs`, as just read at the head. */
-    def noteBlobFunds(txs: Iterable[SignedTransactionWithSender], accounts: Map[Address, Account]): Unit =
-      blobFunds = blobFunds ++ txs.iterator
-        .filter(t => isBlobTx(t.tx))
-        .flatMap(t => accounts.get(t.senderAddress).map(t.senderAddress -> _))
-        .map((sender, a) => sender -> BlobEviction.Funds(a.nonce.toBigInt, a.balance.toBigInt))
+    /** Note the accounts of the senders of `txs`, as just read at the head. */
+    def noteFunds(txs: Iterable[SignedTransactionWithSender], accounts: Map[Address, Account]): Unit =
+      noteAccounts(txs.iterator.map(_.senderAddress).flatMap(sender => accounts.get(sender).map(sender -> _)).toMap)
+
+    def noteAccounts(accounts: Map[Address, Account]): Unit =
+      senderFunds = (senderFunds -- accounts.keys) ++
+        accounts.transform((_, a) => BlobEviction.Funds(a.nonce.toBigInt, a.balance.toBigInt))
 
     /** Evict the blob transactions `out`, sidecar and transaction together. */
     def evictBlobs(out: Seq[BlobEviction.Entry]): Unit =
@@ -1426,7 +1435,7 @@ object PendingTransactionsManager:
           blobIndex.put(hash, Transaction.blobVersionedHashes(p.stx.tx.tx).map(_.value), networkForm)
           if isBlobTx(p.stx.tx) && !fromStore(hash) then persist(p, networkForm)
         if blobSidecarBytes > budget then
-          evictBlobs(BlobEviction.toFit(blobEntries(), budget, nextFees(), blobFunds.get))
+          evictBlobs(BlobEviction.toFit(blobEntries(), budget, nextFees(), senderFunds.get))
 
     /** Whether to process a peer's tx message. When not, the message is dropped whole: nothing requested, stored or
       * marked known — go-ethereum's `if !backend.AcceptTxs() { return nil }`.
@@ -3017,7 +3026,7 @@ object PendingTransactionsManager:
               framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signers)
             }
           case _ => Right(Nil)
-      noteBlobFunds(Seq(SignedTransactionWithSender(stx, sender)), Map(sender -> account))
+      noteFunds(Seq(SignedTransactionWithSender(stx, sender)), Map(sender -> account))
       val refused = rejection.orElse(frameVictims.left.toOption)
       val room = (refused, blobRawBytesOpt) match
         case (None, Some(form)) => roomForBlobs(SignedTransactionWithSender(stx, sender), form.length.toLong)
@@ -4064,7 +4073,7 @@ object PendingTransactionsManager:
         // pooled already, and in the budget as if whole
         val more = candidates.iterator.map(_.stx.tx.hash.value).filter(wantsMore).toSet
         val checked = validateAgainstState(fresh.map(_.stx).toSet)
-        noteBlobFunds(checked.txs, checked.accounts)
+        noteFunds(checked.txs, checked.accounts)
         // room is judged again when it is admitted, against what the pool holds then
         val payable = fresh.iterator
           .filter(c => checked.txs.contains(c.stx))
@@ -4441,7 +4450,7 @@ object PendingTransactionsManager:
       val checked = validateAgainstState(newTxs, fromPeer, claimsVerified)
       onChecked(checked)
       val transactionsToAdd = checked.txs
-      noteBlobFunds(transactionsToAdd, checked.accounts)
+      noteFunds(transactionsToAdd, checked.accounts)
       if transactionsToAdd.isEmpty then
         forgetUnpooled(newTxs)
         Set.empty
@@ -4516,6 +4525,7 @@ object PendingTransactionsManager:
         }
         val admitted = transactionsToAdd.filter(t => pool.containsKey(t.tx.hash.value))
         forgetUnpooled(newTxs)
+        senderFunds = senderFunds -- transactionsToAdd.map(_.senderAddress).filterNot(senderIndex.holds)
         updatePendingNonces(admitted)
         admitted.foreach(t => pendingTxTopic ! Topic.Publish(NewPendingTransaction(t)))
         val peers = connectedPeers.values.toSeq
@@ -4826,40 +4836,59 @@ object PendingTransactionsManager:
       }
       if minedLocal.size > MinedLocalMemory then minedLocal = minedLocal.drop(minedLocal.size - MinedLocalMemory)
 
-    /** At a new head, read the accounts of the pooled blob transactions' senders again, and drop the blob transactions
-      * whose nonce the chain has used, and a sender's from the first that its balance no longer covers together with
-      * the ones before it, as go-ethereum's blobpool does (B-1281). A state that cannot be read changes nothing: the
-      * next reset reads it.
+    /** At a new head, read the accounts of pooled senders again: of `touched`, the senders of its blocks' transactions,
+      * of every blob transaction's sender, and of the [[AccountsPerHead]] others read least recently, so that a head
+      * costs the same however many senders are pooled (B-1344). An account that another's transaction changed (an
+      * EIP-7702 authority, a delegated account that creates) is read in its turn. The transactions whose nonce the
+      * chain has used leave, as in go-ethereum's reset; a frame transaction's nonce is [[revalidateFrameTxs]]'s. So do a
+      * sender's blob transactions from the first that its balance no longer covers together with the ones before it, as
+      * in go-ethereum's blobpool (B-1281). A state that cannot be read changes nothing: a later reset reads it.
       */
-    def settleBlobSenders(): Unit =
-      val held = blobHoldings.keysIterator
-        .flatMap(hash => Option(pendingTransactions.getIfPresent(hash)))
-        .filter(p => isBlobTx(p.stx.tx))
-        .toVector
-      val senders = held.iterator.map(_.stx.senderAddress).toSet
-      blobFunds = blobFunds.view.filterKeys(senders).toMap
-      if held.nonEmpty && blockchainReader != null && readsState then
+    def settleSenders(touched: Set[Address]): Unit =
+      senderFunds = senderFunds.filter((sender, _) => senderIndex.holds(sender))
+      if blockchainReader != null && readsState then
         try
-          ReadScope.run(blockchainReader.getBestBlockHeader.foreach { best =>
-            val state = blockchainReader.stateAt(best)
-            blobFunds = senders.iterator.map { sender =>
-              val account =
-                blockchainReader
-                  .accountIn(state, best, sender)
-                  .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
-              sender -> BlobEviction.Funds(account.nonce.toBigInt, account.balance.toBigInt)
-            }.toMap
-          })
-          val spent = held.filter(p => blobFunds.get(p.stx.senderAddress).exists(p.stx.tx.tx.nonce < _.nonce))
+          val blobs = blobHoldings.keysIterator
+            .flatMap(hash => Option(pendingTransactions.getIfPresent(hash)))
+            .filter(p => isBlobTx(p.stx.tx))
+            .toVector
+          val now = (touched.iterator.filter(senderIndex.holds) ++ blobs.iterator.map(_.stx.senderAddress)).toSet
+          val others = (senderIndex.senders.filterNot(senderFunds.contains) ++ senderFunds.keysIterator)
+            .filterNot(now)
+            .take(AccountsPerHead)
+          val senders = now ++ others
+          if senders.nonEmpty then
+            ReadScope.run(blockchainReader.getBestBlockHeader.foreach { best =>
+              val state = blockchainReader.stateAt(best)
+              noteAccounts(
+                senders.iterator
+                  .map(sender =>
+                    sender -> blockchainReader
+                      .accountIn(state, best, sender)
+                      .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                  )
+                  .toMap
+              )
+            })
+          // found in the index, so that one that stays is not read from the cache, which evicts by last use
+          val spent = senders.toVector
+            .flatMap { sender =>
+              senderFunds.get(sender).fold(Nil) { funds =>
+                senderIndex.entriesFrom(sender).collect {
+                  case (hash, tx) if !tx.isInstanceOf[FrameTransaction] && tx.nonce < funds.nonce => hash
+                }
+              }
+            }
+            .flatMap(hash => Option(pendingTransactions.getIfPresent(hash)))
           // The head read can be past the one this reset is about, and a block between them hold these: kept as included
           // ones are, for that block's own reset no longer finds them in the pool
           keepIncludedBlobs(spent.map(_.stx.tx))
           rememberMinedLocal(spent)
+          val held = blobs.filterNot(spent.contains)
           val unpaid = held
-            .diff(spent)
             .groupBy(_.stx.senderAddress)
             .flatMap { (sender, own) =>
-              blobFunds.get(sender).fold(Nil) { funds =>
+              senderFunds.get(sender).fold(Nil) { funds =>
                 val inOrder = own.sortBy(_.stx.tx.tx.nonce)
                 val costs = inOrder.scanLeft(BigInt(0))((sum, p) => sum + TxAdmission.upfrontCost(p.stx.tx.tx)).tail
                 inOrder.drop(costs.takeWhile(_ <= funds.balance).size)
@@ -4869,7 +4898,7 @@ object PendingTransactionsManager:
           Seq(spent -> "its nonce is used", unpaid -> "its sender's balance no longer covers it").foreach {
             (gone, why) =>
               gone.filter(_.receivedFromLocalSource).foreach { p =>
-                context.log.warn("Local blob transaction {} leaves the pool: {}", p.stx.tx.hash.toHex, why)
+                context.log.warn("Local transaction {} leaves the pool: {}", p.stx.tx.hash.toHex, why)
               }
           }
           val gone = spent ++ unpaid
@@ -4878,7 +4907,7 @@ object PendingTransactionsManager:
             gatesToSettle ++= gone.map(_.stx.senderAddress)
         catch
           case scala.util.control.NonFatal(e) =>
-            context.log.warn("Blob transactions' senders not read at the head: {}", e.getMessage)
+            context.log.warn("Pooled transactions' senders not read at the head: {}", e.getMessage)
 
     /** Put a local tx in the pool, first dropping any pooled tx from the same sender with the same nonce. */
     def addOrOverride(newStx: SignedTransaction, newStxSender: Address, blobRawBytesOpt: Option[ByteString]): Unit =
@@ -5376,7 +5405,7 @@ object PendingTransactionsManager:
                 // Only a tx the node would take on its own account and nonce is worth its cells.
                 val (more, fresh) = needCells.partition(t => wantsMore(t.stx.tx.hash.value))
                 val checked = validateAgainstState(fresh.map(_.stx).toSet)
-                noteBlobFunds(checked.txs, checked.accounts)
+                noteFunds(checked.txs, checked.accounts)
                 requestCells(
                   more ++ fresh.iterator
                     .filter(t => checked.txs.contains(t.stx))
@@ -5531,7 +5560,7 @@ object PendingTransactionsManager:
           // local txs mined: remembered, so that a reorganisation that moves their block off takes them back as local
           rememberMinedLocal(removed.flatMap(tx => Option(pool.get(tx.hash.value))))
           remove(removed)
-          settleBlobSenders()
+          settleSenders(removed.iterator.flatMap(SignedTransaction.getSender(_)).toSet)
           reinject
             .filter(tx => isBlobTx(tx) && !sidecars.contains(tx.hash.value) && minedLocal.contains(tx.hash.value))
             .foreach { tx =>
@@ -5649,7 +5678,7 @@ object PendingTransactionsManager:
           refusedFrames.clear()
           refusedTxs.clear()
           roomlessBlobs.clear()
-          blobFunds = Map.empty
+          senderFunds = VectorMap.empty
           pendingAnnouncements.clear()
           cellFetches = cellFetches.clear
           cellDisputes = CellDisputes.empty

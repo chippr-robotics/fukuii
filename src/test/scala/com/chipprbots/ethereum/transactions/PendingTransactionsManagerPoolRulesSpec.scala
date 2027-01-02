@@ -103,8 +103,8 @@ class PendingTransactionsManagerPoolRulesSpec
     given BlockchainConfig = cfg
 
     private val states = new StatesByHash
-    private val stateRoot: Array[Byte] =
-      state
+    private def headOver(accounts: Map[Address, Account]): Block =
+      val stateRoot = accounts
         .foldLeft(
           MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
@@ -112,7 +112,18 @@ class PendingTransactionsManagerPoolRulesSpec
           )
         ) { case (trie, (address, account)) => trie.put(crypto.kec256(address.toArray), account) }
         .getRootHash
-    private val best = Block(head.copy(stateRoot = TrieRoot(ByteString(stateRoot))), BlockBody.empty)
+      Block(head.copy(stateRoot = TrieRoot(ByteString(stateRoot))), BlockBody.empty)
+    @volatile private var best = headOver(state)
+
+    /** The head moves onto a block that holds `block` and leaves `accounts`. */
+    def moveOnto(accounts: Map[Address, Account], block: SignedTransaction*): Unit =
+      best = headOver(accounts)
+      ref ! HeadReset(Seq(block), Nil)
+
+    /** The head moves to a block whose state is not held. */
+    def moveOntoUnread(): Unit =
+      best = Block(head.copy(stateRoot = TrieRoot(ByteString(new Array[Byte](31)) ++ ByteString(7))), BlockBody.empty)
+      ref ! HeadReset(Seq(Nil), Nil)
     // The reader holds the state: the pool reads the best block's accounts through it (`stateAt`).
     private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
@@ -1137,6 +1148,55 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.fromPeer("a", signed(withGas(0, 10_000_000, data = 49_153, creates = true), k))
     pool.pooled shouldBe empty
     pool.rejected shouldBe Map("InitCodeTooLarge" -> 1L)
+  }
+
+  // ---- B-1344: at each head, the transactions whose nonce the chain has used leave ----------------------------------
+
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    "a new head" should s"drop the transactions whose nonce another one used, from a peer and submitted here ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val (k, l) = (newKey(), newKey())
+      val at = Map(Address(k) -> funded(), Address(l) -> funded())
+      val pool = new Pool(cfg, head, state = at)
+      val (spent, next) = (signed(legacy(nonce = 0), k), signed(legacy(nonce = 1), k))
+      pool.fromPeer("a", spent, next)
+      val mine = signed(legacy(nonce = 0), l)
+      pool.submit(mine, funded()) shouldBe Right(())
+      pool.pooled.toSet shouldBe Set(spent, next, mine)
+      def other(k: AsymmetricCipherKeyPair) = signed(legacy(nonce = 0, value = 2), k)
+      pool.moveOnto(at.transform((_, _) => funded(nonce = 1)), other(k), other(l))
+      pool.pooled shouldBe Seq(next)
+      // its nonce is free again, and not held by a mark of what left
+      pool.fromPeer("b", signed(legacy(nonce = 1), l))
+      pool.pooled should have size 2
+    }
+
+    it should s"read the senders of its block at once, and the others over the next heads ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val keys = Seq.fill(PendingTransactionsManager.AccountsPerHead + 20)(newKey())
+      val before = keys.map(k => Address(k) -> funded()).toMap
+      val after = before.transform((_, _) => funded(nonce = 1))
+      val pool = new Pool(cfg, head, state = before, capacity = 1000)
+      pool.fromPeer("a", keys.map(k => signed(legacy(), k))*)
+      pool.pooled should have size keys.size.toLong
+      val last = pool.pooled.last
+      val sender = SignedTransaction.getSender(last).get
+      val key = keys.find(Address(_) == sender).get
+      pool.moveOnto(after, signed(legacy(value = 2), key))
+      pool.pooled should not contain last
+      pool.pooled should have size 19
+      pool.moveOnto(after)
+      pool.pooled shouldBe empty
+    }
+
+  it should "change nothing where its state cannot be read" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val tx = signed(legacy(), k)
+    pool.fromPeer("a", tx)
+    pool.moveOntoUnread()
+    pool.pooled shouldBe Seq(tx)
   }
 
   // W2: a reinjected tx that would replace a pooled one, refused at the new head, leaves the pooled one where it was.

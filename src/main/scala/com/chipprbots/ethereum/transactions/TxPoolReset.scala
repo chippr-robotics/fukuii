@@ -20,7 +20,8 @@ import com.chipprbots.ethereum.utils.Logger
   *
   *   - '''Included''': the transactions of every block the head moved ONTO — the new chain from the common ancestor up
   *     to the new head — leave the pool. go-ethereum's pool drops them by nonce against the new head's state; this pool
-  *     does so for blob transactions only, and drops the others by hash, so the blocks are told one by one.
+  *     drops them by hash, then the others whose nonce the new head's state has used, so the blocks are told one by
+  *     one.
   *   - '''Reinjected''': the transactions of every block the head moved OFF that the new chain does not include
   *     (`types.TxDifference(discarded, included)`) go back to the pool, through its ordinary admission, which validates
   *     each against the new head's state as any other add does (go-ethereum's `addTxsLocked(reinject)`). A block holds
