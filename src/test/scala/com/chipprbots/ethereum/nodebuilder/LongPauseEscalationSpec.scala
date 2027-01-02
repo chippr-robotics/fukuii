@@ -1,9 +1,9 @@
 package com.chipprbots.ethereum.nodebuilder
 
+import scala.util.Try
+
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-
-import scala.util.Try
 
 import com.chipprbots.ethereum.blockchain.sync.EscalationHandler.Outcome
 import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
