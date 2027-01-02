@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete
 import com.chipprbots.ethereum.jsonrpc.conformance.RpcCompatNode
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.FenceSignal
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.InstanceConfig
 
 /** B-620: the offline chain tool (`fukuii <network> export|import`) leaves the way a running node does not. On v0.13.30
@@ -37,7 +39,8 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
   /** The production tool node, observed: whether [[StdNode]]'s own stop ran (its "discovery runtime" step calls
     * `shutdownDiscoveryIoRuntime`, and nothing of the tool's does).
     */
-  final private class ObservedToolNode(config: InstanceConfig) extends ChainTool.ChainToolNode(config):
+  final private class ObservedToolNode(config: InstanceConfig, lowSpace: FenceState = FenceState.Never)
+      extends ChainTool.ChainToolNode(config, lowSpace):
     @volatile var fullNodeStopRan = false
     override def shutdownDiscoveryIoRuntime(timeout: FiniteDuration): Unit = fullNodeStopRan = true
 
@@ -45,7 +48,9 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
   private def lives(node: ObservedToolNode, name: String): Boolean =
     Try(Await.result(node.classicSystem.actorSelection(s"/user/$name").resolveOne(3.seconds), 5.seconds)).isSuccess
 
-  private def withToolNode(name: String, overrides: String = "")(check: ObservedToolNode => Unit): Unit =
+  private def withToolNode(name: String, overrides: String = "", lowSpace: FenceState = FenceState.Never)(
+      check: ObservedToolNode => Unit
+  ): Unit =
     val dir = Files.createTempDirectory(s"chain-tool-$name")
     val config = ConfigFactory
       .parseString(overrides)
@@ -53,7 +58,7 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       .withValue("datadir", ConfigValueFactory.fromAnyRef(dir.toString))
       .withValue("db.rocksdb.path", ConfigValueFactory.fromAnyRef(dir.resolve("rocksdb").toString))
       .withValue("node-key-file", ConfigValueFactory.fromAnyRef(dir.resolve("node.key").toString))
-    val node = new ObservedToolNode(new InstanceConfig(config))
+    val node = new ObservedToolNode(new InstanceConfig(config), lowSpace)
     try check(node)
     finally
       node.close()
@@ -161,6 +166,20 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
         ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe Some(BigInt(0))
       }
     }
+
+  it should "stop before its next block when the disk is nearly full (B-1358)" taggedAs UnitTest in withFixture {
+    file =>
+      val lowSpace = new FenceSignal
+      lowSpace.raise(): Unit
+      withToolNode("low-space", lowSpace = lowSpace) { node =>
+        given com.chipprbots.ethereum.utils.BlockchainConfig = node.blockchainConfig
+        node.genesisDataLoader.loadGenesisData()
+        node.chainImporter.importChainFileStrict(file) match
+          case Left(failure) => failure.fenced shouldBe true
+          case Right(done)   => fail(s"imported: $done")
+        node.storagesInstance.storages.appStateStorage.getBestBlockNumber() shouldBe BigInt(0)
+      }
+  }
 
   it should "say so when it added no block to a datadir whose import is unfinished (B-1145)" taggedAs UnitTest in {
     ChainTool.addedNothing(headBefore = 30, head = 30, unfinished = true).get should

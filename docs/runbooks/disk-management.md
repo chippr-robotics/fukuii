@@ -79,20 +79,23 @@ every second once it is near the limit. `fukuii.db.min-free-disk` is the limit, 
 | Free space | What happens |
 |---|---|
 | below 5 x the limit (10 GiB) | `[LOW-DISK]` warning, every 10 minutes |
-| below the limit (2 GiB) | `[LOW-DISK-STOP]`: a clean stop, as for SIGTERM, and exit code 74 |
+| below the limit (2 GiB) on 3 looks, 1 s apart | `[LOW-DISK-STOP]`: a clean stop, as for SIGTERM, and exit code 74 |
+| below 1/8 of the limit (256 MiB) | the same stop, on the first look |
 | below the limit already at start | the node runs and warns; it stops only below a quarter of the limit (512 MiB) |
 | below a quarter of the limit at start | the node does not start (exit 74), and the database is not opened |
 
-The whole limit applies again as soon as the file system has had that much free. A log folder on a file system of its
+For such a node the whole limit applies once the file system has had twice the limit free (4 GiB), or at the next
+start with the limit free. `fukuii <network> import` is guarded too: it stops before its next block, closes the
+database and exits 74; `export` is not guarded. A value below 64 MiB is refused (a number without a unit is bytes). A log folder on a file system of its
 own is only warned about, below 512 MiB. A file system whose free space cannot be read (some network and overlay file
 systems) is warned about once and left out. Metrics: `app_disk_free_bytes`, `app_disk_min_free_bytes`. The dashboard's
 own alerts (`fukuii.tui.alerts.disk-warn`, `disk-error`) are separate and change nothing.
 
-The node keeps writing for a while after the decision, until its writers have stopped (usually well under a minute).
-2 GiB leaves room for that at tens of MiB/s; on a node that writes faster, for example during a SNAP sync, set the
-limit higher.
+The stop pauses sync (SNAP and block import) in its first step. A block import under way ends, and work that cannot be
+paused part-way (a checkpoint import, a state clear, a recovery scan) runs on; set the limit higher if such work meets
+a nearly full disk. A stop that has not ended after 5 minutes is cut short, still with exit code 74.
 
-While it stops, the node refuses new JSON-RPC requests first, then closes the Engine API; a consensus client then sees
+While it stops, the node refuses new JSON-RPC requests, then closes the Engine API; a consensus client then sees
 the execution client offline. A validator misses its duties until the node is back, which costs little and is not
 slashable; point the consensus client at a second execution client if that matters.
 
@@ -101,8 +104,17 @@ slashable; point the consensus client at a second execution client if that matte
 The data directory's or database's file system is nearly full. The node closed the database (a `[SHUTDOWN]` line says
 if that close failed; the next start then replays the log) or never opened it.
 
-- Do: free space or move the data to a larger disk, then start the node. The line names the folder.
+- Do: free space or move the data to a larger disk, then start the node (below). The line names the folder.
 - Do not: delete files inside `rocksdb/`, or let a service manager restart it in a loop.
+
+To get a stopped node going again:
+
+1. Free space on the file system the line names (`df -h <folder>`): old files outside `rocksdb/`, or a larger disk. Have
+   more than twice the limit free, or the node is soon stopped again.
+2. Start it: `systemctl start fukuii` (a unit with `RestartPreventExitStatus=74` does not start by itself),
+   `docker start <container>`, or the command you use.
+3. After a stopped `import`, run the same `import` again. The node refuses to start on an unfinished import.
+4. Only if it cannot be freed at once and the node must run: lower `fukuii.db.min-free-disk`, and raise it again after.
 
 Service managers:
 

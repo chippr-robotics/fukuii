@@ -3,6 +3,9 @@ package com.chipprbots.ethereum.db
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.mutable
 import scala.collection.mutable.Buffer
@@ -15,6 +18,7 @@ import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.Fukuii
 import com.chipprbots.ethereum.db.DiskGuard.*
 import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.testing.Tags.*
@@ -48,6 +52,9 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
       readings(data) = Volume("d", bytes)
       readings(db) = Volume("d", bytes)
     def pass(d: FiniteDuration): Unit = now += d.toNanos
+
+    /** The looks that confirm a stop. */
+    def looks(n: Int = Looks): Unit = (1 to n).foreach(_ => guard.check())
     def warnings: Seq[String] = lines.collect { case (Level.Warn, text) => text }.toSeq
 
   "DiskGuard" should "say nothing and look every ten seconds while there is room" taggedAs UnitTest in {
@@ -76,8 +83,9 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     val rig = new Rig()
     rig.guard.check()
     rig.dataFree(2 * GiB - 1)
-    rig.guard.check()
-    rig.guard.check()
+    rig.looks(Looks - 1)
+    rig.stops shouldBe empty
+    rig.looks(2)
     rig.stops should have size 1
     rig.lines.collect { case (Level.Error, text) => text }.toSeq match
       case Seq(text) => text should (include("[LOW-DISK-STOP]").and(include("exits 74")))
@@ -110,18 +118,117 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.guard.check()
     rig.stops shouldBe empty
     rig.dataFree(512 * MiB - 1)
+    rig.looks()
+    rig.stops should have size 1
+  }
+
+  it should "not stop a node that started below the limit for getting just over it and dipping" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.dataFree(1900 * MiB)
+    rig.guard.check()
+    rig.dataFree(2 * GiB)
+    rig.guard.check()
+    rig.dataFree(1900 * MiB)
+    rig.looks(10)
+    rig.stops shouldBe empty
+  }
+
+  it should "not stop on a dip that is over before it is confirmed" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.guard.check()
+    for _ <- 1 to 3 do
+      rig.dataFree(1 * GiB)
+      rig.looks(Looks - 1)
+      rig.dataFree(3 * GiB)
+      rig.guard.check()
+    rig.stops shouldBe empty
+  }
+
+  it should "stop on the first reading below the hard floor" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.guard.check()
+    rig.dataFree(256 * MiB - 1)
     rig.guard.check()
     rig.stops should have size 1
   }
 
-  it should "apply the whole limit once a node that started below it has had it free" taggedAs UnitTest in {
+  it should "not say the same again while free space hovers at the warning line" taggedAs UnitTest in {
+    val rig = new Rig()
+    for _ <- 1 to 20 do
+      rig.dataFree(10 * GiB - 1)
+      rig.guard.check()
+      rig.pass(1.second)
+      rig.dataFree(10 * GiB + 1)
+      rig.guard.check()
+      rig.pass(10.seconds)
+    rig.lines should have size 1
+    rig.dataFree(11 * GiB)
+    rig.guard.check()
+    rig.lines.last._2 should include("free again")
+  }
+
+  it should "let the metric go stale when it stops looking" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.guard.check()
+    rig.pass(StaleAfter)
+    rig.guard.lowestDataFree shouldBe defined
+    rig.pass(1.second)
+    rig.guard.lowestDataFree shouldBe None
+  }
+
+  "The guard's thread" should "look until it stops the node, past a look that fails" taggedAs UnitTest in {
+    var looked = 0
+    val pauses = mutable.Buffer.empty[FiniteDuration]
+    val stops = mutable.Buffer.empty[String]
+    val lines = mutable.Buffer.empty[String]
+    val guard = new DiskGuard(
+      Limit,
+      Dirs(Seq(data), Nil),
+      _ =>
+        looked += 1
+        if looked == 2 then throw new IllegalStateException("odd")
+        Volume("d", if looked == 1 then 100 * GiB else 1 * GiB)
+      ,
+      () => 0L,
+      why => stops += why,
+      (_, text) => lines += text,
+      pause => pauses += pause
+    )
+    guard.start().join(10000)
+    stops should have size 1
+    // calm at 100 GiB, calm after the look that failed, then a second apart until the third low reading
+    pauses.toSeq shouldBe Seq(CalmInterval, CalmInterval, NearInterval, NearInterval)
+    lines.filter(_.contains("failed")) should have size 1
+  }
+
+  it should "say so when an error ends it" taggedAs UnitTest in {
+    val lines = mutable.Buffer.empty[(Level, String)]
+    val guard = new DiskGuard(
+      Limit,
+      Dirs(Seq(data), Nil),
+      _ => Volume("d", 100 * GiB),
+      () => 0L,
+      _ => (),
+      (level, text) => lines += level -> text,
+      _ => throw new LinkageError("gone")
+    )
+    val thread = guard.start()
+    thread.join(10000)
+    thread.isAlive shouldBe false
+    lines.toSeq match
+      case Seq((Level.Error, text)) => text should (include("ended").and(include("no longer guarded")))
+      case other                    => fail(s"one ERROR line, got $other")
+    guard.lowestDataFree shouldBe None
+  }
+
+  it should "apply the whole limit once a node that started below it has had twice the limit free" taggedAs UnitTest in {
     val rig = new Rig()
     rig.dataFree(1 * GiB)
     rig.guard.check()
-    rig.dataFree(2 * GiB)
+    rig.dataFree(4 * GiB)
     rig.guard.check()
     rig.dataFree(2 * GiB - 1)
-    rig.guard.check()
+    rig.looks()
     rig.stops should have size 1
   }
 
@@ -129,7 +236,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     val first = new Rig()
     first.guard.check()
     first.dataFree(1900 * MiB)
-    first.guard.check()
+    first.looks()
     first.stops should have size 1
     // restarted by a supervisor with nothing freed: it may run, down to the same floor
     val second = new Rig()
@@ -137,7 +244,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     second.guard.check()
     second.stops shouldBe empty
     second.dataFree(500 * MiB)
-    second.guard.check()
+    second.looks()
     second.stops should have size 1
     // and from then on it is refused before the database is opened
     refusalAtStart(Limit, Dirs(Seq(data), Nil), _ => Volume("d", 500 * MiB)).getOrElse(fail("not refused")) should
@@ -165,7 +272,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     rig.readings(db) = Volume("ssd", 100 * GiB)
     rig.guard.check()
     rig.readings(db) = Volume("ssd", 1 * GiB)
-    rig.guard.check()
+    rig.looks()
     rig.stops should have size 1
     rig.stops.head should include(db.toString)
   }
@@ -194,7 +301,7 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
         rig.dataFree(free)
         pause = rig.guard.check()
       rig.stops should have size 1
-      free should be >= Limit - perSecond
+      free should be >= Limit - Looks * perSecond
   }
 
   "The setting" should "default to 2 GiB, be off at 0 and refuse a negative value" taggedAs UnitTest in {
@@ -202,25 +309,54 @@ class DiskGuardSpec extends AnyFlatSpec with Matchers:
     limitFrom(ConfigFactory.parseString("db.min-free-disk = 0")) shouldBe None
     limitFrom(ConfigFactory.parseString("db.min-free-disk = 5 GiB")) shouldBe Some(5 * GiB)
     a[ConfigException] should be thrownBy limitFrom(ConfigFactory.parseString("db.min-free-disk = -1"))
+    a[ConfigException] should be thrownBy limitFrom(ConfigFactory.parseString("db.min-free-disk = 2048"))
+    limitFrom(ConfigFactory.parseString("db.min-free-disk = 64 MiB")) shouldBe Some(64 * MiB)
   }
 
-  "The node's stop for lack of space" should "run the stop and exit 74, clean or not" taggedAs UnitTest in {
+  "The node's wiring" should "watch the datadir and the database as data, and the log folder apart" taggedAs UnitTest in {
+    Fukuii.diskDirs("/data", "/data/rocksdb", "/var/log/fukuii") shouldBe Dirs(Seq(data, db), Seq(logs))
+  }
+
+  it should "stop the node and exit 74, clean or not" taggedAs UnitTest in {
     for clean <- Seq(true, false) do
       val exits = mutable.Buffer.empty[Int]
-      val stopped = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val stopped = new AtomicBoolean(false)
       var ran = 0
-      com.chipprbots.ethereum.Fukuii
-        .diskStop(
-          () =>
-            ran += 1; clean
-          ,
-          stopped,
-          code =>
-            exits += code; ()
-        )("full")
+      val stop = Fukuii.diskStop(
+        () =>
+          ran += 1; clean
+        ,
+        stopped,
+        code =>
+          exits += code; ()
+      )
+      val guard = Fukuii.diskGuard(Limit, Dirs(Seq(data), Nil), stop, _ => Volume("d", 1 * MiB))
+      guard.check()
       ran shouldBe 1
       stopped.get shouldBe true
       exits.toSeq shouldBe Seq(74)
+    Fukuii.exitFor(stoppedForDisk = true, 1) shouldBe 74
+    Fukuii.exitFor(stoppedForDisk = false, 1) shouldBe 1
+  }
+
+  it should "halt with 74 when the stop does not end" taggedAs UnitTest in {
+    val halted = new CountDownLatch(1)
+    val codes = mutable.Buffer.empty[Int]
+    val exits = mutable.Buffer.empty[Int]
+    // the stop returns only once the halt has happened: a close that hangs
+    val stop = Fukuii.diskStop(
+      () => halted.await(10, TimeUnit.SECONDS),
+      new AtomicBoolean(false),
+      code =>
+        exits += code; ()
+      ,
+      deadline = 10.millis,
+      halt = code =>
+        codes += code; halted.countDown()
+    )
+    stop("full")
+    codes.toSeq shouldBe Seq(74)
+    exits.toSeq shouldBe Seq(74)
   }
 
   "The metrics" should "export the lowest data free space and the limit" taggedAs UnitTest in {
