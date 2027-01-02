@@ -321,11 +321,13 @@ object PeerDiscoveryManager:
               s"No bootstrap node answered within $EnrolmentGrace: protocol=$protocol bootnodes=[$names$more]."
             lazy val others = enrolled.map(_._1).mkString(",")
             if enrolled.isEmpty then log.warn("{} Check that UDP is not blocked.", message)
-            // The nodes of discv4 are `enode://` ones, which should answer it.
+            // The nodes of discv4 are `enode://` ones, which should answer it. Both protocols use one socket, so an answer
+            // over discv5 rules out blocked UDP, the router and another program on the port.
             else if protocol == status.of(DialFilter.Protocol.Discv4)._1 then
               log.warn(
-                "{} Over {} one did. Check that UDP to and from these nodes is not blocked, that the router passes " +
-                  "the discovery port on to this node, that no other program uses that port, and that the clock is right.",
+                "{} Over {} one did, so UDP gets through. Check this machine's clock or time service: discv4 packets " +
+                  "expire, and a wrong clock gets them ignored. If the clock is right, these nodes do not answer " +
+                  "discv4 at the moment, and there is nothing to do while peers are found.",
                 message,
                 others
               )

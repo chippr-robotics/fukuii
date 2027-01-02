@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.network.discovery
 import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -31,6 +32,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.LongPatience
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.KnownNodesStorage
+import com.chipprbots.ethereum.network.StaticNodesLoader
 import com.chipprbots.ethereum.testing.LogCapture
 import com.chipprbots.ethereum.testing.ShippedLogback
 import com.chipprbots.ethereum.testing.Tags.*
@@ -64,15 +66,14 @@ class ShippedDiscoveryLoggingSpec
 
   private object Builder extends DiscoveryServiceBuilder
 
-  private val nextPort = new AtomicInteger(30000 + (ProcessHandle.current.pid * 41 % 2000).toInt)
+  /** A UDP port that was free a moment ago. Only [[listening]] relies on it, and takes another if it no longer is. */
+  private def anyPort(): Int = Using.resource(new DatagramSocket(0, loopback))(_.getLocalPort)
 
-  @scala.annotation.tailrec
-  private def freePort(): Int =
-    val port = nextPort.getAndIncrement()
-    if Using(new DatagramSocket(port, loopback))(_ => ()).isSuccess then port else freePort()
-
-  /** A node on the loopback interface. `v4Boot` and `v5Boot` are where each protocol starts from. */
+  /** A node on the loopback interface. `v4Boot` and `v5Boot` are where each protocol starts from. With `port` 0 the
+    * system picks one as the node binds, which does for a node that nobody else has to find.
+    */
   final private class TestNode(
+      val port: Int = 0,
       discv4: Boolean = true,
       discv5: Boolean = true,
       v4Boot: Option[Node] = None,
@@ -82,7 +83,6 @@ class ShippedDiscoveryLoggingSpec
     val status: DiscoveryStatus = DiscoveryStatus()
     private val holder =
       new AtomicReference(NodeStatus(key, ServerStatus.NotListening, ServerStatus.NotListening))
-    val port: Int = freePort()
     val node: Node = Node(ByteString(holder.get.nodeId), loopback, port, port)
     val config: DiscoveryConfig = DiscoveryConfig(Config.config, Set.empty, useBootstrapNodes = true).copy(
       discoveryEnabled = true,
@@ -104,6 +104,14 @@ class ShippedDiscoveryLoggingSpec
         null.asInstanceOf[KnownNodesStorage], // not used: reuseKnownNodes = false
         status = status
       )
+
+  /** A node that listens, for others to start from. */
+  private def listening(discv4: Boolean = true, attempts: Int = 5): Resource[IO, Node] =
+    Resource.eval(IO.blocking(anyPort())).flatMap { port =>
+      val boot = new TestNode(port, discv4 = discv4)
+      val started = boot.resource.map(_ => boot.node)
+      if attempts <= 1 then started else started.handleErrorWith((_: Throwable) => listening(discv4, attempts - 1))
+    }
 
   private def logged(run: => Unit): List[ILoggingEvent] =
     LogCapture.captureFrom(LogCapture.callingThreadOr(Name), "com.chipprbots.ethereum.network.discovery")(run)._2
@@ -158,9 +166,9 @@ class ShippedDiscoveryLoggingSpec
     UnitTest,
     NetworkTest
   ) in {
-    val node = new TestNode()
     val events = logged {
-      Using.resource(new DatagramSocket(node.port, loopback)) { _ =>
+      Using.resource(new DatagramSocket(0, loopback)) { held =>
+        val node = new TestNode(held.getLocalPort)
         val manager = LogCapture.open("com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager")
         try withManager(node)((_, _) => eventually(ours(manager).mkString.should(include("Failed to start"))))
         finally manager.close()
@@ -196,38 +204,70 @@ class ShippedDiscoveryLoggingSpec
     shown(2) should startWith("Cannot find the address")
   }
 
+  it should "show a static node that cannot be used" taggedAs UnitTest in {
+    val datadir = Files.createTempDirectory("shipped-static-nodes")
+    val file = datadir.resolve(StaticNodesLoader.FileName)
+    try
+      val events = LogCapture
+        .captureFrom(LogCapture.callingThread, StaticNodesLoader.getClass.getName) {
+          Files.writeString(file, """["http://nonsense", 5]""")
+          StaticNodesLoader.load(datadir)
+          Files.writeString(file, "{}")
+          val _ = StaticNodesLoader.load(datadir)
+        }
+        ._2
+      val shown = warnings(ShippedLogback.shown(events))
+      shown should have size 3
+      shown(0) should startWith("Skipping invalid enode URL")
+      shown(1) should startWith("Skipping non-string entry")
+      shown(2) should include("must contain a JSON array")
+    finally
+      Files.delete(file)
+      Files.delete(datadir)
+  }
+
   it should "warn when a bootstrap node answers over discv5 and none over discv4" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
-    val boot = new TestNode(discv4 = false)
-    val node = new TestNode(v4Boot = Some(boot.node), v5Boot = Some(boot.node))
-    val events = boot.resource.use(_ => IO.blocking(enrol(node)(node.status.v5Nodes))).unsafeRunSync()
+    val events = listening(discv4 = false)
+      .use { boot =>
+        val node = new TestNode(v4Boot = Some(boot), v5Boot = Some(boot))
+        IO.blocking(enrol(node)(node.status.v5Nodes))
+      }
+      .unsafeRunSync()
     val shown = warnings(ShippedLogback.shown(events))
     shown should have size 1
     shown.head should include("protocol=v4")
-    shown.head should include("Over v5 one did. Check that UDP")
+    shown.head should include("Over v5 one did, so UDP gets through. Check this machine's clock")
   }
 
   it should "only inform when a bootstrap node answers over discv4 and none over discv5" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
-    val boot = new TestNode()
-    // Nobody is there.
-    val silent = new TestNode()
-    val node = new TestNode(v4Boot = Some(boot.node), v5Boot = Some(silent.node))
-    val events = boot.resource.use(_ => IO.blocking(enrol(node)(node.status.v4))).unsafeRunSync()
+    // Nobody reads what is sent there.
+    val events = Using.resource(new DatagramSocket(0, loopback)) { held =>
+      val silent = new TestNode(held.getLocalPort).node
+      listening()
+        .use { boot =>
+          val node = new TestNode(v4Boot = Some(boot), v5Boot = Some(silent))
+          IO.blocking(enrol(node)(node.status.v4))
+        }
+        .unsafeRunSync()
+    }
     val shown = ShippedLogback.shown(events)
     warnings(shown) shouldBe empty
     shown.map(_.getFormattedMessage).mkString("\n") should include("Over v4 one did, so these may not speak it.")
   }
 
   it should "show no warning for a healthy start" taggedAs (UnitTest, NetworkTest) in {
-    val boot = new TestNode()
-    val node = new TestNode(v4Boot = Some(boot.node), v5Boot = Some(boot.node))
-    val events =
-      boot.resource.use(_ => IO.blocking(enrol(node)(node.status.v4, node.status.v5Nodes))).unsafeRunSync()
+    val events = listening()
+      .use { boot =>
+        val node = new TestNode(v4Boot = Some(boot), v5Boot = Some(boot))
+        IO.blocking(enrol(node)(node.status.v4, node.status.v5Nodes))
+      }
+      .unsafeRunSync()
     val shown = ShippedLogback.shown(events)
     warnings(shown) shouldBe empty
     shown.map(_.getFormattedMessage).mkString("\n") should include("Discovery enrolled: protocol=v4")

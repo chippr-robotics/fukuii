@@ -225,9 +225,10 @@ No bootstrap node answered within 60 seconds: protocol=v5 bootnodes=[...]. Check
 ```
 
 If the other protocol did reach one, it depends on which. With an answer over discv5 and none over discv4 it is a
-warning, as these `enode://` nodes should answer discv4. It ends with `Over v5 one did. Check that UDP to and from these
-nodes is not blocked, that the router passes the discovery port on to this node, that no other program uses that port,
-and that the clock is right.` With an answer over discv4 and none over discv5 it is an INFO line that ends with
+warning, as these `enode://` nodes should answer discv4. Both protocols use one UDP socket, so an answer over discv5
+rules out blocked UDP, the router and another program on the port. It ends with `Over v5 one did, so UDP gets through.
+Check this machine's clock or time service: discv4 packets expire, and a wrong clock gets them ignored. If the clock is
+right, these nodes do not answer discv4 at the moment, and there is nothing to do while peers are found.` With an answer over discv4 and none over discv5 it is an INFO line that ends with
 `Over v4 one did, so these may not speak it.` The
 node goes on asking. Peers from the other protocol, static nodes and DNS lists do not depend on it.
 
