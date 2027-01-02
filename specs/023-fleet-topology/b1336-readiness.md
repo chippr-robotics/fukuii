@@ -16,7 +16,7 @@ No rule of consensus is involved: nothing here changes what a node imports, or w
 
 ## 2. The table
 
-"Today" is read from the code of `origin/staging` at 18c6b3b050. `/health` is 200 in every row, on both ports, before
+This is what the strict rules give (`strict-ready`, section 4). "Today" is read from the code of `origin/staging` at 18c6b3b050. `/health` is 200 in every row, on both ports, before
 and after, as is the images' health check while the process runs: **liveness does not change**. R = ready (200),
 N = not ready (503).
 
@@ -34,7 +34,7 @@ N = not ready (503).
 | State held (an archive waits) | N `syncStopped` | N | sync stopped | N `sync_stopped` |
 | No peers, client feeds it | R | N | error after 30 s | `/ready` R; `/readiness` N (its own peer check) |
 | Catching up after a pause | **R** from 64 blocks (13 minutes) behind | **R** | progress | N until the head is young, then 30 s more |
-| Started, client not yet heard (first start, joint restart, standby) | **R** with one peer | **R** with one peer | warning after 60 s | R, with the reasons in `waived`; N for any other reason |
+| Started, client not yet heard (first start, joint restart, standby) | **R** with one peer | **R** with one peer | warning after 60 s | N `consensus_client_silent` |
 | Started, client has called once, nothing followed yet | **R** with one peer | **R** with one peer | none | N `no_fork_choice` |
 | The chain itself stands still | **R** until 30 minutes | **R** until 30 minutes | none | N `head_old`, which says that it may be the chain |
 
@@ -109,16 +109,17 @@ flaps faster than that, and one late block is below the limits altogether.
 
 ## 4. Consequences for the fleet contract
 
-- **Until the first engine call since the start, what only a client can mend is waived** (`waived` in the body):
-  `consensus_client_silent`, `head_old`, `head_not_advancing`, `lag_unknown`. The last two go with the first two: the 30
-  minutes are the head's age by another measure, and behind a client the lag is the distance to the head it named. With
-  either left to refuse, the node would still wait for its client and the client for it.
-- **A standby `ingest` without a client is therefore ready**, as in 1.0.x. Who promotes one reads `waived` and `headAge`.
-- **What stays**: a node that has been called and then is not ready cannot be reached again through a Service that leaves
-  such nodes out. That is the operator's to set (`docs/api/admin-api.md`), not the node's to guess.
+- **The strict rules can cut a node off from its client.** A node behind its client needs it to become ready. Where the
+  client comes through something that goes by readiness, a refusal drops the connection that would mend it. This is
+  possible only where the Engine API listens beyond loopback, so there `strict-ready = auto` keeps the codes of 1.0.x and
+  lists what the strict rules add as `waived`. The table above is for the strict rules.
+- The rule has one gap: a sidecar or a proxy on the node's own host that passes a loopback listener on. The node cannot
+  see it. The docs name it, with `off`.
+- A waiver until the first call of the client was tried and dropped: a node that is minutes behind after an upgrade was
+  refused from that first call on, and could lose the client again.
+- **A standby `ingest` without a client is not ready under the strict rules**, and as in 1.0.x under the others.
+- **`/readiness` refuses a drained, fenced or stopping node under both**, which 1.0.x did not.
 - **With `max-head-age = 0`** the client's silence is not judged, for a chain that stands still has the same signs.
-- **`/readiness` on the RPC port is 503 while the node drains or is fenced.** Spec 023 T075 kept its status codes; this
-  amends it, for a draining node refuses the requests that a 200 there sends to it.
 
 ## 5. Where it is decided
 

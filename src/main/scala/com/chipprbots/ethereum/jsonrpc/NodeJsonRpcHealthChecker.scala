@@ -13,12 +13,13 @@ import scala.concurrent.duration.*
 
 import com.typesafe.config.Config as TypesafeConfig
 
+import com.chipprbots.ethereum.admin.NotReady
+import com.chipprbots.ethereum.admin.StrictReady
 import com.chipprbots.ethereum.admin.Verdict
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.*
 import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
-import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByNumberRequest
 import com.chipprbots.ethereum.jsonrpc.NetService.*
@@ -106,24 +107,26 @@ class NodeJsonRpcHealthChecker(
       })
 
   /** What the admin listener's `/ready` refuses for (B-1336), a drain and a fence included: one judge for both paths.
+    * Where the strict rules are not in force, this path refuses for what it refused for in 1.0.x, its own checks, and
+    * for a drain and a fence; the rest is told.
     */
-  private def headHC(judged: JsonRpcHealthcheck[Verdict]): JsonRpcHealthcheck[Verdict] =
-    val waived = judged.healthCheck.toOption.map(_.waived).filter(_.nonEmpty)
-    judged.copy(
-      healthCheck = judged.healthCheck.filterOrElse(
-        _.notReady.isEmpty,
-        judged.healthCheck.fold(identity, _.notReady.map(_.message).mkString("; "))
-      ),
-      info = waived.map(_.map(_.message).mkString("waived until a consensus client calls: ", "; ", ""))
-    )
-
-  /** The 30 minutes are the head's age by another measure, so they are waived with it while no consensus client has
-    * called. A sync that has stopped is in the verdict.
-    */
-  private def unlessWaived(judged: JsonRpcHealthcheck[Verdict])(check: HealthcheckResult): HealthcheckResult =
-    if check.name == "updateStatus" && !check.isOK && judged.healthCheck.exists(_.waived.nonEmpty) then
-      HealthcheckResult.ok(check.name, check.info.map(why => s"waived until a consensus client calls: $why"))
-    else check
+  private val headHC = JsonRpcHealthcheck
+    .fromTask("head", verdict)
+    .map { check =>
+      def text(reasons: List[NotReady]): String = reasons.map(_.message).mkString("; ")
+      def refuses(v: Verdict): List[NotReady] =
+        if v.strict then v.notReady else v.notReady.filter(_.code == NotReady.Lifecycle)
+      check.copy(
+        healthCheck = check.healthCheck.filterOrElse(
+          refuses(_).isEmpty,
+          check.healthCheck.fold(identity, v => text(refuses(v)))
+        ),
+        info = check.healthCheck.toOption
+          .map(v => v.notReady ++ v.waived)
+          .filter(_.nonEmpty)
+          .map(told => s"not refused for, as strict-ready is not in force: ${text(told)}")
+      )
+    }
 
   override def healthCheck: IO[HealthcheckResponse] =
     val responseTask = List(
@@ -141,11 +144,14 @@ class NodeJsonRpcHealthChecker(
 
   override def readinessCheck(): IO[HealthcheckResponse] =
     // Readiness checks: DB opened (storedBlock exists), peers > 0, tip advancing (updateStatus), the head fresh
-    val responseTask =
-      (List(peerCountHC, storedBlockHC, updateStatusHC).parSequence, JsonRpcHealthcheck.fromTask("head", verdict))
-        .parMapN { (own, judged) =>
-          HealthcheckResponse(own.map(c => unlessWaived(judged)(c.toResult)) :+ headHC(judged).toResult)
-        }
+    val responseTask = List(
+      peerCountHC,
+      storedBlockHC,
+      updateStatusHC,
+      headHC
+    ).parSequence
+      .map(_.map(_.toResult))
+      .map(HealthcheckResponse.apply)
 
     handleResponse(responseTask)
 
@@ -188,12 +194,15 @@ object NodeJsonRpcHealthChecker:
     *   the operator's `max-head-age`, zero to not judge it; None where the chain's own number applies
     * @param readyAfter
     *   how long everything must have been well before a node that was not ready is ready again
+    * @param strictReady
+    *   whether a node is refused for an old head and a silent consensus client
     */
   case class JsonRpcHealthConfig(
       noUpdateDurationThreshold: Duration,
       syncingStatusThreshold: Int,
       maxHeadAge: Option[FiniteDuration] = None,
-      readyAfter: FiniteDuration = 30.seconds
+      readyAfter: FiniteDuration = 30.seconds,
+      strictReady: StrictReady = StrictReady.Auto
   )
 
   object JsonRpcHealthConfig:
@@ -206,5 +215,6 @@ object NodeJsonRpcHealthChecker:
         noUpdateDurationThreshold = rpcConfig.getDuration("health.no-update-duration-threshold"),
         syncingStatusThreshold = rpcConfig.getInt("health.syncing-status-threshold"),
         maxHeadAge = Option.when(rpcConfig.hasPath("health.max-head-age"))(notNegative("health.max-head-age")),
-        readyAfter = notNegative("health.ready-after")
+        readyAfter = notNegative("health.ready-after"),
+        strictReady = StrictReady.parse(rpcConfig.getString("health.strict-ready"))
       )

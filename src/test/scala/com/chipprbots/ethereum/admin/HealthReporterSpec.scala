@@ -68,6 +68,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     override def followerHealth: Option[IO[Boolean]] = simFollower
     override def now: () => Long = () => clock.toEpochMilli
     // no wait before ready again and no age limit here: ReadinessSpec has both
+    def readinessRules: ReadinessRules = ReadinessRules.Strict
     val readiness: ReadinessGate = new ReadinessGate(ReadinessLimits(None, scala.concurrent.duration.Duration.Zero))
     def consensusClient: () => ConsensusClientView = () =>
       if fcSeen then
@@ -212,7 +213,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
     s.peers = IO.pure(0)
     snap(s).ready shouldBe false
     s.engine = true
-    (snap(s).ready, snap(s).waived.map(_.code)) shouldBe (true, List(NotReady.ConsensusClientSilent)) // not called yet
+    snap(s).notReady.map(_.code) shouldBe List(NotReady.ConsensusClientSilent) // not called yet
     s.called = true
     snap(s).notReady.map(_.code) shouldBe List(NotReady.NoForkChoice)
     s.fcSeen = true

@@ -95,20 +95,35 @@ class NodeJsonRpcHealthCheckerSpec extends AnyFlatSpec with Matchers with MockFa
     ready(IO.raiseError(new RuntimeException("the store is closed"))).isOK shouldBe false
   }
 
-  it should "pass what /ready waives while no consensus client has called, the 30 minutes included" taggedAs UnitTest in {
-    val block = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
-    val silent = NotReady(NotReady.ConsensusClientSilent, "no consensus client has called")
-    def twice(verdict: Verdict) =
+  it should "answer as 1.0.x did where the strict rules are not in force" taggedAs UnitTest in {
+    val stored = Some(BlockResponse(Fixtures.Blocks.ValidBlock.block))
+    // what /ready refuses and waives then, which this path did not know of; a drain and a fence are new to it
+    val told = List(
+      Verdict(Nil, strict = false),
+      Verdict(Nil, List(NotReady(NotReady.HeadOld, "the head is old")), strict = false),
+      Verdict(List(NotReady(NotReady.Behind, "70 blocks behind")), Nil, strict = false)
+    )
+    for
+      verdict <- told
+      block <- List(stored, None)
+      status <- List(SyncProtocol.Status.SyncDone, SyncProtocol.Status.NotSyncing, SyncProtocol.Status.Stopped("why"))
+      late <- List(false, true)
+    do
       // a threshold of zero: the second look at the same block is too late
-      val node = checker(SyncProtocol.Status.SyncDone, block, IO.pure(verdict), noUpdate = Duration.ZERO)
-      node.readinessCheck().unsafeRunSync()
-      node.readinessCheck().unsafeRunSync()
-    val waiting = twice(Verdict(Nil, List(silent)))
-    waiting.isOK shouldBe true
-    waiting.checks.find(_.name == "head").flatMap(_.info).getOrElse("") should include(silent.message)
-    waiting.checks.find(_.name == "updateStatus").flatMap(_.info).getOrElse("") should include("waived")
-    twice(Verdict(Nil)).checks.filterNot(_.isOK).map(_.name) shouldBe List("updateStatus")
-    twice(Verdict(List(NotReady(NotReady.SyncStopped, "stopped")), List(silent))).isOK shouldBe false
+      val node =
+        checker(status, block, IO.pure(verdict), if late then Duration.ZERO else Duration.ofSeconds(60))
+      if late then node.readinessCheck().unsafeRunSync(): Unit
+      val said = node.readinessCheck().unsafeRunSync()
+      val own = said.checks.filterNot(_.name == "head")
+      own.map(_.name) shouldBe List("peerCount", "bestStoredBlock", "updateStatus")
+      withClue(s"$verdict $status ${block.isDefined} $late: ") {
+        said.isOK shouldBe own.forall(_.isOK)
+        said.isOK shouldBe (block.isDefined && !late && !status.isInstanceOf[SyncProtocol.Status.Stopped])
+      }
+      said.checks.find(_.name == "head").flatMap(_.info).isDefined shouldBe
+        (verdict.notReady.nonEmpty || verdict.waived.nonEmpty)
+    val drained = Verdict(List(NotReady(NotReady.Lifecycle, "the node is draining")), strict = false)
+    checker(SyncProtocol.Status.SyncDone, stored, IO.pure(drained)).readinessCheck().unsafeRunSync().isOK shouldBe false
   }
 
   it should "leave /healthcheck as it was: a probe that restarts a node on it must not begin to" taggedAs UnitTest in {

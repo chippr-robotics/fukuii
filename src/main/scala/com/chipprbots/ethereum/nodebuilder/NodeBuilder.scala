@@ -3113,6 +3113,7 @@ trait AdminServerBuilder:
   import com.chipprbots.ethereum.admin.LifecycleState
   import com.chipprbots.ethereum.admin.ReadinessGate
   import com.chipprbots.ethereum.admin.ReadinessLimits
+  import com.chipprbots.ethereum.admin.ReadinessRules
   import com.chipprbots.ethereum.admin.RetentionWindowSource
 
   lazy val adminConfig: AdminConfig = AdminConfig(instanceConfig.config)
@@ -3193,6 +3194,12 @@ trait AdminServerBuilder:
         ethFamily = ethFamily,
         readyAfter = jsonRpcConfig.healthConfig.readyAfter
       )
+    )
+    // resolved once: the interface may be a name
+    val readinessRules: ReadinessRules = ReadinessRules.of(
+      jsonRpcConfig.healthConfig.strictReady,
+      engineReachable = engineApiConfig.enabled &&
+        !com.chipprbots.ethereum.tls.BindPolicy.isLoopback(engineApiConfig.interface).getOrElse(false)
     )
     // the call log, and not EngineApiMetrics: it records every call, and is made on a node without the Engine API too
     def consensusClient: () => ConsensusClientView = () =>

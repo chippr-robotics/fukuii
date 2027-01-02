@@ -43,8 +43,8 @@ Follower roles (`replica`, `archive`) carry `fault` (string or `null`: the follo
 (`{number, hash}`) beside `retentionWindow`. `ingest` carries `exportLag`, `exportQueueDepth`, `exportBufferBytes`,
 `exportLastError` and `exportState` (integer: `0` running, `1` halted, `2` fenced), and since spec 018 T358 (B-1149,
 additive) `syncStopped` (string or `null`: why the sync has stopped) and since B-1336 (additive) `headAge` (integer or
-`null`: seconds since the head block's timestamp) and `waived` (a list like `notReady`: what does not count until a
-consensus client has called; also in the 200 of `/ready` where it is not empty). Every role carries `notReady` since B-1336 (additive): a list of
+`null`: seconds since the head block's timestamp) and `waived` (a list like `notReady`: what the strict rules would
+refuse for where `strict-ready` does not put them in force; also in the 200 of `/ready` where it is not empty). Every role carries `notReady` since B-1336 (additive): a list of
 `{code, message}`, empty when `ready` is true; the codes are in `docs/api/admin-api.md`. Definitions: data-model.md §3.
 
 ### `GET /ready`

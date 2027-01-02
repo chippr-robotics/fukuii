@@ -5,6 +5,7 @@ import java.time.temporal.ChronoUnit
 
 import scala.concurrent.duration.*
 
+import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.consensus.engine.EngineCallLog
 import com.chipprbots.ethereum.consensus.engine.EngineCallRecord
 import com.chipprbots.ethereum.utils.Logger
@@ -35,10 +36,51 @@ object NotReady:
     val s = d.toSeconds.max(0L)
     if s < 180 then s"$s s" else if s < 3 * 3600 then s"${s / 60} min" else s"${s / 3600} h"
 
-/** What is said of a node's readiness: what it is refused for, and what is wrong and waived while no consensus client
-  * has called ([[IngestReadiness.awaitsClient]]). It is ready when nothing is in `notReady`.
+/** What is said of a node's readiness. It is ready when nothing is in `notReady`.
+  *
+  * @param waived
+  *   what the strict rules would refuse for and the rules in force do not: only where `strict` is false
   */
-final case class Verdict(notReady: List[NotReady], waived: List[NotReady] = Nil)
+final case class Verdict(notReady: List[NotReady], waived: List[NotReady] = Nil, strict: Boolean = true)
+
+/** `network.rpc.health.strict-ready` (B-1336). */
+enum StrictReady(val key: String):
+  case Auto extends StrictReady("auto")
+  case On extends StrictReady("on")
+  case Off extends StrictReady("off")
+
+object StrictReady:
+  def parse(text: String): StrictReady = text.trim.toLowerCase match
+    case "auto"          => Auto
+    case "on" | "true"   => On
+    case "off" | "false" => Off
+    case _ =>
+      throw new IllegalArgumentException(
+        s"fukuii.network.rpc.health.strict-ready = $text: it is one of auto, on and off"
+      )
+
+/** By which rules a node is refused (B-1336).
+  *
+  * A consensus client that reaches its node through something that leaves out nodes that are not ready (a Kubernetes
+  * Service, a proxy) loses a node that the strict rules refuse, which then cannot become ready without it. Nothing is
+  * in between where the Engine API listens on a loopback address alone.
+  */
+enum ReadinessRules:
+  /** All of them. */
+  case Strict
+
+  /** Those of 1.0.x; what the strict ones add is listed as waived. `advise`: say once in the log what to set. */
+  case AsBefore(advise: Boolean)
+
+object ReadinessRules:
+
+  /** @param engineReachable
+    *   the node serves the Engine API on an address that is not loopback alone
+    */
+  def of(setting: StrictReady, engineReachable: Boolean): ReadinessRules = setting match
+    case StrictReady.On   => Strict
+    case StrictReady.Off  => AsBefore(advise = false)
+    case StrictReady.Auto => if engineReachable then AsBefore(advise = true) else Strict
 
 /** What the Engine API knows of the consensus client, each time in milliseconds of a monotonic clock
   * ([[HealthSources.monotonic]]), which a correction of the wall clock does not move.
@@ -138,44 +180,55 @@ final class ReadinessGate(val limits: ReadinessLimits) extends Logger:
   private var wasRefused = false
   private var wellSince: Option[Long] = None
   private var lagUnknownSince: Option[Long] = None
-  // what the log says already: the codes said last, and that no client has called
+  // what the log says already: the codes said last, and the advice
   private var said: Option[Set[String]] = None
-  private var saidNoClient = false
+  private var advised = false
 
   /** What stands against `reasons`: themselves, or [[NotReady.Settling]] while the node has not been well for long
     * enough. A [[NotReady.LagUnknown]] alone on a node that was ready counts once it has lasted
     * [[ReadinessLimits.Grace]].
     *
-    * The log says the first verdict after the start, and each change of it; and once that no consensus client has
-    * called yet.
+    * The log says the first verdict after the start, and each change of it.
     *
     * @param now
     *   milliseconds of a monotonic clock
-    * @param waived
-    *   what is wrong and does not count ([[Verdict]])
     */
-  def judge(now: Long, reasons: List[NotReady], waived: List[NotReady] = Nil): List[NotReady] = synchronized {
-    if waived.nonEmpty && !saidNoClient then
-      saidNoClient = true
-      log.warn(
-        "No consensus client has called since this node started, and it follows no chain without one. Until the first " +
-          "call the readiness endpoints answer 200 all the same, or a client that reaches the node through them never " +
-          "could: {}",
-        waived.map(_.message).mkString("; ")
-      )
+  def judge(now: Long, reasons: List[NotReady]): List[NotReady] = synchronized {
     val verdict = standing(now, reasons)
+    say(verdict)
+    verdict
+  }
+
+  /** What [[judge]] would say beside `refused`, which is what the node is refused for ([[ReadinessRules.AsBefore]]).
+    *
+    * @param advise
+    *   say once, at WARN, that this is waived and what to set
+    */
+  def waived(now: Long, reasons: List[NotReady], refused: List[NotReady], advise: Boolean): List[NotReady] =
+    synchronized {
+      val extra = standing(now, reasons).filterNot(r => refused.exists(_.code == r.code))
+      if advise && extra.nonEmpty && !advised then
+        advised = true
+        log.warn(
+          "Readiness: strict rules would refuse this node now: {}. They are not applied, because its Engine API listens " +
+            "on an address that is not loopback: a Service or a proxy that leaves out nodes that are not ready could cut " +
+            "it off from its consensus client. To have the strict answer, first give the Engine API port a Service of " +
+            "its own with publishNotReadyAddresses: true, then set fukuii.network.rpc.health.strict-ready = on",
+          extra.map(_.message).mkString("; ")
+        )
+      say(refused)
+      extra
+    }
+
+  private def say(verdict: List[NotReady]): Unit =
     val codes = verdict.map(_.code).toSet
     if !said.contains(codes) then
       def why = verdict.map(_.message).mkString("; ")
-      if verdict.isEmpty then
-        if said.isEmpty then log.info("Ready")
-        else log.info("Ready again: nothing was wrong for {}", NotReady.span(limits.readyAfter))
+      if verdict.isEmpty then log.info(if said.isEmpty then "Ready" else "Ready again")
       else if said.forall(_.isEmpty) then
         log.warn(if said.isEmpty then "Not ready: {}" else "Not ready any more: {}", why)
       else log.info("Still not ready: {}", why)
       said = Some(codes)
-    verdict
-  }
 
   private def standing(now: Long, reasons: List[NotReady]): List[NotReady] =
     val unknown = reasons.exists(_.code == NotReady.LagUnknown)
@@ -230,24 +283,25 @@ object IngestReadiness:
       consensusClient: ConsensusClientView
   )
 
-  /** No consensus client has made an engine call since this node started. Refused then, a node that its client reaches
-    * only through a Service or a proxy that leaves out nodes that are not ready would never be called, and after a
-    * joint restart or an upgrade the two would wait for each other for ever. So what only a client can mend is waived
-    * until its first call, and from then on nothing is.
+  /** What 1.0.x refused for, and nothing else: no move of the head for `no-update-duration-threshold`, no sign of the
+    * chain (a peer, or behind a consensus client a fork choice followed at any time since the start), and a lag above
+    * `maxLag`, where a sync without a target has none.
     */
-  def awaitsClient(f: Facts): Boolean = f.behindConsensusClient && f.consensusClient.lastCallAt.isEmpty
-
-  /** What only a consensus client can mend: that it has not called, the age of the head by either measure, and a lag
-    * that is not known, since behind a client it is the distance to the head that client named.
-    */
-  private val MendedByTheClient = Set(ConsensusClientSilent, HeadOld, HeadNotAdvancing, LagUnknown)
-
-  def verdict(f: Facts, limits: ReadinessLimits, maxLag: Long): Verdict =
-    val all = reasons(f, limits, maxLag)
-    if !awaitsClient(f) then Verdict(all)
-    else
-      val (waived, standing) = all.partition(r => MendedByTheClient.contains(r.code))
-      Verdict(standing, waived)
+  def reasonsAsBefore(f: Facts, status: Option[SyncProtocol.Status], maxLag: Long): List[NotReady] =
+    List(
+      Option.when(!f.advancing)(
+        NotReady(HeadNotAdvancing, "the head has not changed for network.rpc.health.no-update-duration-threshold")
+      ),
+      Option.when(f.peers < 1 && !(f.behindConsensusClient && f.forkChoiceSeen))(
+        NotReady(NoPeers, "no peer is connected, and no fork choice of a consensus client was followed")
+      ),
+      status
+        .collect { case SyncProtocol.Status.Syncing(_, progress, _) => progress.target - progress.current }
+        .filter(_ > maxLag)
+        .map(l =>
+          NotReady(Behind, s"$l blocks behind the best block known, and fukuii.admin.ready-lag-blocks is $maxLag")
+        )
+    ).flatten
 
   def reasons(f: Facts, limits: ReadinessLimits, maxLag: Long): List[NotReady] =
     val client = if f.behindConsensusClient then ofTheClient(f, limits) else None

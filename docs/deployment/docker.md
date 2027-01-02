@@ -536,10 +536,10 @@ not fail while the node syncs or has lost its consensus client, and must not, fo
 on it. `/readiness` is the opposite: 503 while the node syncs or its head is old, and never a reason to restart. See
 [Probes](../api/admin-api.md#probes).
 
-In Kubernetes a Service leaves out pods that are not ready. **Give the Engine API port (8551) a Service of its own, with
-`publishNotReadyAddresses: true`**: a consensus client must reach a node that syncs or has lost its chain, or neither
-gets any further. Do not set it on the Service that serves JSON-RPC. See
-[Node and consensus client behind a Service](../api/admin-api.md#node-and-consensus-client-behind-a-service).
+A node whose Engine API listens on an address that is not loopback answers as in 1.0.x instead, until you set
+`fukuii.network.rpc.health.strict-ready = on`: a Service leaves out pods that are not ready, and could cut it off from
+its consensus client. First give the Engine API port (8551) a Service of its own with `publishNotReadyAddresses: true`.
+See [Strict or as before](../api/admin-api.md#strict-or-as-before).
 
 For distroless images, use HTTP-based probes:
 ```yaml

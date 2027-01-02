@@ -84,6 +84,9 @@ trait HealthSources:
   /** `ingest` only: the limits of this chain, and what keeps readiness from flapping. One for every reader of it. */
   def readiness: ReadinessGate
 
+  /** By which rules the node is refused (B-1336). */
+  def readinessRules: ReadinessRules
+
   /** `ingest` only, ETH family: what the Engine API knows of the consensus client (B-1336). */
   def consensusClient: () => ConsensusClientView
 
@@ -134,10 +137,11 @@ final case class HealthSnapshot(
     notReady: List[NotReady] = Nil,
     // `ingest`: the seconds since the head block's timestamp
     headAge: Option[Long] = None,
-    // what is wrong and does not count, while no consensus client has called since the start (B-1336)
-    waived: List[NotReady] = Nil
+    // what the strict rules would refuse for, where they are not in force (B-1336)
+    waived: List[NotReady] = Nil,
+    strict: Boolean = true
 ):
-  def verdict: Verdict = Verdict(notReady, waived)
+  def verdict: Verdict = Verdict(notReady, waived, strict)
 
 object HealthReporter:
   import SyncProtocol.Status
@@ -198,6 +202,7 @@ object HealthReporter:
       val lifecycle = Option
         .when(state != LifecycleState.Running)(NotReady(NotReady.Lifecycle, s"the node is ${state.key}"))
         .toList
+      val strict = sources.readinessRules == ReadinessRules.Strict
       val judged = role match
         case Role.Ingest =>
           // a sync that stopped for good, or a controller that does not answer, is not ready
@@ -206,19 +211,21 @@ object HealthReporter:
             case None                      => List(NotReady(NotReady.SyncSilent, "the sync controller does not answer"))
             case _                         => Nil
           val monotonic = sources.monotonic()
-          val fresh = head.fold(Verdict(Nil))(h =>
-            IngestReadiness.verdict(
-              factsOf(sources, h, status, peers, lag, now, monotonic),
-              sources.readiness.limits,
-              config.readyLagBlocks
-            )
-          )
-          val reasons = sync ++ noHead ++ fresh.notReady
-          // a drained or fenced node is stopped on purpose: what that does to its sync is not judged as time unwell
-          val standing =
-            if state == LifecycleState.Running then sources.readiness.judge(monotonic, reasons, fresh.waived)
-            else reasons
-          Verdict(standing, fresh.waived)
+          val facts = head.map(factsOf(sources, _, status, peers, lag, now, monotonic))
+          val reasons = sync ++ noHead ++
+            facts.toList.flatMap(IngestReadiness.reasons(_, sources.readiness.limits, config.readyLagBlocks))
+          val running = state == LifecycleState.Running
+          sources.readinessRules match
+            // a drained or fenced node is stopped on purpose: what that does to its sync is not judged as time unwell
+            case ReadinessRules.Strict =>
+              Verdict(if running then sources.readiness.judge(monotonic, reasons) else reasons)
+            case ReadinessRules.AsBefore(advise) =>
+              val refused = sync ++ noHead ++
+                facts.toList.flatMap(IngestReadiness.reasonsAsBefore(_, status, config.readyLagBlocks))
+              val waived =
+                if running then sources.readiness.waived(monotonic, reasons, refused, advise)
+                else reasons.filterNot(r => refused.exists(_.code == r.code))
+              Verdict(refused, waived)
         case Role.Replica | Role.Archive => Verdict(noHead ++ followerLagReasons)
         case Role.Sim =>
           Verdict(
@@ -253,7 +260,8 @@ object HealthReporter:
         syncStopped = status.collect { case Status.Stopped(why) => why },
         notReady = notReady,
         headAge = if ingest then head.flatMap(_.timestamp).map(IngestReadiness.ageOf(now, _).toSeconds) else None,
-        waived = judged.waived
+        waived = judged.waived,
+        strict = strict
       )
   }
 
@@ -298,9 +306,7 @@ object HealthReporter:
       behindConsensusClient = behindClient,
       forkChoiceSeen = scala.util.Try(sources.forkchoiceSeen()).getOrElse(false),
       consensusClient =
-        if behindClient then
-          // what cannot be read is no client that has yet to call, for which the node would be ready
-          scala.util.Try(sources.consensusClient()).getOrElse(ConsensusClientView(lastCallAt = Some(Long.MinValue / 2)))
+        if behindClient then scala.util.Try(sources.consensusClient()).getOrElse(ConsensusClientView())
         else ConsensusClientView()
     )
 

@@ -57,12 +57,14 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     def chainKey: String = "chain"
     def chainId: BigInt = 1
     def version: String = "test"
-    def head: () => Option[BlockRef] = () => Some(headRef)
+    var hasHead = true
+    var engineOn = ethFamily
+    def head: () => Option[BlockRef] = () => Option.when(hasHead)(headRef)
     def genesis: () => Option[BlockRef] = () => None
     def forkChoiceFinalized: () => Option[BlockRef] = () => None
     def syncStatus: IO[Status] = IO(status)
     def peerCount: IO[Int] = IO(peers)
-    def engineApiEnabled: Boolean = ethFamily
+    def engineApiEnabled: Boolean = engineOn
     def forkchoiceSeen: () => Boolean = () => followed
     def lifecycle: () => LifecycleState = () => state
     val headAdvance = new HeadAdvanceTracker(JDuration.ofMinutes(30), () => Instant.ofEpochMilli(nowMs))
@@ -73,6 +75,8 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
       ConsensusClientView.of(calls.snapshot.calls, calls.snapshot.authFailures.values.sum)
     def behindNamedHead: BlockRef => Option[Long] = _ => named
     var wallOffsetMs = 0L
+    var rules: ReadinessRules = ReadinessRules.Strict
+    def readinessRules: ReadinessRules = rules
     override def now: () => Long = () => nowMs + wallOffsetMs
     // from another beginning than the wall clock, so that a mix of the two shows
     override def monotonic: () => Long = () => nowMs - Start * 1000L + 777L
@@ -179,71 +183,39 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     node.run(50.seconds)() shouldBe List(50L -> false)
   }
 
-  // ---- and the client has not called yet: the two must not wait for each other ----
+  it should "not be ready before its client has called, where nothing can keep the client away" taggedAs UnitTest in {
+    val (node, client) = started(10.minutes)
+    val said = node.ask()
+    said.waived shouldBe Nil
+    said.notReady.map(_.code) shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadOld, NotReady.LagUnknown)
+    said.notReady.head.message should include("no consensus client has called since the node started")
+    node.calls.authFailed(AuthFailure.Signature)
+    node.ask().notReady.head.message should include("refused for their JWT: 1")
+    client.capabilities()
+    node.codes should contain(NotReady.NoForkChoice)
+  }
 
   /** Just started, its head `old`, its sync without a target, which it has from its client alone. */
-  private def started(old: FiniteDuration): (Node, Client) =
+  private def started(old: FiniteDuration, rules: ReadinessRules = ReadinessRules.Strict): (Node, Client) =
     val node = new Node(ethFamily = true, 48.seconds)
+    node.rules = rules
     node.headRef = node.headRef.copy(timestamp = Some(Start - old.toSeconds))
     node.status = Status.Syncing(1000, Status.Progress(1000, 0), None)
     node.named = None
     (node, new Client(node))
 
-  it should "answer 200 from its first start until its client calls, and list what is wrong" taggedAs UnitTest in {
-    val (node, client) = started(4000.days)
-    node.ready shouldBe true
-    val said = node.ask()
-    said.notReady shouldBe Nil
-    said.waived.map(_.code) shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadOld, NotReady.LagUnknown)
-    said.waived.head.message should include("no consensus client has called since the node started")
-    // a caller with another secret is no client that has reached it
-    node.calls.authFailed(AuthFailure.Signature)
-    node.ask().waived.head.message should include("refused for their JWT: 1")
-    // for as long as it takes: past the 30 minutes of `no-update-duration-threshold` too
-    node.run(2.hours)() shouldBe Nil
-    node.ask().waived.map(_.code) should contain(NotReady.HeadNotAdvancing)
-    // strict from the first call, whatever it is
-    client.capabilities()
-    val after = node.ask()
-    after.waived shouldBe Nil
-    (after.notReady.map(_.code) should contain).allOf(NotReady.NoForkChoice, NotReady.HeadOld)
-  }
-
-  it should "come back from a joint restart" taggedAs UnitTest in {
-    val (node, client) = started(10.minutes)
-    node.run(40.minutes)() shouldBe Nil
-    client.forkChoice("SYNCING")
-    node.ready shouldBe false
-    node.status = Status.SyncDone
-    node.named = Some(0L)
-    node.run(2.minutes)(s => slots(s)(client.newBlock())) shouldBe List(40L -> true)
-  }
-
-  it should "be refused for every other reason meanwhile" taggedAs UnitTest in {
-    val (node, _) = started(10.minutes)
-    node.status = Status.Syncing(1000, Status.Progress(1000, 1100), None)
-    node.codes shouldBe List(NotReady.Behind)
-    node.ask().waived.map(_.code) shouldBe List(NotReady.ConsensusClientSilent, NotReady.HeadOld)
-    node.status = Status.Stopped("the store failed")
-    node.codes shouldBe List(NotReady.SyncStopped)
-    node.state = LifecycleState.Draining
-    node.codes should contain(NotReady.Lifecycle)
-  }
-
   it should "stay refused while a client that had called is away for an hour, and come back with it" taggedAs
     UnitTest in {
       val (node, client) = mainnet()
       node.run(1.hour)() shouldBe List(50L -> false)
-      node.ask().waived shouldBe Nil
       node.codes should contain(NotReady.ConsensusClientSilent)
       node.run(2.minutes)(s => slots(s)(client.newBlock())) shouldBe List(40L -> true)
     }
 
-  it should "not be waived when what the client did cannot be read" taggedAs UnitTest in {
+  it should "not be ready when what the client did cannot be read" taggedAs UnitTest in {
     val node = new Node(ethFamily = true, 48.seconds):
       override def consensusClient: () => ConsensusClientView = () => throw new IllegalStateException("no log")
-    val said = node.ask()
-    (said.waived, said.notReady.map(_.code)) shouldBe (Nil, List(NotReady.ConsensusClientSilent))
+    node.codes shouldBe List(NotReady.ConsensusClientSilent)
   }
 
   it should "where the age is not judged, bear a client with nothing to send, and name it once 30 minutes refuse" taggedAs
@@ -492,11 +464,129 @@ class ReadinessSpec extends AnyFlatSpec with Matchers:
     logOf(new ReadinessGate(ReadinessLimits(None, 30.seconds)).judge(0, Nil)) shouldBe List(Level.INFO -> "Ready")
   }
 
-  it should "warn once that no consensus client has called" taggedAs UnitTest in {
-    val node = new Node(ethFamily = true, 48.seconds)
-    val lines = logOf(node.run(5.minutes)()).filter(_._1 == Level.WARN)
-    lines should have size 1
-    lines.head._2 should startWith("No consensus client has called since this node started")
+  it should "say once what is waived and what to set, and only where nobody chose" taggedAs UnitTest in {
+    def warnings(rules: ReadinessRules) =
+      val (node, _) = started(10.minutes, rules)
+      logOf(node.run(5.minutes)()).collect { case (Level.WARN, text) => text }
+    val advice = warnings(ReadinessRules.AsBefore(advise = true))
+    advice should have size 1
+    advice.head should include("no consensus client has called")
+    advice.head should include("publishNotReadyAddresses: true")
+    advice.head should include("fukuii.network.rpc.health.strict-ready = on")
+    warnings(ReadinessRules.AsBefore(advise = false)) shouldBe Nil
+  }
+
+  // ---- where the strict rules are not in force: 1.0.x ----
+
+  /** `GET /ready` of 1.0.0 and 1.0.1 for an `ingest` node (`HealthReporter.snapshot`, `ingestLag` and `chainSignal` at
+    * 18c6b3b050, the same in both), over the same sources and with a tracker of its own.
+    */
+  private class Of10x(node: Node):
+    private val headAdvance =
+      new HeadAdvanceTracker(JDuration.ofMinutes(30), () => Instant.ofEpochMilli(node.nowMs))
+    private def ingestLag(status: Status): Option[Long] = status match
+      case Status.Syncing(_, progress, _) => Some((progress.target - progress.current).max(0).min(Long.MaxValue).toLong)
+      case Status.SyncDone                => Some(0L)
+      case Status.NotSyncing              => None
+      case Status.Stopped(_)              => None
+    private def chainSignal(peers: Option[Int]): Boolean =
+      val peered = peers.exists(_ >= 1)
+      if node.ethFamily then peered || (node.engineApiEnabled && node.forkchoiceSeen()) else peered
+    def ready: Boolean =
+      val status = node.syncStatus.attempt.unsafeRunSync().toOption
+      val peers = node.peerCount.attempt.unsafeRunSync().toOption
+      val syncAlive = status.exists { case Status.Stopped(_) => false; case _ => true }
+      node.state == LifecycleState.Running && syncAlive &&
+      node.head().exists(h => headAdvance.advanced(h.number)) &&
+      chainSignal(peers) && status.flatMap(ingestLag).forall(_ <= config.readyLagBlocks)
+
+  "a node whose Engine API is not on loopback" should "answer as 1.0.x did, in every combination" taggedAs UnitTest in {
+    def syncing(target: Int) = IO.pure(Status.Syncing(0, Status.Progress(1000, target), None))
+    val statuses = List[IO[Status]](
+      IO.pure(Status.SyncDone),
+      IO.pure(Status.NotSyncing),
+      syncing(0),
+      syncing(900),
+      syncing(1064),
+      syncing(1065),
+      IO.pure(Status.Stopped("the store failed")),
+      IO.raiseError(new RuntimeException("no answer"))
+    )
+    val clients = List[Client => Unit](_ => (), _.capabilities(), _.forkChoice("SYNCING"), _.forkChoice("VALID"))
+    val answers = for
+      (ethFamily, engine) <- List((true, true), (true, false), (false, false))
+      answer <- statuses
+      peered <- List(IO.pure(0), IO.pure(3), IO.raiseError(new RuntimeException("no answer")))
+      client <- if engine then clients else clients.take(1)
+      hasHead <- List(true, false)
+      state <- LifecycleState.values.toList
+      later <- List(0.minutes, 2.minutes, 31.minutes) // the head and the client as they were
+      advise <- List(true, false)
+    yield
+      val node = new Node(ethFamily, 48.seconds):
+        override def syncStatus: IO[Status] = answer
+        override def peerCount: IO[Int] = peered
+      node.rules = ReadinessRules.AsBefore(advise)
+      node.engineOn = engine
+      node.hasHead = hasHead
+      node.state = state
+      client(new Client(node))
+      val before = new Of10x(node)
+      def same(): Boolean =
+        val now = node.ask()
+        withClue(s"$ethFamily $engine ${answer.attempt.unsafeRunSync()} $hasHead $state $later: ${now.notReady} ") {
+          now.ready shouldBe before.ready
+          now.strict shouldBe false
+          // what the strict rules add is told, and told once
+          now.waived.map(_.code).intersect(now.notReady.map(_.code)) shouldBe Nil
+        }
+        now.ready
+      same(): Unit
+      node.nowMs += later.toMillis
+      same()
+    answers.toSet shouldBe Set(true, false)
+  }
+
+  it should "answer as 1.0.x did at every moment of an upgrade, a stop of its client and its return" taggedAs
+    UnitTest in {
+      val (node, client) = started(10.minutes, ReadinessRules.AsBefore(advise = true))
+      val before = new Of10x(node)
+      def both(time: FiniteDuration)(each: Long => Unit): List[(Long, Boolean)] =
+        node.run(time) { s =>
+          each(s)
+          withClue(s"$s s: ")(node.ready shouldBe before.ready)
+        }
+      // the client comes after 5 minutes; 40 blocks are missing, and come while it is answered SYNCING
+      both(5.minutes)(_ => ()) shouldBe Nil
+      node.status = Status.Syncing(1000, Status.Progress(1000, 1040), None)
+      both(4.minutes) { s =>
+        slots(s)(client.forkChoice("SYNCING"))
+        if s % 20 == 0 then node.block(node.headRef.timestamp.getOrElse(Start) + 12)
+      } shouldBe Nil
+      (node.ask().waived.map(_.code) should contain).allOf(NotReady.HeadOld, NotReady.ForkChoiceRefused)
+      node.status = Status.SyncDone
+      both(2.minutes)(s => slots(s)(client.newBlock())) shouldBe Nil
+      node.ask().waived shouldBe Nil
+      // away for an hour: 1.0.x refused after 30 minutes, and was ready with the next block
+      both(1.hour)(_ => ()).map(_._2) shouldBe List(false)
+      node.ask().notReady.map(_.code) shouldBe List(NotReady.HeadNotAdvancing)
+      both(1.minute)(s => slots(s)(client.newBlock())) shouldBe List(10L -> true)
+    }
+
+  "strict-ready" should "follow the address of the Engine API, unless it is set" taggedAs UnitTest in {
+    ReadinessRules.of(StrictReady.Auto, engineReachable = false) shouldBe ReadinessRules.Strict
+    ReadinessRules.of(StrictReady.Auto, engineReachable = true) shouldBe ReadinessRules.AsBefore(advise = true)
+    List(true, false).foreach { reachable =>
+      ReadinessRules.of(StrictReady.On, reachable) shouldBe ReadinessRules.Strict
+      ReadinessRules.of(StrictReady.Off, reachable) shouldBe ReadinessRules.AsBefore(advise = false)
+    }
+    val shipped = Config.config.getConfig("network.rpc")
+    def read(value: String) =
+      JsonRpcHealthConfig(ConfigFactory.parseString(s"health.strict-ready = $value").withFallback(shipped)).strictReady
+    JsonRpcHealthConfig(shipped).strictReady shouldBe StrictReady.Auto
+    List("on", "true", "ON").map(read).toSet shouldBe Set(StrictReady.On)
+    List("off", "false").map(read).toSet shouldBe Set(StrictReady.Off)
+    an[IllegalArgumentException] should be thrownBy read("sometimes")
   }
 
   // ---- settings ----

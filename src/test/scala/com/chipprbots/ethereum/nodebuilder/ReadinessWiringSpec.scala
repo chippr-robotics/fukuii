@@ -77,6 +77,20 @@ class ReadinessWiringSpec extends AnyFlatSpec with Matchers with Eventually:
       withNode("eth", "network.rpc.health.max-head-age = 0")(_.healthSources.readiness.limits.maxHeadAge shouldBe None)
     }
 
+  it should "go by the rules of 1.0.x only where the Engine API is on and not on loopback" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.admin.ReadinessRules.*
+    def rules(chain: String, settings: String) = withNode(chain, settings)(_.healthSources.readinessRules)
+    def engine(interface: String, on: Boolean = true) =
+      s"""network.engine-api { enabled = $on, interface = "$interface" }"""
+    List("localhost", "127.0.0.1", "::1").foreach(i => withClue(i)(rules("sepolia", engine(i)) shouldBe Strict))
+    List("0.0.0.0", "192.0.2.1", "::").foreach { i =>
+      withClue(i)(rules("sepolia", engine(i)) shouldBe AsBefore(advise = true))
+    }
+    rules("mordor", engine("0.0.0.0", on = false)) shouldBe Strict
+    rules("sepolia", engine("0.0.0.0") + "\nnetwork.rpc.health.strict-ready = on") shouldBe Strict
+    rules("sepolia", engine("127.0.0.1") + "\nnetwork.rpc.health.strict-ready = off") shouldBe AsBefore(advise = false)
+  }
+
   it should "measure the named head from the head it is given, which need not have been read before" taggedAs
     UnitTest in {
       withNode("sepolia") { node =>
