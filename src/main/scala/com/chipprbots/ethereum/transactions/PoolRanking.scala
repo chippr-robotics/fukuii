@@ -19,6 +19,9 @@ import com.chipprbots.ethereum.domain.Transaction
   *   1. the fewest fee steps short of the next base fee ([[BlobEviction.stepsShort]]);
   *   1. what it pays the block's proposer for each gas, then the higher fee cap.
   *
+  * A frame transaction's expiry deadline does not count here; it does for the room frame transactions have among
+  * themselves (`FramePoolAdmission.evictionOrder`).
+  *
   * None ranks above an earlier nonce of its sender, which has to be included first. So the lowest of a sender is always
   * its last, and an eviction leaves no nonce gap. Between senders that rank the same, the one the pool took a
   * transaction of last gives way.

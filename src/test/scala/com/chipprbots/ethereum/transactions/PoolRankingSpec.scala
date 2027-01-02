@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.transactions
 import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
+import scala.collection.mutable.HashSet
 import scala.collection.mutable.LinkedHashMap
 import scala.util.Random
 
@@ -15,7 +16,6 @@ import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import scala.collection.mutable.HashSet
 
 /** The ranking kept as transactions come and go, against one made anew from the same pool (B-1344). */
 class PoolRankingSpec extends AnyFlatSpec with Matchers:

@@ -2515,8 +2515,6 @@ object PendingTransactionsManager:
           )
         else context.log.debug("Evicting transaction {}: the pool is full", hash.toHex)
         metrics.evicted()
-        // one of the delivery being judged, pushed out by a later one of it
-        noteFlood(hash, TxFloodControl.Outcome.Deferred)
         gatesToSettle += stx.senderAddress
         roomless.add(hash)
         pendingTransactions.invalidate(hash)
@@ -4524,6 +4522,8 @@ object PendingTransactionsManager:
         // pool-state rules see each sender's earlier txs from this batch as pooled ([[putPooled]] indexes
         // it). Two txs at one sender and nonce go in hash order, so that which is judged against
         // the other is the same on every run (B-879).
+        // those of this batch in the pool: one that a later one pushes out is not counted as refused
+        val put = scala.collection.mutable.Set.empty[ByteString]
         // the senders this batch has put a tx of: they have one pooled, though their gate is moved only after the batch
         val putSenders = scala.collection.mutable.Set.empty[Address]
         val ordered =
@@ -4550,7 +4550,7 @@ object PendingTransactionsManager:
             if sampled.contains(hash) && displaced.exists(notForPart) then None
             else
               for
-                victims <- poolAdmits(t, checked, fromPeer, isLocal)
+                victims <- poolAdmits(t, checked, fromPeer)
                 if replacementAdmits(t, displaced, checked)
                 blobs <- holdings
                   .get(hash)
@@ -4560,6 +4560,10 @@ object PendingTransactionsManager:
               yield (victims, blobs)
           room.foreach { (victims, blobs) =>
             makeRoom(victims)
+            victims.iterator
+              .map(_._1.tx.hash.value)
+              .filter(put)
+              .foreach(noteFlood(_, TxFloodControl.Outcome.Deferred))
             evictBlobs(blobs)
             // The tx it replaces leaves first, and its reservation with it (the removal listener). Nothing after this
             // can refuse the new tx: there is room for it and for its sidecar.
@@ -4575,6 +4579,7 @@ object PendingTransactionsManager:
               remove(Seq(old.stx.tx))
             }
             putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
+            put += hash
             putSenders += t.senderAddress
             if displaced.isDefined then metrics.replaced(1)
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
@@ -4586,6 +4591,8 @@ object PendingTransactionsManager:
             }
           }
         }
+        // those that a block gave back were put without asking for room ([[poolAdmits]])
+        makeRoom(asVictims(ranking.past(nextBaseFee())))
         val admitted = transactionsToAdd.filter(t => pool.containsKey(t.tx.hash.value))
         forgetUnpooled(newTxs)
         senderFunds = senderFunds -- transactionsToAdd.map(_.senderAddress).filterNot(senderIndex.holds)
@@ -4705,12 +4712,14 @@ object PendingTransactionsManager:
     def poolAdmits(
         t: SignedTransactionWithSender,
         checked: StateChecked,
-        fromPeer: Boolean,
-        local: Boolean
+        fromPeer: Boolean
     ): Option[PoolVictims] =
       val tooFarAhead = fromPeer && !isBlobTx(t.tx) && ranking.gappedPast(t.senderAddress, t.tx.hash.value, t.tx.tx)
       (if tooFarAhead then Left(TxAdmission.Rejection.GappedLimit(PoolRanking.GappedSlots))
-       else poolRuleRejection(t, checked, local)) match
+       // A tx back from a block asks for no room: until its sender's others are back too, those pooled behind them
+       // would rank as waiting for an earlier nonce. [[admit]] makes the room once all are in the pool.
+       else if !fromPeer then poolStateRejection(t, checked)
+       else poolRuleRejection(t, checked)) match
         case Left(r) =>
           context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
           metrics.rejected(r)
@@ -4796,11 +4805,10 @@ object PendingTransactionsManager:
       */
     def poolRuleRejection(
         t: SignedTransactionWithSender,
-        checked: StateChecked,
-        local: Boolean = false
+        checked: StateChecked
     ): Either[TxAdmission.Rejection, PoolVictims] =
       poolStateRejection(t, checked).flatMap { frames =>
-        roomInPool(t, checked.accounts.get(t.senderAddress), local, leaving = frames).map(frames ++ _)
+        roomInPool(t, checked.accounts.get(t.senderAddress), local = false, leaving = frames).map(frames ++ _)
       }
 
     /** [[poolRuleRejection]] but for the pool's size. */

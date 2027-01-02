@@ -5384,6 +5384,21 @@ class PendingTransactionsManagerSpec
     floodMetrics.snapshot.floodCounted shouldBe 0L
   )
 
+  it should "count a tx pooled before, pushed out by another of its delivery" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    override def floodPoolSize: Int = 1
+    handshake(peer1)
+    val Seq(known, better) = Seq(1000, 2000).map(price =>
+      newStx(0, tx.copy(gasLimit = GasAmount(21000), gasPrice = GasPrice(price)), crypto.generateKeyPair(secureRandom))
+    ): @unchecked
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    floodPtm ! ProperSignedTransactions(Set(known, better), peer1.id)
+    pooledHashes shouldBe Set(better.tx.hash)
+    floodMetrics.snapshot.floodCounted shouldBe 1L
+  )
+
   it should "count a tx the stateless filter dropped once, and not again with the rest of its message" taggedAs (
     UnitTest
   ) in (new FloodSetup:

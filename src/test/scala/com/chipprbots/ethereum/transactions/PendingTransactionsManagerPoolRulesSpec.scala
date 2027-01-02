@@ -1035,6 +1035,7 @@ class PendingTransactionsManagerPoolRulesSpec
     def tx(from: Int, price: BigInt, nonce: BigInt = 0): SignedTransaction =
       signed(legacy(nonce, price * Gwei), keys(from))(using cfg)
     def evicted: Long = metrics.snapshot.evicted
+    def sender(stx: SignedTransaction): Address = SignedTransaction.getSender(stx)(using cfg).get
 
   for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
     def full(senders: Int, capacity: Int): Full = new Full(cfg, head, Seq.fill(senders)(newKey()), capacity)
@@ -1179,6 +1180,21 @@ class PendingTransactionsManagerPoolRulesSpec
       pool.pooled should have size 2
       pool.moveOff(accounts, mine)
       pool.pooled should (contain(mine).and(have) size 2)
+    }
+
+    it should s"rank what is pooled behind a block's transactions once all of those are back ($name)" taggedAs UnitTest in {
+      val pool = full(senders = 4, capacity = 4)
+      import pool.tx
+      val accounts = pool.keys.map(k => Address(k) -> funded()).toMap
+      // two senders, each with a transaction pooled behind the one in the block
+      val (back, behind) = (Seq(tx(0, 9), tx(1, 9)), Seq(tx(0, 9, 1), tx(1, 9, 1)))
+      pool.moveOnto(accounts.map { case (a, _) =>
+        a -> funded(nonce = if back.exists(pool.sender(_) == a) then 1 else 0)
+      })
+      pool.fromPeer("a", behind ++ Seq(tx(2, 2), tx(3, 2))*)
+      pool.pooled should have size 4
+      pool.moveOff(accounts, back*)
+      pool.pooled.toSet shouldBe (back ++ behind).toSet
     }
 
     it should s"rank one submitted here by its account when its sender's other leaves for it ($name)" taggedAs UnitTest in {
