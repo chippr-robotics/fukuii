@@ -281,7 +281,12 @@ class McpOperatorToolsSpec extends ScalaTestWithActorTestKit with AnyWordSpecLik
       val told = info(http.copy(address = Some("0.0.0.0:8546"), loopback = false), admin)
       told should include("HTTP RPC: listening, reachable from other hosts")
       told should include("WebSocket RPC: listening, on this host only")
-      for hidden <- Seq("8546", "8552", "0.0.0.0", "admin") do (told should not).include(hidden)
+      // without the lines that name the build: a commit id or a branch can hold any of these by chance
+      val aboutTheNode = told.linesIterator
+        .filterNot(line => Seq("Version:", "Git Commit:", "Git Branch:", "Client ID:").exists(line.contains))
+        .mkString("\n")
+      aboutTheNode should include("WebSocket RPC: listening")
+      for hidden <- Seq("8546", "8552", "0.0.0.0", "admin") do (aboutTheNode should not).include(hidden)
       // another host reaches a listener without these tools: whoever asks here is on this one
       info(http, admin.copy(address = Some("0.0.0.0:8552"), loopback = false)) should
         include("WebSocket RPC: 0.0.0.0:8552, listening, serves admin")
