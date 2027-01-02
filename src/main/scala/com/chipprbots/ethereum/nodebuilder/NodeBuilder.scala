@@ -420,13 +420,23 @@ trait ConsensusBuilder:
   lazy val ethashCacheProvider: com.chipprbots.ethereum.consensus.pow.EthashCacheProvider =
     com.chipprbots.ethereum.consensus.pow.EthashCacheProvider.shared
 
+  /** Whether this node's chain is one that a consensus client drives: the same predicate as [[bindDesignatedHead]]'s.
+    */
+  private def followsAConsensusClient: Boolean = blockchainConfig.terminalTotalDifficulty.isDefined
+
+  /** The blocks under execution, for the watch over refused fork choices (B-1341). Nothing is kept on proof of work. */
+  lazy val blocksAtWork: com.chipprbots.ethereum.ledger.BlocksAtWork =
+    import com.chipprbots.ethereum.ledger.BlocksAtWork
+    if followsAConsensusClient then new BlocksAtWork.Kept else BlocksAtWork.NotAsked
+
   lazy val blockExecution = new BlockExecution(
     blockchain,
     blockchainReader,
     blockchainWriter,
     storagesInstance.storages.evmCodeStorage,
     mining.blockPreparator,
-    blockValidation
+    blockValidation,
+    blocksAtWork
   )
 
   /** Late-bound channel from the p2p import path into the Engine API's invalid-block registry.
@@ -552,13 +562,13 @@ trait ConsensusBuilder:
     * says only''': an ERROR line and a count. The handler that gives the state up is part 7.
     */
   lazy val escalationWatch: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] =
-    storagesInstance.storages.pathStateStorage.map { _ =>
+    storagesInstance.storages.pathStateStorage.map { pathState =>
       import com.chipprbots.ethereum.blockchain.sync.CatchUpProgress
       import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
       import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
       import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
-      val refusals =
-        com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery.escalationRefusals
+      val recovery = com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config).recovery
+      val refusals = recovery.escalationRefusals
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * EscalationWatch.SlotMillis),
         () => escalationNow(),
@@ -585,12 +595,23 @@ trait ConsensusBuilder:
                 blockchainReader.getCanonicalHashByNumber(number).map(_.value)
           )
         ),
-        () => hasPeers()
+        () => hasPeers(),
+        Some(() => escalationWallClock()),
+        () => blocksAtWork.first,
+        () => pathState.anchor,
+        recovery.escalationRefusalsAtMost,
+        escalationLog.info(_),
+        escalationLog.warn(_)
       )
     }
 
-  /** The wall clock the refusals are counted by, in milliseconds; a test moves its own. */
-  protected def escalationNow(): Long = System.currentTimeMillis()
+  /** The clock the refusals are counted by, in milliseconds; a test moves its own. Nobody sets it; it stands still
+    * while the machine sleeps (B-1341).
+    */
+  protected def escalationNow(): Long = System.nanoTime() / 1000000L
+
+  /** The wall clock, which says that the machine slept; a test moves its own. */
+  protected def escalationWallClock(): Long = System.currentTimeMillis()
 
   /** Whether a peer is connected that blocks can be asked of; a test says so itself. */
   protected def hasPeers(): Boolean = com.chipprbots.ethereum.network.NetworkMetrics.handshakedPeers > 0
@@ -660,7 +681,9 @@ trait ConsensusBuilder:
       IORuntime.global,
       Some(invalidChainReporter),
       powEscalationFeed,
-      onFatalStoreFailure
+      onFatalStoreFailure,
+      stateFaultUnderAStakeBlock =
+        if followsAConsensusClient then escalationWatch.map(watch => watch.stateFaultMet(_)) else None
     )
 
 trait ForkResolverBuilder:
@@ -2797,8 +2820,25 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
         EscalationHandler.RefusedClearHoldsMillis.min(escalationCooldownMillis)
       )
       new SyncController.StateEscalationPort:
+        // Each verdict that is to be acted on, by the very record it was answered with (B-1341): the next may be
+        // decided before the clear of this one begins, and is of another matter. Written by the controller, read by
+        // the clear on a thread of its own. Bounded: a record that never comes to its clear was dropped on the way
+        @volatile private var toClearFor: Vector[(StateEscalation, EscalationWatch.Request)] = Vector.empty
+        private def verdictOf(record: StateEscalation): Option[EscalationWatch.Request] =
+          toClearFor.collectFirst { case (of, request) if of eq record => request }
+        private def noLongerStands(request: EscalationWatch.Request): Option[String] =
+          escalationWatch.flatMap(_.noLongerStands(request))
         def decide(request: EscalationWatch.Request, nowMillis: Long): EscalationHandler.Outcome =
-          archiveHolds.fold(handler.onRequest(request, nowMillis))(_.decide(handler.onRequest(request, nowMillis)))
+          // it lay in the controller's mailbox, and the node has followed its client since: nothing to answer
+          if noLongerStands(request).isDefined then EscalationHandler.Outcome.Repeated
+          else
+            val decided =
+              archiveHolds.fold(handler.onRequest(request, nowMillis))(_.decide(handler.onRequest(request, nowMillis)))
+            decided match
+              case EscalationHandler.Outcome.Escalate(record, _, _) =>
+                toClearFor = (toClearFor :+ (record -> request)).takeRight(256)
+              case _ => ()
+            decided
         override def held: Option[String] = archiveHolds.flatMap(_.reason)
         def clear(record: StateEscalation, givenUpFor: Option[GivenUpBranch]): Boolean =
           // With no recovery running and none taken (beacon, B-307): one between two blocks it commits in place would
@@ -2810,7 +2850,9 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               blockchainReader.genesisHeader.hash.value,
               record.atMillis,
               Some(record),
-              givenUpFor
+              givenUpFor,
+              // it waited for a recovery and for the locks: asked again where nothing can change any more
+              () => verdictOf(record).flatMap(noLongerStands)
             )
             // after the clear, not before (beacon): a fork choice that lands in between would name again, for the hours
             // of the sync, a head whose state is then deleted

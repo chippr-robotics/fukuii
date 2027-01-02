@@ -45,8 +45,14 @@ import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderParentNotFoundError
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceClosedException
 import com.chipprbots.ethereum.db.storage.pathstate.HeldStateIncomplete
+import com.chipprbots.ethereum.db.storage.pathstate.LayerInconsistent
+import com.chipprbots.ethereum.db.storage.pathstate.ReexecutionDiverged
+import com.chipprbots.ethereum.db.storage.pathstate.RefusedForThisHead
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
 import com.chipprbots.ethereum.domain.BlockHash
@@ -87,7 +93,11 @@ class ConsensusAdapter(
     // once: the database's close waits for the import to end.
     onFatalStoreFailure: Throwable => Unit = ConsensusAdapter.NoStopWired,
     // A monotonic clock, in nanoseconds: how long the store has been busy with no block made the head (forge W1)
-    nanoClock: () => Long = () => System.nanoTime()
+    nanoClock: () => Long = () => System.nanoTime(),
+    // B-1341: told of a block of a proof-of-stake chain that could not be executed for a fault of this node's state.
+    // `escalationFeed` counts proof-of-work branches only, and a fork choice sees such a block as one that is missing.
+    // `None` where no consensus client is followed
+    stateFaultUnderAStakeBlock: Option[String => Unit] = None
 ) extends Logger:
 
   /** Set once a failure of the store has asked for the node's stop (B-440, forge C2), BEFORE the stop is asked for. The
@@ -316,6 +326,7 @@ class ConsensusAdapter(
           // as the fault it is, with the prefix, so that the importer escalates it from the failing block and blames
           // no peer.
           queuedAgain(blocksToEnqueue)
+          tellOfAStateFault(newBranch.head, error)
           madeTheHead(blockImportData.map(_.block))
           log.warn(
             "extended best branch by {} block(s), then met a fault of this node's own state: {}",
@@ -345,6 +356,7 @@ class ConsensusAdapter(
           // a fault of this node's own state judged no block: the failing block and what hangs from it stay queued
           // (B-336), as a block's own error does not leave them
           queuedAgain(blocksToEnqueue)
+          tellOfAStateFault(newBranch.head, error)
           new BlockImportFailedAt(error, failingBlockHash)
         case BranchExecutionFailure(blocksToEnqueue, failingBlockHash, error) =>
           blocksToEnqueue.foreach(blockQueue.enqueueBlock(_))
@@ -386,6 +398,8 @@ class ConsensusAdapter(
               .orElse(if counted then Consensus.headLeftOn(result).lastOption else None)
               .map(_.block)
           )
+          if counted && ConsensusAdapter.saysTheStateIsDamaged(fault) then
+            tellOfAStateFault(newBranch.head, fault.getMessage)
           if counted then
             toldTheFeed("a branch that was not judged")(
               _.notJudged(newBranch.toList.drop(imported.size), fault, blockValidation.firstInvalidHeaderNotJudged)
@@ -536,9 +550,23 @@ class ConsensusAdapter(
   def holeNotRepaired(blocks: List[Block], missing: MissingNodeException)(implicit
       blockchainConfig: BlockchainConfig
   ): Unit =
+    blocks.headOption.foreach(tellOfAStateFault(_, s"a hole no repair fills: ${missing.getMessage}"))
     toldTheFeed("a hole no repair fills")(
       _.notJudged(blocks, new HeldStateIncomplete(missing), blockValidation.firstInvalidHeaderNotJudged)
     )
+
+  /** A block could not be executed for a fault of this node's state, `why`: on a proof-of-stake chain the watch over
+    * the fork choices is told, which waits for blocks that are to come, and not for a state that takes none (B-1341).
+    * Nothing on proof of work. Whatever goes wrong in it is logged, and the import stands.
+    */
+  def tellOfAStateFault(block: Block, why: String): Unit =
+    if block.header.difficulty.value == 0 then
+      stateFaultUnderAStakeBlock.foreach { tell =>
+        try tell(why)
+        catch
+          case NonFatal(failed) =>
+            log.error("[STATE-ESCALATION] A fault of this node's state could not be told; the import stands", failed)
+      }
 
   /** The first of `headers` that is not valid, with why: the header validation of an import, the seal with it
     * ([[BlockValidation.firstInvalidHeaderOf]]). Reads only; for a branch weighed below the fork recovery's floor on
@@ -784,6 +812,17 @@ class ConsensusAdapter(
       .flatMap(NonEmptyList.fromList)
 
 object ConsensusAdapter extends Logger:
+
+  /** Whether a fault says that what this node holds is damaged, and not that it changed meanwhile or is not held
+    * (B-1341): a view that went stale, a head that is busy or a branch out of reach say nothing of the kind. Where one
+    * of those lasts, the importer says so ([[ConsensusAdapter.tellOfAStateFault]]).
+    */
+  def saysTheStateIsDamaged(fault: StateFault): Boolean = fault match
+    case _: HeldStateIncomplete | _: ReexecutionDiverged | _: LayerInconsistent => true
+    case refused: RefusedForThisHead                                            => saysTheStateIsDamaged(refused.cause)
+    case refused: ReorgTooDeep     => refused.reason == ReorgRefusal.Corrupt
+    case missing: StateUnavailable => missing.cause.contains(UnavailableCause.RootDamaged)
+    case _                         => false
 
   /** What a failure thrown out of an import's evaluation is, read from its cause chain (B-440). */
   private[consensus] enum StoreFailure:

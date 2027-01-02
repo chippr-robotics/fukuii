@@ -2571,6 +2571,10 @@ class RegularSyncSpec
                 .collect { case b: PeersClient.BlacklistPeer => b } shouldBe empty
             }
             attempts.get shouldBe 3
+            withClue("told once it lasts, and not at the first two (B-1341): ") {
+              stateFaultsTold.toArray.toList shouldBe
+                List((failingBlock, "State unavailable: the head moved under the batch"))
+            }
           finally BlockImporter.exhaustBackoff = 5.minutes
       )
 
@@ -2620,6 +2624,7 @@ class RegularSyncSpec
                 .collect { case b: PeersClient.BlacklistPeer => b } shouldBe empty
             }
             attempts.get shouldBe 3
+            stateFaultsTold.size shouldBe 0
             val busy = said.filter(_.getFormattedMessage.startsWith("[STATE-BUSY]"))
             busy.size should be >= 3
             busy.map(_.getLevel).distinct shouldBe List(Level.WARN)

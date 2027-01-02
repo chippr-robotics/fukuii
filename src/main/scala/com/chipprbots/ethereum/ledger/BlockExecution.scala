@@ -35,7 +35,9 @@ class BlockExecution(
     blockchainWriter: BlockchainWriter,
     evmCodeStorage: EvmCodeStorage,
     blockPreparator: BlockPreparator,
-    blockValidation: BlockValidation
+    blockValidation: BlockValidation,
+    // B-1341: told of each block as it is executed, outside the locks an execution takes
+    blocksAtWork: BlocksAtWork = BlocksAtWork.NotAsked
 ) extends Logger:
 
   /** Executes and validate a block
@@ -63,7 +65,7 @@ class BlockExecution(
   ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
     val hash = block.header.hash.value
     // One execution + commit per block hash at a time, across the Engine API and the regular-sync importer.
-    ChainInsertLock.shared(BlockImportGate.withBlock(hash) {
+    blocksAtWork.during(hash)(ChainInsertLock.shared(BlockImportGate.withBlock(hash) {
       val staged = blockchain.stageBlockStateApart(block.header)
       // This path commits a block's state apart from the block: the block is stored, and the head moved, by the caller
       // afterwards. On the unified layout the state is kept as a forward layer beside the state the disk holds, and
@@ -89,7 +91,7 @@ class BlockExecution(
               BlockImportGate.record(hash, executed)
             case Left(_) => staged.discard()
           result
-    })
+    }))
 
   /** Writes the code `world` deployed to the code store, in a write of its own, for a path that writes the block's
     * state straight through and so has no state batch for the code to join: see
@@ -586,13 +588,15 @@ class BlockExecution(
         val step: Either[StateFault, Either[BlockExecutionError, BlockData]] =
           try
             Right(
-              executeAndCommit(
-                blockToExecute,
-                parentWeight,
-                adoptEachBlock,
-                suppliedBlockAccessLists.get(blockToExecute.hash.value),
-                () => None,
-                pin
+              blocksAtWork.during(blockToExecute.hash.value)(
+                executeAndCommit(
+                  blockToExecute,
+                  parentWeight,
+                  adoptEachBlock,
+                  suppliedBlockAccessLists.get(blockToExecute.hash.value),
+                  () => None,
+                  pin
+                )
               )
             )
           catch case fault: StateFault => Left(fault)
@@ -787,7 +791,9 @@ class BlockExecution(
       recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
     val result =
-      executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit, recordsFrom = recordsFrom)
+      blocksAtWork.during(block.hash.value)(
+        executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit, recordsFrom = recordsFrom)
+      )
     result.foreach { _ =>
       blockchainReader.recordBlockDifficulty(block.header.difficulty)
     }

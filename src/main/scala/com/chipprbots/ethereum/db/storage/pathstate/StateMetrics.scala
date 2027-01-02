@@ -147,6 +147,7 @@ object StateMetrics extends PathStateStorage.CommitObserver:
         .map(kind => kind -> metrics.registry.counter(escalationsName, "kind", kind.text))
         .toMap
     val escalationsSuppressed: Counter = metrics.counter("db.state.recovery.escalations.suppressed")
+    val escalationsWithdrawn: Counter = metrics.counter("db.state.recovery.escalations.withdrawn")
 
     // B-1140: the node cache, process-wide
     metrics.functionCounter("db.state.node-cache.hits", () => PathNodeCache.stats.hits.get.toDouble)
@@ -205,6 +206,9 @@ object StateMetrics extends PathStateStorage.CommitObserver:
     * caused one.
     */
   def escalationSuppressed(): Unit = m.escalationsSuppressed.increment()
+
+  /** A state that was to be given up was kept: what the verdict was for had ended before the clear began (B-1341). */
+  def escalationWithdrawn(): Unit = m.escalationsWithdrawn.increment()
 
   override def lockWaited(nanos: Long): Unit = m.lockWait.record(nanos, TimeUnit.NANOSECONDS)
 

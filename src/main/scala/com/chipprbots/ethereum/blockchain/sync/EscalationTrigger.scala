@@ -25,7 +25,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
   * @param minSpanMillis
   *   the least time from the first refusal of a run to an escalation; zero where the count is of blocks
   */
-final class EscalationTrigger(refusals: Int, minSpanMillis: Long = 0L):
+final class EscalationTrigger(val refusals: Int, minSpanMillis: Long = 0L):
   require(refusals > 0, "an escalation waits for at least one refusal")
   require(minSpanMillis >= 0, "a span of time is not negative")
   import EscalationTrigger.*

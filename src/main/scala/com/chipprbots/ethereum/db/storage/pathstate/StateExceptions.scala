@@ -213,6 +213,13 @@ final class HandedToRecovery(detail: String) extends StateFault(s"Handed to the 
 final class BranchTooLarge(val bytes: Long, val cap: Long)
     extends StateFault(s"The branch under execution holds $bytes bytes of state changes, above the cap of $cap")
 
+/** A clear of the state for a sync from scratch was not begun, and is not to be: what it was asked for is over
+  * (B-1341). The clear waits for a recovery and for the locks of the state, and meanwhile the node may have followed
+  * its consensus client again. Nothing was written. Unlike [[StateClearRefused]] it is not asked for again: the next
+  * verdict is a new one.
+  */
+final class StateClearWithdrawn(val why: String) extends RuntimeException(s"The state is not cleared: $why")
+
 /** A clear of the state for a sync from scratch was not begun: an attempt holds the records (an adoption of a heavier
   * branch, [[PathStateStorage.withRecordsHeld]]), and its head may yet be one the chain follows (B-465, forge). Nothing
   * was written. It cannot wait for the attempt under the lock of the moves, which the attempt's next move takes: the

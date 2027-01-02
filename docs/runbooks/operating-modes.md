@@ -399,6 +399,18 @@ by import. The 64 fork choices, and 64 slots (about 13 minutes), are counted fro
 counted while it has no peers either, and begin afresh when it has one. A head that goes back and forth is no progress,
 nor is one found to be on another chain than the client's. A fault of the node's own state always counts.
 
+Time in which the node was not asked is no part of the 64 slots: it was paused, its machine slept, or its consensus
+client was off. After two minutes of it the count begins afresh, so the node has about 13 minutes from its return to
+import its first block. Nor does a fork choice count while the node executes one block for the first time, however long
+that takes. Both have an end: a node that makes no progress for 256 fork choices, and 256 slots in which it was asked
+(about 51 minutes), gives its state up, or waits for its operator, all the same
+(`fukuii.state.recovery.escalation-refusals-at-most`). Once it has met a fault of its own state, nothing is excused until
+its head moves.
+
+The log says at `[STATE-WAIT]` what is counted, every 16 refused fork choices, and when a pause or a long block is the
+reason that it is not. If the node follows its client again before the state is cleared, it keeps the state and says so
+there.
+
 While it waits:
 
 | | |

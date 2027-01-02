@@ -135,6 +135,15 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  it should "end every excuse no earlier than an escalation waits without one (B-1341)" taggedAs UnitTest in {
+    def atMost(overrides: String): Int = StateConfig(fukuii(overrides)).recovery.escalationRefusalsAtMost
+    val key = "fukuii.state.recovery.escalation-refusals"
+    atMost("") shouldBe 256
+    atMost(s"$key-at-most = 1000") shouldBe 1000
+    atMost(s"$key-at-most = 10") shouldBe 64
+    withClue("as the note of 1.0.1 advised: ")(atMost(s"$key = 1000000") shouldBe 1000000)
+  }
+
   it should "have no key the code does not read" taggedAs UnitTest in {
     import scala.jdk.CollectionConverters.*
     fukuii().getConfig("state").entrySet.asScala.map(_.getKey).toSet shouldBe Set(
@@ -159,6 +168,7 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "archive.drop-history",
       "recovery.max-blocks",
       "recovery.escalation-refusals",
+      "recovery.escalation-refusals-at-most",
       "recovery.escalation-cooldown",
       "recovery.forget-given-up-branches",
       "recovery.max-catch-up",

@@ -1534,6 +1534,8 @@ class EngineApiService(
           )
         )
     else
+      // B-1341: each one, and not only those whose recovery ends: many share one that takes minutes
+      escalationWatch.foreach(_.forkChoiceCame())
       // Check if the head block is fully stored (number→hash mapping exists).
       // Blocks stored via storeBlockByHashOnly (ACCEPTED) don't have this mapping.
       // Chain-imported blocks (chain.rlp) and newPayload VALID blocks DO have it.
