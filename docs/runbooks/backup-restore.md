@@ -54,8 +54,7 @@ These are small but critical:
 ├── node.key                    # ~100 bytes - CRITICAL
 ├── keystore/                   # ~1 KB per key - CRITICAL
 │   └── UTC--2024...
-├── app-state.json              # ~1 KB - Important
-└── knownNodes.json             # ~50 KB - Helpful
+└── rocksdb/                    # the database (see below)
 ```
 
 **Priority**: **HIGHEST** - These files are small and cannot be recreated.
@@ -63,9 +62,11 @@ These are small but critical:
 ### Database (Optional but recommended)
 
 ```bash
-~/.fukuii/etc/rocksdb/          # 300-400 GB - Large but valuable
-├── blockchain/
-└── state/
+~/.fukuii/etc/rocksdb/          # one RocksDB: all blocks and state
+├── *.sst, MANIFEST-*, CURRENT  # data and its index
+├── *.log                       # write-ahead log: part of the data
+├── LOG                         # RocksDB's text log
+└── LOCK                        # empty; present also when stopped
 ```
 
 **Priority**: **MEDIUM** - Can be re-synced from network (takes days) but backup saves time.
@@ -121,8 +122,6 @@ mkdir -p "$BACKUP_PATH"
 # Backup critical files
 cp "$DATADIR/node.key" "$BACKUP_PATH/" 2>/dev/null || echo "No node.key"
 cp -r "$DATADIR/keystore" "$BACKUP_PATH/" 2>/dev/null || echo "No keystore"
-cp "$DATADIR/app-state.json" "$BACKUP_PATH/" 2>/dev/null || echo "No app-state"
-cp "$DATADIR/knownNodes.json" "$BACKUP_PATH/" 2>/dev/null || echo "No knownNodes"
 
 # Create archive
 cd "$BACKUP_DIR"
@@ -169,7 +168,8 @@ echo "Stopping Fukuii..."
 # For screen/tmux: send stop command or kill process
 pkill -f fukuii || echo "Fukuii not running"
 
-sleep 10  # Wait for clean shutdown
+# Wait until the node has closed the database: a copy of a running one is not usable
+while sudo fuser -s "$DATADIR/rocksdb/LOCK" 2>/dev/null; do sleep 2; done
 
 # Create backup
 echo "Creating backup..."
@@ -262,7 +262,6 @@ DATE=$(date +%Y%m%d-%H%M%S)
 # Backup essentials to S3
 aws s3 sync "$DATADIR/keystore/" "$S3_BUCKET/keystore-$DATE/" --exclude "*"
 aws s3 cp "$DATADIR/node.key" "$S3_BUCKET/node.key-$DATE"
-aws s3 cp "$DATADIR/app-state.json" "$S3_BUCKET/app-state-$DATE.json"
 
 # Optionally backup database (expensive and slow)
 # aws s3 sync "$DATADIR/rocksdb/" "$S3_BUCKET/rocksdb-$DATE/"
@@ -319,8 +318,6 @@ tar -xzf "$BACKUP_FILE" -C /tmp/
 # Restore files
 cp /tmp/fukuii-essentials-*/node.key "$DATADIR/"
 cp -r /tmp/fukuii-essentials-*/keystore "$DATADIR/"
-cp /tmp/fukuii-essentials-*/app-state.json "$DATADIR/" 2>/dev/null
-cp /tmp/fukuii-essentials-*/knownNodes.json "$DATADIR/" 2>/dev/null
 
 # Set permissions
 chmod 600 "$DATADIR/node.key"
@@ -352,13 +349,16 @@ DATADIR=~/.fukuii/etc
 pkill -f fukuii
 
 # Remove existing data (be careful!)
-read -p "This will delete $DATADIR. Continue? (yes/no) " confirm
+# The node must be stopped: wait until no process holds the database
+while sudo fuser -s "$DATADIR/rocksdb/LOCK" 2>/dev/null; do sleep 2; done
+
+read -p "This will move $DATADIR aside and restore the backup. Continue? (yes/no) " confirm
 if [ "$confirm" != "yes" ]; then
     echo "Aborted"
     exit 1
 fi
 
-rm -rf "$DATADIR"
+mv "$DATADIR" "$DATADIR.bad-$(date +%Y%m%d-%H%M%S)"   # delete it once the restore is good
 
 # Restore from backup
 mkdir -p "$(dirname $DATADIR)"
@@ -389,7 +389,6 @@ mkdir -p "$DATADIR"
 # Restore from S3
 aws s3 sync "$S3_BUCKET/keystore-$DATE/" "$DATADIR/keystore/"
 aws s3 cp "$S3_BUCKET/node.key-$DATE" "$DATADIR/node.key"
-aws s3 cp "$S3_BUCKET/app-state-$DATE.json" "$DATADIR/app-state.json"
 
 chmod 600 "$DATADIR/node.key"
 chmod 700 "$DATADIR/keystore"
@@ -566,9 +565,10 @@ curl -s -X POST -H 'Content-Type: application/json' localhost:8546 \
 
 **Recovery Steps**:
 
-1. **Try automatic repair** (see [disk-management.md](disk-management.md))
+1. **Check and restart** (see
+   [Database Recovery](known-issues.md#issue-1-database-recovery-after-unclean-shutdown))
    ```bash
-   # Restart - RocksDB may auto-repair
+   # Restart: RocksDB replays its write-ahead log. It does not repair damaged files.
    ./bin/fukuii etc
    ```
 
@@ -579,16 +579,8 @@ curl -s -X POST -H 'Content-Type: application/json' localhost:8546 \
 
 3. **If no backup, resync from genesis**
    ```bash
-   # Backup keys first
-   cp ~/.fukuii/etc/node.key ~/node.key.backup
-   cp -r ~/.fukuii/etc/keystore ~/keystore.backup
-   
-   # Remove database only
-   rm -rf ~/.fukuii/etc/rocksdb/
-   
-   # Restore keys
-   cp ~/node.key.backup ~/.fukuii/etc/node.key
-   cp -r ~/keystore.backup ~/.fukuii/etc/keystore/
+   # DESTRUCTIVE: node stopped. Keys are beside rocksdb/, not in it, and stay.
+   mv ~/.fukuii/etc/rocksdb ~/.fukuii/etc/rocksdb.bad-$(date +%Y%m%d)
    
    # Resync (will take days)
    ./bin/fukuii etc
