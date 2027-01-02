@@ -51,7 +51,9 @@ transport serves) is always on. Namespaces that are **opt-in** on HTTP and WebSo
 where `miner` is enabled. `eth_mining`, `eth_hashrate`, `eth_coinbase`, `eth_getWork`, `eth_submitWork` and
 `eth_submitHashrate` are in `eth`. `net` serves only `net_version`, `net_listening` and `net_peerCount`: the
 non-standard peer methods named `net_*` (see below) are served with `admin`. On WebSocket, `eth_subscribe` and
-`eth_unsubscribe` need `eth`. The GraphQL endpoint (`/graphql` on the HTTP port) is not governed by these keys
+`eth_unsubscribe` need `eth`. A `newHeads` notification carries the header object of `eth_getHeaderByNumber`, with the
+fields of the block's fork; `{"includeTransactions": true}`, which go-ethereum does not have, adds the transaction
+hashes. A `logs` notification carries the log object of `eth_getLogs`, `removed` true for a reorganised block. The GraphQL endpoint (`/graphql` on the HTTP port) is not governed by these keys
 (`fukuii.network.rpc.graphql.enabled` controls it). See the [node configuration runbook](../runbooks/node-configuration.md)
 for examples.
 
@@ -993,6 +995,21 @@ curl -X POST http://localhost:8546 \
 ```
 
 **MCP Context**: Direct log querying without filter creation. Preferred for one-off queries.
+
+**Limits and long queries**: both limits are off by default, as go-ethereum's `--rpc.rangelimit` is. The `-32602`
+refusal is go-ethereum's; the `-32005` one follows the wording some hosted providers use.
+
+| Setting (`fukuii.filter.*`) | Applies to | Refusal |
+|---|---|---|
+| `max-block-range` (`toBlock - fromBlock`) | `eth_getLogs`, `eth_getFilterLogs` | `-32602` "exceed maximum block range N" |
+| `max-logs` | `eth_getLogs`, `eth_getFilterLogs` | `-32005` "query returned more than N results" |
+| `max-concurrent-log-scans` (default 4) | scans over more than 256 blocks | none: the scan waits its turn |
+| `filter-manager-query-timeout` (default 3 minutes) | every filter call | the scan stops, and the call fails |
+
+A scan runs beside the other filter calls, and stops when its request is cancelled (a batch past its time, an IPC
+or MCP deadline). A plain HTTP request that the client abandons is not seen as cancelled: its scan runs until it ends or
+the query timeout passes. `eth_getFilterChanges` has no limit, since its filter has moved on and a refusal would lose
+the logs.
 
 ---
 

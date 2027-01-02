@@ -145,8 +145,8 @@ class FilterManagerSpec
       blockTimestamp = Some(BigInt(bh2.unixTimestamp.toLong))
     )
 
-    // same best block, no new logs
-    (() => blockchainReader.getBestBlockNumber).expects().returning(3).twice()
+    // same best block, no new logs. The best block is read once for a poll: what it reads ends where its bookmark is set
+    (() => blockchainReader.getBestBlockNumber).expects().returning(3).once()
 
     val changesProbe1: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterChanges] =
       testKit.createTestProbe[FilterChanges]()
@@ -156,7 +156,7 @@ class FilterManagerSpec
     changesResp1.logs.size shouldBe 0
 
     // new block with new logs
-    (() => blockchainReader.getBestBlockNumber).expects().returning(4).twice()
+    (() => blockchainReader.getBestBlockNumber).expects().returning(4).once()
 
     val log4_1: TxLogEntry = TxLogEntry(
       Address("0x1234"),

@@ -71,6 +71,16 @@ object JsonRpcError extends JsonMethodsImplicits:
   def InvalidParams(msg: String = "Invalid method parameters"): JsonRpcError = JsonRpcError(-32602, msg, None)
   val InternalError: JsonRpcError = JsonRpcError(-32603, "Internal JSON-RPC error", None)
 
+  /** A log query over more blocks than `filter.max-block-range`, in go-ethereum's words and code (`--rpc.rangelimit`).
+    */
+  def BlockRangeTooLong(limit: Long): JsonRpcError = InvalidParams(s"exceed maximum block range $limit")
+
+  /** A log query with more logs than `filter.max-logs`: -32005 (EIP-1474 "limit exceeded"), worded as hosted providers
+    * are understood to word it (Infura; not checked against a source), which applications look for before they ask
+    * again for a smaller range.
+    */
+  def TooManyLogs(limit: Int): JsonRpcError = JsonRpcError(-32005, s"query returned more than $limit results", None)
+
   /** -32002 "request timed out": go-ethereum's `errcodeTimeout` and `errMsgTimeout` (rpc/errors.go), the answer to a
     * batch call that did not run, or did not finish, before the batch deadline (rpc/handler.go `handleBatch`).
     */

@@ -247,8 +247,8 @@ object GetLogsTool:
   val MaxBlocks: Int = 10000
   val MaxBlocksUnfiltered: Int = 100
 
-  /** The blocks asked for at a time. The filter manager answers one request after another and keeps the whole answer in
-    * memory, so a wide range is read in pieces, newest first, and no further than the answer needs.
+  /** The blocks asked for at a time. The filter manager keeps the whole answer of a request in memory, so a wide range
+    * is read in pieces, newest first, and no further than the answer needs.
     */
   val Chunk: Int = 250
 

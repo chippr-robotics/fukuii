@@ -213,6 +213,9 @@ A caller names a function or an event, and the node does the ABI work: the selec
   `Transfer(address indexed from, address indexed to, uint256 value)`. `indexed` takes values for those parameters in
   order, `"*"` (or JSON's `null`) for any. An event's 32-byte topic hash works too, without decoding.
 
+A node that sets `filter.max-block-range` below 249, or `filter.max-logs`, applies them to `get_logs` too, which reads
+up to 250 blocks at a time: a call that meets one is refused.
+
 Limits: a call runs with the node's `eth_call` gas cap. One `get_logs` call covers at most 10,000 blocks, 100 when it
 names neither a contract nor an event, and by default the last 1,000. It reads back from the newest block, stops once it
 has `limit` logs, a full answer or after about 8 s, and says what to call next (`to_block`, `before_log`) for the rest. A call or an

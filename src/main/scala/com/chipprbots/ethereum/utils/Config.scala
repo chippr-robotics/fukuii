@@ -251,6 +251,9 @@ object GraphQLConfig:
 trait FilterConfig:
   val filterTimeout: FiniteDuration
   val filterManagerQueryTimeout: FiniteDuration
+  val maxBlockRange: Long = 0
+  val maxLogs: Int = 0
+  val maxConcurrentLogScans: Int = 4
 
 object FilterConfig:
   def apply(etcClientConfig: TypesafeConfig): FilterConfig =
@@ -260,6 +263,12 @@ object FilterConfig:
       val filterTimeout: FiniteDuration = filterConfig.getDuration("filter-timeout").toMillis.millis
       val filterManagerQueryTimeout: FiniteDuration =
         filterConfig.getDuration("filter-manager-query-timeout").toMillis.millis
+      // absent where an operator's own base configuration replaces the packaged one: the trait's defaults then
+      override val maxBlockRange: Long = optional("max-block-range", 0)
+      override val maxLogs: Int = optional("max-logs", 0L).toInt
+      override val maxConcurrentLogScans: Int = optional("max-concurrent-log-scans", 4L).toInt
+      private def optional(key: String, default: Long): Long =
+        if filterConfig.hasPath(key) then filterConfig.getLong(key) else default
 
 trait TxPoolConfig:
   val txPoolSize: Int
