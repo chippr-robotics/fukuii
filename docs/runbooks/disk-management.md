@@ -105,8 +105,8 @@ df -h ~/.fukuii/
 # Check data directory size
 du -sh ~/.fukuii/etc/
 
-# Check database size breakdown
-du -sh ~/.fukuii/etc/rocksdb/*
+# Database size (one RocksDB: its files do not split into blocks and state)
+du -sh ~/.fukuii/etc/rocksdb/
 ```
 
 Expected output:
@@ -115,9 +115,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 /dev/sda1       1.0T  350G  650G  35% /
 
 350G    /home/user/.fukuii/etc/
-300G    /home/user/.fukuii/etc/rocksdb/blockchain/
-45G     /home/user/.fukuii/etc/rocksdb/state/
-500M    /home/user/.fukuii/etc/logs/
+349G    /home/user/.fukuii/etc/rocksdb/
 ```
 
 ### Monitor Growth Over Time
@@ -213,7 +211,8 @@ grep -r "pruning" src/main/resources/conf/
 
 ### Manual Database Compaction
 
-RocksDB performs automatic compaction, but you can trigger manual compaction if needed.
+RocksDB compacts by itself. To compact by hand, use `compact` in the
+[terminal console](../architecture/console-ui.md).
 
 **Warning**: Manual compaction is intensive and may impact performance.
 

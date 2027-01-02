@@ -40,8 +40,7 @@ For most production deployments, use a **hybrid approach**:
 
 1. **Critical data** (keys, config): Frequent backups (hourly) to multiple locations
 2. **Blockchain database**: Periodic backups (daily/weekly) + on-demand before major changes
-3. **Known nodes**: Daily backups
-4. **Logs**: Optional (can be retained but not critical for recovery)
+3. **Logs**: Optional (can be retained but not critical for recovery)
 
 ## What to Backup
 
@@ -94,7 +93,6 @@ These are small but critical:
 | Component | Size | Backup Frequency | Storage (1 month) |
 |-----------|------|------------------|-------------------|
 | Keys + Config | ~1 MB | Daily | ~30 MB |
-| Known Nodes | ~50 KB | Daily | ~1.5 MB |
 | Database | ~350 GB | Weekly | ~1.4 TB |
 | **Total** | **~350 GB** | Mixed | **~1.4 TB** |
 
@@ -169,7 +167,13 @@ echo "Stopping Fukuii..."
 pkill -f fukuii || echo "Fukuii not running"
 
 # Wait until the node has closed the database: a copy of a running one is not usable
-while sudo fuser -s "$DATADIR/rocksdb/LOCK" 2>/dev/null; do sleep 2; done
+# Run as the node's user or as root: fuser does not see another user's process
+LOCK="$DATADIR/rocksdb/LOCK"
+if [ -e "$LOCK" ]; then
+    command -v fuser >/dev/null && { [ -O "$LOCK" ] || [ "$(id -u)" = 0 ]; } ||
+        { echo "Cannot tell whether the node still runs: stopping here"; exit 1; }
+    while fuser -s "$LOCK"; do sleep 2; done
+fi
 
 # Create backup
 echo "Creating backup..."
@@ -350,7 +354,13 @@ pkill -f fukuii
 
 # Remove existing data (be careful!)
 # The node must be stopped: wait until no process holds the database
-while sudo fuser -s "$DATADIR/rocksdb/LOCK" 2>/dev/null; do sleep 2; done
+# Run as the node's user or as root: fuser does not see another user's process
+LOCK="$DATADIR/rocksdb/LOCK"
+if [ -e "$LOCK" ]; then
+    command -v fuser >/dev/null && { [ -O "$LOCK" ] || [ "$(id -u)" = 0 ]; } ||
+        { echo "Cannot tell whether the node still runs: stopping here"; exit 1; }
+    while fuser -s "$LOCK"; do sleep 2; done
+fi
 
 read -p "This will move $DATADIR aside and restore the backup. Continue? (yes/no) " confirm
 if [ "$confirm" != "yes" ]; then

@@ -209,6 +209,21 @@ with an explorer or another client. If the other chain is right, start **once** 
 `-Dfukuii.state.recovery.forget-given-up-branches=true` and remove the flag: left set, the node can clear its state
 again and again.
 
+#### During a SNAP sync: `[HANDOFF]`, `[HEAL-COMMIT]`
+
+- `[HANDOFF] ... the sync cannot hand off` or `stopped the hand-off`: the sync restarts itself. Wait.
+- `[HANDOFF] ... the store failed under it`, or `[HEAL-COMMIT] Write of ... failed` (after repeated failures healing is
+  abandoned): check the disk and free space, then restart. Delete nothing.
+
+#### `[HISTORY-PRUNE]`: pruning of old history stops
+
+The node goes on; only the pruning stops, and the line says why. A failure is retried from what is on disk at the next
+start of regular sync. Do not delete history files by hand.
+
+#### `[FENCE] fleet.fenced could not be written back`
+
+A restart would come up unfenced. Fence the node again before you restart it.
+
 #### `[STATE-HOLD]`: an archive stops and waits for you
 
 Head, state and history are kept and served; mining and validator duty stop. Follow

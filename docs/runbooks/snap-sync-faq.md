@@ -432,10 +432,7 @@ df -h ~/.fukuii
 **Free up space:**
 ```bash
 # Remove old logs
-rm ~/.fukuii/logs/*.log.gz
-
-# Remove old snapshots (if not using)
-rm -rf ~/.fukuii/snapshots/old-*
+rm ~/.fukuii/<network>/logs/fukuii.*.log.zip
 ```
 
 See [Disk Management Runbook](disk-management.md) for more options.

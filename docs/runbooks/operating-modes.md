@@ -1547,7 +1547,7 @@ process per chain, each with its own datadir, P2P and discovery port, JSON-RPC p
 API chain, its own `network.engine-api.port` and JWT secret:
 
 ```bash
-./bin/fukuii etc                                        # ~/.fukuii/etc, P2P 30303, RPC 8545, metrics 9095
+./bin/fukuii etc                                        # ~/.fukuii/etc, P2P 30303, RPC 8546, metrics 9095
 ./bin/fukuii -Dconfig.file=/etc/fukuii/mordor-host.conf # second process: moved datadir and ports
 ```
 
