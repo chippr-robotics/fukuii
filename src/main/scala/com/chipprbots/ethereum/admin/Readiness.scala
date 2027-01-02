@@ -90,7 +90,7 @@ object ReadinessLimits:
   val Grace: FiniteDuration = 24.seconds
 
   /** A chain behind a consensus client that sets no number of its own: ten slots, met by nine missed slots in a row.
-    * Sepolia missed nearly one in five when this was chosen, and would meet six slots twice a day.
+    * Sepolia missed one in seven when this was chosen, and would meet six slots every few days.
     */
   val EthDefault: FiniteDuration = 2.minutes
 

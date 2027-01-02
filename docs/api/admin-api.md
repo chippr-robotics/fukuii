@@ -125,7 +125,7 @@ pause. The limit is the chain's:
 | Chain | Limit | Why |
 |-------|-------|-----|
 | Ethereum mainnet | 48 seconds | Three slots missed in a row. At 1 % of slots missed, a healthy node meets it about once in 140 days. |
-| Other chains with a consensus client | 2 minutes | Nine slots missed in a row: test networks miss many (Sepolia nearly one in five when this was measured). |
+| Other chains with a consensus client | 2 minutes | Nine slots missed in a row: test networks miss many (Sepolia one in seven when this was measured). |
 | ETC | 4 minutes | Gaps vary on proof of work. With 13 s on average, a healthy node meets it once in some decades; five block times (65 s) would be met 45 times a day. |
 | Mordor, other proof-of-work chains | 10 minutes | Mordor's gaps grow several times over when a miner leaves. |
 | `gorgoroth`, `hive`, `test` | Not judged | The chain moves when somebody moves it. |

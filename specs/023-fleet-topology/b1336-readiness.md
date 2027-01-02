@@ -88,15 +88,16 @@ last until the difficulty has followed, hours to a day; Mordor sees them when on
 **Ethereum.** A block carries the start of its slot, and is the head some seconds later. The limit is met when slots are
 missed in a row: 48 s by three, 2 minutes by nine. Blocks after three missed slots are at 48 s plus the delay.
 
-| Limit | 1 % of slots missed | 5 % | 20 % |
-|---|---|---|---|
-| 36 s (3 slots) | 0.7 a day | 18 a day | 290 a day |
-| **48 s (mainnet)** | one in 140 days | 0.9 a day | 58 a day |
-| 72 s (6 slots) | never | one in 440 days | 2.3 a day |
-| **2 minutes (default: test networks)** | never | never | one in 270 days |
+| Limit | 1 % of slots missed | 5 % | 13 % (Sepolia) | 20 % |
+|---|---|---|---|---|
+| 36 s (3 slots) | 0.7 a day | 18 a day | 120 a day | 290 a day |
+| **48 s (mainnet)** | one in 140 days | 0.9 a day | 16 a day | 58 a day |
+| 72 s (6 slots) | never | one in 440 days | one in 4 days | 2.3 a day |
+| **2 minutes (default: test networks)** | never | never | never | one in 270 days |
 
-Missed slots are taken as independent. They are not quite: one operator's outage misses several. The shares are
-assumptions, and the intervals were not measured on the chains.
+Missed slots are taken as independent. They are not quite: one operator's outage misses several. Sepolia's share was
+measured on 2027-01-02, by reading the head of a running node for 24 minutes: 104 blocks in 120 slots, the longest gap
+36 s. The other shares are assumptions, and no proof-of-work chain was measured.
 
 **24 s** (two slots) is how long fork choices may be answered with anything but VALID: it is the "run of refusals open
 for more than two slots" of the design for B-1341, read from the answers themselves, so nothing of that item's classes
