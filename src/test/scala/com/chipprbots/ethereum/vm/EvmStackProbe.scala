@@ -8,7 +8,8 @@ import java.util.concurrent.atomic.AtomicReference
   * a JVM makes: a compiled frame that is deoptimised in the middle of a deep execution becomes one.
   *
   * Prints one line per kind, `MIN <kind> <bytes> <deepest call depth>`, and `AT-1M <kind> <overflow|ok>` for a thread
-  * of 1 MiB, the stack `-Xss1M` gives every other thread; then `DONE`.
+  * of 1 MiB, the stack `-Xss1M` gives every other thread; then, for each kind run through `VM.run` on an EVM thread
+  * made with the stack the parent's `-Dfukuii.evm.thread-stack-size` sets, `EVM-THREAD <stack> <kind> ok`; then `DONE`.
   */
 object EvmStackProbe:
 
@@ -119,6 +120,11 @@ object EvmStackProbe:
     }
     val at1M = fits(DeepCalls.Kind.Call, 1024L * 1024)
     println(s"AT-1M ${DeepCalls.Kind.Call} ${if at1M then "ok" else "overflow"}")
+    kinds.foreach { kind =>
+      val result = new VM[MockWorldState, MockStorage](None).run(DeepCalls.context(kind))
+      require(result.error.isEmpty, s"$kind ended in ${result.error}")
+      println(s"EVM-THREAD ${EvmThreads.StackSize} $kind ok")
+    }
     println("DONE")
     System.out.flush()
     sys.exit(if failures.isEmpty then 0 else 1)

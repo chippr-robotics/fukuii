@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.vm.EvmThreads
 
 /** A read of a block's state from behind an RPC (spec 018 Track C, C2b).
   *
@@ -142,8 +143,8 @@ object StateRead extends Logger:
     */
   def scoped[A](body: => A): A = ReadScope.run(body)
 
-  /** How many [[reading]] bodies run at once: one per core. A trace or a simulation runs for seconds, and on the
-    * blocking pool, which has no bound of its own; a body beyond these waits for a permit, and is not refused.
+  /** How many [[reading]] bodies run at once: one per core. A trace or a simulation runs for seconds, and on the EVM
+    * threads, whose pool has no bound of its own; a body beyond these waits for a permit, and is not refused.
     */
   val ReadingPermits: Int = math.max(2, Runtime.getRuntime.availableProcessors)
 
@@ -152,17 +153,18 @@ object StateRead extends Logger:
   /** The permits free, or, when negative, how many bodies wait for one: for a test. */
   private[jsonrpc] def readingPermitsCount: IO[Long] = readingPermits.count
 
-  /** `scoped { body }` on a thread of the blocking pool, holding one of [[ReadingPermits]] permits: for the synchronous
-    * body of a method that takes a block's state and executes on it. The body runs for as long as an execution or a
-    * trace does, which on the compute pool would hold back block import; all of it runs on one thread, which the scope
-    * is ([[scoped]]).
+  /** `scoped { body }` on an EVM thread, holding one of [[ReadingPermits]] permits: for the synchronous body of a
+    * method that takes a block's state and executes on it. The body runs for as long as an execution or a trace does,
+    * which on the compute pool would hold back block import; all of it runs on one thread, which the scope is
+    * ([[scoped]]), its executions included: an `eth_estimateGas` changes threads once, not for each gas limit it tries
+    * (B-1057, [[EvmThreads.blocking]]).
     */
-  def reading[A](body: => A): IO[A] = readingPermits.permit.surround(IO.blocking(scoped(body)))
+  def reading[A](body: => A): IO[A] = readingPermits.permit.surround(EvmThreads.blocking(scoped(body)))
 
-  /** `body`, which reads the states of a range of blocks, each in a scope of its own ([[answering]]): on a thread of
-    * the blocking pool and with one of the [[ReadingPermits]] permits, as [[reading]], and in no scope of its own.
+  /** `body`, which reads the states of a range of blocks, each in a scope of its own ([[answering]]): on an EVM thread
+    * and with one of the [[ReadingPermits]] permits, as [[reading]], and in no scope of its own.
     */
-  def ranging[A](body: => A): IO[A] = readingPermits.permit.surround(IO.blocking(body))
+  def ranging[A](body: => A): IO[A] = readingPermits.permit.surround(EvmThreads.blocking(body))
 
   /** `body`, which finds a block by the name a client gives it and reads that block's state: in one scope, and run
     * again, '''with the finding''', when the state moved under it. So a block found by its number and replaced before

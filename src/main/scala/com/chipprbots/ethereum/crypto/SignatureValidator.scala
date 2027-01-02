@@ -10,12 +10,15 @@ import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.jsonrpc.JsonMethodsImplicits
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.utils.ByteStringUtils
+import com.chipprbots.ethereum.vm.EvmThreadSettings
 
 // scalastyle:off regex
 @annotation.nowarn("cat=deprecation")
 // DEFERRED 2026-11-05 (spec 020 DC-4, see specs/020-scala-3-9-lts-migration/dc4-ledger.md): scala.App is deprecated
 // since 3.8.0. `def main` changes initialisation order (delayedInit), so forge decides in a follow-up (#1715).
 object SignatureValidator extends App with SecureRandomBuilder with JsonMethodsImplicits:
+
+  EvmThreadSettings.checkOrExit() // as the node does, before anything else (B-1057)
 
   args match
     case Array(pk, sig, msgHash) =>

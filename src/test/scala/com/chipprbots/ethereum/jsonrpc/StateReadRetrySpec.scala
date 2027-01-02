@@ -274,7 +274,7 @@ class StateReadRetrySpec extends AnyFlatSpec with Matchers:
         BlockParam.Safe,
         BlockParam.Finalized
       ).foreach(runsOn(_) shouldBe Right("blocking"))
-      StateRead.ranging(Thread.currentThread.getName).unsafeRunSync()(using runtime) shouldBe "blocking"
+      StateRead.ranging(Thread.currentThread.getName).unsafeRunSync()(using runtime) should startWith("fukuii-evm-")
     finally
       runtime.shutdown()
       compute.shutdown()

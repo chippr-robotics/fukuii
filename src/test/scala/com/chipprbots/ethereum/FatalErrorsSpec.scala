@@ -298,6 +298,59 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  // B-1057: the mains that do not run prepareProcess. None gets arguments: none reaches what it would do (a download, a
+  // port, a datadir), because the check is the first thing each does.
+  it should "be refused at once, status 1, by every other main of fukuii's" taggedAs UnitTest in {
+    val mains = List(
+      "BootstrapDownload",
+      "KeyTool",
+      "faucet.Faucet",
+      "cli.CliLauncher",
+      "blockchain.checkpoint.CheckpointCli",
+      "chainspec.ChainsCli",
+      "crypto.SignatureValidator",
+      "crypto.EcKeyGen"
+    )
+    for main <- mains do
+      val (status, output) =
+        runProbe(List("-Dfukuii.evm.thread-stack-size=8388608"), s"com.chipprbots.ethereum.$main", Nil)
+      withClue(s"$main:\n$output") {
+        status shouldBe 1
+        output should include("is 8388608 bytes: it must be at least 12582912 (12 MiB, raised from 8 MiB)")
+        output should include("Refusing to start")
+        // nothing else was done: no usage, no key, no exception, no log line
+        output.linesIterator.filterNot(_.startsWith("WARNING:")).toList should have size 1
+      }
+  }
+
+  it should "let a main run with a value it can use" taggedAs UnitTest in {
+    val (status, output) =
+      runProbe(
+        List("-Dfukuii.evm.thread-stack-size=12582912"),
+        "com.chipprbots.ethereum.cli.CliLauncher",
+        List("--help")
+      )
+    withClue(output) {
+      status shouldBe 0
+      (output should not).include("Refusing to start")
+    }
+  }
+
+  // Why: a main added later must run one check or the other, or it fails late on a bad value.
+  it should "be checked by every main there is" taggedAs UnitTest in {
+    import scala.jdk.CollectionConverters.*
+    val sources = Files.walk(Paths.get("src/main/scala")).iterator.asScala.filter(_.toString.endsWith(".scala")).toList
+    // the JVM's entry points, not a `main` with other parameters that one of them calls
+    val entryPoint = "def main\\(args: Array\\[String\\]\\): Unit|extends App\\b".r
+    val mains = sources.map(p => p -> Files.readString(p)).filter((_, text) => entryPoint.findFirstIn(text).isDefined)
+    mains should have size 10
+    mains.collect {
+      case (path, text)
+          if !text.contains("FatalErrors.prepareProcess()") && !text.contains("EvmThreadSettings.checkOrExit()") =>
+        path.toString
+    } shouldBe empty
+  }
+
   "A StackOverflowError inside IO, with fukuii's hooks" should "halt the JVM with status 1 (the compute pool)" taggedAs (
     UnitTest
   ) in {
@@ -319,6 +372,28 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
       output should include("fukuii-evm-")
       output should include("Halting")
       (output should not).include("STILL-ALIVE")
+    }
+  }
+
+  it should "halt the JVM with status 1 (a call on the Engine API's runtime, B-1057)" taggedAs UnitTest in {
+    val (status, output) = runRuntimeProbe("fukuii", "engine")
+    withClue(output) {
+      status shouldBe 1
+      output should include("fukuii-evm-")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+    }
+  }
+
+  // What EvmThreads.blocking does not do (it fails its call): import has no caller to tell.
+  "A thread the system refuses block import" should "halt the JVM with status 1 (B-1057)" taggedAs UnitTest in {
+    val (status, output) = runRuntimeProbe("fukuii", "import-refused")
+    withClue(output) {
+      status shouldBe 1
+      output should include("unable to create native thread")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+      (output should not).include("RAN")
     }
   }
 

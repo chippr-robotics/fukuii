@@ -18,13 +18,11 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 018, B-240: [[StateRead.reading]] runs the body of a trace or a simulation off the compute pool, all of it on
-  * one blocking thread inside one scope of reads, and no more than [[StateRead.ReadingPermits]] of them at once.
+  * one EVM thread (B-1057) inside one scope of reads, and no more than [[StateRead.ReadingPermits]] of them at once.
   */
 class StateReadReadingSpec extends AnyFlatSpec with Matchers:
 
-  private val blockingThread = "(.*-blocker-.*)|(.*-blocking-.*)".r
-
-  "A reading body" should "run inside a scope of reads, on a thread of the blocking pool" taggedAs UnitTest in {
+  "A reading body" should "run inside a scope of reads, on an EVM thread" taggedAs UnitTest in {
     val computeThread = IO(Thread.currentThread.getName).unsafeRunSync()
     val (thread, open, sameThreadAtEnd) = StateRead
       .reading {
@@ -37,8 +35,8 @@ class StateReadReadingSpec extends AnyFlatSpec with Matchers:
     open shouldBe true
     sameThreadAtEnd shouldBe true
     withClue(s"body on $thread, compute on $computeThread: ") {
-      blockingThread.matches(thread) shouldBe true
-      blockingThread.matches(computeThread) shouldBe false
+      thread should startWith("fukuii-evm-")
+      (computeThread should not).startWith("fukuii-evm-")
     }
     // and the scope is the body's: it is closed once the body returns
     ReadScope.isOpen shouldBe false

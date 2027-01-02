@@ -80,6 +80,7 @@ object CheckpointCli extends Logger:
   )
 
   def main(args: Array[String]): Unit =
+    com.chipprbots.ethereum.vm.EvmThreadSettings.checkOrExit() // as the node does, before anything else (B-1057)
     // The exporter reads chain state into a consensus-relevant archive: same JVM check as a node.
     com.chipprbots.ethereum.utils.JvmFlagGuard.check()
     // The chain registry before `Config` is read (spec 024 SC-003): a refused chain exits without opening a datadir.

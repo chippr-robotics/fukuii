@@ -5,11 +5,13 @@ import java.time.Clock
 import scala.collection.immutable.ArraySeq
 
 import com.chipprbots.ethereum.ephemery.EphemeryFetchCli
+import com.chipprbots.ethereum.vm.EvmThreadSettings
 
 //scalastyle:off
 object CliLauncher:
 
   def main(args: Array[String]): Unit =
+    EvmThreadSettings.checkOrExit() // as the node does, before anything else (B-1057)
     val arguments: Seq[String] = ArraySeq.unsafeWrapArray(args)
     // The only `cli` command with exit codes (spec 028): a refusal exits 78, a failure to write 1, a usage error 2.
     ephemeryFetch(arguments, sys.env, Clock.systemUTC(), System.out, System.err)

@@ -6,6 +6,7 @@ import org.apache.pekko.util.Timeout
 import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.util.encoders.Hex
@@ -31,9 +32,11 @@ import com.chipprbots.ethereum.jsonrpc.EthSimulateService.BlockOverrides
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.StateOverride
 import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxyStorage
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.ledger.StxLedger.CallEstimateFailure
 import com.chipprbots.ethereum.ledger.TxResult
+import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.ledger.rootOnceSaved
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.p2p.messages.Capability
@@ -47,7 +50,11 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.CallTracer
+import com.chipprbots.ethereum.vm.EvmThreads
 import com.chipprbots.ethereum.vm.OutOfGas
+import com.chipprbots.ethereum.vm.ProgramContext
+import com.chipprbots.ethereum.vm.ProgramResult
+import com.chipprbots.ethereum.vm.RefusedThreads
 
 /** #1629 S3: every message-call endpoint runs [[TxArgs]] through [[CallTxBuilder]] and `StxLedger.simulateCall` /
   * `estimateCallGas`, so each transaction type is honoured as go-ethereum's call path honours it (internal/ethapi
@@ -355,7 +362,45 @@ class TypedCallPathSpec
     // the delegated code runs in the authority's context, so ADDRESS is the authority
     output(delegated) shouldBe word(BigInt(1, authority.toArray))
 
-  it should "raise eth_estimateGas by the authorization's cost" taggedAs (UnitTest, RPCTest) in new Node:
+  // B-1057: each gas limit the search tries used to change threads
+  it should "change threads once for an eth_estimateGas, whatever its number of runs" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Node:
+    lazy val askedOn = new java.util.concurrent.ConcurrentLinkedQueue[Thread]()
+    override lazy val vm: VMImpl = new VMImpl:
+      override def run(
+          context: ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage]
+      ): ProgramResult[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage] =
+        askedOn.add(Thread.currentThread())
+        super.run(context)
+
+    val request: CallRequest = CallRequest(args(SlotReader).copy(gas = None), BlockParam.Latest)
+    val answer: BigInt = service.estimateGas(request).unsafeRunSync().value.gas
+    // all its runs were asked for on one EVM thread, where VM.run stays
+    val threads: Seq[Thread] = askedOn.asScala.toSeq
+    threads.size should be > 1
+    threads.distinct should have size 1
+    threads.head shouldBe a[EvmThreads.EvmThread]
+    // the ledger itself, from a thread that is not an EVM thread: each run changes threads, and the answer is the same
+    askedOn.clear()
+    val direct: BigInt = estimate(args(SlotReader)).value
+    askedOn.asScala.toSet shouldBe Set(Thread.currentThread())
+    answer shouldBe direct
+
+  // W1: it failed fatally, or never ended; its permit must come back too
+  "eth_call" should "fail when the system gives no thread, keep no permit, and answer when asked again" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Node:
+    val permits: Long = StateRead.readingPermitsCount.unsafeRunSync()
+    val asked: cats.effect.IO[Either[Throwable, Either[JsonRpcError, CallResponse]]] =
+      service.call(CallRequest(args(FeeEcho), BlockParam.Latest)).attempt.timeoutAndForget(30.seconds)
+    RefusedThreads.during(asked.unsafeRunSync()).left.value shouldBe an[EvmThreads.EvmThreadRefused]
+    StateRead.readingPermitsCount.unsafeRunSync() shouldBe permits
+    asked.unsafeRunSync().value.isRight shouldBe true
+
+  "estimateCallGas" should "raise eth_estimateGas by the authorization's cost" taggedAs (UnitTest, RPCTest) in new Node:
     val without: BigInt = estimate(args(authority)).value
     val withAuth: BigInt =
       estimate(args(authority, _.copy(authorizationList = Some(List(authorization(AddressEcho)))))).value

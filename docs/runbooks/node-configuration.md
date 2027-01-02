@@ -817,6 +817,12 @@ exit on out-of-memory). `JAVA_OPTS` wins over them, and a `-J` argument wins ove
 ./bin/fukuii -J-Xlog:gc:file=gc.log etc
 ```
 
+The EVM runs on threads of its own, each with a 16 MiB stack; `-Xss` does not change them. There is no need to set their
+stack size. `-Dfukuii.evm.thread-stack-size=<bytes>` does, from 12582912 (12 MiB) to 268435456 (256 MiB). On any other
+value the node does not start: it prints the value, the limit and the default, and exits with status 1. So do the
+other `fukuii` commands.
+The minimum was 8 MiB up to 1.0.1, so raise a value between 8 and 12 MiB, or remove the option.
+
 Temporary files go to `fukuii.tmpdir` (`<datadir>/tmp`): the node points `java.io.tmpdir` there at start-up, so set
 `-Dfukuii.tmpdir=/data/tmp` rather than `-Djava.io.tmpdir`.
 

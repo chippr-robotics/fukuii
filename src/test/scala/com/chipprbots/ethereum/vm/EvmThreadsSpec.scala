@@ -1,6 +1,15 @@
 package com.chipprbots.ethereum.vm
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
+import cats.syntax.all.*
+
+import scala.concurrent.duration.*
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -70,6 +79,100 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
     Thread.interrupted() shouldBe true
   }
 
+  "EvmThreads.blocking" should "run the whole body on one EVM thread, its executions included" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val (first, nested, last) = EvmThreads
+      .blocking {
+        val first = Thread.currentThread()
+        val nested = (1 to 5).map { _ =>
+          DeepCalls.run(DeepCalls.Kind.Call, new DeepCalls.DepthTracer).error shouldBe None
+          EvmThreads.run(Thread.currentThread())
+        }
+        (first, nested, Thread.currentThread())
+      }
+      .unsafeRunSync()
+    first shouldBe a[EvmThreads.EvmThread]
+    (last +: nested).distinct shouldBe Seq(first)
+  }
+
+  it should "hand back what the body throws, the same instance, and go back to the caller's pool" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val thrown = new IllegalStateException("from the body")
+    val (caught, after) =
+      EvmThreads.blocking[Int](throw thrown).attempt.product(IO(EvmThreads.onEvmThread)).unsafeRunSync()
+    caught.left.toOption.get shouldBe theSameInstanceAs(thrown)
+    after shouldBe false
+  }
+
+  // Why: Cats Effect drops a fiber whose executor rejects it, and its caller then waits forever. The pool has no bound,
+  // so that no number of threads in use makes one more wait or be refused.
+  it should "run one more body, and one more VM.run, however many threads are in use" taggedAs (UnitTest, VMTest) in {
+    val many = EvmThreadSettings.LargePoolThreads + 44
+    val entered = new CountDownLatch(many)
+    val release = new CountDownLatch(1)
+    val test =
+      for
+        held <- List
+          .fill(many)(EvmThreads.blocking {
+            entered.countDown()
+            release.await(60, TimeUnit.SECONDS)
+          })
+          .traverse(_.start)
+        all <- IO.blocking(entered.await(60, TimeUnit.SECONDS))
+        oneMore <- EvmThreads.blocking(DeepCalls.run(DeepCalls.Kind.Call, new DeepCalls.DepthTracer).error)
+        hopped <- IO.blocking(DeepCalls.run(DeepCalls.Kind.Call, new DeepCalls.DepthTracer).error)
+        _ <- IO(release.countDown())
+        released <- held.traverse(_.joinWithNever)
+      yield (all, oneMore, hopped, released.forall(identity))
+    test.guarantee(IO(release.countDown())).timeout(90.seconds).unsafeRunSync() shouldBe ((true, None, None, true))
+  }
+
+  // Why (W1): on a runtime whose compute pool is the JDK's, a hand-over that throws left the fiber without an end.
+  it should "fail the call, without running its body, when the system gives no thread, and serve the next one" taggedAs (
+    UnitTest,
+    VMTest
+  ) in RefusedThreads.onEngineRuntime { engineRuntime =>
+    for runtime <- List(engineRuntime, global) do
+      val ran = new AtomicBoolean(false)
+      val call = EvmThreads.blocking(ran.set(true))
+      val refused = RefusedThreads.during(call.attempt.timeoutAndForget(30.seconds).unsafeRunSync()(using runtime))
+      refused.left.toOption.get shouldBe an[EvmThreads.EvmThreadRefused]
+      refused.left.toOption.get.getCause shouldBe an[OutOfMemoryError]
+      ran.get shouldBe false
+      call.timeoutAndForget(30.seconds).unsafeRunSync()(using runtime)
+      ran.get shouldBe true
+  }
+
+  it should "finish a body that has started before its cancellation or its timeout is answered, as IO.blocking does" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val finished = new AtomicBoolean(false)
+    val body = EvmThreads.blocking {
+      entered.countDown()
+      release.await(60, TimeUnit.SECONDS)
+      finished.set(true)
+    }
+    val test =
+      for
+        fiber <- body.start
+        _ <- IO.blocking(entered.await(60, TimeUnit.SECONDS))
+        answered <- IO.ref(false)
+        cancel <- (fiber.cancel *> IO(finished.get).flatTap(_ => answered.set(true))).start
+        early <- answered.get
+        _ <- IO(release.countDown())
+        finishedFirst <- cancel.joinWithNever
+        outcome <- fiber.join
+      yield (early, finishedFirst, outcome.isCanceled)
+    test.guarantee(IO(release.countDown())).timeout(90.seconds).unsafeRunSync() shouldBe ((false, true, true))
+  }
+
   "VM.run" should "execute 1,025 frames of every kind from a caller with a 256 KiB stack" taggedAs (
     UnitTest,
     VMTest
@@ -101,6 +204,16 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
         tracer.deepest shouldBe EvmConfig.MaxCallDepth
         traced.error shouldBe None
         untraced.toOption.get shouldBe traced
+      }
+  }
+
+  // B-1057: the least an operator may set; EvmStackSizeSpec runs the same interpreted, on the EVM threads themselves
+  it should "give the same result on the least stack an operator may set" taggedAs (UnitTest, VMTest) in {
+    for kind <- DeepCalls.Kind.values do
+      withClue(s"$kind: ") {
+        val least = onThread(EvmThreadSettings.LeastStackSize)(DeepCalls.runHere(kind, None))
+        least.left.toOption shouldBe None
+        least.toOption.get shouldBe DeepCalls.run(kind, new DeepCalls.DepthTracer)
       }
   }
 
