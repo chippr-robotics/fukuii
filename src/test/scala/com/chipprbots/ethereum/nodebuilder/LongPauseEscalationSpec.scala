@@ -139,6 +139,20 @@ class LongPauseEscalationSpec extends AnyFlatSpec with Matchers with CatchUpNode
       node.stateEscalationPort.get.decide(node.handed.head, node.now) should not be a[Outcome.Escalate]
     }
 
+  it should "not be carried out once the node follows again, though it was decided (B-1341)" taggedAs
+    (UnitTest, ConsensusTest) in pendingUntilFixed {
+      val node = basic
+      standsStill(node, 65)
+      val port = node.stateEscalationPort.get
+      port.decide(node.handed.head, node.now) match
+        case Outcome.Escalate(record, givenUpFor, _) =>
+          // the clear waits for a recovery and for the locks of the state, behind a block that is being committed
+          node.followed()
+          port.clear(record, givenUpFor) shouldBe false
+          node.anchored shouldBe true
+        case other => fail(s"not decided: $other")
+    }
+
   // ---- what is to be given up all the same ----
 
   "A node whose state is damaged" should "give it up after 64 refusals and 64 slots" taggedAs

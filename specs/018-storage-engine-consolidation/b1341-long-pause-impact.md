@@ -50,12 +50,17 @@ after the pause. The tests show it. What does go wrong:
 4. **One long block is no pause at all.** The process runs, and answers. `engine_newPayload` stores a block when it has
    executed it, not before. While block N executes, N+1 is stored with no parent, and from N+2 on each fork choice is
    refused with `MissingHeader(N)`. The head cannot rise before N ends. 64 such refusals, about 13 minutes, and the
-   state is given up **while the block is being executed**. The same holds for a block in regular sync, and for an
-   import whose writes wait for a disk while reads are still answered from memory. **This is the case that needs no
-   bad luck**, and the one a node at the head can meet.
+   state is given up **while the block is being executed**. The same holds for a block in regular sync.
+   **This is the case that needs no bad luck**, and the one a node at the head can meet.
 5. **The verdict is not asked again.** `SyncController` acts on a message (`StateEscalationRequested`, then
-   `StateEscalationDue`). If the node has followed its client since, or the process was paused in between, the state is
-   cleared all the same.
+   `StateEscalationDue`), and the clear then waits: up to 2 minutes for a recovery (`StateRecovery.reset`), and for the
+   state's locks, behind a commit under way (`clearUnderTheLocks`). If the block that took so long ends in that time and
+   the node follows its client, or the process was paused in between, the state is cleared all the same.
+
+**A frozen disk is mostly a pause, not a count.** While a commit in place is being written, a recovery's look at the
+state waits for it (`StateMoveLog.awaitRest`), and the fork choices after it share its ticket or are `Busy`: neither is
+counted. A payload whose header cannot be written is not counted either. When the disk comes back, points 1 to 3 apply.
+So B-1329 (a stalled system disk) is a matter of its own.
 
 ### The first seconds after a pause
 
@@ -67,7 +72,10 @@ after the pause. The tests show it. What does go wrong:
   that are "from the future", and they are refused and not counted. When the clock is corrected it jumps. To the watch
   that is a pause, seen some minutes late. A client on the same machine stood still with it, and no gap is seen.
 - **Peers**: `hasPeers` is a gauge of handshaked peers. Just after a pause it still counts connections whose other side
-  has hung up, until the node notices.
+  has hung up, until the node notices: at once where the close had arrived, and otherwise when a write fails. A request
+  that gets no answer ends after 90 s (`sync.peer-response-timeout`), and regular sync leaves that peer out for 60 s.
+  New peers are dialled every 15 s, and one that refused is left out for 3 to 60 minutes. **Nothing in the code says
+  that blocks come within 13 minutes of the return.** Usually they should; the live test measures it.
 - **The blocks**: a client that was not paused does not send again what the node missed; regular sync fetches it. A
   client that was paused too sends the blocks in order, and the node executes them as they come.
 
@@ -130,14 +138,18 @@ A, and in addition:
   at the refusal before, is not counted. It does not set the count back either.
   **Only the first execution of a block** counts as work. A block that fails and is tried again is no excuse, or a node
   with a bad state would be excused by its own retries.
-- **The verdict is asked again before the clear.** The request carries the watch's run; `port.decide` refuses it when
-  the run is over, or the head has risen since. This closes point 5.
+- **The verdict is asked again at the clear itself.** The request carries the watch's run. It is looked at when the
+  controller decides, and **once more under the state's locks, before the first write of the clear**: when the run is
+  over, or the head has risen since, nothing is cleared (the way `StateClearRefused` ends today). Looking only when the
+  controller decides leaves the waits of point 5 open. The watch's monitor must not be taken under the state's locks
+  unless no path takes them the other way round: the run and the head are read without it (vault).
 - **Every excuse has one bound**: after **256 refusals (4 x `escalation-refusals`, about 51 minutes of being asked)
   with no progress**, the state is given up as today, whatever was excused: pauses, a block at work, or both. Time
   away is not in the 51 minutes. Having no peers keeps its rule of 1.0.1: nothing is counted.
 - A fault of the state is never excused, and "at once" stays at once.
 
-About 120 lines in five files, the log lines included, and no data format.
+The record of the block at work is kept in `BlockExecution`, outside `executeAndValidateStaged`, which tests override.
+An estimate: about 150 lines in seven files, the log lines included, and no data format.
 
 *Against it*: a node that has a bad state **and** shows only "blocks to come" can take 51 minutes instead of 13, if it
 is also paused again and again or executes very long blocks. In the plain case, with neither, it stays 13.
@@ -158,12 +170,13 @@ case. C can follow once the counters of B have shown for some releases that the 
 
 | Case | Today | A | B | C |
 |---|---|---|---|---|
-| 20 minutes away while following | keeps | keeps | keeps | keeps |
+| 20 minutes away while following, imports within 64 slots | keeps | keeps | keeps | keeps |
+| The same, **no import within 64 slots of its return** | **gives up** | **gives up** | **gives up** | keeps |
 | 20 minutes away, 30 refusals before | **gives up** | keeps | keeps | keeps |
 | 30 hours away, 30 refusals before | **gives up** | keeps | keeps | keeps |
 | One block of 15 minutes | **gives up** | **gives up** | keeps | keeps |
 | Several pauses | **gives up** | keeps | keeps | keeps |
-| Following again before the clear | **gives up** | **gives up** | keeps | keeps |
+| Following again before the clear begins | **gives up** | **gives up** | keeps | keeps |
 | Damaged state | 64 slots | 64 slots asked | 64 slots asked | 64 slots asked |
 | Stands still, has peers | 64 slots | 64 slots asked | 64 slots asked | **never** |
 | One block that never ends | 64 slots | 64 slots | 256 refusals | **never** |
@@ -208,10 +221,15 @@ verdicts that were withdrawn. The last resort can then be judged by numbers.
 
 ## 7. Proof of work
 
-**Not touched by B.** A proof-of-work node receives no fork choices. It is counted by `localFaultOnBranch`, by how far a
-refused branch grows, with no clock. `EscalationTrigger` and `EscalationWatch` are shared, so forge must review that
-the proof-of-work calls stay as they are. Asking the verdict again must leave requests with a `branch` alone, and the
-once-only rule ("gives its state up for a branch once", `EscalationGuard`) is not changed.
+**Its behaviour does not change; its code is touched.** A proof-of-work node receives no fork choices. It is counted by
+`localFaultOnBranch`, by how far a refused branch grows, with no clock. forge must review what is shared:
+
+- `EscalationTrigger` and `EscalationWatch`: the proof-of-work calls stay as they are.
+- `BlockExecution.executeAndCommit` is the import path of ETC and Mordor. It gets two volatile writes, in a `finally`,
+  and nothing reads them on proof of work: the watch does, and only when a fork choice is refused. So none of the
+  `[STATE-WAIT]` lines can appear there.
+- The clear: a request with a `branch` is not asked about again, and the once-only rule ("gives its state up for a
+  branch once", `EscalationGuard`) is not changed.
 
 **It has a related weakness, for forge and an item of its own.** A branch refused for a fault at tip T, and after a
 pause of 15 minutes at T+64 or more, is given up for on the **second** refusal: the branch grew while the node was not
@@ -239,6 +257,7 @@ still on. Results on the branch point, with the wrappers off, are in the table b
 | Started again during the pause | holds |
 | One block that executes for 75 slots (15 minutes) | **given up** |
 | The verdict is asked about after the node follows again | **given up** |
+| The node follows again after the decision, before the clear | **given up** |
 | Damaged state: after 64 slots, not before | holds |
 | Damaged state with a pause, and with pauses again and again: no later | holds |
 | Damaged state while a block is executed | holds |
@@ -246,12 +265,18 @@ still on. Results on the branch point, with the wrappers off, are in the table b
 | Gets nowhere, paused for ever: in the end (260 refusals) | holds |
 | One block that never ends: in the end (257 refusals) | holds |
 
-All six that fail do so at the assertion on the request to give the state up, not in the set-up.
+All seven that fail do so at the assertion on the request to give the state up, not in the set-up.
 
 For the implementation, in addition: a clock that goes back; a block that fails and is tried again is no excuse; the
 bound with `escalation-refusals = 1000000`; an archive (`[STATE-HOLD]` follows the same watch, and it must not hold
 after a pause); `EscalationTriggerSpec`, `EscalationWatchSpec`, `CatchUpProgressSpec`, `PowEscalationFeedSpec` and
 `ArchiveHoldsSpec` unchanged and green.
+
+**What the tests leave out.** A node stores only headers that were sent to it, so a pause alone cannot produce the
+`TooLong` outcome of more than 8,192 stored blocks; it is counted like `MissingHeader`, and `CatchUpProgressSpec` has it.
+The long block goes through `executeAndValidateBlockFull`, the Engine API's entry, and the refusals beside it come from
+a gap further up: that a long `engine_newPayload` itself leads to `MissingHeader` is read in the code. The
+implementation adds the same test for `executeAndCommit`.
 
 **What no test here proves**: that peers come back after a real pause, that RocksDB goes on after a frozen disk, and
 what a given consensus client sends after one.
@@ -291,7 +316,9 @@ look() { date -u +%T; rpc eth_blockNumber; echo; rpc eth_syncing; echo; rpc net_
 Run 1 to 6 on the code of today first. **By section 1 it is expected to pass**, so it shows that nothing got worse, not
 that the fix works. Run 7 comes closer, but import sets the count back quickly on a healthy node. `SIGSTOP` cannot
 show the long block, nor a clock that stood still; those rest on the unit tests, or on a virtual machine that is really
-paused.
+paused. For a live run that fails on today's code, the better start is the Ephemery setup of B-1299 with a slowed CPU
+(`~/work/esc-live`, `bin/slow-run.sh`), slowed until one block takes more than 13 minutes. I have not tried whether the
+Engine API still answers at that speed.
 
 ## 10. Order of work
 
@@ -299,9 +326,9 @@ paused.
    request that is asked again before the clear.
 2. The live test.
 3. The release note, in place of 1.0.1's "Known limit". Proposed wording, only once 1 is merged:
-   > A node that was paused, or that needs very long for one block, keeps its state and catches up. Time in which the
-   > node did not run is not counted. A node that has peers, is asked, and makes no progress still syncs again: after
-   > about 13 minutes, or after about 51 at most when a long block or repeated pauses were the reason. A node whose
-   > state is damaged syncs again as before.
+   > Time in which the node did not run no longer counts as no progress, nor does the time it needs for one long block.
+   > After a pause the node has about 13 minutes, from its return, to import its first block. A node that has peers and
+   > makes no progress in that time still syncs again; so does one that makes none for about 51 minutes because of long
+   > blocks or repeated pauses. A node whose state is damaged syncs again as before.
 
 **To decide (the user)**: the bound of 51 minutes; whether `/ready` changes in the same release.
