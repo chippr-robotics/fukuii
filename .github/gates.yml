@@ -581,9 +581,10 @@ gates:
     covers: >-
       A datadir made by the published release (scripts/upgrade-test/release.json)
       opens with the candidate and goes on (B-1340): head, state root, block,
-      receipt, account and storage reads, more blocks, kill -9 during the
-      release's import, a datadir from a checkpoint, and what the release does
-      with the datadir afterwards (reported, not failed). An ETC-rules chain and
+      receipt, access-list, account and storage reads, more blocks, no history
+      lost inside the retention window, a reorganisation below the release's
+      head, kill -9 during the release's import, a datadir from a checkpoint,
+      and the release on the candidate's datadir again (damage fails). An ETC-rules chain and
       a proof-of-stake chain with Amsterdam, each pruned and archive. Runs on
       pull requests to main and on workflow_dispatch.
     status_note: >-

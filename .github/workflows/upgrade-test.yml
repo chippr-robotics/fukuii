@@ -2,7 +2,7 @@ name: Upgrade Test
 
 # B-1340: a datadir made by the published release (scripts/upgrade-test/release.json) opens with this build and goes
 # on: same head, state root and reads, more blocks, kill -9 during the release's import, a checkpoint datadir, and the
-# way back to the release. Runs on promotion pull requests (to main) and by hand. About 20 minutes: 10 to build, 10 for
+# way back to the release. Runs on promotion pull requests (to main) and by hand. About 25 minutes: 10 to build, 15 for
 # the test.
 #
 # Informational (.github/gates.yml, `upgrade-test`) until it has a green history.
@@ -23,7 +23,7 @@ jobs:
   upgrade-test:
     name: Upgrade from the published release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -59,12 +59,15 @@ jobs:
           echo "OLD=$old" >> "$GITHUB_ENV"
 
       - name: Upgrade test
+        # Below the job's own limit, so that the logs are still uploaded when the test hangs.
+        timeout-minutes: 30
         run: |
           python3 -I scripts/upgrade-test/upgrade_test.py run \
-            --old "$OLD" --new target/universal/stage --work "$RUNNER_TEMP/upgrade"
+            --old "$OLD" --new target/universal/stage --new-commit "$(git rev-parse HEAD)" \
+            --work "$RUNNER_TEMP/upgrade"
 
       - name: Keep the logs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: upgrade-test-logs
