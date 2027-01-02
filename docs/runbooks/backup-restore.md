@@ -368,11 +368,24 @@ if [ "$confirm" != "yes" ]; then
     exit 1
 fi
 
-mv "$DATADIR" "$DATADIR.bad-$(date +%Y%m%d-%H%M%S)"   # delete it once the restore is good
+BAD="$DATADIR.bad-$(date +%Y%m%d-%H%M%S)"
+if [ -e "$DATADIR" ]; then
+    # Never restore on top of the old directory
+    mv "$DATADIR" "$BAD" || { echo "Could not move $DATADIR aside: stopping here"; exit 1; }
+fi
 
 # Restore from backup
 mkdir -p "$(dirname $DATADIR)"
-rsync -avh --progress "$BACKUP_PATH/" "$DATADIR/"
+rsync -avh --progress "$BACKUP_PATH/" "$DATADIR/" || exit 1
+
+# Keys made or changed since the backup: take them from the old directory
+if [ -d "$BAD/keystore" ]; then
+    mkdir -p "$DATADIR/keystore"
+    cp -rpu "$BAD/keystore/." "$DATADIR/keystore/" || exit 1
+fi
+if [ -f "$BAD/node.key" ] && { [ ! -f "$DATADIR/node.key" ] || [ "$BAD/node.key" -nt "$DATADIR/node.key" ]; }; then
+    cp -p "$BAD/node.key" "$DATADIR/node.key" || exit 1
+fi
 
 # Verify critical files
 if [ ! -f "$DATADIR/node.key" ]; then
@@ -381,6 +394,7 @@ if [ ! -f "$DATADIR/node.key" ]; then
 fi
 
 echo "Full restoration completed"
+echo "Once the node is good, delete $BAD"
 echo "Start Fukuii normally: ./bin/fukuii etc"
 ```
 

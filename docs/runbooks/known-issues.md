@@ -43,9 +43,25 @@ RocksDB is a robust embedded key-value database used by Fukuii for blockchain da
 The database is one RocksDB in `<datadir>/rocksdb/`. The data directory is `~/.fukuii/<network>/` unless
 `fukuii.datadir` or `FUKUII_DATADIR` says otherwise. The examples use `~/.fukuii/etc`.
 
+#### First: stop restarts and save the logs
+
+**Every start of the node empties `logs/fukuii.log` and `logs/milestone.log`**, before it opens the database. So a
+start that is then refused, for example because another node holds the lock, has already emptied the log, also the log
+of the running node that shares the data directory. The rotated `fukuii.N.log.zip` files are not emptied, but they only
+hold what was rolled over when the log reached 10 MB.
+
+Before you start the node again, stop whatever restarts it (`systemctl stop fukuii`, `docker stop -t 180 fukuii`, your
+supervisor) and copy the logs:
+
+```bash
+cp -a ~/.fukuii/etc/logs ~/fukuii-logs-$(date +%Y%m%d-%H%M%S)
+# Docker (also on a stopped container)
+docker cp fukuii:/app/data/logs ./fukuii-logs-$(date +%Y%m%d-%H%M%S)
+```
+
 #### What repairs itself at the next start
 
-Just start the node again, once the [checks below](#check-first) are clean. At a start:
+With the logs saved and the [checks below](#check-first) clean, start the node again. At a start:
 
 1. RocksDB replays the write-ahead log up to the first record that does not read back. What comes back is a prefix of
    the writes, in order, and each batch whole or not at all. After a power loss the node may be some blocks behind.
@@ -68,6 +84,12 @@ This replays a log. It does not repair damaged files, and `fukuii` has no comman
    sudo fuser -v ~/.fukuii/etc/rocksdb/LOCK
    # or
    sudo lsof ~/.fukuii/etc/rocksdb/LOCK
+   ```
+   In Docker the database is `/app/data/rocksdb` and the images have neither `fuser` nor `lsof`. Run the check on the
+   host, on the volume's path, and always with `sudo`: without it an empty answer proves nothing.
+   ```bash
+   data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' fukuii)
+   sudo fuser -v "${data:?no /app/data mount}/rocksdb/LOCK"
    ```
    If a process is listed, that is your node, or a second one you did not know of. Stop it properly
    (`systemctl stop fukuii`, `docker stop -t 180 fukuii`, or `kill -TERM <pid>`) and wait for it to end. A start
@@ -92,7 +114,7 @@ This replays a log. It does not repair damaged files, and `fukuii` has no comman
 
 With the node stopped:
 
-- the logs: `<datadir>/logs/` and `<datadir>/rocksdb/LOG*`;
+- the [logs saved above](#first-stop-restarts-and-save-the-logs), and `<datadir>/rocksdb/LOG*`;
 - `<datadir>/node.key` and `<datadir>/keystore/`;
 - if there is room, a copy of the whole database, on another disk:
   ```bash
@@ -149,7 +171,8 @@ releases upgrade the data directory in place. See the [1.0.0 release notes](../r
 
 ### Issue 19: The Node Refuses to Start, or Stops to Protect Its Data
 
-Find your message below. For all of them: do not delete `LOCK`, `*.log`, `MANIFEST` or `*.sst` files, do not edit the
+Find your message below. [Save the logs](#first-stop-restarts-and-save-the-logs) before you start the node again: a
+start empties them. For all of them: do not delete `LOCK`, `*.log`, `MANIFEST` or `*.sst` files, do not edit the
 database with RocksDB tools, and keep the [copies listed above](#keep-before-you-change-anything) before you resync.
 
 #### Refusals at start
@@ -178,8 +201,27 @@ minutes with no new head). The line names the RocksDB status (for example `IOErr
 
 #### `Database seems to be in inconsistent state, shutting down`
 
-The consistency check found a block number with no header. Check the disk, keep a copy, restore or resync. Do not
-switch the check off to get past it.
+The consistency check found a block number with no header, and the node shuts itself down. Do not count on the process
+ending by itself: check, and stop it if it still runs. Check the disk, keep a copy, restore or resync. The check is
+skipped with the Engine API on, and during and after a SNAP sync.
+
+#### `Configuration error`, `Native backend check failed`: exit 1 at start
+
+A setting, or a native library that a configured fork needs, is not usable. The data is not at fault. Fix what the line
+names.
+
+#### `... Halting.`: the node halts, exit code 1
+
+Either a native library of a precompile is missing at call time (`... is unavailable at call time`), or an error such as
+a stack overflow stopped the runtimes (`Cats Effect shut its runtimes down after a fatal error in a fiber`). The halt
+is like `kill -9`; the next start replays the log. Save the logs, fix the installation for a missing library, and report
+the second kind with the logs. Delete nothing.
+
+#### `Terminating due to java.lang.OutOfMemoryError`: exit code 3
+
+The JVM ends itself (`-XX:+ExitOnOutOfMemoryError`, set by `bin/fukuii` and the Docker images; a plain `java -jar` has
+it only if you pass it). The line is on the console or in the journal, not in `fukuii.log`, and a heap dump may have
+been written to `HeapDumpPath`. Give the node more memory, check the free space that the dump took, and start again.
 
 #### `[STATE-MOVE] This node's state takes no further write and is not read`
 
@@ -226,7 +268,9 @@ A restart would come up unfenced. Fence the node again before you restart it.
 
 #### `[STATE-HOLD]`: an archive stops and waits for you
 
-Head, state and history are kept and served; mining and validator duty stop. Follow
+Head, state and history are kept and served; mining and validator duty stop. With a consensus client, a head the node
+cannot follow is answered `SYNCING`, not `VALID` (or error `-38002` where it would reverse the finalized block), so the
+consensus client treats the node as still syncing. Follow
 [When an archive stops and waits](operating-modes.md#when-an-archive-stops-and-waits). Do not use
 `fukuii.state.archive.allow-clear` without a copy of the data directory: it **deletes the history**. A restart changes
 nothing.
